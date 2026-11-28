@@ -9,7 +9,7 @@ import tempfile
 from native_buy_round import build, capture_when, check_display, click, launch, require, wait_for, xdotool
 from native_game_one import SIZES, TITLE, STARTUP_TIMEOUT, activate, names, read_piles
 from native_game_two import file_digest, manager, observe, play
-from native_glove import GOLD, PAPER, design_point, focus
+from native_glove import GOLD, PAPER, design_point, design_rect, focus
 from native_market import client_bounds
 
 
@@ -30,8 +30,9 @@ def reach_decision(executable, assets, root, seed, transcript):
             play(partial(activate, sf), "ST-002")
             waiting = ny
         else:
-            for request, card in ((sf, "ST-010"), (ny, "ST-060"), (sf, "ST-004"), (ny, "ST-056")):
-                play(partial(activate, request), card)
+            cards = {7: (10, 60, 4, 56), 11: (15, 52, 14, 47)}[seed]
+            for request, serial in zip((sf, ny, sf, ny), cards):
+                play(partial(activate, request), f"ST-{serial:03d}")
             waiting = sf
         observer = observe(waiting)
         require(observer["observation"]["decision"] is None and not names(observer, "choice")
@@ -49,10 +50,14 @@ def manager_result(executable, assets, root, seat, seed, pending, chosen, transc
         base_count = 1 if seed == 2 else 2
         require(before["decision"]["eligible"] == [i < base_count for i in range(3)],
                 "Reopen lost the occupied opposing bases")
-        for base in (1, 1, *chosen):
+        for step, base in enumerate((1, 1, *chosen)):
             preview = activate(request, "component", f"runner-base-{base}")
             require(preview["observation"] == before and save.read_bytes() == pending,
                     "Selecting or clearing a row changed live play")
+            if seed == 11:
+                rows = {key for key in names(preview, "component") if key.startswith("runner-base-")}
+                expected_rows = {"runner-base-1", "runner-base-2"} if step == 1 else {f"runner-base-{base}"}
+                require(rows == expected_rows, "Pick Off must enforce its limit and re-enable both cleared rows")
         read_piles(request, save, before)
         commit = next(c for c in observe(request)["table"]["controls"] if c["choice"] == "commit-runner-targets")
         label = ("Keep all runners", "Remove one runner", "Remove 2 runners")[len(chosen)]
@@ -70,7 +75,8 @@ def manager_result(executable, assets, root, seat, seed, pending, chosen, transc
     return save.read_bytes()
 
 
-def desktop_result(executable, assets, root, size, seat, pending, base_count, chosen, expected):
+def desktop_result(executable, assets, root, size, seat, pending, seed, chosen, expected):
+    base_count = 1 if seed == 2 else 2
     save = root / "desktop.json"
     save.write_bytes(pending)
     with launch(executable, save, assets, root / "desktop.log", seat, title=TITLE,
@@ -88,14 +94,15 @@ def desktop_result(executable, assets, root, size, seat, pending, base_count, ch
                     if image.getpixel(point) != (GOLD if base in selected else PAPER):
                         return False
                 return image.getpixel(design_point(size, 1150, 868)) == GOLD
-            capture_when(bounds, root / f"{label}.png", visible)
+            frame = capture_when(bounds, root / f"{label}.png", visible)
             require(save.read_bytes() == pending, "Desktop preview committed an action")
+            return frame
 
-        check_rows("pending")
+        initial = check_rows("pending")
         # In the default Double Play client, focus the bottom (first-base)
         # row, then select it, tab to the footer and commit in one key burst.
         # The submission must reflect the toggle even before the next redraw.
-        if size == SIZES[1] and base_count == 2:
+        if size == SIZES[1] and seed == 7:
             require(chosen == (1,), "Keyboard route targets first base")
             for _ in range(2):
                 xdotool("key", "--clearmodifiers", "shift+Tab", "sleep", "0.15")
@@ -105,7 +112,16 @@ def desktop_result(executable, assets, root, size, seat, pending, base_count, ch
         for step, base in enumerate((1, 1, *chosen)):
             click(window, design_point(size, 1510, 480 + 130 * (base_count - base)))
             selected.symmetric_difference_update({base})
-            check_rows(f"preview-{step}")
+            frame = check_rows(f"preview-{step}")
+            if seed == 11 and step < 2:
+                # Only the second-base caption changes when first is selected.
+                # The Rust board test checks its exact wording.
+                caption = design_rect(size, 1240, 437, 1866, 482)
+                restored = frame.crop(caption).tobytes() == initial.crop(caption).tobytes()
+                require(restored == (step == 1), "Second-base limit caption must change and restore")
+                if step == 0:
+                    click(window, design_point(size, 1510, 480))
+                    check_rows("disabled-second-base")
         click(window, design_point(size, 1500, 880))
         wait_for(lambda: save.read_bytes() == expected, "desktop removal and hit settlement")
 
@@ -114,25 +130,36 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--executable", type=Path)
+    parser.add_argument("--keyboard-only", action="store_true",
+                        help="Run just the default-size Double Play keyboard commitment")
     args = parser.parse_args()
-    check_display("scripts/native-buy-round --runner-targets", SIZES[-1])
+    check_display("scripts/native-buy-round --runner-targets", SIZES[1] if args.keyboard_only else SIZES[-1])
     executable = str(args.executable.resolve()) if args.executable else build()
     root = Path(tempfile.mkdtemp(prefix="baseball-native-runner-targets-"))
     print(f"Runner target evidence {root}", flush=True)
     manifest = (args.assets or Path("local/issue-43/assets")) / "SHA256SUMS"
     (root / "inputs.sha256").write_text(f"{file_digest(executable)}  {executable}\n{file_digest(manifest)}  {manifest}\n")
-    for seed, seat, base_count, cases in ((2, "sf", 1, ((1,), (), (1,))),
-                                         (7, "ny", 2, ((1, 2), (1,), ()))):
+    minimum, default, maximized = SIZES
+    keyboard_case = (default, (1,))
+    routes = {7: ("ny", [keyboard_case])} if args.keyboard_only else {
+        2: ("sf", [(minimum, (1,)), (default, ()), (maximized, (1,))]),
+        7: ("ny", [(minimum, (1, 2)), keyboard_case, (maximized, ())]),
+        11: ("ny", [(minimum, (2,))]),
+    }
+    for seed, (seat, cases) in routes.items():
         route = root / f"seed-{seed}"
         route.mkdir()
         with (route / "seats.jsonl").open("w") as transcript:
             pending = reach_decision(executable, args.assets, route, seed, transcript)
-            for size, chosen in zip(SIZES, cases):
+            for size, chosen in cases:
                 case = route / f"{size[0]}x{size[1]}"
                 case.mkdir()
                 expected = manager_result(executable, args.assets, case, seat, seed, pending, chosen, transcript)
-                desktop_result(executable, args.assets, case, size, seat, pending, base_count, chosen, expected)
-    print("Pick Off and Double Play matched the manager saves at all three client sizes.")
+                desktop_result(executable, args.assets, case, size, seat, pending, seed, chosen, expected)
+    if args.keyboard_only:
+        print("Default-size Double Play keyboard commitment matched the manager save.")
+    else:
+        print("All runner-target replays passed, including the minimum-size Pick Off limit.")
 
 
 if __name__ == "__main__":

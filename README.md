@@ -70,7 +70,9 @@ Run `scripts/native-buy-round` on Ubuntu with Xvfb, xauth, xdotool, Pillow with 
 
 Run `scripts/native-buy-round --game-one` for both seeded Home assignments, private setup, read-only inspections and regulation through Home’s sixth play. The seed-0 regulation replay closes and reopens NY’s pending Glove on two identical single boxes, then continues to SF 5 / NY 2 with NY’s triple waiting at home. The script compares both manager seats with ordinary desktop clicks at 1080 × 720, 1280 × 800 and 3840 × 2160.
 
-Run `scripts/native-buy-round --runner-targets` to replay SF’s Pick Off in seed 2 and NY’s Double Play in seed 7. It compares the reopened manager decision with native Scorebook clicks at all three client sizes, including keeping all runners and removing just one of two runners from the same card.
+Run `cargo test --locked --bin baseball-highlights-unfolded runner_tests` for the Scorebook checks used in CI. They queue selection, focus movement and commitment in one UI update and check the Pick Off limit label. They run without a display or card art.
+
+For a quick desktop replay of a keyboard change, run `scripts/native-buy-round --runner-targets --keyboard-only`. It opens the seed-7 Double Play at 1280 × 800 and compares the keyboard commitment with the manager-seat save. Then run `scripts/native-buy-round --runner-targets` for the full route. It exercises SF’s Pick Off and NY’s Double Play at all three client sizes and adds seed 11 at 1080 × 720, where selecting one Pick Off target disables the other until the selection is cleared.
 
 Run `scripts/native-buy-round --order` to verify the offers and itemized revenue stay read-only and choose either first buyer. The check uses an isolated X11 display for the 1080 × 720 and 3840 × 2160 client sizes, then records the screenshots and seat transcript in the printed evidence directory.
 

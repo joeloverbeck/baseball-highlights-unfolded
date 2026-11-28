@@ -86,6 +86,7 @@ impl Art {
     }
 }
 
+#[cfg_attr(test, derive(Default))]
 #[derive(Resource, Clone)]
 struct Prints {
     faces: HashMap<CardId, Handle<Image>>,

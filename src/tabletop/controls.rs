@@ -663,3 +663,6 @@ impl seat::Game for AgentTable {
         }
     }
 }
+
+#[cfg(test)]
+mod runner_tests;
