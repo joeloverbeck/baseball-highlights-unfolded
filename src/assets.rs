@@ -14,6 +14,8 @@ const PHOTOCRAFT_MANIFEST_HASH: &str =
     "8d47e5902757a8d475b831e6f0ea03744c9b29d4d7e06193a8525fe596644481";
 const RECOVERED_MANIFEST_HASH: &str =
     "d858a56885c312cd45c22c45868d81692acacfe5f92d2ba7a591a801d68d40a3";
+const COMPLETE_MARKET_MANIFEST_HASH: &str =
+    "ffe09b09b69b59a71bd5449bddff829e8d901fe21061bd78296ffcfc683bbaab";
 const LEDGER: &str = include_str!("../docs/foundation/card-content.csv");
 const BACK: &str = "images/card-backs/backurl-omruwvLU2jpg.jpg";
 const RECOVERED_STARTERS: &str = "catalog/recovered-starters.json";
@@ -29,6 +31,7 @@ pub struct Collection {
     root: PathBuf,
     hashes: HashMap<String, String>,
     faces: HashMap<CardId, String>,
+    complete_market: bool,
 }
 
 /// Choose the face for this logical card from the artwork admitted by the collection.
@@ -52,7 +55,8 @@ impl Collection {
                 )
             })?;
         let matches = |digest| verify_bytes(&bytes, bytes.len() as u64, digest).is_ok();
-        let recovered = matches(RECOVERED_MANIFEST_HASH);
+        let complete_market = matches(COMPLETE_MARKET_MANIFEST_HASH);
+        let recovered = complete_market || matches(RECOVERED_MANIFEST_HASH);
         if !recovered && !matches(ORIGINAL_MANIFEST_HASH) && !matches(PHOTOCRAFT_MANIFEST_HASH) {
             return Err(format!(
                 "{} differs from the audited card collections.",
@@ -71,6 +75,7 @@ impl Collection {
             root: root.to_owned(),
             hashes,
             faces: HashMap::new(),
+            complete_market,
         };
         let catalog: Vec<CatalogEntry> =
             serde_json::from_slice(&collection.bytes("catalog/cards.json", 300_000)?)
@@ -130,7 +135,17 @@ impl Collection {
     }
 
     pub fn expert_series_faces(&self) -> Result<HashMap<CardId, DynamicImage>, String> {
-        self.public_faces(buy_round_face_ids().chain((1..=15).chain(46..=60).map(CardId::original)))
+        if self.complete_market {
+            self.complete_market_faces()
+        } else {
+            self.public_faces(expert_series_face_ids())
+        }
+    }
+
+    pub fn complete_market_faces(&self) -> Result<HashMap<CardId, DynamicImage>, String> {
+        self.public_faces(
+            expert_series_face_ids().chain(CardId::ORIGINAL_FREE_AGENTS.map(CardId::original)),
+        )
     }
 
     pub fn glove_review_faces(
@@ -184,6 +199,10 @@ impl Collection {
             .map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(bytes)
     }
+}
+
+fn expert_series_face_ids() -> impl Iterator<Item = CardId> {
+    buy_round_face_ids().chain((1..=15).chain(46..=60).map(CardId::original))
 }
 
 #[cfg(test)]

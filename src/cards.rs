@@ -6,6 +6,8 @@ use std::{fmt, str::FromStr};
 pub struct CardId(u8);
 
 impl CardId {
+    pub(crate) const ORIGINAL_FREE_AGENTS: std::ops::RangeInclusive<u8> = 61..=120;
+
     pub(crate) const fn original(serial: u8) -> Self {
         Self(serial)
     }
@@ -89,6 +91,10 @@ const SINGLE: &[&str] = &["Single"];
 const DOUBLE: &[&str] = &["Double"];
 const SINGLE_DOUBLE: &[&str] = &["Single", "Double"];
 const SINGLES: &[&str] = &["Single", "Single"];
+const THREE_SINGLES: &[&str] = &["Single", "Single", "Single"];
+const TRIPLE: &[&str] = &["Triple"];
+const HOME_RUN: &[&str] = &["Home run"];
+const DOUBLE_SINGLE: &[&str] = &["Double", "Single"];
 const PICK_OFF: &str = "Pick Off (remove one runner)";
 const GLOVE: &str = "Glove (cancel one hit)";
 const DOUBLE_PLAY: &str = "Double Play (remove up to two non-fast runners)";
@@ -97,6 +103,11 @@ const FASTBALL: &str = "Fastball (cancel a Natural's hits)";
 const CLUTCH_DOUBLE: &str = "Clutch (double with a runner on second or third)";
 const CLUTCH_SINGLE: &str = "Clutch (single with a runner on second or third)";
 const QUICK_EYE: &str = "Quick Eye (single against a Cyborg)";
+const CURVE: &str = "Curve (cancel a Robot's hits)";
+const SPIT_BALL: &str = "Spit Ball (cancel a Cyborg's hits)";
+const KNUCKLE_BALL: &str = "Knuckle Ball (reduce all hits by one base)";
+const LEADOFF_SINGLE: &str = "Leadoff (single on your first play)";
+const STOLEN_BASE: &str = "Stolen Base (advance all average and fast runners one base)";
 
 pub(crate) enum Immediate {
     Glove,
@@ -110,7 +121,7 @@ pub(crate) enum Immediate {
 }
 
 impl Player {
-    // Printed facts for the SF and NY opening hands and the reviewed Free Agents.
+    // Printed facts for the SF and NY starters and original Free Agents.
     pub(crate) fn public(card: Card) -> Self {
         Self::describe(card).expect("the reviewed position only presents known card faces")
     }
@@ -145,18 +156,82 @@ impl Player {
             67 => ("Mickey Maris", 0, GLOVE, &["Single", "Home run"][..]),
             68 => ("Babe Bench", 1, GLOVE, SINGLE_DOUBLE),
             69 => ("Mark Lopes", 3, "", SINGLES),
+            70 => ("Derek Belanger", 4, DOUBLE_PLAY, &[][..]),
+            71 => ("Joe Mays", 1, CLUTCH_SINGLE, DOUBLE),
+            72 => ("Boog Banks", 2, GLOVE, DOUBLE),
+            73 => ("Dave Trout", 3, "", TRIPLE),
+            74 => ("Josh Lynn", 2, LEADOFF_SINGLE, &[][..]),
+            75 => ("Ozzie Foxx", 2, DOUBLE_PLAY, SINGLE),
+            76 => ("Nellie McGhee", 2, GLOVE, SINGLE),
+            77 => ("Bucky Tulo", 1, GLOVE, TRIPLE),
+            78 => ("Moose Giambi", 2, GLOVE, HOME_RUN),
+            79 => ("Hank Hornsby", 3, LEADOFF_SINGLE, SINGLE),
+            80 => ("Ty Terry", 2, CLUTCH_SINGLE, HOME_RUN),
+            81 => ("Troy Jeter", 3, GLOVE, SINGLES),
             82 => ("Willie McGwire", 2, GLOVE, SINGLE_DOUBLE),
-            96 => ("Wiffle", 0, "", &["Single", "Single", "Single"][..]),
+            83 => ("Barry Sosa", 1, "", &["Home run", "Home run"][..]),
+            84 => ("Dizzy Drysdale", 2, SPIT_BALL, DOUBLE),
+            85 => ("Hoyt Niekro", 2, KNUCKLE_BALL, SINGLE),
+            86 => ("Blue Moon Odoul", 3, FASTBALL, SINGLE),
+            87 => ("Satchel Seaver", 3, FASTBALL, SINGLE),
+            88 => ("Juan Spahn", 2, CURVE, DOUBLE_SINGLE),
+            89 => ("CC Clemens", 2, FASTBALL, TRIPLE),
+            90 => ("Hideo Tanaka", 0, CURVE, THREE_SINGLES),
+            91 => ("Nolan Gooden", 2, WALK, DOUBLE),
+            92 => ("Daisuke Darvish", 1, CURVE, SINGLE_DOUBLE),
+            93 => ("Sandy Gibson", 1, FASTBALL, HOME_RUN),
+            94 => ("Yu Nomo", 3, KNUCKLE_BALL, TRIPLE),
+            95 => ("Z Bat", 0, "", &["Double", "Home run"][..]),
+            96 => ("Wiffle", 0, "", THREE_SINGLES),
+            97 => ("Model T", 0, "", &["Single", "Double", "Double"][..]),
+            98 | 101 => ("Bat 90", 1, QUICK_EYE, HOME_RUN),
+            99 => (
+                "Sonic Bat",
+                2,
+                "Quick Eye (triple against a Cyborg)",
+                SINGLE,
+            ),
+            100 => (
+                "Big Mo",
+                0,
+                "Quick Eye (home run against a Cyborg)",
+                SINGLES,
+            ),
+            102 => ("Kong 35", 1, CLUTCH_SINGLE, HOME_RUN),
+            103 => ("Sprint 36", 1, STOLEN_BASE, SINGLE_DOUBLE),
+            104 => ("Speedo 42", 1, STOLEN_BASE, SINGLE_DOUBLE),
+            105 => ("Speedbot", 1, "", &["Single", "Triple"][..]),
+            106 => ("Bat 44", 2, STOLEN_BASE, SINGLE_DOUBLE),
+            107 => ("Bat 100 L", 3, "", HOME_RUN),
+            108 => ("Bat 100 R", 3, "", HOME_RUN),
+            109 => ("5 Tool Model", 1, CLUTCH_SINGLE, THREE_SINGLES),
+            110 => ("See Ya", 0, "", &["Home run", "Home run"][..]),
+            111 => ("Turtlebot TR", 2, "", SINGLES),
+            112 => ("Turtlebot LG", 2, "", SINGLES),
+            113 => ("Boomer 3", 0, LEADOFF_SINGLE, SINGLES),
+            114 => ("Mini Motor CX", 0, STOLEN_BASE, SINGLES),
+            115 => ("Mini Motor FX", 0, STOLEN_BASE, SINGLES),
+            116 => ("Cy Pie", 2, "Leadoff (double on your first play)", SINGLE),
+            117 => ("Max Verlander", 2, CURVE, &["Triple", "Double"][..]),
+            118 => (
+                "Catfish Carlton",
+                1,
+                SPIT_BALL,
+                &["Single", "Single", "Double"][..],
+            ),
+            119 => ("Model SK", 2, QUICK_EYE, DOUBLE_SINGLE),
+            120 => ("Model TT", 2, QUICK_EYE, DOUBLE_SINGLE),
             _ => return None,
         };
         let speed = match printed_face.serial() {
-            7 | 10 | 52 | 54 | 58 | 65 | 68 | 96 => "Slow",
-            62 | 63 | 66 | 82 => "Fast",
+            7 | 10 | 52 | 54 | 58 | 65 | 68 | 95..=98 | 100..=102 | 106 | 110 => "Slow",
+            62 | 63 | 66 | 74 | 76 | 77 | 79 | 82 | 103..=105 | 109 | 113..=117 => "Fast",
             _ => "Average",
         };
         let pinch_hitter = matches!(
             printed_face.serial(),
             2 | 5 | 6 | 12 | 14 | 47 | 50 | 51 | 58 | 59 | 62 | 65 | 66
+                | 70..=80 | 84..=87 | 89 | 91 | 93 | 94 | 98 | 99 | 101 | 102 | 107 | 108 | 116
         );
         Some(Self {
             card,
@@ -198,10 +273,14 @@ impl Player {
 
     pub(crate) fn cost(self) -> u8 {
         match self.card.identity.serial() {
-            61 | 67 => 7,
-            62 | 65 => 4,
-            63 | 64 => 6,
-            66 | 68 | 69 => 5,
+            62 | 65 | 96 | 98 | 101 | 111 | 112 | 114 | 115 => 4,
+            66 | 68..=76 | 84 | 85 | 91 | 95 | 99 | 100 | 106 => 5,
+            63 | 64 | 77 | 86 | 87 | 97 | 102..=105 | 107 | 108 | 119 | 120 => 6,
+            61 | 67 | 78 | 81 | 89 | 92 | 93 | 110 | 113 => 7,
+            79 | 80 | 82 | 88 | 90 | 94 | 116 => 8,
+            83 | 118 => 9,
+            109 => 10,
+            117 => 11,
             _ => unreachable!("only Free Agents have a signing cost"),
         }
     }

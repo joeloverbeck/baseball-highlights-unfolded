@@ -544,3 +544,91 @@ fn starter_proxies_keep_distinct_logical_and_physical_identities() {
     assert_eq!(proxy.revenue, donor.revenue);
     assert_ne!(proxy.card, donor.card);
 }
+
+#[test]
+fn full_market_review_signs_one_physical_offer_and_refills_the_same_slot() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("market.json");
+    let sf = Seat::SanFrancisco;
+    let ny = Seat::NewYork;
+    let fixture = BuyRoundFixture::MarketReview {
+        page: 2.try_into().unwrap(),
+    };
+    let mut game = Game::open_buy_round_fixture(&path, fixture).unwrap();
+    choose_order(&mut game, sf, sf);
+    let before = game.observe(sf);
+    assert_eq!(
+        before
+            .offers
+            .each_ref()
+            .map(|offer| offer.player.card.identity.serial()),
+        [67, 68, 69, 70, 71, 72],
+    );
+    let offer = &before.offers[3];
+    assert_eq!((offer.player.name, offer.cost), ("Derek Belanger", 5));
+    game.submit(before.submission(Action::Sign {
+        slot: offer.slot,
+        card: offer.player.card,
+    }))
+    .unwrap();
+
+    let mut game = Game::open_buy_round_fixture(&path, fixture).unwrap();
+    let after = game.observe(sf);
+    assert_eq!(after.offers, game.observe(ny).offers);
+    assert_eq!(after.free_agent_deck, 53);
+    assert_eq!(after.balance, 1);
+    for (index, (before, after)) in before.offers.iter().zip(&after.offers).enumerate() {
+        assert_eq!(before.slot, after.slot);
+        if index == 3 {
+            assert_eq!(after.player.card.identity.serial(), 73);
+            assert_eq!((after.player.name, after.cost), ("Dave Trout", 5));
+            assert_ne!(before.player.card.instance, after.player.card.instance);
+        } else {
+            assert_eq!(before.player, after.player);
+        }
+    }
+    let Decision::Demote { eligible } = after.decision.as_ref().unwrap() else {
+        panic!("Signing requires a demotion");
+    };
+    game.submit(after.submission(Action::Demote { card: eligible[0] }))
+        .unwrap();
+    for seat in [sf, ny] {
+        game.submit(game.observe(seat).submission(Action::Pass))
+            .unwrap();
+    }
+    let finished = game.observe(sf);
+    assert_eq!(
+        finished.rosters.each_ref().map(|roster| roster.active),
+        [15, 15]
+    );
+    assert_eq!(finished.decision, None);
+    assert_eq!(finished.next_game, None);
+    assert_eq!(
+        game.submit(finished.submission(Action::StartGame)),
+        Err(Refusal::WrongDecision)
+    );
+    assert!(Game::open(&path).is_err());
+    assert!(
+        Game::recover_market_review(
+            &path,
+            temporary.path().join("wrong.json"),
+            1.try_into().unwrap()
+        )
+        .is_err()
+    );
+    let recovered = Game::recover_market_review(
+        &path,
+        temporary.path().join("recovered.json"),
+        2.try_into().unwrap(),
+    )
+    .unwrap();
+    let before_finishing = recovered.observe(ny);
+    assert!(matches!(
+        before_finishing.decision,
+        Some(Decision::Sign { .. })
+    ));
+    assert_eq!(
+        before_finishing.offers[3].player.card,
+        after.offers[3].player.card
+    );
+}

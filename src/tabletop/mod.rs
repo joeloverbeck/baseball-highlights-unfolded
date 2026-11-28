@@ -43,9 +43,14 @@ pub struct Art {
 }
 
 impl Art {
-    pub fn load(collection: &Collection, review: Option<GloveReview>) -> Result<Self, String> {
+    pub fn load(
+        collection: &Collection,
+        review: Option<GloveReview>,
+        market_review: bool,
+    ) -> Result<Self, String> {
         let faces = match review {
             Some(fixture) => collection.glove_review_faces(fixture)?,
+            None if market_review => collection.complete_market_faces()?,
             None => collection.expert_series_faces()?,
         };
         let park = |bytes| {

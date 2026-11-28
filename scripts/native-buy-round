@@ -23,6 +23,10 @@ elif [ "${1-}" = --market ]; then
     shift
     script=scripts/native_market.py
     screen=3840x2160x24
+elif [ "${1-}" = --full-market ]; then
+    shift
+    script=scripts/native_full_market.py
+    screen=3840x2160x24
 elif [ "${1-}" = --start-game ]; then
     shift
     script=scripts/native_game_start.py
