@@ -20,6 +20,8 @@ pub(super) const FIELD_LABEL: Color = Color::srgb(0.81, 0.88, 0.77);
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Selection {
+    BuyRow,
+    OnDeck,
     Dugout(Seat),
     History,
     Glove(card_focus::Target),
@@ -28,6 +30,7 @@ pub(super) enum Selection {
 #[derive(Resource, Default)]
 pub struct Interface {
     pub(super) selection: Option<Selection>,
+    pub(super) opening_card: Option<card_focus::Target>,
     pub(super) error: Option<String>,
 }
 
@@ -36,12 +39,32 @@ impl Interface {
         self.selection = Some(selection);
         self.error = None;
     }
+
+    fn reset_for(&mut self, view: &Observation) {
+        let opening = field::opening::on_opening_screen(view);
+        let opening_card = self.opening_card.and_then(|selected| {
+            let current = card_focus::Target::new(view, selected.source);
+            field::opening::selected_card(view, Some(current)).map(|_| current)
+        });
+        *self = Self {
+            selection: self.selection.filter(|selection| {
+                opening
+                    && matches!(
+                        selection,
+                        Selection::BuyRow | Selection::Dugout(_) | Selection::OnDeck
+                    )
+            }),
+            opening_card,
+            error: None,
+        };
+    }
 }
 
 #[derive(Clone)]
 pub(super) enum Input {
     Inspect(Selection),
     ReadCard(card_focus::Region),
+    SelectOnDeck(card_focus::Region),
     Submit(Submission),
     Close,
 }
@@ -130,11 +153,27 @@ fn activate(
             }
         }
         Input::ReadCard(region) => card_focus.click(*region),
+        Input::SelectOnDeck(region) => {
+            select_opening_card(session, ui, region.target);
+            card_focus.click(*region);
+        }
         Input::Close => {
             ui.selection = None;
             ui.error = None;
         }
         Input::Submit(submission) => submit(session, ui, submission.clone()),
+    }
+}
+
+pub(super) fn select_opening_card(
+    session: &Session,
+    ui: &mut Interface,
+    target: card_focus::Target,
+) {
+    let view = session.game.observe(session.seat);
+    if ui.selection.is_none() && field::opening::selected_card(&view, Some(target)).is_some() {
+        ui.opening_card = Some(target);
+        ui.error = None;
     }
 }
 
@@ -145,8 +184,7 @@ pub(super) fn submit(session: &mut Session, ui: &mut Interface, submission: Subm
     }
     match session.game.submit(submission) {
         Ok(()) => {
-            ui.selection = None;
-            ui.error = None;
+            *ui = Interface::default();
         }
         Err(error) => ui.error = Some(error.to_string()),
     }
@@ -367,8 +405,9 @@ pub fn refresh(
         return;
     }
     *elapsed = std::time::Duration::ZERO;
-    if matches!(refresh_session(&mut session.into()), Ok(true)) {
-        *ui = Interface::default();
+    let mut session: Mut<Session> = session.into();
+    if matches!(refresh_session(&mut session), Ok(true)) {
+        ui.reset_for(&session.game.observe(session.seat));
     }
 }
 
@@ -393,12 +432,11 @@ pub fn draw(
     if let Some(position) = &view.field {
         field::draw(
             &mut commands,
-            field::Layout::new(size),
+            field::Layout::for_view(size, &view),
             &view,
             position,
             &prints,
-            ui.selection,
-            ui.error.as_deref(),
+            &ui,
         );
         return;
     }
@@ -459,7 +497,7 @@ impl seat::Game for AgentTable {
             (session.game.observe(session.seat), refreshed)
         };
         if matches!(refreshed, Ok(true)) {
-            *world.resource_mut::<Interface>() = Interface::default();
+            world.resource_mut::<Interface>().reset_for(&view);
         }
         let refresh_error = refreshed.is_err();
         let selection = world.resource::<Interface>().selection;
@@ -476,18 +514,23 @@ impl seat::Game for AgentTable {
         let market_inspection = market::reading(&view, interaction.visible());
         let hand_inspection = field::hand::reading(&view, interaction.visible());
         let glove_inspection = field::glove::reading(&view, interaction.visible());
+        let on_deck_inspection = field::opening::on_deck_inspection(&view, selection);
         let focus = interaction.focus();
         let cards_in_motion = world.resource::<market_transfer::Playback>().moving();
         let observation = serde_json::to_value(&view).expect("public observation serializes");
         let viewport = viewport(world);
-        let stadium = view.field.as_ref().zip(viewport).map(|(game, size)| {
-            let rect = field::Layout::new(size).stadium();
-            json!({
+        let stadium = view.field.as_ref().zip(viewport).and_then(|(game, size)| {
+            let layout = field::Layout::for_view(size, &view);
+            if layout.opening && selection == Some(Selection::BuyRow) {
+                return None;
+            }
+            let rect = layout.stadium();
+            Some(json!({
                 "viewport": [rect.min.x, rect.min.y, rect.width(), rect.height()],
                 "prompt": field::prompt(&view, game),
                 "threat": field::threat_summary(game),
                 "recent_plays": field::recent_plays(&view),
-            })
+            }))
         });
         let mut focused = None;
         let controls: Vec<_> = controls(world).into_iter().filter_map(|(entity, control)| {
@@ -513,6 +556,7 @@ impl seat::Game for AgentTable {
                 "round_history": round_history,
                 "refresh_error": refresh_error,
                 "dugout_inspection": dugout_inspection,
+                "on_deck_inspection": on_deck_inspection,
             }),
         }
     }

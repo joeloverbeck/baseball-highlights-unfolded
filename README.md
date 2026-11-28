@@ -2,17 +2,25 @@
 
 An Ubuntu-first native Rust tabletop game in development. Manage a team through a competitive series against Codex or Claude Code. Make the lineup, tactical and buying decisions, talk baseball with the opposing manager, and watch the consequences unfold in a 3D ballpark.
 
-The native review opens the Expert Buy Round and follows its purchases into the opening of game two. See the [first playable specification](docs/specs/two-expert-games.md) for the full series work. The [original-card audit](docs/foundation/content.md#starter-card-proxies) records approved equivalents for eight starter faces. All four original teams can be represented with the available artwork.
+The ordinary launch opens a fresh SF–NY Expert series or resumes its current save. A named review follows Expert Buy Round purchases into the opening of game two. See the [first playable specification](docs/specs/two-expert-games.md) for the full series work and the [original-card audit](docs/foundation/content.md#starter-card-proxies) for the eight approved starter equivalents.
+
+## Deal game one
+
+On Ubuntu with Rust 1.100 and a Vulkan adapter, run `cargo run --locked` from the checkout. Game one uses the [complete audited collection](docs/foundation/content.md#complete-original-free-agent-market) staged at `local/issue-43/assets` in the checkout that built the executable. Use `-- --assets DIRECTORY` to point at another copy. The game checks all required fronts and the common back before opening the save.
+
+Open the same save as NY with `cargo run --locked -- --seat ny`. Hover or focus any card in your six to read its symbols. Click a card or focus it and press Enter to select it, then choose **Set On Deck** to draw one replacement. **Keep six** leaves the hand as dealt. **My On Deck** shows only your own reserved face. Either manager can inspect the two-row **Buy Row** and both Dugouts, then choose **Back to hand** to return to their selection. The public counts update after a choice. Once both hands are ready, the table names the Visitor who plays first. This build’s game-one route reaches that opening turn.
+
+The ordinary save is `baseball-highlights-unfolded/expert-game-one.json` under `$XDG_STATE_HOME` or `~/.local/state`. Use `--save FILE` with a new path for another series. Home is random on a fresh launch. For a reproducible opening, add `--seed 0` for NY Home or `--seed 2` for SF Home. Reopen the save without specifying its seed. Add `--agent-seat sf` or `--agent-seat ny` for the same private views and choices over JSON lines.
 
 ## Open the reviewed Buy Round
 
-On Ubuntu with Rust 1.100 and a Vulkan adapter, run `cargo run --locked` from the checkout. The game reads the private collection from `~/Pictures/Baseball Highlights: 2045 Recovered`, including the approved PhotoCraft fronts, shared back and the licensed iPad face for ST-055. The four corrected Los Angeles and Boston faces are in the collection for when those teams become playable. See [restore the default collection](docs/foundation/content.md#restore-the-default-collection) to install the recovered pack or launch with the earlier PhotoCraft pack. The original extraction remains available at `~/Pictures/Baseball Highlights: 2045 Resources` via `-- --assets DIRECTORY`. The game reports any missing or changed required face before opening the table.
+Run `cargo run --locked -- --review-buy-round` from the checkout. This review reads the private collection from `~/Pictures/Baseball Highlights: 2045 Recovered`, including the approved PhotoCraft fronts, shared back and the licensed iPad face for ST-055. See [restore the recovered collection](docs/foundation/content.md#restore-the-default-collection) to install that pack or use `--assets DIRECTORY` to select another audited collection.
 
 SF earns $6 and NY earns $7. In the SF manager seat, choose **SF buys first** or **NY buys first**. To replay the reviewed round, choose SF. Hover over **Frankie Foxx** or move keyboard focus to his face. The help beside the face shows his printed symbols, $4 price and $2 remaining after signing. Select **Sign** below Foxx to commit. Mickey Maris takes the same slot. Inspect an eligible In Play player and select **Send to Minors** to return SF to 15 active players. Select **Finish buying** to pass the turn and expire the $2.
 
 Open the same save with `--seat ny`, inspect **Mickey Maris**, then select **Sign** to spend $7. Babe Bench takes the slot. Choose NY’s demotion and select **Finish buying**. On **Buy Round complete**, open either team’s Dugout to inspect its five public faces. **Round history** shows both managers’ choices. Press Space to finish card motion. Use Tab and Shift+Tab to move between faces, help and actions, Enter to activate a focused action, and Escape to dismiss card help.
 
-The default save is `baseball-highlights-unfolded/expert-buy-round.json` under `$XDG_STATE_HOME` or `~/.local/state`. Use `-- --save FILE` with a fresh path to start at the purchase-order choice. Two desktop windows using the same save can follow each other’s turns. Close and relaunch to resume whichever choice is pending. For an isolated agent seat, add `--agent-seat sf` or `--agent-seat ny` after `--`. The seat serves the shared JSON-lines protocol over standard input and output.
+The review save is `baseball-highlights-unfolded/expert-buy-round.json` under `$XDG_STATE_HOME` or `~/.local/state`. Use `--review-buy-round --save FILE` with a fresh path to start at the purchase-order choice. Two desktop windows using the same save can follow each other’s turns. Retain `--review-buy-round` when reopening either seat, including an agent seat.
 
 This development build reopens saves it can reproduce with its current rules and save format. A refused save stays in place. To start a fresh series, use `--save FILE` with a new path.
 
@@ -24,7 +32,7 @@ If the active save is missing or damaged, open its previous committed decision i
 cargo run --locked -- --recover-from /path/to/original.json --save /path/to/recovered.json
 ```
 
-The game checks `original.json.previous` against the current rules and review mode before creating `recovered.json`. Use a destination with neither an active nor a previous record. Add `--review-glove` for a standalone Glove save. The original files stay available to you. For later launches and the other seat, open `--save /path/to/recovered.json` directly.
+The game checks `original.json.previous` against the current rules and launch mode before creating `recovered.json`. Use a destination with neither an active nor a previous record. Add the corresponding review flag for a review save. The original files stay available to you. For later launches and the other seat, open `--save /path/to/recovered.json` directly with the same launch mode.
 
 Each new decision rotates the active save into its `.previous` record. If the existing `.previous` record is unusable, the game reports the failed write and keeps the last committed position and both files.
 
@@ -57,6 +65,8 @@ CI runs `cargo fmt --check`, the Buy Round rules and save tests with `cargo test
 Before handing off a two-seat playtest, run the exact launcher command from outside the checkout. Verify the reported executable, two distinct seat windows, and a shared save seeded from the recorded starting position.
 
 Run `scripts/native-buy-round` on Ubuntu with Xvfb, xauth, xdotool, Pillow with X11 capture support, and the audited owner-local card collection. It uses the normal desktop binary on an isolated display to exercise primary and secondary clicks, both signings and refills, close and resume, and the face-down piles and Dugouts. It prints the adapter and the temporary directory containing captures, logs, and the scratch save. Use `--assets DIRECTORY` for another copy of the collection or set `WGPU_ADAPTER_NAME` to select an available Vulkan adapter.
+
+Run `scripts/native-buy-round --game-one` for both seeded Home assignments, both private setup choices, read-only inspections and reopening at the Visitor opener. The script compares manager-seat and native saves and captures the opening controls at 1080 × 720, 1280 × 800 and 3840 × 2160.
 
 Run `scripts/native-buy-round --order` to verify the offers and itemized revenue stay read-only and choose either first buyer. The check uses an isolated X11 display for the 1080 × 720 and 3840 × 2160 client sizes, then records the screenshots and seat transcript in the printed evidence directory.
 

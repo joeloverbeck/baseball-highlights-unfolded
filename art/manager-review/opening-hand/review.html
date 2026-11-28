@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Opening hand and Buy Row design review</title>
+<style>
+* { box-sizing: border-box; }
+:root { color-scheme: dark; background: #0b2024; color: #f9edda; font: 15px system-ui, sans-serif; }
+body { margin: 0; }
+main { min-height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; }
+header, footer { padding: .6rem 1.15rem; background: #152f34; }
+h1 { margin: 0 0 .5rem; font-size: 1.05rem; }
+nav, footer { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem 1rem; }
+label { display: flex; align-items: center; gap: .5rem; }
+select { font: inherit; color: inherit; background: #214148; padding: .32rem .55rem; border: 1px solid #77998f; border-radius: .3rem; }
+a { color: #ffc57d; }
+select:focus-visible, a:focus-visible { outline: 2px solid #ffc57d; outline-offset: 3px; }
+figure { margin: 0; display: grid; place-items: center; padding: .4rem; min-width: 0; }
+#board { width: min(100%, calc((100dvh - 146px) * 1.5)); aspect-ratio: 3 / 2; position: relative; }
+#frame, #controls { width: 100%; height: 100%; display: block; position: absolute; inset: 0; }
+#controls { pointer-events: none; }
+#controls button { position: absolute; pointer-events: auto; cursor: pointer; padding: 0; border: 0; border-radius: .22rem; background: transparent center / 100% 100% no-repeat; }
+#controls .offer { cursor: help; }
+#controls button:focus-visible { outline: 2px solid #f9edda; outline-offset: 2px; }
+#controls [aria-describedby="symbol-help"]:not(.selected):not(:focus-visible) { box-shadow: 0 0 0 2px #a7d6c9; }
+#controls .selected { box-shadow: 0 0 0 3px #ffc57d; }
+#controls button:disabled { cursor: default; }
+#controls img { position: absolute; pointer-events: none; z-index: 2; }
+#controls img[hidden], #board[hidden], #error[hidden] { display: none; }
+footer p { margin: 0; flex: 1 1 23rem; }
+</style>
+<main>
+<header>
+  <h1>Opening hand and Buy Row</h1>
+  <nav aria-label="Compare designs">
+    <label>Direction
+      <select id="direction">
+        <option value="recommended">Recommended pairing</option>
+        <option value="field">Field and cards</option>
+        <option value="desk">Full desk</option>
+        <option value="gap">Help between rows</option>
+      </select>
+    </label>
+    <label>View
+      <select id="scene">
+        <option value="hand">Opening hand</option>
+        <option value="market">Buy Row</option>
+      </select>
+    </label>
+  </nav>
+</header>
+<figure>
+  <div id="board" aria-label="Design study">
+    <img id="frame" alt="">
+    <div id="controls"></div>
+  </div>
+  <figcaption id="error" hidden>Open this review from the checkout containing its private FigCraft exports.</figcaption>
+</figure>
+<footer>
+  <p id="caption">Hover or focus a card for help. Click a hand card to select it.</p>
+  <a id="native" target="_blank" rel="noopener">1080 × 720 export</a>
+  <a id="detail" target="_blank" rel="noopener">2× export</a>
+</footer>
+</main>
+<script src="private/revised/interaction-data.js"></script>
+<script>
+const byId = id => document.getElementById(id);
+const frame = byId("frame");
+const direction = byId("direction");
+const scene = byId("scene");
+const controls = byId("controls");
+const study = window.openingStudy;
+const assets = "private/revised/";
+const names = {field: "Field and cards", desk: "Full desk", gap: "Help between rows"};
+const [savedDirection, savedScene] = location.hash.slice(1).split("/");
+if (savedDirection === "recommended" || Object.hasOwn(names, savedDirection)) direction.value = savedDirection;
+if (savedScene === "hand" || savedScene === "market") scene.value = savedScene;
+
+let selected = null;
+let pointed = null;
+let keyboard = null;
+let active = null;
+let reserve = null;
+let hoveredCard = null;
+let currentDirection = null;
+let popover = null;
+let cardButtons = [];
+
+function place(element, [x, y, width, height]) {
+  Object.assign(element.style, {
+    left: (x / 10.8) + "%", top: (y / 7.2) + "%",
+    width: (width / 10.8) + "%", height: (height / 7.2) + "%"
+  });
+}
+
+function button(label, rect) {
+  const control = document.createElement("button");
+  control.type = "button";
+  control.setAttribute("aria-label", label);
+  place(control, rect);
+  controls.append(control);
+  return control;
+}
+
+function updateHelp() {
+  const target = active === "pointer" ? pointed : keyboard;
+  if (hoveredCard) hoveredCard.el.removeAttribute("aria-describedby");
+  hoveredCard = target;
+  popover.hidden = !target;
+  if (!target) return;
+  place(popover, target.card.helpRect);
+  const rows = target.card.symbol.split("-").map(mark => study.help[mark]);
+  popover.alt = rows.map(row => row.title + ". " + row.detail).join(" ");
+  popover.src = assets + currentDirection + "-help-" + target.card.symbol + ".png";
+  target.el.setAttribute("aria-describedby", popover.id);
+}
+
+function updateSelection() {
+  for (const {card, el} of cardButtons) {
+    el.classList.toggle("selected", card.identity === selected && scene.value === "hand");
+    if (scene.value === "hand") el.setAttribute("aria-pressed", String(card.identity === selected));
+  }
+  if (reserve) {
+    reserve.disabled = !selected;
+    reserve.style.backgroundImage = selected ? 'url("' + assets + 'reserve-enabled.png")' : "none";
+  }
+}
+
+function show() {
+  if (!study) {
+    byId("board").hidden = true;
+    byId("error").hidden = false;
+    return;
+  }
+  const market = scene.value === "market";
+  currentDirection = direction.value === "recommended" ? (market ? "desk" : "field") : direction.value;
+  const board = study.directions[currentDirection];
+  const stem = assets + currentDirection + (market ? "-market" : "-idle");
+  frame.alt = names[currentDirection] + (market ? ". Six Buy Row offers." : ". Six opening hand cards.");
+  frame.src = stem + ".png";
+  byId("native").href = stem + ".png";
+  byId("detail").href = stem + "-2x.png";
+  controls.replaceChildren();
+  pointed = keyboard = active = hoveredCard = reserve = null;
+  cardButtons = [];
+  popover = new Image();
+  popover.id = "symbol-help";
+  popover.hidden = true;
+  popover.setAttribute("role", "tooltip");
+  controls.append(popover);
+
+  for (const [index, card] of board[scene.value].entries()) {
+    const el = button(card.name + ", " + (market ? "slot " : "position ") + (index+1), card.rect);
+    const target = {card, el};
+    if (market) el.classList.add("offer");
+    cardButtons.push(target);
+    el.addEventListener("pointerenter", () => { pointed = target; active = "pointer"; updateHelp(); });
+    el.addEventListener("pointerleave", () => {
+      if (pointed === target) { pointed = null; updateHelp(); }
+    });
+    el.addEventListener("focus", () => {
+      if (el.matches(":focus-visible")) { keyboard = target; active = "keyboard"; updateHelp(); }
+    });
+    el.addEventListener("blur", () => {
+      if (keyboard === target) { keyboard = null; updateHelp(); }
+    });
+    if (!market) {
+      el.addEventListener("click", () => { selected = card.identity; updateSelection(); });
+    }
+  }
+  if (market) {
+    button("Back to hand", study.actions.keep).addEventListener("click", () => { scene.value = "hand"; show(); });
+  } else {
+    button("Buy Row", board.marketLink).addEventListener("click", () => { scene.value = "market"; show(); });
+    reserve = button("Set On Deck", study.actions.set);
+    reserve.addEventListener("click", () => {
+      byId("caption").textContent = "Set On Deck is enabled. This review ends before the replacement draw.";
+    });
+    button("Keep six", study.actions.keep).addEventListener("click", () => {
+      selected = null;
+      updateSelection();
+      byId("caption").textContent = "Keep six is available without a selection. This review ends before play.";
+    });
+  }
+  byId("caption").textContent = market
+    ? "Hover or focus an offer for symbol help."
+    : "Hover or focus a card for symbol help. Click a hand card to select it.";
+  updateSelection();
+  history.replaceState(null, "", "#" + direction.value + "/" + scene.value);
+}
+frame.addEventListener("error", () => {
+  byId("board").hidden = true;
+  byId("error").hidden = false;
+});
+for (const control of [direction, scene]) control.addEventListener("change", show);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    pointed = keyboard = null;
+    updateHelp();
+  }
+});
+show();
+</script>
+</html>

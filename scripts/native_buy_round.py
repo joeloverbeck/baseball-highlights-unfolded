@@ -69,9 +69,15 @@ def check_display(launcher, minimum=GAME_SIZE):
         )
 
 
+def launch_args(args, game_one):
+    if game_one or any(arg.startswith("--review-") for arg in args):
+        return args
+    return ("--review-buy-round", *args)
+
+
 @contextmanager
-def launch(executable, save, assets, log, seat=None, *, title=TITLE, args=(), origin=None):
-    command = [executable, "--save", str(save), *args]
+def launch(executable, save, assets, log, seat=None, *, title=TITLE, args=(), origin=None, game_one=False):
+    command = [executable, "--save", str(save), *launch_args(args, game_one)]
     if seat:
         command += ["--seat", seat]
     if assets:

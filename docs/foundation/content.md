@@ -4,7 +4,7 @@ Owner-local root on Ubuntu: `~/Pictures/Baseball Highlights: 2045 Resources/`. T
 
 ## Extract card artwork in PhotoCraft
 
-The desktop and agent seats load the [recovered artwork collection](#recovered-card-artwork) by default from `~/Pictures/Baseball Highlights: 2045 Recovered/`. Its base is the approved 35 PhotoCraft fronts and the original shared back. The base PhotoCraft pack and the original Workshop extraction can also be opened with `--assets`.
+Game one uses the [complete original market collection](#complete-original-free-agent-market). The desktop and agent review seats load the [recovered artwork collection](#recovered-card-artwork) from `~/Pictures/Baseball Highlights: 2045 Recovered/`. Its base is the approved 35 PhotoCraft fronts and the original shared back. Use `--assets` to choose an audited alternate collection.
 
 Use the project's PhotoCraft MCP to crop and export each card extracted from a sheet. The Workshop catalog locates the source sheet and cell. Measure the actual card bounds in the source pixels because the nominal grid can cut into a card or include its neighbor. Inspect all four edges and corners, confirm the printed identity and orientation against the ledger, and preserve the illustration, text and game symbols. Inspect the full bounds of standalone fronts or backs in PhotoCraft and keep the original file when its bounds are correct. Flag source damage that would require clipping the print or reconstructing it.
 
@@ -92,14 +92,14 @@ Run this from the checkout. If the staged pack is on another machine, point `bas
 To launch with the earlier PhotoCraft collection and its donor artwork, run this from the checkout.
 
 ```sh
-cargo run --locked -- --assets "$HOME/Pictures/Baseball Highlights: 2045 PhotoCraft"
+cargo run --locked -- --review-buy-round --assets "$HOME/Pictures/Baseball Highlights: 2045 PhotoCraft"
 ```
 
 ### Complete original Free Agent market
 
 The owner-local staging pack for #43 is `local/issue-43/assets`. Its SHA-256 manifest has digest `ffe09b09b69b59a71bd5449bddff829e8d901fe21061bd78296ffcfc683bbaab`. It preserves the recovered starter mappings, nine previously corrected Free Agent fronts and the common back. The other 51 fronts are PhotoCraft crops from the verified Workshop sheets. Each `FA-061` through `FA-120` retains its original catalog entry, printed number and physical identity. The local staging handoff records the printed audit, per-front hashes and the crop rectangles for rebuilding from a retained source collection. Keep the pack and evidence in owner-local storage.
 
-An Expert launch with this pack checks all sixty fronts and the common back before opening the save. The explicit market review uses the existing six Press Box offers. Pages 1–10 show consecutive groups of six at their printed prices, with the next identity supplying the first refill. The review ends after buying. Field play for the additional cards is tracked separately.
+The ordinary Expert launch from the checkout uses this pack when present and checks all sixty fronts and the common back before opening the save. The explicit market review uses the existing six Press Box offers. Pages 1–10 show consecutive groups of six at their printed prices, with the next identity supplying the first refill. The review ends after buying. Field play for the additional cards is tracked separately.
 
 ```sh
 cargo run --locked -- --assets local/issue-43/assets --review-market 2 --save local/issue-43/page-2.json

@@ -141,13 +141,18 @@ pub fn viewport(
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&mut Camera, &mut Transform, &mut Projection), With<StageCamera>>,
     session: Res<Session>,
+    board: Query<&field::Layout>,
     mut backdrops: Query<(&Backdrop, &mut Visibility)>,
 ) {
     let (mut camera, mut pose, mut projection) = camera.into_inner();
     let scale = window.scale_factor();
     let field = session.game.has_field();
     let viewport = if field {
-        let rect = field::Layout::new(Vec2::new(window.width(), window.height())).stadium();
+        // During a resize the window's dimensions can be newer than the board.
+        // Take only the active composition from the board.
+        let opening = board.single().is_ok_and(|layout| layout.opening);
+        let rect =
+            field::Layout::new(Vec2::new(window.width(), window.height()), opening).stadium();
         let start = (rect.min * scale).round().as_uvec2();
         let end = (rect.max * scale).round().as_uvec2();
         Viewport {

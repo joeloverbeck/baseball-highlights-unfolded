@@ -15,7 +15,7 @@ import tempfile
 from PIL import ImageChops
 
 from native_buy_round import (
-    build, capture_when, check_display, click, close, launch, position, require, wait_for, xdotool,
+    build, capture_when, check_display, click, close, launch, launch_args, position, require, wait_for, xdotool,
 )
 
 
@@ -42,8 +42,8 @@ def file_digest(path):
 
 
 @contextmanager
-def manager(executable, save, assets, evidence, transcript, seat, *, args=()):
-    command = [executable, "--save", str(save), "--agent-seat", seat, *args]
+def manager(executable, save, assets, evidence, transcript, seat, *, args=(), game_one=False):
+    command = [executable, "--save", str(save), "--agent-seat", seat, *launch_args(args, game_one)]
     if assets:
         command += ["--assets", str(assets)]
     env = os.environ.copy()
@@ -223,7 +223,7 @@ def replay_desktop(executable, assets, evidence, save, trace, size):
     from native_market import GOLD, PAPER, annotation, card_boxes, client_bounds, move
     from native_purchase_order import order_ready, point
     from native_signing import center, demotion_action, finish_buttons, press, secondary_offer_faces, secondary_offers
-    from native_stadium import action_span, check_park, faces_visible, geometry
+    from native_stadium import BOARD, action_span, check_park, faces_visible, geometry
 
     width, height = size
     scale = min(width / 1080, height / 720)
@@ -231,6 +231,13 @@ def replay_desktop(executable, assets, evidence, save, trace, size):
     offer_faces = None
     selected_face = None
     demotion_market = None
+
+    def field_frame_ready(image):
+        # A cold reopen can draw the hand and pawn before X11 finishes painting
+        # the lower part of the resized client. Check that band before sampling
+        # all four stadium edges with check_park.
+        left, _, right, bottom = park
+        return image.getpixel(((left + right) // 2, bottom + 2)) == BOARD
 
     def matchup(image):
         return image.getpixel(point(size, 0.04, 0.26)) == (36, 60, 64)
@@ -320,7 +327,8 @@ def replay_desktop(executable, assets, evidence, save, trace, size):
         index = next(i for i, card in enumerate(hand) if card["identity"] == identity)
         face = hand_faces[index]
         if entry.kind == "component":
-            render = capture(f"{seat}-hand", lambda image: faces_visible(image, hand_faces[:len(hand)], stadium_scale))
+            render = capture(f"{seat}-hand", lambda image: field_frame_ready(image)
+                             and faces_visible(image, hand_faces[:len(hand)], stadium_scale))
             check_park(render, park)
             return center(face)
         render = capture(f"{seat}-play", lambda image: action_span(image, face, stadium_scale))
@@ -404,7 +412,7 @@ def replay_desktop(executable, assets, evidence, save, trace, size):
             _, window, bounds = windows[seat]
             xdotool("windowraise", window, "windowfocus", "--sync", window)
             resolved = capture_when(bounds, evidence / f"{seat}-committed.png",
-                                    lambda image: no_choices(image) and pawn_at(image, 1))
+                                    lambda image: field_frame_ready(image) and no_choices(image) and pawn_at(image, 1))
             check_park(resolved, park)
             require(file_digest(save) == trace[-1].save_digest, "The resolved public view changed the save")
         for game, window, _ in windows.values():

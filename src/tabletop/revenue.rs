@@ -176,7 +176,10 @@ fn purchase_order(root: &mut ChildSpawnerCommands, view: &Observation) {
         ..horizontal(1.2)
     })
     .with_children(|footer| {
-        let chooser = view.order_chooser.abbreviation();
+        let chooser = view
+            .order_chooser
+            .expect("completed mini-game")
+            .abbreviation();
         let reason = if view.revenue[0].total == view.revenue[1].total {
             format!("Revenue is tied. {chooser} lost the mini-game and chooses who buys first.")
         } else {
@@ -237,8 +240,9 @@ pub(super) fn draw(
                 text(heading, "Expert / Game 1 Buy Round", 1.8, FIELD_LABEL);
                 text(heading, "Who buys first?", 4.2, CREAM);
             });
-            let chooser = club(view.order_chooser);
-            let status = if view.seat == view.order_chooser {
+            let manager = view.order_chooser.expect("completed mini-game");
+            let chooser = club(manager);
+            let status = if view.seat == manager {
                 format!("Your decision / {chooser}")
             } else {
                 format!("{} manager / Waiting for {chooser}", club(view.seat))
