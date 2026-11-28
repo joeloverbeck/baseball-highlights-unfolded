@@ -10,6 +10,8 @@ use std::{
 use unfolded_random::SeededRandom;
 use unfolded_record_replacement::{lock_path, previous_path, save};
 
+mod game_one;
+
 pub(crate) const SF_IN_PLAY: [u8; 6] = [2, 4, 5, 8, 11, 14];
 pub(crate) const NY_IN_PLAY: [u8; 6] = [50, 56, 57, 58, 59, 60];
 pub(crate) const OPENING_ROW: [u8; 6] = [61, 62, 63, 64, 65, 66];
@@ -54,6 +56,8 @@ impl Seat {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
+    KeepSix,
+    SetOnDeck { card: Card },
     ChooseOrder { first: Seat },
     Sign { slot: u8, card: Card },
     Demote { card: Card },
@@ -169,6 +173,9 @@ pub enum Event {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum Decision {
+    ArrangeOpening {
+        hand: Vec<Player>,
+    },
     ChooseOrder,
     /// The buyer may choose any affordable card or finish buying.
     Sign {
@@ -202,6 +209,8 @@ pub struct Roster {
     pub dugout: Vec<Player>,
     pub active: usize,
     pub minor_leagues: usize,
+    pub hand_count: usize,
+    pub on_deck_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hand: Option<Vec<Card>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -244,7 +253,8 @@ pub struct Observation {
     pub series: String,
     pub revision: u64,
     pub seat: Seat,
-    pub order_chooser: Seat,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_chooser: Option<Seat>,
     pub first_buyer: Option<Seat>,
     pub acting_manager: Option<Seat>,
     pub buyer: Option<Seat>,
@@ -256,6 +266,9 @@ pub struct Observation {
     pub free_agent_deck: usize,
     pub rosters: [Roster; 2],
     pub decision: Option<Decision>,
+    /// Pending opening decisions in SF, NY order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opening_setup: Option<[bool; 2]>,
     pub events: Vec<Event>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub standing: Option<Standing>,
@@ -291,7 +304,7 @@ impl Observation {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 struct Club {
     // Back of the vector is the top of the face-down pile.
     lineup: Vec<Card>,
@@ -299,25 +312,41 @@ struct Club {
     dugout: Vec<Card>,
     minor_leagues: Vec<Card>,
     hand: Vec<Card>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on_deck: Option<Card>,
 }
 
 impl Club {
+    fn deal_six(&mut self) {
+        self.hand = (0..6)
+            .map(|_| self.lineup.pop().expect("opening Lineup"))
+            .collect();
+    }
+
     fn observe(&self, seat: Seat, viewer: Seat) -> Roster {
+        let on_deck_count = usize::from(self.on_deck.is_some());
         Roster {
             seat,
             lineup: self.lineup.len(),
             in_play: self.in_play.iter().copied().map(Player::public).collect(),
             dugout: self.dugout.iter().copied().map(Player::public).collect(),
-            active: self.lineup.len() + self.in_play.len() + self.dugout.len() + self.hand.len(),
+            active: self.lineup.len()
+                + self.in_play.len()
+                + self.dugout.len()
+                + self.hand.len()
+                + on_deck_count,
             minor_leagues: self.minor_leagues.len(),
+            hand_count: self.hand.len(),
+            on_deck_count,
             hand: (seat == viewer).then(|| self.hand.clone()),
-            on_deck: None,
+            on_deck: self.on_deck.filter(|_| seat == viewer),
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 enum Phase {
+    GameOne { pending: [bool; 2] },
     Order,
     Shopping,
     Demotion,
@@ -407,7 +436,7 @@ struct Position {
     phase: Phase,
     first_buyer: Option<Seat>,
     buyer: Option<Seat>,
-    winner: Seat,
+    winner: Option<Seat>,
     revenue: [Revenue; 2],
     balances: [u8; 2],
     row: [Card; 6],
@@ -421,24 +450,17 @@ struct Position {
 impl Position {
     fn new(private_seed: u64, fixture: BuyRoundFixture) -> Self {
         let mut random = SeededRandom::new(private_seed);
-        let mut instances: Vec<u8> = (1..=120).collect();
-        random.shuffle(&mut instances);
-        let physical = |serial| Card {
-            identity: CardId::original(serial),
-            instance: instances[usize::from(serial - 1)],
-        };
+        let physical = physical_cards(&mut random);
         let mut club = |starters: std::ops::RangeInclusive<u8>, in_play: [u8; 6]| {
             let mut lineup: Vec<_> = starters
                 .filter(|id| !in_play.contains(id))
-                .map(physical)
+                .map(&physical)
                 .collect();
             random.shuffle(&mut lineup);
             Club {
                 lineup,
-                in_play: in_play.map(physical).to_vec(),
-                dugout: Vec::new(),
-                minor_leagues: Vec::new(),
-                hand: Vec::new(),
+                in_play: in_play.map(&physical).to_vec(),
+                ..Club::default()
             }
         };
         let clubs = [
@@ -454,7 +476,7 @@ impl Position {
         // The older review's first refill has always been set aside before shuffling.
         let mut free_agent_deck: Vec<_> = CardId::ORIGINAL_FREE_AGENTS
             .filter(|id| !row.contains(id) && (market_review || *id != FIRST_REFILL))
-            .map(physical)
+            .map(&physical)
             .collect();
         random.shuffle(&mut free_agent_deck);
         if market_review {
@@ -468,7 +490,7 @@ impl Position {
             free_agent_deck.push(physical(next));
         } else {
             free_agent_deck.retain(|card| !refills.contains(&card.identity.serial()));
-            free_agent_deck.extend(refills.iter().rev().copied().map(physical));
+            free_agent_deck.extend(refills.iter().rev().copied().map(&physical));
         }
         let revenue = SEATS.map(|seat| Revenue::earned(seat, &clubs[seat.index()].in_play));
         let balances = revenue.each_ref().map(|income| income.total);
@@ -476,10 +498,10 @@ impl Position {
             phase: Phase::Order,
             first_buyer: None,
             buyer: None,
-            winner: fixture.winner(),
+            winner: Some(fixture.winner()),
             revenue,
             balances,
-            row: row.map(physical),
+            row: row.map(&physical),
             free_agent_deck,
             clubs,
             events: Vec::new(),
@@ -539,16 +561,25 @@ impl Position {
         card
     }
 
-    fn order_chooser(&self) -> Seat {
+    fn order_chooser(&self) -> Option<Seat> {
         use std::cmp::Ordering;
-        match self.revenue[0].total.cmp(&self.revenue[1].total) {
+        let winner = self.winner?;
+        Some(match self.revenue[0].total.cmp(&self.revenue[1].total) {
             Ordering::Less => Seat::SanFrancisco,
             Ordering::Greater => Seat::NewYork,
-            Ordering::Equal => self.winner.opponent(),
-        }
+            Ordering::Equal => winner.opponent(),
+        })
     }
 
     fn acting_manager(&self, market_review: bool) -> Option<Seat> {
+        if let Phase::GameOne { pending } = self.phase {
+            return match pending {
+                [true, true] => None,
+                [true, false] => Some(Seat::SanFrancisco),
+                [false, true] => Some(Seat::NewYork),
+                [false, false] => self.opening.as_ref().map(Field::acting),
+            };
+        }
         if let Some(field) = &self.field_review {
             return field.manager();
         }
@@ -558,9 +589,10 @@ impl Position {
                 .or_else(|| (self.opening_plays() < OPENING_PLAYS).then(|| field.acting()));
         }
         match self.phase {
-            Phase::Order => Some(self.order_chooser()),
+            Phase::Order => self.order_chooser(),
             Phase::Shopping | Phase::Demotion => self.buyer,
             Phase::Complete => (!market_review).then_some(FIRST_HOME),
+            Phase::GameOne { .. } => unreachable!("game one handled above"),
         }
     }
 
@@ -581,7 +613,23 @@ impl Position {
             }
         });
         let acting_manager = self.acting_manager(market_review);
-        let decision = if let Some(field) = &self.field_review {
+        let opening_setup = match self.phase {
+            Phase::GameOne { pending } if pending.contains(&true) => Some(pending),
+            _ => None,
+        };
+        let game_one = matches!(self.phase, Phase::GameOne { .. });
+        let decision = if game_one {
+            opening_setup
+                .filter(|pending| pending[seat.index()])
+                .map(|_| Decision::ArrangeOpening {
+                    hand: self.clubs[seat.index()]
+                        .hand
+                        .iter()
+                        .copied()
+                        .map(Player::public)
+                        .collect(),
+                })
+        } else if let Some(field) = &self.field_review {
             field.decision(seat)
         } else if let Some(field) = &self.opening {
             if field.manager().is_some() {
@@ -612,11 +660,12 @@ impl Position {
                     eligible: self.clubs[seat.index()].in_play.clone(),
                 }),
                 Phase::Complete => Some(Decision::StartGame),
+                Phase::GameOne { .. } => unreachable!("game one handled above"),
             }
         } else {
             None
         };
-        let wins = SEATS.map(|seat| u8::from(self.winner == seat));
+        let wins = SEATS.map(|seat| u8::from(self.winner == Some(seat)));
         Observation {
             series: series.to_owned(),
             revision,
@@ -633,14 +682,15 @@ impl Position {
             free_agent_deck: self.free_agent_deck.len(),
             rosters: SEATS.map(|team| self.clubs[team.index()].observe(team, seat)),
             decision,
+            opening_setup,
             events: self.events.clone(),
             standing: self.field_review.is_none().then(|| Standing {
-                game: if self.opening.is_some() { 2 } else { 1 },
-                home: if self.opening.is_some() {
-                    GAME_TWO_HOME
+                game: if self.opening.is_some() && !game_one {
+                    2
                 } else {
-                    FIRST_HOME
+                    1
                 },
+                home: self.opening.as_ref().map_or(FIRST_HOME, Field::home),
                 wins,
             }),
             next_game: (self.phase == Phase::Complete
@@ -664,6 +714,15 @@ impl Position {
     }
 
     fn apply(&mut self, choice: ManagerChoice, market_review: bool) -> Result<(), Refusal> {
+        if let Phase::GameOne { pending } = &mut self.phase {
+            let index = choice.seat.index();
+            if !pending[index] {
+                return Err(Refusal::WrongDecision);
+            }
+            self.clubs[index].arrange_opening(choice.action)?;
+            pending[index] = false;
+            return Ok(());
+        }
         let seat = self
             .acting_manager(market_review)
             .ok_or(Refusal::WrongDecision)?;
@@ -758,10 +817,7 @@ impl Position {
             (Phase::Complete, Action::StartGame) => {
                 let home = GAME_TWO_HOME;
                 for club in &mut self.clubs {
-                    // The reviewed Buy Round always leaves at least nine in each Lineup.
-                    club.hand = (0..6)
-                        .map(|_| club.lineup.pop().expect("opening Lineup"))
-                        .collect();
+                    club.deal_six();
                 }
                 self.opening = Some(Field::opening(home));
                 self.events.push(Event::GameStarted { home });
@@ -772,9 +828,19 @@ impl Position {
     }
 }
 
+fn physical_cards(random: &mut SeededRandom) -> impl Fn(u8) -> Card + use<> {
+    let mut instances: Vec<u8> = (1..=120).collect();
+    random.shuffle(&mut instances);
+    move |serial| Card {
+        identity: CardId::original(serial),
+        instance: instances[usize::from(serial - 1)],
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "review", rename_all = "snake_case")]
 enum StartingSetup {
+    GameOne,
     BuyRound { fixture: BuyRoundFixture },
     Glove { fixture: GloveReview },
 }
@@ -782,6 +848,7 @@ enum StartingSetup {
 impl StartingSetup {
     fn position(self, private_seed: u64) -> Position {
         match self {
+            Self::GameOne => Position::new_game_one(private_seed),
             Self::BuyRound { fixture } => Position::new(private_seed, fixture),
             Self::Glove { fixture } => Position::new_glove_review(private_seed, fixture),
         }
@@ -789,7 +856,7 @@ impl StartingSetup {
 
     fn glove_review(self) -> Option<GloveReview> {
         match self {
-            Self::BuyRound { .. } => None,
+            Self::GameOne | Self::BuyRound { .. } => None,
             Self::Glove { fixture } => Some(fixture),
         }
     }
@@ -831,7 +898,8 @@ impl SavedSeries {
     }
 
     fn require_review(&self, setup: StartingSetup) -> Result<(), Refusal> {
-        if self.setup.glove_review() != setup.glove_review()
+        if matches!(self.setup, StartingSetup::GameOne) != matches!(setup, StartingSetup::GameOne)
+            || self.setup.glove_review() != setup.glove_review()
             || self.setup.market_page() != setup.market_page()
         {
             return Err(Refusal::Save(
@@ -968,12 +1036,28 @@ impl Game {
         Self::open_buy_round_fixture(path, BuyRoundFixture::Reviewed)
     }
 
+    /// Start or resume Expert game one, optionally requiring a particular private seed.
+    pub fn open_game_one(path: impl AsRef<Path>, seed: Option<u64>) -> Result<Self, Refusal> {
+        Self::open_position(path.as_ref(), StartingSetup::GameOne, seed)
+    }
+
+    pub fn recover_game_one(
+        original: impl AsRef<Path>,
+        destination: impl AsRef<Path>,
+    ) -> Result<Self, Refusal> {
+        Self::recover_position(
+            original.as_ref(),
+            destination.as_ref(),
+            StartingSetup::GameOne,
+        )
+    }
+
     /// Start a fresh fixture at the end of its completed mini-game, or reopen a Buy Round save.
     pub fn open_buy_round_fixture(
         path: impl AsRef<Path>,
         fixture: BuyRoundFixture,
     ) -> Result<Self, Refusal> {
-        Self::open_position(path.as_ref(), StartingSetup::BuyRound { fixture })
+        Self::open_position(path.as_ref(), StartingSetup::BuyRound { fixture }, None)
     }
 
     /// Start or resume the bounded Glove review using a separate save.
@@ -981,7 +1065,7 @@ impl Game {
         path: impl AsRef<Path>,
         fixture: GloveReview,
     ) -> Result<Self, Refusal> {
-        Self::open_position(path.as_ref(), StartingSetup::Glove { fixture })
+        Self::open_position(path.as_ref(), StartingSetup::Glove { fixture }, None)
     }
 
     /// Recover the original's previous decision into an unused destination.
@@ -1027,16 +1111,29 @@ impl Game {
         })
     }
 
-    fn open_position(path: &Path, setup: StartingSetup) -> Result<Self, Refusal> {
+    fn open_position(
+        path: &Path,
+        setup: StartingSetup,
+        private_seed: Option<u64>,
+    ) -> Result<Self, Refusal> {
         let (record, baseline) = match save::load(&SeriesFormat, path)? {
             Some((record, baseline)) => {
                 record.require_review(setup)?;
+                if private_seed.is_some_and(|seed| seed != record.private_seed) {
+                    return Err(Refusal::Save(
+                        "The supplied seed differs from this save.".into(),
+                    ));
+                }
                 (record, baseline)
             }
             None => {
                 let seed = || getrandom::u64().map_err(|error| Refusal::Save(error.to_string()));
-                let record =
-                    SavedSeries::new(format!("{:016x}{:016x}", seed()?, seed()?), setup, seed()?);
+                let private_seed = private_seed.map_or_else(seed, Ok)?;
+                let record = SavedSeries::new(
+                    format!("{:016x}{:016x}", seed()?, seed()?),
+                    setup,
+                    private_seed,
+                );
                 let mut baseline = save::Baseline::default();
                 save::write(
                     &SeriesFormat,
@@ -1066,6 +1163,10 @@ impl Game {
 
     pub fn glove_review(&self) -> Option<GloveReview> {
         self.record.setup.glove_review()
+    }
+
+    pub fn is_game_one_origin(&self) -> bool {
+        self.record.setup == StartingSetup::GameOne
     }
 
     pub fn revision(&self) -> u64 {

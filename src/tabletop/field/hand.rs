@@ -1,5 +1,5 @@
 //! The acting manager's hand. Inspection and Play use the same physical card.
-use super::{BACKGROUND, HELP_TOP, Layout, position};
+use super::{BACKGROUND, HELP_TOP, Layout, index as seat_index, opening, position};
 use crate::tabletop::{
     Prints, Session,
     card_focus::{self, Interaction, Part, Region, Source, Target},
@@ -26,14 +26,21 @@ fn face_rect(layout: Layout, index: u8) -> Rect {
 }
 
 fn player(target: Target, view: &Observation) -> Option<(u8, Player)> {
-    let (Source::Hand(index, card), Some(Decision::PlayCard { hand })) =
-        (target.source, &view.decision)
-    else {
+    let Source::Hand(index, card) = target.source else {
         return None;
     };
-    let player = *hand.get(usize::from(index))?;
-    (target.matches(view) && view.acting_manager == Some(view.seat) && player.card == card)
-        .then_some((index, player))
+    let player = if opening::on_opening_screen(view) {
+        let held = view.rosters[seat_index(view.seat)]
+            .hand
+            .as_ref()?
+            .get(usize::from(index))?;
+        Player::describe(*held)?
+    } else if let Some(Decision::PlayCard { hand }) = &view.decision {
+        *hand.get(usize::from(index))?
+    } else {
+        return None;
+    };
+    (target.matches(view) && player.card == card).then_some((index, player))
 }
 
 pub(in crate::tabletop) fn reading(view: &Observation, target: Option<Target>) -> Option<Value> {
@@ -53,38 +60,64 @@ pub(super) fn draw(
     hand: &[Player],
     prints: &Prints,
 ) {
-    let s = layout.scale;
     for (index, &player) in hand.iter().enumerate() {
         let index = index as u8;
-        let face = face_rect(layout, index);
-        let region = Region {
-            target: Target::new(view, Source::Hand(index, player.card)),
-            part: Part::Face,
-        };
-        let button = controls::button(
+        draw_face(
             root,
+            layout,
+            face_rect(layout, index),
+            player,
+            prints,
+            Target::new(view, Source::Hand(index, player.card)),
             Name::Component(format!("inspect-{}", player.card.identity)),
             format!("Inspect {}, position {}", player.name, index + 1),
-            Input::ReadCard(region),
-            BACKGROUND,
-            Node {
-                border: UiRect::all(px(2. * s)),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..position(face)
-            },
         );
-        root.commands()
-            .entity(button)
-            .insert((
-                region,
-                BorderColor::all(FRAME),
-                Outline::new(px(4. * s), px(2. * s), Color::NONE),
-            ))
-            .with_children(|face| {
-                picture(face, prints.front(player.card.identity), 218. * s, 305. * s);
-            });
     }
+}
+
+pub(super) fn draw_face(
+    root: &mut ChildSpawnerCommands,
+    layout: Layout,
+    face: Rect,
+    player: Player,
+    prints: &Prints,
+    target: Target,
+    name: Name,
+    label: String,
+) {
+    let s = layout.scale;
+    let region = Region {
+        target,
+        part: Part::Face,
+    };
+    let button = controls::button(
+        root,
+        name,
+        label,
+        Input::ReadCard(region),
+        BACKGROUND,
+        Node {
+            border: UiRect::all(px(2. * s)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..position(face)
+        },
+    );
+    root.commands()
+        .entity(button)
+        .insert((
+            region,
+            BorderColor::all(FRAME),
+            Outline::new(px(4. * s), px(2. * s), Color::NONE),
+        ))
+        .with_children(|button| {
+            picture(
+                button,
+                prints.front(player.card.identity),
+                face.width() - 4. * s,
+                face.height() - 4. * s,
+            );
+        });
 }
 
 #[derive(Component)]
@@ -183,18 +216,21 @@ pub(in crate::tabletop) fn present(
     layout: Query<(Entity, &Layout)>,
     interaction: Res<Interaction>,
     session: Res<Session>,
+    ui: Res<controls::Interface>,
     prints: Res<Prints>,
     mut existing: Query<(&Region, &mut Outline)>,
     mut play_buttons: Query<(&Region, &mut BorderColor), With<PlayButton>>,
     disclosures: Query<Entity, With<Disclosure>>,
     mut shown: Local<Option<(Entity, Target)>>,
 ) {
-    let visible = interaction
-        .visible()
-        .filter(|target| matches!(target.source, Source::Hand(..)));
-    let next = layout
-        .single()
-        .ok()
+    let board = layout.single().ok();
+    let opening = board.is_some_and(|(_, layout)| layout.opening);
+    let visible = interaction.visible().filter(|target| match target.source {
+        Source::Hand(..) => ui.selection.is_none(),
+        Source::Offer(..) => opening && ui.selection == Some(controls::Selection::BuyRow),
+        _ => false,
+    });
+    let next = board
         .zip(visible)
         .map(|((entity, _), target)| (entity, target));
     if *shown != next {
@@ -206,7 +242,11 @@ pub(in crate::tabletop) fn present(
             && let Ok((_, layout)) = layout.get(root)
         {
             let view = session.game.observe(session.seat);
-            if let Some((index, player)) = player(target, &view) {
+            let focused = match target.source {
+                Source::Offer(slot, _) => target.offer(&view).map(|offer| (slot - 1, offer.player)),
+                _ => player(target, &view),
+            };
+            if let Some((index, player)) = focused {
                 commands.entity(root).with_children(|root| {
                     root.spawn((
                         Disclosure,
@@ -220,14 +260,22 @@ pub(in crate::tabletop) fn present(
                         Pickable::IGNORE,
                     ))
                     .with_children(|layer| {
-                        disclose(layer, *layout, &view, target, index, player, &prints)
+                        if layout.opening {
+                            opening::disclose(layer, *layout, &view, target, player, &prints);
+                        } else {
+                            disclose(layer, *layout, &view, target, index, player, &prints);
+                        }
                     });
                 });
             }
         }
     }
     for (region, outline) in &mut existing {
-        if matches!(region.target.source, Source::Hand(..)) {
+        if matches!(
+            region.target.source,
+            Source::Hand(..) | Source::OpeningControl(_)
+        ) || (opening && matches!(region.target.source, Source::Offer(..)))
+        {
             let color = if interaction.keyboard_focus() == Some(*region) {
                 FOCUS
             } else if region.part == Part::Face && Some(region.target) == visible {

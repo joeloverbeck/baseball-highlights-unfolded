@@ -15,7 +15,7 @@ import tempfile
 from PIL import ImageChops
 
 from native_buy_round import (
-    build, capture_when, check_display, click, close, launch, position, require, wait_for, xdotool,
+    build, capture_when, check_display, click, close, launch, launch_args, position, require, wait_for, xdotool,
 )
 
 
@@ -42,8 +42,8 @@ def file_digest(path):
 
 
 @contextmanager
-def manager(executable, save, assets, evidence, transcript, seat, *, args=()):
-    command = [executable, "--save", str(save), "--agent-seat", seat, *args]
+def manager(executable, save, assets, evidence, transcript, seat, *, args=(), game_one=False):
+    command = [executable, "--save", str(save), "--agent-seat", seat, *launch_args(args, game_one)]
     if assets:
         command += ["--assets", str(assets)]
     env = os.environ.copy()

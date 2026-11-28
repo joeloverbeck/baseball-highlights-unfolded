@@ -20,6 +20,8 @@ pub(super) const FIELD_LABEL: Color = Color::srgb(0.81, 0.88, 0.77);
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Selection {
+    BuyRow,
+    OnDeck,
     Dugout(Seat),
     History,
     Glove(card_focus::Target),
@@ -476,6 +478,7 @@ impl seat::Game for AgentTable {
         let market_inspection = market::reading(&view, interaction.visible());
         let hand_inspection = field::hand::reading(&view, interaction.visible());
         let glove_inspection = field::glove::reading(&view, interaction.visible());
+        let on_deck_inspection = field::opening::on_deck_inspection(&view, selection);
         let focus = interaction.focus();
         let cards_in_motion = world.resource::<market_transfer::Playback>().moving();
         let observation = serde_json::to_value(&view).expect("public observation serializes");
@@ -513,6 +516,7 @@ impl seat::Game for AgentTable {
                 "round_history": round_history,
                 "refresh_error": refresh_error,
                 "dugout_inspection": dugout_inspection,
+                "on_deck_inspection": on_deck_inspection,
             }),
         }
     }

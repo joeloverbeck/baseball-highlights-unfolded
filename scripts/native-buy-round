@@ -15,6 +15,10 @@ if [ "${1-}" = --game-two ]; then
     shift
     script=scripts/native_game_two.py
     screen=4096x2304x24
+elif [ "${1-}" = --game-one ]; then
+    shift
+    script=scripts/native_game_one.py
+    screen=4096x2304x24
 elif [ "${1-}" = --signing ]; then
     shift
     script=scripts/native_signing.py

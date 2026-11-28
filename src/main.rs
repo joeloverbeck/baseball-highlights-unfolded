@@ -5,7 +5,16 @@ use baseball_highlights_unfolded::{
 };
 use std::{env, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "Usage: baseball-highlights-unfolded [--assets DIRECTORY] [--save FILE] [--recover-from ORIGINAL] [--review-glove | --review-market PAGE] [--seat sf|ny | --agent-seat sf|ny]";
+const USAGE: &str = "Usage: baseball-highlights-unfolded [--assets DIRECTORY] [--save FILE] [--recover-from ORIGINAL] [--seed N | --review-buy-round | --review-glove | --review-market PAGE] [--seat sf|ny | --agent-seat sf|ny]";
+
+#[derive(Clone, Copy, Default)]
+enum Launch {
+    #[default]
+    GameOne,
+    BuyRound,
+    Glove,
+    Market(MarketPage),
+}
 
 fn run() -> Result<(), String> {
     let mut assets = None;
@@ -13,8 +22,8 @@ fn run() -> Result<(), String> {
     let mut recover_from = None;
     let mut agent = None;
     let mut desktop_seat = None;
-    let mut review_glove = false;
-    let mut market_page = None;
+    let mut launch = Launch::GameOne;
+    let mut seed = None;
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -26,12 +35,22 @@ fn run() -> Result<(), String> {
                         .ok_or("--recover-from requires the original save path.")?,
                 ));
             }
-            Some("--review-glove") => review_glove = true,
-            Some("--review-market") if market_page.is_none() => {
+            Some("--seed") if seed.is_none() => {
+                seed = Some(
+                    args.next()
+                        .and_then(|seed| seed.to_str()?.parse::<u64>().ok())
+                        .ok_or("--seed requires an unsigned 64-bit integer.")?,
+                );
+            }
+            Some("--review-buy-round") if matches!(launch, Launch::GameOne) => {
+                launch = Launch::BuyRound;
+            }
+            Some("--review-glove") if matches!(launch, Launch::GameOne) => launch = Launch::Glove,
+            Some("--review-market") if matches!(launch, Launch::GameOne) => {
                 let page = args
                     .next()
                     .and_then(|page| page.to_str()?.parse::<u8>().ok());
-                market_page = Some(MarketPage::try_from(page.unwrap_or(0))?);
+                launch = Launch::Market(MarketPage::try_from(page.unwrap_or(0))?);
             }
             Some("--seat" | "--agent-seat") => {
                 if desktop_seat.is_some() || agent.is_some() {
@@ -55,11 +74,11 @@ fn run() -> Result<(), String> {
             _ => return Err(USAGE.into()),
         }
     }
-    if market_page.is_some() && (review_glove || save.is_none()) {
-        return Err(
-            "--review-market requires --save FILE and cannot be combined with --review-glove."
-                .into(),
-        );
+    if matches!(launch, Launch::Market(_)) && save.is_none() {
+        return Err("--review-market requires --save FILE.".into());
+    }
+    if seed.is_some() && (!matches!(launch, Launch::GameOne) || recover_from.is_some()) {
+        return Err("--seed applies to starting or reopening game one.".into());
     }
     if recover_from.is_some() && save.is_none() {
         return Err("--recover-from requires --save FILE with an unused path.".into());
@@ -69,8 +88,10 @@ fn run() -> Result<(), String> {
             .map(PathBuf::from)
             .ok_or("Set HOME or supply --assets and --save.")
     };
+    let staged = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("local/issue-43/assets");
     let assets = match assets {
         Some(path) => path,
+        None if matches!(launch, Launch::GameOne) && staged.is_dir() => staged,
         None => home()?.join("Pictures/Baseball Highlights: 2045 Recovered"),
     };
     let save = match save {
@@ -83,21 +104,24 @@ fn run() -> Result<(), String> {
                 Some(path) => path,
                 None => home()?.join(".local/state"),
             };
-            let filename = if review_glove {
-                "glove-review.json"
-            } else {
-                "expert-buy-round.json"
+            let filename = match launch {
+                Launch::GameOne => "expert-game-one.json",
+                Launch::BuyRound => "expert-buy-round.json",
+                Launch::Glove => "glove-review.json",
+                Launch::Market(_) => unreachable!("market review requires an explicit save"),
             };
             state.join("baseball-highlights-unfolded").join(filename)
         }
     };
     let collection = Collection::open(&assets)?;
-    let requested_review = review_glove.then_some(GloveReview::Maris);
-    let art = tabletop::Art::load(&collection, requested_review, market_page.is_some())?;
+    let requested_review = matches!(launch, Launch::Glove).then_some(GloveReview::Maris);
+    let full_market = matches!(launch, Launch::GameOne | Launch::Market(_));
+    let art = tabletop::Art::load(&collection, requested_review, full_market)?;
     let game = if let Some(original) = recover_from {
-        let recovered = match market_page {
-            Some(page) => Game::recover_market_review(&original, save, page),
-            None => Game::recover(&original, save, requested_review),
+        let recovered = match launch {
+            Launch::GameOne => Game::recover_game_one(&original, save),
+            Launch::Market(page) => Game::recover_market_review(&original, save, page),
+            Launch::BuyRound | Launch::Glove => Game::recover(&original, save, requested_review),
         };
         recovered.map_err(|error| {
             format!(
@@ -106,12 +130,13 @@ fn run() -> Result<(), String> {
             )
         })?
     } else {
-        match (requested_review, market_page) {
-            (Some(fixture), _) => Game::open_glove_review(save, fixture),
-            (None, Some(page)) => {
+        match launch {
+            Launch::GameOne => Game::open_game_one(save, seed),
+            Launch::Glove => Game::open_glove_review(save, GloveReview::Maris),
+            Launch::Market(page) => {
                 Game::open_buy_round_fixture(save, BuyRoundFixture::MarketReview { page })
             }
-            (None, None) => Game::open(save),
+            Launch::BuyRound => Game::open(save),
         }
         .map_err(|error| {
             format!("{error} To start a fresh series, use --save FILE with an unused path.")

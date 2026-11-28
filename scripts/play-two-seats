@@ -20,7 +20,7 @@ def x11(*args):
 
 def launch(executable, save, assets, seat, directory, children):
     log = directory / f"{seat}.log"
-    command = [executable, "--save", save, "--seat", seat]
+    command = [executable, "--review-buy-round", "--save", save, "--seat", seat]
     if assets is not None:
         command += ["--assets", assets]
     with log.open("w") as output:

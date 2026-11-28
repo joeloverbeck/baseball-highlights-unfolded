@@ -1,5 +1,6 @@
 pub(super) mod glove;
 pub(super) mod hand;
+pub(super) mod opening;
 
 use super::{
     Prints,
@@ -21,6 +22,7 @@ pub(super) struct Layout {
     size: Vec2,
     origin: Vec2,
     scale: f32,
+    pub(super) opening: bool,
 }
 
 impl Layout {
@@ -31,6 +33,7 @@ impl Layout {
             size,
             origin: (size - DESIGN * scale) / 2.,
             scale,
+            opening: false,
         }
     }
 
@@ -328,7 +331,9 @@ fn ballpark(root: &mut ChildSpawnerCommands, layout: Layout, game: &FieldView) {
 }
 
 pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
-    if game.glove_pending {
+    if opening::on_opening_screen(view) {
+        opening::prompt(view, game)
+    } else if game.glove_pending {
         if view.acting_manager == Some(view.seat) {
             "Which hit will you cancel?".into()
         } else {
@@ -472,13 +477,14 @@ fn adjacent(
 
 pub fn draw(
     commands: &mut Commands,
-    layout: Layout,
+    mut layout: Layout,
     view: &Observation,
     field: &FieldView,
     prints: &Prints,
     selection: Option<Selection>,
     error: Option<&str>,
 ) {
+    layout.opening = opening::on_opening_screen(view);
     commands
         .spawn((
             Board {
@@ -508,7 +514,11 @@ pub fn draw(
             }
             game_header(root, layout, view, field, prints);
             ballpark(root, layout, field);
-            glove::draw_faces(root, layout, view, field, prints);
-            adjacent(root, layout, view, field, prints, selection, error);
+            if layout.opening {
+                opening::draw(root, layout, view, field, prints, selection, error);
+            } else {
+                glove::draw_faces(root, layout, view, field, prints);
+                adjacent(root, layout, view, field, prints, selection, error);
+            }
         });
 }

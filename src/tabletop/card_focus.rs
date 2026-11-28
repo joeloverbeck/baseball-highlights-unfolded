@@ -26,6 +26,7 @@ pub(super) enum Source {
     UseGlove,
     Offer(u8, Card),
     Finish,
+    OpeningControl(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,13 +55,14 @@ impl Target {
             Source::Offer(slot, _) | Source::GloveFace(slot, _) => (1, slot),
             Source::GloveBox(hit_box) => (2, hit_box.number),
             Source::Finish | Source::UseGlove => (3, 0),
+            Source::OpeningControl(index) => (3, index),
         }
     }
 
     fn has_help(self) -> bool {
         !matches!(
             self.source,
-            Source::Finish | Source::GloveBox(_) | Source::UseGlove
+            Source::Finish | Source::GloveBox(_) | Source::UseGlove | Source::OpeningControl(_)
         )
     }
 }
@@ -167,12 +169,16 @@ pub(super) fn interact(
     mut shifts: Local<[bool; 2]>,
     mut keys: MessageReader<KeyboardInput>,
     mut focus_lost: MessageReader<KeyboardFocusLost>,
-    layout: Query<(), Or<(With<market::Layout>, With<field::Layout>)>>,
+    layout: Query<Option<&field::Layout>, Or<(With<market::Layout>, With<field::Layout>)>>,
     regions: Query<(&Region, &Hovered, Option<&controls::Control>)>,
 ) {
     let mut session = session;
+    let board = layout.single();
+    let opening = board
+        .as_ref()
+        .is_ok_and(|field| field.is_some_and(|layout| layout.opening));
     let active =
-        layout.single().is_ok() && matches!(ui.selection, None | Some(Selection::Glove(_)));
+        board.is_ok() && (opening || matches!(ui.selection, None | Some(Selection::Glove(_))));
     let revision = session.game.revision();
     let shown_revision = active.then_some(revision);
     if interaction.revision != shown_revision {
@@ -228,6 +234,11 @@ pub(super) fn interact(
                 move_focus(&mut interaction, &regions, reverse);
             }
             KeyCode::Escape => {
+                if opening && ui.selection.take().is_some() {
+                    interaction.hover.dismiss();
+                    interaction.focus = None;
+                    return;
+                }
                 escape = true;
                 if let Some(focus) = &mut interaction.focus
                     && focus.target.has_help()
@@ -249,6 +260,18 @@ pub(super) fn interact(
                     }
                     Some(Input::Inspect(selection @ Selection::Glove(_))) => {
                         ui.inspect(*selection);
+                    }
+                    Some(Input::Inspect(selection)) if opening => {
+                        ui.inspect(*selection);
+                        interaction.hover.dismiss();
+                        interaction.focus = None;
+                        return;
+                    }
+                    Some(Input::Close) if opening => {
+                        ui.selection = None;
+                        interaction.hover.dismiss();
+                        interaction.focus = None;
+                        return;
                     }
                     _ => {}
                 }

@@ -23,7 +23,9 @@ pub(super) fn inspection(
     view: &Observation,
     selection: Option<Selection>,
 ) -> Option<Inspection<'_>> {
-    view.next_game?;
+    if view.next_game.is_none() && !super::field::opening::on_opening_screen(view) {
+        return None;
+    }
     let Selection::Dugout(seat) = selection? else {
         return None;
     };

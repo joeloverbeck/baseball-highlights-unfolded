@@ -15,7 +15,7 @@ fn revenue_chooses_who_sets_purchase_order() {
     let game = Game::open(temporary.path().join("series.json")).unwrap();
     let sf = game.observe(Seat::SanFrancisco);
     let ny = game.observe(Seat::NewYork);
-    assert_eq!(sf.order_chooser, Seat::SanFrancisco);
+    assert_eq!(sf.order_chooser, Some(Seat::SanFrancisco));
     assert_eq!(sf.acting_manager, Some(Seat::SanFrancisco));
     assert_eq!(sf.buyer, None);
     assert_eq!(sf.decision, Some(Decision::ChooseOrder));

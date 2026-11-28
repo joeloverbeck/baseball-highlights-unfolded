@@ -46,11 +46,11 @@ impl Art {
     pub fn load(
         collection: &Collection,
         review: Option<GloveReview>,
-        market_review: bool,
+        full_market: bool,
     ) -> Result<Self, String> {
         let faces = match review {
             Some(fixture) => collection.glove_review_faces(fixture)?,
-            None if market_review => collection.complete_market_faces()?,
+            None if full_market => collection.complete_market_faces()?,
             None => collection.expert_series_faces()?,
         };
         let park = |bytes| {
@@ -161,6 +161,8 @@ pub fn run(game: Game, seat: Seat, art: Art) -> Result<(), String> {
     let mut app = App::new();
     let title = if game.glove_review().is_some() {
         "Baseball Highlights / Glove Review"
+    } else if game.is_game_one_origin() {
+        "Baseball Highlights / Expert Game 1"
     } else {
         "Baseball Highlights / Expert Buy Round"
     };

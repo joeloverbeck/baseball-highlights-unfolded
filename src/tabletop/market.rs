@@ -20,7 +20,7 @@ const CLUB_PANEL: Color = Color::srgb_u8(36, 60, 64);
 const CARD_FRAME: Color = Color::srgb_u8(81, 107, 101);
 const FOCUS: Color = Color::srgb_u8(255, 242, 205);
 impl Target {
-    fn offer(self, view: &Observation) -> Option<&Offer> {
+    pub(super) fn offer(self, view: &Observation) -> Option<&Offer> {
         let Source::Offer(slot, card) = self.source else {
             return None;
         };

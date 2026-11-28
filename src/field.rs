@@ -281,6 +281,10 @@ pub(crate) struct Field {
 }
 
 impl Field {
+    pub(crate) fn home(&self) -> Seat {
+        self.home
+    }
+
     pub(crate) fn opening(home: Seat) -> Self {
         Self {
             home,
