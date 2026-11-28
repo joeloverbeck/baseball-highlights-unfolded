@@ -65,7 +65,10 @@ impl Interface {
 #[derive(Clone)]
 pub(super) enum Input {
     Inspect(Selection),
-    PreviewRunners([bool; 3]),
+    RunnerTargets {
+        revision: u64,
+        action: field::runner_targets::RowAction,
+    },
     ReadCard(card_focus::Region),
     SelectOpeningCard(card_focus::Region),
     Submit(Submission),
@@ -155,12 +158,7 @@ fn activate(
                 card_focus.click(*region);
             }
         }
-        Input::PreviewRunners(bases) => {
-            if region.is_some_and(|r| r.target.matches(&session.game.observe(session.seat))) {
-                ui.runner_bases = *bases;
-                ui.error = None;
-            }
-        }
+        Input::RunnerTargets { revision, action } => action.apply(*revision, session, ui),
         Input::ReadCard(region) => card_focus.click(*region),
         Input::SelectOpeningCard(region) => {
             select_opening_card(session, ui, region.target);

@@ -2,7 +2,7 @@
 //! to the acting seat until the manager commits the whole subset.
 use super::{BASES, Layout, index, opening};
 use crate::tabletop::{
-    Prints,
+    Prints, Session,
     card_focus::{Part, Region, Source, Target},
     controls::{self, DARK, GOLD, INK, Input, Interface, PAPER, col, picture, text},
 };
@@ -11,6 +11,48 @@ use baseball_highlights_unfolded::{
 };
 use bevy::{picking::prelude::Pickable, prelude::*};
 use unfolded_tabletop::seat::Name;
+
+#[derive(Clone, Copy)]
+pub(in crate::tabletop) enum RowAction {
+    Toggle(usize),
+    Commit,
+}
+
+impl RowAction {
+    // More than one activation can arrive between two draws of the board.
+    // Resolve each against the current local selection, at the displayed revision.
+    pub(in crate::tabletop) fn apply(
+        self,
+        revision: u64,
+        session: &mut Session,
+        ui: &mut Interface,
+    ) {
+        if session.game.revision() != revision || ui.selection.is_some() {
+            return;
+        }
+        let view = session.game.observe(session.seat);
+        let Some(Decision::RemoveRunners { effect, eligible }) = view.decision else {
+            return;
+        };
+        match self {
+            Self::Toggle(base) => {
+                let selected = &mut ui.runner_bases;
+                if eligible[base]
+                    && (selected[base] || selected.iter().filter(|b| **b).count() < effect.limit())
+                {
+                    selected[base] = !selected[base];
+                    ui.error = None;
+                }
+            }
+            Self::Commit => {
+                let submission = view.submission(Action::RemoveRunners {
+                    bases: ui.runner_bases,
+                });
+                controls::submit(session, ui, submission);
+            }
+        }
+    }
+}
 
 pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
@@ -47,12 +89,15 @@ pub(super) fn draw(
     {
         let player = Player::describe(runner.card).expect("public base runner");
         let selected = bases[base];
+        let at_limit = count >= effect.limit();
         let status = if selected {
             "Selected"
         } else if !eligible[base] {
             "Ineligible"
+        } else if at_limit {
+            "Limit reached"
         } else {
-            "Available"
+            "Eligible"
         };
         let caption = format!(
             "{} base  /  {}  /  {status}",
@@ -67,20 +112,21 @@ pub(super) fn draw(
             ..layout.place(1130., 425. + slot as f32 * 130., 744., 121.)
         };
         let color = if selected { GOLD } else { PAPER };
-        let row = if acting && eligible[base] && (selected || count < effect.limit()) {
-            let mut next = bases;
-            next[base] = !selected;
+        let row = if acting && eligible[base] && (selected || !at_limit) {
             let row = controls::button(
                 root,
                 Name::Component(format!("runner-base-{}", base + 1)),
                 format!("{caption} / {}", player.name),
-                Input::PreviewRunners(next),
+                Input::RunnerTargets {
+                    revision: view.revision,
+                    action: RowAction::Toggle(base),
+                },
                 color,
                 node,
             );
             root.commands().entity(row).insert((
                 Region {
-                    target: Target::new(view, Source::FieldControl(10 + base as u8)),
+                    target: Target::new(view, Source::FieldControl(10 + slot as u8)),
                     part: Part::Action,
                 },
                 Outline::new(px(4. * s), px(2. * s), Color::NONE),
@@ -112,7 +158,10 @@ pub(super) fn draw(
             root,
             Name::Choice("commit-runner-targets".into()),
             &label,
-            Input::Submit(view.submission(Action::RemoveRunners { bases })),
+            Input::RunnerTargets {
+                revision: view.revision,
+                action: RowAction::Commit,
+            },
             GOLD,
             Node {
                 align_items: AlignItems::Center,

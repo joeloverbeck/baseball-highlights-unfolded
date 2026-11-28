@@ -1,7 +1,7 @@
 pub(super) mod glove;
 pub(super) mod hand;
 pub(super) mod opening;
-mod runner_targets;
+pub(super) mod runner_targets;
 
 use super::{
     Prints,

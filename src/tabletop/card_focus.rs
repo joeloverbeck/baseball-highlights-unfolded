@@ -261,9 +261,8 @@ pub(super) fn interact(
                         controls::submit(&mut session, &mut ui, action.clone());
                         return;
                     }
-                    Some(Input::PreviewRunners(bases)) => {
-                        ui.runner_bases = *bases;
-                        ui.error = None;
+                    Some(Input::RunnerTargets { revision, action }) => {
+                        action.apply(*revision, &mut session, &mut ui);
                     }
                     Some(Input::Inspect(selection @ Selection::Glove(_))) => {
                         ui.inspect(*selection);

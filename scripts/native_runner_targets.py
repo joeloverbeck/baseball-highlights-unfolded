@@ -62,6 +62,11 @@ def manager_result(executable, assets, root, seat, seed, pending, chosen, transc
         require([e["event"] for e in events] == ["runners_chosen", "hit_resolved", "threats_placed"]
                 and [i for i, runner in enumerate(events[0]["removed"], 1) if runner] == list(chosen),
                 "The selected bases must be removed before the pending hit")
+    other = "ny" if seat == "sf" else "sf"
+    with manager(executable, save, assets, root, transcript, other, game_one=True) as request:
+        observer = observe(request)["observation"]
+        require(observer["field"] == after["field"] and observer["events"] == after["events"],
+                "Returning opponent sees different runner removals or hit settlement")
     return save.read_bytes()
 
 
@@ -87,6 +92,16 @@ def desktop_result(executable, assets, root, size, seat, pending, base_count, ch
             require(save.read_bytes() == pending, "Desktop preview committed an action")
 
         check_rows("pending")
+        # In the default Double Play client, focus the bottom (first-base)
+        # row, then select it, tab to the footer and commit in one key burst.
+        # The submission must reflect the toggle even before the next redraw.
+        if size == SIZES[1] and base_count == 2:
+            require(chosen == (1,), "Keyboard route targets first base")
+            for _ in range(2):
+                xdotool("key", "--clearmodifiers", "shift+Tab", "sleep", "0.15")
+            xdotool("key", "--clearmodifiers", "--delay", "1", "Return", "Tab", "Return")
+            wait_for(lambda: save.read_bytes() == expected, "keyboard selection and commitment")
+            return
         for step, base in enumerate((1, 1, *chosen)):
             click(window, design_point(size, 1510, 480 + 130 * (base_count - base)))
             selected.symmetric_difference_update({base})
@@ -107,7 +122,7 @@ def main():
     manifest = (args.assets or Path("local/issue-43/assets")) / "SHA256SUMS"
     (root / "inputs.sha256").write_text(f"{file_digest(executable)}  {executable}\n{file_digest(manifest)}  {manifest}\n")
     for seed, seat, base_count, cases in ((2, "sf", 1, ((1,), (), (1,))),
-                                         (7, "ny", 2, ((1, 2), (2,), ()))):
+                                         (7, "ny", 2, ((1, 2), (1,), ()))):
         route = root / f"seed-{seed}"
         route.mkdir()
         with (route / "seats.jsonl").open("w") as transcript:
