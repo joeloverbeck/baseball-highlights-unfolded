@@ -1,5 +1,6 @@
 use crate::{
-    Card, CardId, FieldView, GlovePreview, GloveReview, Hit, HitBox, Player, Threat, field::Field,
+    Card, CardId, FieldView, GlovePreview, GloveReview, Hit, HitBox, Player, Runner, RunnerRemoval,
+    Threat, field::Field,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -65,6 +66,7 @@ pub enum Action {
     StartGame,
     PlayCard { card: Card },
     CancelHit { target: HitBox },
+    RemoveRunners { bases: [bool; 3] },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -86,7 +88,7 @@ pub enum Refusal {
     Ineligible,
     CardNotInHand,
     HitChanged,
-    RunnerChoiceUnavailable,
+    InvalidRunners,
     Save(String),
 }
 
@@ -102,7 +104,7 @@ impl fmt::Display for Refusal {
             Self::Ineligible => "Choose an eligible player from the buyer’s In Play cards.",
             Self::CardNotInHand => "Choose a card from this manager’s hand.",
             Self::HitChanged => "That hit box is unavailable on the opposing play.",
-            Self::RunnerChoiceUnavailable => "Runner selection is unavailable in this build.",
+            Self::InvalidRunners => "Choose eligible opposing bases within the printed limit.",
             Self::Save(error) => return write!(formatter, "Series save: {error}"),
         };
         formatter.write_str(message)
@@ -160,6 +162,11 @@ pub enum Event {
         threat: Threat,
         chosen: bool,
     },
+    RunnersChosen {
+        seat: Seat,
+        effect: RunnerRemoval,
+        removed: [Option<Runner>; 3],
+    },
     HitResolved {
         seat: Seat,
         threat: Threat,
@@ -189,6 +196,10 @@ pub enum Decision {
     StartGame,
     PlayCard {
         hand: Vec<Player>,
+    },
+    RemoveRunners {
+        effect: RunnerRemoval,
+        eligible: [bool; 3],
     },
     Glove {
         targets: Vec<GlovePreview>,
@@ -749,6 +760,7 @@ impl Position {
         if let Some(field) = &mut self.opening {
             return match action {
                 Action::CancelHit { target } => field.cancel_hit(target, &mut self.events),
+                Action::RemoveRunners { bases } => field.remove_runners(bases, &mut self.events),
                 Action::PlayCard { card } if field.manager().is_none() => {
                     let club = &mut self.clubs[seat.index()];
                     let index = club

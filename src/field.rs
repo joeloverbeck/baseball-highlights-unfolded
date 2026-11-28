@@ -115,6 +115,37 @@ pub struct Runner {
     pub speed: RunnerSpeed,
 }
 
+/// An Immediate Action on occupied opposing bases. Indices in the selection
+/// correspond to first, second and third, just as they do in Diamond::bases.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunnerRemoval {
+    PickOff { count: u8 },
+    DoublePlay,
+}
+
+impl RunnerRemoval {
+    pub fn limit(self) -> usize {
+        match self {
+            Self::PickOff { count } => usize::from(count),
+            Self::DoublePlay => 2,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PickOff { .. } => "Pick Off",
+            Self::DoublePlay => "Double Play",
+        }
+    }
+
+    pub fn eligible(self, diamond: &Diamond) -> [bool; 3] {
+        diamond.bases.map(|base| {
+            base.is_some_and(|runner| self != Self::DoublePlay || runner.speed != RunnerSpeed::Fast)
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Threat {
     pub target: HitBox,
@@ -248,6 +279,8 @@ pub struct FieldView {
     pub play: Option<FieldPlay>,
     pub threatened: Vec<Threat>,
     pub glove_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runner_choice: Option<RunnerRemoval>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -278,6 +311,8 @@ pub(crate) struct Field {
     #[serde(skip_serializing_if = "Option::is_none")]
     play: Option<Play>,
     glove_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runner_choice: Option<RunnerRemoval>,
 }
 
 impl Field {
@@ -293,6 +328,7 @@ impl Field {
             threatened: Vec::new(),
             play: None,
             glove_pending: false,
+            runner_choice: None,
         }
     }
 
@@ -312,6 +348,7 @@ impl Field {
                 opposing: Some(opposing),
             }),
             glove_pending: false,
+            runner_choice: None,
         };
         if let Some(card) = runner {
             field.diamonds[Seat::SanFrancisco.index()].score = 1;
@@ -376,15 +413,13 @@ impl Field {
             Immediate::QuickEye if opposing.is_some_and(Player::is_cyborg) => {
                 Some((Hit::Single, false))
             }
-            Immediate::PickOff | Immediate::DoublePlay => {
-                let bases = self.diamonds[self.acting.opponent().index()].bases;
-                // Zero targets requires no choice. Leave eligible runners for the
-                // manager to select once the runner decision is available.
-                if bases.iter().flatten().any(|runner| {
-                    matches!(player.immediate(), Immediate::PickOff)
-                        || runner.speed != RunnerSpeed::Fast
-                }) {
-                    return Err(Refusal::RunnerChoiceUnavailable);
+            Immediate::RemoveRunners(effect) => {
+                if effect
+                    .eligible(&self.diamonds[self.acting.opponent().index()])
+                    .contains(&true)
+                {
+                    self.runner_choice = Some(effect);
+                    return Ok(());
                 }
                 None
             }
@@ -420,7 +455,7 @@ impl Field {
     }
 
     pub(crate) fn manager(&self) -> Option<Seat> {
-        self.glove_pending.then_some(self.acting)
+        (self.glove_pending || self.runner_choice.is_some()).then_some(self.acting)
     }
 
     pub(crate) fn view(&self) -> FieldView {
@@ -437,11 +472,21 @@ impl Field {
             }),
             threatened: self.threatened.clone(),
             glove_pending: self.glove_pending,
+            runner_choice: self.runner_choice,
         }
     }
 
     pub(crate) fn decision(&self, viewer: Seat) -> Option<Decision> {
-        (self.glove_pending && viewer == self.acting).then(|| Decision::Glove {
+        if viewer != self.acting {
+            return None;
+        }
+        if let Some(effect) = self.runner_choice {
+            return Some(Decision::RemoveRunners {
+                effect,
+                eligible: effect.eligible(&self.diamonds[self.acting.opponent().index()]),
+            });
+        }
+        self.glove_pending.then(|| Decision::Glove {
             targets: self
                 .threatened
                 .iter()
@@ -470,6 +515,39 @@ impl Field {
                 })
                 .collect(),
         })
+    }
+
+    pub(crate) fn remove_runners(
+        &mut self,
+        bases: [bool; 3],
+        events: &mut Vec<Event>,
+    ) -> Result<(), Refusal> {
+        let effect = self.runner_choice.ok_or(Refusal::WrongDecision)?;
+        let diamond = &mut self.diamonds[self.acting.opponent().index()];
+        let eligible = effect.eligible(diamond);
+        if bases.iter().filter(|selected| **selected).count() > effect.limit()
+            || bases
+                .into_iter()
+                .zip(eligible)
+                .any(|(selected, legal)| selected && !legal)
+        {
+            return Err(Refusal::InvalidRunners);
+        }
+        let removed = std::array::from_fn(|index| {
+            if bases[index] {
+                diamond.bases[index].take()
+            } else {
+                None
+            }
+        });
+        events.push(Event::RunnersChosen {
+            seat: self.acting,
+            effect,
+            removed,
+        });
+        self.runner_choice = None;
+        self.resolve(events);
+        Ok(())
     }
 
     pub(crate) fn cancel_hit(

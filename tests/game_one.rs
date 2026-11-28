@@ -1,5 +1,6 @@
 use baseball_highlights_unfolded::{
-    Action, Card, Decision, Event, Game, Hit, HitBox, Observation, Refusal, RunnerSpeed, Seat,
+    Action, Card, Decision, Event, Game, Hit, HitBox, Observation, Refusal, RunnerRemoval,
+    RunnerSpeed, Seat,
 };
 use serde_json::Value;
 use std::{collections::BTreeSet, fs, path::Path};
@@ -449,7 +450,7 @@ fn clutch_precedes_hit_settlement_and_fastball_cancels_a_natural() {
 }
 
 #[test]
-fn a_play_uses_the_selected_proxy_instance_and_leaves_runner_choices_intact() {
+fn pick_off_targets_the_runner_from_the_exact_proxy_before_settling_hits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("same-face.json");
     let mut game = start_regulation(&path, 2);
@@ -501,13 +502,193 @@ fn a_play_uses_the_selected_proxy_instance_and_leaves_runner_choices_intact() {
             .card,
         proxy.card
     );
-    let before = fs::read(&path).unwrap();
+    game.submit(sf.submission(Action::PlayCard { card: *pick_off }))
+        .unwrap();
+    let pending = game.observe(SF);
+    assert_eq!(pending.acting_manager, Some(SF));
+    let live = pending.field.as_ref().unwrap();
+    assert_eq!(live.threatened, sf.field.as_ref().unwrap().threatened);
+    assert_eq!(live.diamonds, sf.field.as_ref().unwrap().diamonds);
+    assert_eq!(game.observe(NY).decision, None);
     assert_eq!(
-        game.submit(sf.submission(Action::PlayCard { card: *pick_off })),
-        Err(Refusal::RunnerChoiceUnavailable)
+        pending.decision,
+        Some(Decision::RemoveRunners {
+            effect: RunnerRemoval::PickOff { count: 1 },
+            eligible: [true, false, false],
+        })
     );
-    assert_eq!(fs::read(&path).unwrap(), before);
-    assert_eq!(game.observe(SF), sf);
+    let remove_first = Action::RemoveRunners {
+        bases: [true, false, false],
+    };
+    let before = fs::read(&path).unwrap();
+    let mut reopened = Game::open_game_one(&path, None).unwrap();
+    assert_eq!(reopened.observe(SF), pending);
+    for (submission, refused) in [
+        (
+            reopened.observe(NY).submission(remove_first),
+            Refusal::WrongSeat,
+        ),
+        (sf.submission(remove_first), Refusal::StaleDecision),
+        (
+            pending.submission(Action::RemoveRunners {
+                bases: [true, true, false],
+            }),
+            Refusal::InvalidRunners,
+        ),
+        (
+            pending.submission(Action::RemoveRunners {
+                bases: [false, true, false],
+            }),
+            Refusal::InvalidRunners,
+        ),
+    ] {
+        assert_eq!(reopened.submit(submission), Err(refused));
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    reopened.submit(pending.submission(remove_first)).unwrap();
+    let committed = reopened.observe(NY);
+    assert_eq!(reopened.observe(SF).field, committed.field);
+    let diamond = &committed.field.as_ref().unwrap().diamonds[1];
+    assert_eq!(
+        diamond.bases.map(|r| r.map(|r| r.card.identity.serial())),
+        [None, Some(53), None]
+    );
+    assert!(matches!(&committed.events[pending.events.len()..], [
+        Event::RunnersChosen { seat: SF, removed: [Some(runner), None, None], .. },
+        Event::HitResolved { seat: NY, threat, runs: 0 },
+        Event::ThreatsPlaced { seat: SF, count: 0, .. }
+    ] if runner.card == proxy.card && threat.hit == Hit::Double));
+    let after = fs::read(&path).unwrap();
+    assert_eq!(
+        reopened.submit(pending.submission(remove_first)),
+        Err(Refusal::StaleDecision)
+    );
+    assert_eq!(fs::read(&path).unwrap(), after);
+    let recovered = Game::recover_game_one(&path, dir.path().join("recovered.json")).unwrap();
+    assert_eq!(recovered.observe(SF), pending);
+}
+
+#[test]
+fn double_play_removes_only_selected_bases_before_the_pending_single() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("double-play.json");
+    let mut game = start_regulation(&path, 7);
+    let twins = play_card(&mut game, SF, 10); // Two Slow batters on one physical card.
+    play_card(&mut game, NY, 60);
+    let batter = play_card(&mut game, SF, 4);
+    let defender = play_card(&mut game, NY, 56);
+    let pending = game.observe(NY);
+    assert_eq!(
+        pending.decision,
+        Some(Decision::RemoveRunners {
+            effect: RunnerRemoval::DoublePlay,
+            eligible: [true, true, false],
+        })
+    );
+    let field = pending.field.as_ref().unwrap();
+    assert_eq!(
+        field.diamonds[0].bases.map(|r| r.map(|r| r.card)),
+        [Some(twins), Some(twins), None]
+    );
+    assert_eq!(field.threatened[0].target.card, batter);
+    assert_eq!(game.observe(SF).decision, None);
+    let saved = fs::read(&path).unwrap();
+    for (index, (bases, expected)) in [
+        (
+            [false, false, false],
+            [Some(batter), Some(twins), Some(twins)],
+        ),
+        ([true, false, false], [Some(batter), None, Some(twins)]),
+        ([false, true, false], [Some(batter), Some(twins), None]),
+        ([true, true, false], [Some(batter), None, None]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let branch = dir.path().join(format!("choice-{index}.json"));
+        fs::write(&branch, &saved).unwrap();
+        let mut attempt = Game::open_game_one(&branch, None).unwrap();
+        assert_eq!(attempt.observe(NY), pending);
+        attempt
+            .submit(pending.submission(Action::RemoveRunners { bases }))
+            .unwrap();
+        let after = attempt.observe(SF);
+        let result = after.field.as_ref().unwrap();
+        assert_eq!(
+            result.diamonds[0].bases.map(|r| r.map(|r| r.card)),
+            expected
+        );
+        assert_eq!(result.diamonds[1], field.diamonds[1]);
+        assert_eq!(result.threatened[0].target.card, defender);
+        assert_eq!(result.diamonds[0].score, 0);
+        assert_eq!(attempt.observe(NY).field, after.field);
+    }
+}
+
+#[test]
+fn double_play_excludes_fast_runners_while_pick_off_can_target_them() {
+    use baseball_highlights_unfolded::{Diamond, Runner};
+    // SF and NY starters have no Fast runner. Use the printed speeds of
+    // Rizzuto, the SF Rookie Robot and the SF Veteran Natural for this rule.
+    let runner = |identity: &str, speed| {
+        Some(Runner {
+            card: Card {
+                identity: identity.parse().unwrap(),
+                instance: identity[3..].parse().unwrap(),
+            },
+            speed,
+        })
+    };
+    let diamond = Diamond {
+        score: 0,
+        bases: [
+            runner("FA-062", RunnerSpeed::Fast),
+            runner("ST-010", RunnerSpeed::Slow),
+            runner("ST-013", RunnerSpeed::Average),
+        ],
+    };
+    assert_eq!(
+        RunnerRemoval::DoublePlay.eligible(&diamond),
+        [false, true, true]
+    );
+    assert_eq!(
+        RunnerRemoval::PickOff { count: 1 }.eligible(&diamond),
+        [true; 3]
+    );
+}
+
+#[test]
+fn ny_pick_off_allows_only_one_of_two_occupied_bases() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("one-of-two.json");
+    let mut game = start_regulation(&path, 11);
+    play_card(&mut game, SF, 15); // Two Average runners reach base.
+    play_card(&mut game, NY, 52);
+    play_card(&mut game, SF, 14); // The home run is still a threatened hit.
+    play_card(&mut game, NY, 47);
+    let pending = game.observe(NY);
+    assert_eq!(
+        pending.decision,
+        Some(Decision::RemoveRunners {
+            effect: RunnerRemoval::PickOff { count: 1 },
+            eligible: [true, true, false],
+        })
+    );
+    let saved = fs::read(&path).unwrap();
+    assert_eq!(
+        game.submit(pending.submission(Action::RemoveRunners {
+            bases: [true, true, false]
+        })),
+        Err(Refusal::InvalidRunners)
+    );
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    game.submit(pending.submission(Action::RemoveRunners {
+        bases: [false, true, false],
+    }))
+    .unwrap();
+    let field = game.observe(SF).field.unwrap();
+    assert_eq!(field.diamonds[0].score, 2);
+    assert_eq!(field.diamonds[0].bases, [None; 3]);
 }
 
 #[test]

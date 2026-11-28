@@ -24,7 +24,7 @@ const HELP_KEYS: [&str; 2] = ["glove-batter-help", "glove-defender-help"];
 
 fn matchup(view: &Observation, game: &FieldView) -> [(Seat, Option<Player>); 2] {
     if let Some(play) = game.play {
-        let defender = if game.glove_pending {
+        let defender = if game.glove_pending || game.runner_choice.is_some() {
             game.acting
         } else {
             game.batting

@@ -212,7 +212,7 @@ fn button(
             .entity(id)
             .insert((
                 Region {
-                    target: Target::new(view, Source::OpeningControl(order)),
+                    target: Target::new(view, Source::FieldControl(order)),
                     part: Part::Action,
                 },
                 Outline::new(px(2. * scale), px(2. * scale), Color::NONE),
@@ -273,7 +273,7 @@ fn table_readings(
     });
 }
 
-fn nav(root: &mut ChildSpawnerCommands, layout: Layout, view: &Observation) {
+pub(super) fn nav(root: &mut ChildSpawnerCommands, layout: Layout, view: &Observation) {
     for (i, (name, label, selection)) in [
         ("inspect-buy-row", "Buy Row", Selection::BuyRow),
         ("inspect-on-deck", "My On Deck", Selection::OnDeck),
@@ -291,8 +291,16 @@ fn nav(root: &mut ChildSpawnerCommands, layout: Layout, view: &Observation) {
     .into_iter()
     .enumerate()
     {
-        let x = 29. + (i % 2) as f32 * 138.;
-        let y = 528. + (i / 2) as f32 * 37.;
+        let (node, scale) = if layout.opening {
+            let x = 29. + (i % 2) as f32 * 138.;
+            let y = 528. + (i / 2) as f32 * 37.;
+            (layout.place(x, y, 130., 31.), layout.scale)
+        } else {
+            (
+                layout.place(1128. + i as f32 * 189., 283., 180., 46.),
+                layout.scale * 1.4,
+            )
+        };
         button(
             root,
             view,
@@ -300,8 +308,8 @@ fn nav(root: &mut ChildSpawnerCommands, layout: Layout, view: &Observation) {
             Name::Component(name.into()),
             label,
             Some(Input::Inspect(selection)),
-            layout.place(x, y, 130., 31.),
-            layout.scale,
+            node,
+            scale,
         );
     }
 }
@@ -485,7 +493,11 @@ pub(super) fn draw(
             view,
             6,
             Name::Component("close-inspection".into()),
-            "Back to hand",
+            if field.runner_choice.is_some() {
+                "Back to runners"
+            } else {
+                "Back to hand"
+            },
             Some(Input::Close),
             layout.place(879., 661., 184., 42.),
             s,

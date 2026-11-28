@@ -1,6 +1,7 @@
 pub(super) mod glove;
 pub(super) mod hand;
 pub(super) mod opening;
+pub(super) mod runner_targets;
 
 use super::{
     Prints,
@@ -41,8 +42,16 @@ impl Layout {
         }
     }
 
-    pub(super) fn for_view(size: Vec2, view: &Observation) -> Self {
-        Self::new(size, opening::on_opening_screen(view))
+    pub(super) fn for_view(size: Vec2, view: &Observation, selection: Option<Selection>) -> Self {
+        let reading = view
+            .field
+            .as_ref()
+            .is_some_and(|field| field.runner_choice.is_some())
+            && matches!(
+                selection,
+                Some(Selection::BuyRow | Selection::OnDeck | Selection::Dugout(_))
+            );
+        Self::new(size, opening::on_opening_screen(view) || reading)
     }
 
     pub(super) fn stadium(self) -> Rect {
@@ -148,6 +157,27 @@ fn field_event(event: Event) -> Option<String> {
             threat.hit.label().to_lowercase(),
             threat.target.number,
         )),
+        Event::RunnersChosen {
+            seat,
+            effect,
+            removed,
+        } => {
+            let bases: Vec<_> = BASES
+                .into_iter()
+                .zip(removed)
+                .filter_map(|(base, runner)| runner.map(|_| base))
+                .collect();
+            let outcome = if bases.is_empty() {
+                "kept all runners".into()
+            } else {
+                format!("removed from {}", bases.join(" and "))
+            };
+            Some(format!(
+                "{} used {} and {outcome}.",
+                seat.abbreviation(),
+                effect.label()
+            ))
+        }
         Event::FastballCancelled { seat } => Some(format!(
             "{} canceled all hits with Fastball.",
             club_name(seat)
@@ -345,6 +375,16 @@ fn ballpark(root: &mut ChildSpawnerCommands, layout: Layout, game: &FieldView) {
 pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
     if opening::on_opening_screen(view) {
         opening::prompt(view, game)
+    } else if let Some(effect) = game.runner_choice {
+        if view.acting_manager == Some(view.seat) {
+            format!("{} / Choose runners", effect.label())
+        } else {
+            format!(
+                "{} is choosing {} targets",
+                game.acting.abbreviation(),
+                effect.label()
+            )
+        }
     } else if game.glove_pending {
         if view.acting_manager == Some(view.seat) {
             "Which hit will you cancel?".into()
@@ -392,8 +432,7 @@ fn adjacent(
     view: &Observation,
     game: &FieldView,
     prints: &Prints,
-    selection: Option<Selection>,
-    error: Option<&str>,
+    ui: &Interface,
 ) {
     let s = layout.scale;
     let recent = recent_plays(view);
@@ -422,7 +461,9 @@ fn adjacent(
                 format!(
                     "{} to {}",
                     club_name(view.seat),
-                    if game.glove_pending {
+                    if game.runner_choice.is_some() {
+                        "choose runners"
+                    } else if game.glove_pending {
                         "choose a Glove target"
                     } else {
                         "play"
@@ -433,7 +474,7 @@ fn adjacent(
             );
         }
         text(heading, prompt(view, game), 34. * s, CREAM);
-        if game.glove_pending || visitor_save_pending(view) {
+        if game.glove_pending || game.runner_choice.is_some() || visitor_save_pending(view) {
             if let Some(threat) = threat_summary(game) {
                 text(heading, threat, 22. * s, FIELD_LABEL);
             }
@@ -443,14 +484,20 @@ fn adjacent(
             }
         }
     });
+    if let Some(effect) = game.runner_choice {
+        runner_targets::draw(root, layout, view, game, effect, prints, ui);
+    }
     match &view.decision {
         Some(Decision::PlayCard { hand }) => hand::draw(root, layout, view, hand, prints),
         Some(Decision::Glove { targets }) => {
-            glove::draw_outcomes(root, layout, view, game, targets, selection);
+            glove::draw_outcomes(root, layout, view, game, targets, ui.selection);
         }
         _ => {}
     }
-    if !matches!(view.decision, Some(Decision::PlayCard { .. })) && !recent.is_empty() {
+    if game.runner_choice.is_none()
+        && !matches!(view.decision, Some(Decision::PlayCard { .. }))
+        && !recent.is_empty()
+    {
         let top = if matches!(view.decision, Some(Decision::Glove { .. })) {
             738.
         } else if game.glove_pending {
@@ -486,7 +533,7 @@ fn adjacent(
             }
         });
     }
-    if let Some(error) = error {
+    if let Some(error) = ui.error.as_deref() {
         root.spawn((layout.place(1130., 1000., 744., 35.), Pickable::IGNORE))
             .with_children(|status| text(status, error, 19. * s, GOLD));
     }
@@ -526,15 +573,7 @@ pub fn draw(
                 game_header(root, layout, view, field, prints);
                 ballpark(root, layout, field);
                 glove::draw_faces(root, layout, view, field, prints);
-                adjacent(
-                    root,
-                    layout,
-                    view,
-                    field,
-                    prints,
-                    ui.selection,
-                    ui.error.as_deref(),
-                );
+                adjacent(root, layout, view, field, prints, ui);
             }
         });
 }
