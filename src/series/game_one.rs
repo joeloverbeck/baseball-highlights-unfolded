@@ -1,7 +1,10 @@
 use super::{
-    Action, CardId, Club, Event, Field, Phase, Position, Refusal, Revenue, SEATS, SeededRandom,
-    physical_cards,
+    Action, Card, CardId, Club, Event, Field, Phase, PinchHitOptions, PinchHitSource, Player,
+    Position, Refusal, Revenue, SEATS, SeededRandom, physical_cards,
 };
+
+#[cfg(test)]
+pub(super) mod tests;
 
 impl Position {
     pub(super) fn new_game_one(private_seed: u64) -> Self {
@@ -35,11 +38,46 @@ impl Position {
             events: vec![Event::GameStarted { home }],
             field_review: None,
             opening: Some(Field::opening(home)),
+            recycle_random: None,
         }
     }
 }
 
 impl Club {
+    pub(super) fn pinch_hit_options(&self) -> PinchHitOptions {
+        PinchHitOptions {
+            on_deck: self.on_deck.is_some(),
+            lineup: !self.lineup.is_empty() || !self.dugout.is_empty(),
+        }
+    }
+
+    pub(super) fn pinch_hit(
+        &mut self,
+        hand_index: usize,
+        source: PinchHitSource,
+        random: &mut SeededRandom,
+    ) -> Result<(Card, usize), Refusal> {
+        if !Player::public(self.hand[hand_index]).pinch_hitter {
+            return Err(Refusal::PinchHitUnavailable);
+        }
+        let mut recycled = 0;
+        // The outgoing PH player cannot be drawn as their own replacement.
+        let incoming = match source {
+            PinchHitSource::OnDeck => self.on_deck.take(),
+            PinchHitSource::Lineup => {
+                if self.lineup.is_empty() && !self.dugout.is_empty() {
+                    self.lineup = std::mem::take(&mut self.dugout);
+                    recycled = self.lineup.len();
+                    random.shuffle(&mut self.lineup);
+                }
+                self.lineup.pop()
+            }
+        }
+        .ok_or(Refusal::PinchHitUnavailable)?;
+        self.dugout.push(self.hand.remove(hand_index));
+        Ok((incoming, recycled))
+    }
+
     pub(super) fn arrange_opening(&mut self, action: Action) -> Result<(), Refusal> {
         match action {
             Action::KeepSix => Ok(()),

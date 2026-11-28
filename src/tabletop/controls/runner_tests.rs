@@ -18,7 +18,7 @@ fn scorebook(path: &Path, seed: u64, plays: [u8; 4]) -> (App, Entity) {
         .zip([SanFrancisco, NewYork].into_iter().cycle())
     {
         let view = game.observe(seat);
-        let Some(Decision::PlayCard { hand }) = &view.decision else {
+        let Some(Decision::PlayCard { hand, .. }) = &view.decision else {
             panic!("expected {seat:?} to play starter {serial}");
         };
         let card = hand

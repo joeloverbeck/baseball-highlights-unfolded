@@ -32,6 +32,7 @@ pub struct Interface {
     pub(super) selection: Option<Selection>,
     pub(super) runner_bases: [bool; 3],
     pub(super) opening_card: Option<card_focus::Target>,
+    pub(super) pinch_card: Option<card_focus::Target>,
     pub(super) error: Option<String>,
 }
 
@@ -57,6 +58,7 @@ impl Interface {
             }),
             runner_bases: [false; 3],
             opening_card,
+            pinch_card: None,
             error: None,
         };
     }
@@ -71,6 +73,8 @@ pub(super) enum Input {
     },
     ReadCard(card_focus::Region),
     SelectOpeningCard(card_focus::Region),
+    OpenPinchHit(card_focus::Target),
+    ClosePinchHit,
     Submit(Submission),
     Close,
 }
@@ -164,11 +168,37 @@ fn activate(
             select_opening_card(session, ui, region.target);
             card_focus.click(*region);
         }
+        Input::OpenPinchHit(target) => open_pinch_hit(session, ui, card_focus, *target),
+        Input::ClosePinchHit => close_pinch_hit(ui, card_focus),
         Input::Close => {
             ui.selection = None;
             ui.error = None;
         }
         Input::Submit(submission) => submit(session, ui, submission.clone()),
+    }
+}
+
+pub(super) fn open_pinch_hit(
+    session: &Session,
+    ui: &mut Interface,
+    interaction: &mut card_focus::Interaction,
+    target: card_focus::Target,
+) {
+    let view = session.game.observe(session.seat);
+    if ui.selection.is_none() && field::pinch_hit::options(&view, target).is_some() {
+        ui.pinch_card = Some(target);
+        ui.error = None;
+        interaction.clear_disclosure();
+    }
+}
+
+pub(super) fn close_pinch_hit(ui: &mut Interface, interaction: &mut card_focus::Interaction) {
+    if let Some(target) = ui.pinch_card.take() {
+        interaction.clear_disclosure();
+        interaction.click(card_focus::Region {
+            target,
+            part: card_focus::Part::Face,
+        });
     }
 }
 
@@ -439,7 +469,7 @@ pub fn draw(
     if let Some(position) = &view.field {
         field::draw(
             &mut commands,
-            field::Layout::for_view(size, &view, ui.selection),
+            field::Layout::for_view(size, &view, &ui),
             &view,
             position,
             &prints,
@@ -507,7 +537,9 @@ impl seat::Game for AgentTable {
             world.resource_mut::<Interface>().reset_for(&view);
         }
         let refresh_error = refreshed.is_err();
-        let selection = world.resource::<Interface>().selection;
+        let viewport = viewport(world);
+        let ui = world.resource::<Interface>();
+        let selection = ui.selection;
         let dugout_inspection = between_games::inspection(&view, selection);
         let round_history =
             (selection == Some(Selection::History) && view.field.is_none()).then(|| {
@@ -521,13 +553,13 @@ impl seat::Game for AgentTable {
         let market_inspection = market::reading(&view, interaction.visible());
         let hand_inspection = field::hand::reading(&view, interaction.visible());
         let glove_inspection = field::glove::reading(&view, interaction.visible());
+        let pinch_hit_inspection = field::pinch_hit::reading(&view, ui, interaction.visible());
         let on_deck_inspection = field::opening::on_deck_inspection(&view, selection);
         let focus = interaction.focus();
         let cards_in_motion = world.resource::<market_transfer::Playback>().moving();
         let observation = serde_json::to_value(&view).expect("public observation serializes");
-        let viewport = viewport(world);
         let stadium = view.field.as_ref().zip(viewport).and_then(|(game, size)| {
-            let layout = field::Layout::for_view(size, &view, selection);
+            let layout = field::Layout::for_view(size, &view, ui);
             if layout.opening && selection == Some(Selection::BuyRow) {
                 return None;
             }
@@ -560,6 +592,7 @@ impl seat::Game for AgentTable {
                 "market_inspection": market_inspection, "cards_in_motion": cards_in_motion,
                 "stadium": stadium, "hand_inspection": hand_inspection,
                 "glove_inspection": glove_inspection,
+                "pinch_hit_inspection": pinch_hit_inspection,
                 "round_history": round_history,
                 "refresh_error": refresh_error,
                 "dugout_inspection": dugout_inspection,

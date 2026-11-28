@@ -1,6 +1,7 @@
 pub(super) mod glove;
 pub(super) mod hand;
 pub(super) mod opening;
+pub(super) mod pinch_hit;
 pub(super) mod runner_targets;
 
 use super::{
@@ -42,13 +43,14 @@ impl Layout {
         }
     }
 
-    pub(super) fn for_view(size: Vec2, view: &Observation, selection: Option<Selection>) -> Self {
-        let reading = view
-            .field
-            .as_ref()
-            .is_some_and(|field| field.runner_choice.is_some())
+    pub(super) fn for_view(size: Vec2, view: &Observation, ui: &Interface) -> Self {
+        let reading = (ui.pinch_card.is_some()
+            || view
+                .field
+                .as_ref()
+                .is_some_and(|field| field.runner_choice.is_some()))
             && matches!(
-                selection,
+                ui.selection,
                 Some(Selection::BuyRow | Selection::OnDeck | Selection::Dugout(_))
             );
         Self::new(size, opening::on_opening_screen(view) || reading)
@@ -182,6 +184,22 @@ fn field_event(event: Event) -> Option<String> {
             "{} canceled all hits with Fastball.",
             club_name(seat)
         )),
+        Event::PinchHit {
+            seat,
+            outgoing,
+            source,
+            ..
+        } => {
+            let source = match source {
+                baseball_highlights_unfolded::PinchHitSource::OnDeck => "On Deck",
+                baseball_highlights_unfolded::PinchHitSource::Lineup => "the Lineup",
+            };
+            Some(format!(
+                "{} sent {} to the Dugout and pinch hit from {source}.",
+                seat.abbreviation(),
+                Player::describe(outgoing)?.name
+            ))
+        }
         Event::ImmediateHit {
             card, hit, runs, ..
         } => Some(resolved_hit(
@@ -473,8 +491,21 @@ fn adjacent(
                 GOLD,
             );
         }
-        text(heading, prompt(view, game), 34. * s, CREAM);
-        if game.glove_pending || game.runner_choice.is_some() || visitor_save_pending(view) {
+        text(
+            heading,
+            if ui.pinch_card.is_some() {
+                "Pinch hit".into()
+            } else {
+                prompt(view, game)
+            },
+            34. * s,
+            CREAM,
+        );
+        if ui.pinch_card.is_some()
+            || game.glove_pending
+            || game.runner_choice.is_some()
+            || visitor_save_pending(view)
+        {
             if let Some(threat) = threat_summary(game) {
                 text(heading, threat, 22. * s, FIELD_LABEL);
             }
@@ -488,7 +519,14 @@ fn adjacent(
         runner_targets::draw(root, layout, view, game, effect, prints, ui);
     }
     match &view.decision {
-        Some(Decision::PlayCard { hand }) => hand::draw(root, layout, view, hand, prints),
+        Some(Decision::PlayCard { hand, .. }) => {
+            if let Some(target) = ui.pinch_card {
+                opening::nav(root, layout, view);
+                pinch_hit::draw(root, layout, view, prints, target);
+            } else {
+                hand::draw(root, layout, view, hand, prints);
+            }
+        }
         Some(Decision::Glove { targets }) => {
             glove::draw_outcomes(root, layout, view, game, targets, ui.selection);
         }

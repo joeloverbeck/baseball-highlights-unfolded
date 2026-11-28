@@ -51,7 +51,7 @@ pub(in crate::tabletop) fn selected_card(
     let Source::Hand(slot, card) = target.source else {
         return None;
     };
-    let Some(Decision::ArrangeOpening { hand } | Decision::PlayCard { hand }) = &view.decision
+    let Some(Decision::ArrangeOpening { hand } | Decision::PlayCard { hand, .. }) = &view.decision
     else {
         return None;
     };
@@ -183,7 +183,7 @@ fn header(
     );
 }
 
-fn button(
+pub(super) fn button(
     root: &mut ChildSpawnerCommands,
     view: &Observation,
     order: u8,
@@ -406,6 +406,7 @@ pub(super) fn draw(
         Some(Selection::BuyRow) => "Buy Row".to_owned(),
         Some(Selection::Dugout(seat)) => format!("{} Dugout", seat.abbreviation()),
         Some(Selection::OnDeck) => "My On Deck".to_owned(),
+        None if ui.pinch_card.is_some() => "Pinch hit".to_owned(),
         _ => prompt(view, field),
     };
     let x = if market { 24. } else { 339. };
@@ -449,15 +450,35 @@ pub(super) fn draw(
         ));
     }
 
+    root.spawn((
+        Node {
+            border: UiRect::top(px(s)),
+            ..layout.place(0., 647., 1080., 73.)
+        },
+        BorderColor::all(EDGE),
+        BackgroundColor(HEADER),
+        Pickable::IGNORE,
+    ));
     match ui.selection {
-        Some(Selection::Dugout(_)) => {
-            label(
-                root,
-                layout.place(339., 110., 690., 48.),
-                "No players in the Dugout yet.",
-                16. * s,
-                LABEL,
-            );
+        Some(Selection::Dugout(seat)) => {
+            let dugout = &view.rosters[index(seat)].dugout;
+            if dugout.is_empty() {
+                label(
+                    root,
+                    layout.place(339., 110., 690., 48.),
+                    "No players in the Dugout yet.",
+                    16. * s,
+                    LABEL,
+                );
+            }
+            for (i, player) in dugout.iter().enumerate() {
+                let x = 355. + (i % 3) as f32 * 233.;
+                let y = if i < 3 { 109. } else { 377. };
+                root.spawn((layout.place(x, y, 174., 242.), Pickable::IGNORE))
+                    .with_children(|face| {
+                        picture(face, prints.front(player.card.identity), 174. * s, 242. * s)
+                    });
+            }
         }
         Some(Selection::OnDeck) => {
             if let Some(player) = on_deck_inspection(view, ui.selection) {
@@ -475,18 +496,12 @@ pub(super) fn draw(
                 );
             }
         }
+        None if let Some(target) = ui.pinch_card => {
+            super::pinch_hit::draw(root, layout, view, prints, target)
+        }
         _ => draw_cards(root, layout, view, prints, market),
     }
 
-    root.spawn((
-        Node {
-            border: UiRect::top(px(s)),
-            ..layout.place(0., 647., 1080., 73.)
-        },
-        BorderColor::all(EDGE),
-        BackgroundColor(HEADER),
-        Pickable::IGNORE,
-    ));
     if ui.selection.is_some() {
         button(
             root,
@@ -495,6 +510,8 @@ pub(super) fn draw(
             Name::Component("close-inspection".into()),
             if field.runner_choice.is_some() {
                 "Back to runners"
+            } else if ui.pinch_card.is_some() {
+                "Back to pinch hit"
             } else {
                 "Back to hand"
             },
@@ -505,6 +522,9 @@ pub(super) fn draw(
     } else {
         nav(root, layout, view);
         let card = selected_card(view, ui.opening_card);
+        let pinch_card = ui
+            .opening_card
+            .filter(|target| super::pinch_hit::options(view, *target).is_some());
         let action = match view.decision {
             Some(Decision::ArrangeOpening { .. }) => Some((
                 "set-on-deck",
@@ -516,7 +536,7 @@ pub(super) fn draw(
             }
             _ => None,
         };
-        if let Some((key, label, action)) = action {
+        if let Some((key, label, action)) = action.filter(|_| ui.pinch_card.is_none()) {
             button(
                 root,
                 view,
@@ -527,6 +547,18 @@ pub(super) fn draw(
                 label,
                 action.map(|action| Input::Submit(view.submission(action))),
                 layout.place(700., 661., 167., 42.),
+                s,
+            );
+        }
+        if let Some(target) = pinch_card.filter(|_| ui.pinch_card.is_none()) {
+            button(
+                root,
+                view,
+                1,
+                Name::Component("pinch-hit-options".into()),
+                "Pinch hit…",
+                Some(Input::OpenPinchHit(target)),
+                layout.place(879., 661., 184., 42.),
                 s,
             );
         }

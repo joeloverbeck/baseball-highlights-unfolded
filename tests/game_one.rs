@@ -8,6 +8,56 @@ use std::{collections::BTreeSet, fs, path::Path};
 const SF: Seat = Seat::SanFrancisco;
 const NY: Seat = Seat::NewYork;
 
+#[test]
+fn visitor_can_use_their_reserved_ph_player_once_and_reopen() {
+    use baseball_highlights_unfolded::PinchHitSource;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ph.json");
+    let mut game = Game::open_game_one(&path, Some(0)).unwrap();
+    let sf = game.observe(SF);
+    let ny = game.observe(NY);
+    let reserved = sf.rosters[0].hand.as_ref().unwrap()[2];
+    let outgoing = sf.rosters[0].hand.as_ref().unwrap()[0];
+    assert_eq!(reserved.identity.serial(), 2);
+    assert_eq!(outgoing.identity.serial(), 14);
+    game.submit(sf.submission(Action::SetOnDeck { card: reserved }))
+        .unwrap();
+    game.submit(game.observe(NY).submission(Action::SetOnDeck {
+        card: ny.rosters[1].hand.as_ref().unwrap()[2],
+    }))
+    .unwrap();
+
+    let manager = game.observe(SF);
+    let observer = game.observe(NY);
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(observer.decision, None);
+    assert_eq!(observer.rosters[0].on_deck, None);
+    let action = Action::PinchHit {
+        card: outgoing,
+        source: PinchHitSource::OnDeck,
+    };
+    assert_eq!(
+        game.submit(observer.submission(action)),
+        Err(Refusal::WrongSeat)
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let submission = manager.submission(action);
+    game.submit(submission.clone()).unwrap();
+    assert_eq!(game.submit(submission), Err(Refusal::StaleDecision));
+    let next = game.observe(NY);
+    let club = &next.rosters[0];
+    assert_eq!(club.dugout[0].card, outgoing);
+    assert_eq!(club.in_play[0].card, reserved);
+    assert_eq!(
+        (club.lineup, club.on_deck_count, club.hand_count),
+        (8, 0, 5)
+    );
+    assert_eq!(next.acting_manager, Some(NY));
+    assert!(next.field.as_ref().unwrap().threatened.is_empty());
+    assert_eq!(Game::open_game_one(path, None).unwrap().observe(NY), next);
+}
+
 fn saved_position(path: &Path) -> Value {
     let (_, payload) = unfolded_record_replacement::save::unseal(&fs::read(path).unwrap()).unwrap();
     payload["position"].clone()
@@ -175,7 +225,7 @@ fn seeded_deal_keeps_both_hands_private_until_the_visitor_opener() {
         let opener = reopened.observe(visitor);
         assert_eq!(opener.acting_manager, Some(visitor));
         assert_eq!(opener.field.as_ref().unwrap().acting, visitor);
-        let Some(Decision::PlayCard { hand }) = &opener.decision else {
+        let Some(Decision::PlayCard { hand, .. }) = &opener.decision else {
             panic!("setup must hand the Visitor its regulation play");
         };
         let card = hand[0].card;
@@ -237,7 +287,7 @@ fn play_card(game: &mut Game, seat: Seat, serial: u8) -> Card {
     assert_eq!(manager.acting_manager, Some(seat));
     assert_eq!(observer.acting_manager, Some(seat));
     assert_eq!(observer.decision, None);
-    let Some(Decision::PlayCard { hand }) = &manager.decision else {
+    let Some(Decision::PlayCard { hand, .. }) = &manager.decision else {
         panic!("expected the {seat:?} hand for starter {serial}");
     };
     let card = hand
@@ -455,7 +505,7 @@ fn pick_off_targets_the_runner_from_the_exact_proxy_before_settling_hits() {
     let path = dir.path().join("same-face.json");
     let mut game = start_regulation(&path, 2);
     let ny = game.observe(NY);
-    let Some(Decision::PlayCard { hand }) = ny.decision else {
+    let Some(Decision::PlayCard { hand, .. }) = ny.decision else {
         panic!("NY visits in seed 2");
     };
     let donor = hand
