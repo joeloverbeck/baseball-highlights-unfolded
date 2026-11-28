@@ -205,7 +205,14 @@ pub(super) fn draw_outcomes(
         let left = 1120. + slot as f32 * (width + gap);
         let hit = preview.cancelled.label().to_lowercase();
         let batter = Player::describe(hit_box.card).map_or("Batter", |player| player.name);
-        let caption = format!("Cancel {hit}");
+        let repeated = targets
+            .iter()
+            .any(|other| other.target != hit_box && other.cancelled == preview.cancelled);
+        let caption = if repeated {
+            format!("{} / Box {}", preview.cancelled.label(), hit_box.number)
+        } else {
+            format!("Cancel {hit}")
+        };
         let surviving = preview
             .surviving
             .iter()
@@ -253,7 +260,7 @@ pub(super) fn draw_outcomes(
                 Outline::new(px(4. * s), px(2. * s), Color::NONE),
             ))
             .with_children(|choice| {
-                text(choice, caption, 27. * s, INK);
+                text(choice, caption.as_str(), 27. * s, INK);
                 text(choice, remains, 22. * s, INK);
                 for change in movements {
                     text(choice, change, 20. * s, INK);
@@ -289,7 +296,12 @@ pub(super) fn draw_outcomes(
                     Outline::new(px(4. * s), px(2. * s), Color::NONE),
                 ))
                 .with_children(|action| {
-                    text(action, format!("Use Glove / Cancel {hit}"), 23. * s, DARK)
+                    let label = if repeated {
+                        format!("Use Glove / Box {}", hit_box.number)
+                    } else {
+                        format!("Use Glove / {caption}")
+                    };
+                    text(action, label, 23. * s, DARK)
                 });
         }
     }

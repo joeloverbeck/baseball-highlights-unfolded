@@ -104,7 +104,7 @@ pub(super) fn draw_face(
         name,
         label,
         if can_select {
-            Input::SelectOnDeck(region)
+            Input::SelectOpeningCard(region)
         } else {
             Input::ReadCard(region)
         },

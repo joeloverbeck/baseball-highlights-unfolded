@@ -378,12 +378,13 @@ impl Field {
             }
             Immediate::PickOff | Immediate::DoublePlay => {
                 let bases = self.diamonds[self.acting.opponent().index()].bases;
-                // The admitted opening ends before these teams can target a base runner.
+                // Zero targets requires no choice. Leave eligible runners for the
+                // manager to select once the runner decision is available.
                 if bases.iter().flatten().any(|runner| {
                     matches!(player.immediate(), Immediate::PickOff)
                         || runner.speed != RunnerSpeed::Fast
                 }) {
-                    return Err(Refusal::WrongDecision);
+                    return Err(Refusal::RunnerChoiceUnavailable);
                 }
                 None
             }

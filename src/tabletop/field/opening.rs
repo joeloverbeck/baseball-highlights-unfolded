@@ -44,9 +44,14 @@ pub(in crate::tabletop) fn selected_card(
     view: &Observation,
     target: Option<Target>,
 ) -> Option<Card> {
+    if !on_opening_screen(view) {
+        return None;
+    }
     let target = target.filter(|target| target.matches(view))?;
-    let (Source::Hand(slot, card), Some(Decision::ArrangeOpening { hand })) =
-        (target.source, &view.decision)
+    let Source::Hand(slot, card) = target.source else {
+        return None;
+    };
+    let Some(Decision::ArrangeOpening { hand } | Decision::PlayCard { hand }) = &view.decision
     else {
         return None;
     };
@@ -190,7 +195,8 @@ fn button(
 ) {
     let primary = matches!(
         &input,
-        Some(Input::Submit(submission)) if matches!(submission.action, Action::SetOnDeck { .. })
+        Some(Input::Submit(submission))
+            if matches!(submission.action, Action::SetOnDeck { .. } | Action::PlayCard { .. })
     );
     let node = Node {
         align_items: AlignItems::Center,
@@ -333,7 +339,10 @@ fn draw_cards(
             price(root, layout, x + width + 5., y + 9., offer.cost);
         }
     } else if let Some(hand) = &view.rosters[index(view.seat)].hand {
-        let can_select = matches!(view.decision, Some(Decision::ArrangeOpening { .. }));
+        let can_select = matches!(
+            view.decision,
+            Some(Decision::ArrangeOpening { .. } | Decision::PlayCard { .. })
+        );
         for (i, &card) in hand.iter().enumerate() {
             let player = Player::describe(card).expect("opening player");
             let x = left + (i % 3) as f32 * stride;
@@ -483,21 +492,33 @@ pub(super) fn draw(
         );
     } else {
         nav(root, layout, view);
-        if matches!(view.decision, Some(Decision::ArrangeOpening { .. })) {
-            let card = selected_card(view, ui.opening_card);
+        let card = selected_card(view, ui.opening_card);
+        let action = match view.decision {
+            Some(Decision::ArrangeOpening { .. }) => Some((
+                "set-on-deck",
+                "Set On Deck",
+                card.map(|card| Action::SetOnDeck { card }),
+            )),
+            Some(Decision::PlayCard { .. }) => {
+                Some(("play", "Play", card.map(|card| Action::PlayCard { card })))
+            }
+            _ => None,
+        };
+        if let Some((key, label, action)) = action {
             button(
                 root,
                 view,
                 0,
-                Name::Choice(card.map_or_else(
-                    || "set-on-deck".into(),
-                    |card| format!("set-on-deck-{}", card.identity),
-                )),
-                "Set On Deck",
-                card.map(|card| Input::Submit(view.submission(Action::SetOnDeck { card }))),
+                Name::Choice(
+                    card.map_or_else(|| key.into(), |card| format!("{key}-{}", card.identity)),
+                ),
+                label,
+                action.map(|action| Input::Submit(view.submission(action))),
                 layout.place(700., 661., 167., 42.),
                 s,
             );
+        }
+        if matches!(view.decision, Some(Decision::ArrangeOpening { .. })) {
             button(
                 root,
                 view,
