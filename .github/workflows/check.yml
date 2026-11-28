@@ -32,3 +32,5 @@ jobs:
         run: cargo +1.100.0 test --locked --no-default-features
       - name: Typecheck the Ubuntu app
         run: cargo +1.100.0 check --locked --all-targets
+      - name: Test Scorebook input and labels
+        run: cargo +1.100.0 test --locked --bin baseball-highlights-unfolded runner_tests
