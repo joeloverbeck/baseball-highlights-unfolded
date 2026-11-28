@@ -64,7 +64,7 @@ impl Interface {
 pub(super) enum Input {
     Inspect(Selection),
     ReadCard(card_focus::Region),
-    SelectOnDeck(card_focus::Region),
+    SelectOpeningCard(card_focus::Region),
     Submit(Submission),
     Close,
 }
@@ -153,7 +153,7 @@ fn activate(
             }
         }
         Input::ReadCard(region) => card_focus.click(*region),
-        Input::SelectOnDeck(region) => {
+        Input::SelectOpeningCard(region) => {
             select_opening_card(session, ui, region.target);
             card_focus.click(*region);
         }

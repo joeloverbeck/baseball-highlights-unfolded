@@ -21,7 +21,7 @@ const THIRD_REFILL: u8 = 69;
 const SEATS: [Seat; 2] = [Seat::SanFrancisco, Seat::NewYork];
 const FIRST_HOME: Seat = Seat::SanFrancisco;
 const GAME_TWO_HOME: Seat = FIRST_HOME.opponent();
-const OPENING_PLAYS: usize = 3;
+const REVIEWED_OPENING_PLAYS: usize = 3;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -86,6 +86,7 @@ pub enum Refusal {
     Ineligible,
     CardNotInHand,
     HitChanged,
+    RunnerChoiceUnavailable,
     Save(String),
 }
 
@@ -101,6 +102,7 @@ impl fmt::Display for Refusal {
             Self::Ineligible => "Choose an eligible player from the buyer’s In Play cards.",
             Self::CardNotInHand => "Choose a card from this manager’s hand.",
             Self::HitChanged => "That hit box is unavailable on the opposing play.",
+            Self::RunnerChoiceUnavailable => "Runner selection is unavailable in this build.",
             Self::Save(error) => return write!(formatter, "Series save: {error}"),
         };
         formatter.write_str(message)
@@ -573,20 +575,28 @@ impl Position {
 
     fn acting_manager(&self, market_review: bool) -> Option<Seat> {
         if let Phase::GameOne { pending } = self.phase {
-            return match pending {
-                [true, true] => None,
-                [true, false] => Some(Seat::SanFrancisco),
-                [false, true] => Some(Seat::NewYork),
-                [false, false] => self.opening.as_ref().map(Field::acting),
-            };
+            match pending {
+                [true, true] => return None,
+                [true, false] => return Some(Seat::SanFrancisco),
+                [false, true] => return Some(Seat::NewYork),
+                [false, false] => {}
+            }
         }
         if let Some(field) = &self.field_review {
             return field.manager();
         }
         if let Some(field) = &self.opening {
-            return field
-                .manager()
-                .or_else(|| (self.opening_plays() < OPENING_PLAYS).then(|| field.acting()));
+            return field.manager().or_else(|| {
+                let acting = field.acting();
+                let can_play = if matches!(self.phase, Phase::GameOne { .. }) {
+                    // Home's sixth play leaves the Visitor with an empty hand.
+                    // Its new threats stay on the field for the Visitor Save.
+                    !self.clubs[acting.index()].hand.is_empty()
+                } else {
+                    self.opening_plays() < REVIEWED_OPENING_PLAYS
+                };
+                can_play.then_some(acting)
+            });
         }
         match self.phase {
             Phase::Order => self.order_chooser(),
@@ -618,17 +628,15 @@ impl Position {
             _ => None,
         };
         let game_one = matches!(self.phase, Phase::GameOne { .. });
-        let decision = if game_one {
-            opening_setup
-                .filter(|pending| pending[seat.index()])
-                .map(|_| Decision::ArrangeOpening {
-                    hand: self.clubs[seat.index()]
-                        .hand
-                        .iter()
-                        .copied()
-                        .map(Player::public)
-                        .collect(),
-                })
+        let decision = if let Some(pending) = opening_setup {
+            pending[seat.index()].then(|| Decision::ArrangeOpening {
+                hand: self.clubs[seat.index()]
+                    .hand
+                    .iter()
+                    .copied()
+                    .map(Player::public)
+                    .collect(),
+            })
         } else if let Some(field) = &self.field_review {
             field.decision(seat)
         } else if let Some(field) = &self.opening {
@@ -714,7 +722,9 @@ impl Position {
     }
 
     fn apply(&mut self, choice: ManagerChoice, market_review: bool) -> Result<(), Refusal> {
-        if let Phase::GameOne { pending } = &mut self.phase {
+        if let Phase::GameOne { pending } = &mut self.phase
+            && pending.contains(&true)
+        {
             let index = choice.seat.index();
             if !pending[index] {
                 return Err(Refusal::WrongDecision);

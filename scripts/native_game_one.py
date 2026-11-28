@@ -1,18 +1,23 @@
-"""Exercise the Expert opening through the normal desktop and both manager seats."""
+"""Exercise the Expert deal and regulation through the desktop and both manager seats."""
 
 import argparse
 from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import partial
+import json
 from pathlib import Path
 import tempfile
 
 from native_buy_round import build, capture_when, check_display, click, close, launch, position, require, wait_for, xdotool
-from native_game_two import file_digest, manager, observe
-from native_market import client_bounds
+from native_game_two import activate as trace_click, file_digest, manager, observe, play
+from native_glove import capture_review, choice_point, no_choices, pawn_at, selection_is
+from native_market import client_bounds, move
+from native_stadium import BOARD, action_span, check_park, faces_visible, geometry
 
 
 TITLE = "Baseball Highlights / Expert Game 1"
 SIZES = ((1080, 720), (1280, 800), (3840, 2160))
+STARTUP_TIMEOUT = 30
 PAPER = (248, 238, 217)
 GOLD = (255, 197, 125)
 DISABLED = (38, 58, 61)
@@ -141,9 +146,18 @@ def replay_managers(executable, assets, root, seed, reserve_index):
             for i, request in enumerate(requests):
                 reply = observe(request)
                 check_private(reply, i)
-                require(reply["observation"]["acting_manager"] == visitor
-                        and "opening_setup" not in reply["observation"]
+                view = reply["observation"]
+                acting = view["seat"] == visitor
+                require(view["acting_manager"] == visitor and "opening_setup" not in view
+                        and "hand" not in view["rosters"][1 - i]
+                        and bool(view["decision"]) == acting
                         and not names(reply, "choice"), "Visitor must own the opener after setup")
+                if acting:
+                    require(view["decision"]["decision"] == "play_card"
+                            and len(view["decision"]["hand"]) == 6,
+                            "The Visitor must be able to play from the dealt six")
+                require({"inspect-buy-row", "inspect-on-deck", "inspect-sf-dugout", "inspect-ny-dugout"}
+                        <= names(reply, "component"), "Both seats need read-only inspections at the opener")
 
     return OpeningReplay(initial_position, initial, pending_digest, file_digest(save))
 
@@ -151,7 +165,8 @@ def replay_managers(executable, assets, root, seed, reserve_index):
 def check_fresh_desktop(executable, assets, root, expected):
     save = root / "fresh-desktop.json"
     with launch(executable, save, assets, root / "fresh-desktop.log", "sf", title=TITLE,
-                args=("--seed", "0"), origin=(0, 0), game_one=True) as (game, window, _):
+                args=("--seed", "0"), origin=(0, 0), game_one=True,
+                startup_timeout=STARTUP_TIMEOUT) as (game, window, _):
         require(position(save) == expected.initial_position, "Normal launch must create the seeded deal")
         close(game, window)
 
@@ -170,7 +185,7 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
 
     def open_seat(index, label):
         return launch(executable, save, assets, root / f"{label}.log", seats[index],
-                      title=TITLE, origin=(0, 0), game_one=True)
+                      title=TITLE, origin=(0, 0), game_one=True, startup_timeout=STARTUP_TIMEOUT)
 
     def resize(window):
         xdotool("windowsize", "--sync", window, *size)
@@ -265,7 +280,166 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
     with open_seat(visitor_index, "visitor") as (game, window, _):
         bounds = resize(window)
         capture(bounds, "visitor-opener", 42, 537, PANEL)
+        capture(bounds, "play-awaits-selection", 713, 669, DISABLED)
         close(game, window)
+
+
+def regulation_managers(executable, assets, root, initial):
+    save = root / "managers.json"
+    save.write_bytes(initial)
+    trace = []
+    with ExitStack() as exits:
+        transcript = exits.enter_context((root / "regulation.jsonl").open("w"))
+        seats = ("sf", "ny")
+        sessions = {seat: exits.enter_context(ExitStack()) for seat in seats}
+
+        def open_seat(seat, evidence):
+            return sessions[seat].enter_context(
+                manager(executable, save, assets, evidence, transcript, seat, game_one=True)
+            )
+
+        def choose(seat, kind, name):
+            return trace_click(requests[seat], seat, trace, save, kind, name)
+
+        requests = {seat: open_seat(seat, root) for seat in seats}
+        for request in requests.values():
+            activate(request, "choice", "keep-six")
+        opener = save.read_bytes()
+        visitor = observe(requests["sf"])
+        identity = "ST-002"
+        activate(requests["sf"], "component", f"inspect-{identity}")
+        read_piles(requests["sf"], save, visitor["observation"])
+        require(f"play-{identity}" in names(observe(requests["sf"]), "choice"),
+                "Returning from the opening desk must retain the Visitor's selected player")
+
+        # Seed 0, both keep six. See tests/game_one.rs for the printed-rule expectations.
+        sf = (2, 9, 15, 3, 14, 13)
+        ny = (58, 46, 51, 52, 53, 60)
+        for round_cards in zip(sf, ny):
+            for seat, serial in zip(seats, round_cards):
+                identity = f"ST-{serial:03d}"
+                view = play(partial(choose, seat), identity)
+                require(view["events"][-1]["event"] in ("threats_placed", "card_played"),
+                        f"Expected a settled play or pending Glove for {identity}")
+                if serial == 46:
+                    before = save.read_bytes()
+                    pending = observe(requests[seat])
+                    observer = observe(requests["sf"])
+                    require(pending["observation"]["field"] == observer["observation"]["field"]
+                            and observer["observation"]["decision"] is None
+                            and not ({"glove-hit-box-1", "glove-hit-box-2"} & names(observer, "component")),
+                            "SF must observe the public field while NY chooses its Glove box")
+                    sessions[seat].close()
+                    reopened = root / "reopened-glove"
+                    reopened.mkdir()
+                    resumed = requests[seat] = open_seat(seat, reopened)
+                    require(observe(resumed)["observation"] == pending["observation"]
+                            and save.read_bytes() == before,
+                            "The returning NY manager must have the same pending Glove")
+                    for box in (1, 2):
+                        preview = observe(resumed)
+                        control = next(item for item in preview["table"]["controls"]
+                                       if item["component"] == f"glove-hit-box-{box}")
+                        require(f"box {box}." in control["label"],
+                                "The identical printed hits need distinct box labels")
+                        choose(seat, "component", f"glove-hit-box-{box}")
+                        require(save.read_bytes() == before, "A Glove preview changed the live save")
+                    choose(seat, "choice", "commit-glove-target")
+
+        for request in requests.values():
+            final = observe(request)
+            view = final["observation"]
+            require(view["acting_manager"] is None and view["decision"] is None
+                    and all(r["hand_count"] == 0 and len(r["in_play"]) == 6 for r in view["rosters"])
+                    and [diamond["score"] for diamond in view["field"]["diamonds"]] == [5, 2]
+                    and [hit["hit"] for hit in view["field"]["threatened"]] == ["triple"]
+                    and final["table"]["stadium"]["prompt"] == "Visitor Save pending",
+                    "Both managers must stop at Home's unspent triple, SF 5 / NY 2")
+
+    (root / "regulation-controls.json").write_text(json.dumps([vars(item) for item in trace], indent=2) + "\n")
+    return opener, trace, save.read_bytes()
+
+
+def regulation_desktop(executable, assets, root, size, replay):
+    root.mkdir()
+    opener, trace, expected = replay
+    save = root / "desktop.json"
+    save.write_bytes(opener)
+    width, height = size
+    scale, park, faces = geometry(size)
+    opening_scale = min(width / 1080, height / 720)
+    opening_offset = ((width - 1080 * opening_scale) / 2, (height - 720 * opening_scale) / 2)
+
+    def opening_point(x, y):
+        return tuple(round(origin + coordinate * opening_scale)
+                     for origin, coordinate in zip(opening_offset, (x, y)))
+
+    with ExitStack() as exits:
+        def open_seat(seat, suffix=""):
+            x = width + 32 if seat == "ny" and 2 * width + 32 <= 4096 else 0
+            game, window, _ = exits.enter_context(launch(
+                executable, save, assets, root / f"{seat}{suffix}.log", seat,
+                title=TITLE, origin=(x, 0), game_one=True, startup_timeout=STARTUP_TIMEOUT,
+            ))
+            bounds = (x, 0, x + width, height)
+            xdotool("windowsize", "--sync", window, *size)
+            wait_for(lambda: client_bounds(window) == bounds, f"actual {size} {seat} client")
+            return game, window, bounds
+
+        windows = {seat: open_seat(seat) for seat in ("sf", "ny")}
+        face = None
+        for step, entry in enumerate(trace, 1):
+            if entry.name == "glove-hit-box-1":
+                game, window, _ = windows["ny"]
+                close(game, window)
+                windows["ny"] = open_seat("ny", "-reopened-glove")
+            _, window, bounds = windows[entry.seat]
+            xdotool("windowraise", window, "windowfocus", "--sync", window)
+
+            def picture(label, ready):
+                return capture_when(bounds, root / f"{step:02}-{label}.png", ready)
+
+            if entry.name.startswith("inspect-ST-"):
+                identity = entry.name.removeprefix("inspect-")
+                club = position(save)["clubs"][("sf", "ny").index(entry.seat)]
+                hand = club["hand"]
+                index = next(i for i, card in enumerate(hand) if card["identity"] == identity)
+                if step == 1:
+                    picture("visitor-opener", lambda image: image.getpixel(opening_point(42, 537)) == PANEL)
+                    point = opening_point(442 + 233 * (index % 3), 230 if index < 3 else 498)
+                else:
+                    face = faces[index]
+                    rendered = picture("hand", lambda image: faces_visible(image, faces[:len(hand)], scale)
+                                       and image.getpixel(((park[0] + park[2]) // 2, park[3] + 2)) == BOARD)
+                    check_park(rendered, park)
+                    point = ((face[0] + face[2]) // 2, (face[1] + face[3]) // 2)
+            elif entry.name.startswith("play-ST-"):
+                if step == 2:
+                    picture("visitor-play", lambda image: image.getpixel(opening_point(713, 669)) == GOLD)
+                    point = opening_point(780, 682)
+                else:
+                    rendered = picture("play", lambda image: action_span(image, face, scale))
+                    start, end = action_span(rendered, face, scale)
+                    x = (face[0] + face[2]) // 2
+                    move(window, (x, (face[3] + start) // 2))
+                    point = (x, (start + end) // 2)
+            elif entry.name.startswith("glove-hit-box-"):
+                box = int(entry.name[-1])
+                capture_review(bounds, root / f"{step:02}-before-box-{box}.png",
+                               lambda image: selection_is(image, None if box == 1 else 1))
+                point = choice_point(size, box)
+            else:
+                require(entry.name == "commit-glove-target", f"Unknown control {entry.name}")
+                capture_review(bounds, root / f"{step:02}-use-glove.png", lambda image: selection_is(image, 2))
+                point = choice_point(size, 2, commit=True)
+            click(window, point)
+            wait_for(lambda: file_digest(save) == entry.save_digest, f"{entry.seat} / {entry.label}")
+
+        for seat, (_, window, bounds) in windows.items():
+            xdotool("windowraise", window, "windowfocus", "--sync", window)
+            capture_review(bounds, root / f"save-pending-{seat}.png",
+                           lambda image: no_choices(image) and pawn_at(image, 1))
+        require(save.read_bytes() == expected, "Desktop regulation replay differs from both manager seats")
 
 
 def main():
@@ -288,6 +462,11 @@ def main():
         route = root / f"seed-{seed}"
         route.mkdir()
         traces[seed] = replay_managers(executable, args.assets, route, seed, reserving)
+    regulation = root / "regulation"
+    regulation.mkdir()
+    replay = regulation_managers(executable, args.assets, regulation, traces[0].initial)
+    for size in SIZES:
+        regulation_desktop(executable, args.assets, regulation / f"{size[0]}x{size[1]}", size, replay)
     check_fresh_desktop(executable, args.assets, root, traces[0])
     for size, seed, visitor in zip(SIZES, (0, 2, 2), (0, 1, 1)):
         replay_desktop(executable, args.assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, traces[seed])

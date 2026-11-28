@@ -354,11 +354,12 @@ pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
                 club_name(game.acting)
             )
         }
+    } else if visitor_save_pending(view) {
+        "Visitor Save pending".into()
     } else if view.acting_manager.is_none() {
-        if view.standing.is_some() {
-            "Game 2 opening complete".into()
-        } else {
-            "Glove resolved".into()
+        match view.standing {
+            Some(_) => "Game 2 opening complete".into(),
+            None => "Glove resolved".into(),
         }
     } else if opening(view) {
         if view.acting_manager == Some(view.seat) {
@@ -379,6 +380,10 @@ pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
             (_, false) => "Choose the next player".into(),
         }
     }
+}
+
+fn visitor_save_pending(view: &Observation) -> bool {
+    view.acting_manager.is_none() && view.standing.is_some_and(|standing| standing.game == 1)
 }
 
 fn adjacent(
@@ -428,7 +433,7 @@ fn adjacent(
             );
         }
         text(heading, prompt(view, game), 34. * s, CREAM);
-        if game.glove_pending {
+        if game.glove_pending || visitor_save_pending(view) {
             if let Some(threat) = threat_summary(game) {
                 text(heading, threat, 22. * s, FIELD_LABEL);
             }

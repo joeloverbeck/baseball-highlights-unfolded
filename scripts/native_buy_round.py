@@ -24,8 +24,8 @@ SF_FIRST = (966, 641)
 ROUND_HISTORY = (1160, 52)
 
 
-def wait_for(check, description):
-    deadline = time.monotonic() + 12
+def wait_for(check, description, *, timeout=12):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         result = check()
         if result:
@@ -76,7 +76,8 @@ def launch_args(args, game_one):
 
 
 @contextmanager
-def launch(executable, save, assets, log, seat=None, *, title=TITLE, args=(), origin=None, game_one=False):
+def launch(executable, save, assets, log, seat=None, *, title=TITLE, args=(), origin=None,
+           game_one=False, startup_timeout=12):
     command = [executable, "--save", str(save), *launch_args(args, game_one)]
     if seat:
         command += ["--seat", seat]
@@ -98,7 +99,7 @@ def launch(executable, save, assets, log, seat=None, *, title=TITLE, args=(), or
             return match.stdout.strip() if match.returncode == 0 else None
 
         try:
-            window = wait_for(find_window, f"the game window. See {log}")
+            window = wait_for(find_window, f"the game window. See {log}", timeout=startup_timeout)
             print(f"Vulkan adapter ({log.stem}) {vulkan_adapter(log)}", flush=True)
             if origin is not None:
                 xdotool("windowmove", "--sync", window, *origin)
