@@ -31,3 +31,17 @@ The face-down pile of players demoted from a team's active roster.
 **Dugout**
 
 A team's face-up discard pile, which both managers may inspect. It receives the players still **In Play** after buying. A required draw from an empty **Lineup** returns the shuffled **Dugout** to the **Lineup**.
+
+## Managing a mini-game
+
+**On Deck**
+
+A player a manager sets aside face down from the opening six and replaces with a draw. The manager may inspect that player, bring them in as a **Pinch Hitter**, or reveal them for the **Visitor Save**.
+
+**Pinch Hitter**
+
+A player brought in from **On Deck** or the unseen top of the **Lineup** in place of a PH-marked card from hand. The outgoing player goes to the **Dugout** and the incoming player makes the play.
+
+**Visitor Save**
+
+The Visitor’s optional defensive response to Home’s sixth play. The Visitor may reveal their **On Deck** player or the unseen top of their **Lineup**, resolve any defensive Immediate Action, and send the revealed player to the **Dugout** before Home’s remaining threats resolve.

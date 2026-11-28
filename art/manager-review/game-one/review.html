@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game one · Manager design review</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark}body{margin:0;background:#0c2023;color:#f6ecd8;font:16px system-ui,sans-serif}
+main{height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+nav,footer{display:flex;align-items:center;gap:.9rem;flex-wrap:wrap;padding:.55rem 1.2rem;background:#132b2d}
+label{display:flex;align-items:center;gap:.45rem}select,button,a{font:inherit;color:inherit}
+select,button{padding:.35em .6em;border:1px solid #69877e;border-radius:4px;background:#1d3838}
+button{cursor:pointer}button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #f5bd77;outline-offset:2px}
+figure{margin:0;min-height:0;display:flex;position:relative;align-items:center;justify-content:center;background:#081b1d}
+img{width:100%;height:100%;object-fit:contain}footer{justify-content:space-between;font-size:.9rem}
+#caption{flex:1;min-width:18rem}a{color:#f5bd77}#error{position:absolute;background:#142628;padding:1rem}
+</style>
+<main>
+<nav aria-label="Design comparison">
+<label>Position <select id="scene"></select></label>
+<label>Direction <select id="style">
+<option value="mix">Recommended combination</option>
+<option value="dugout">Dugout rail</option><option value="scorebook">Scorebook</option><option value="tickets">Player ticket</option>
+</select></label>
+<button id="previous" type="button">Previous position</button><button id="next" type="button">Next position</button>
+</nav>
+<figure><img id="frame" alt=""><p id="error" hidden>Open this study in the owner checkout with its private FigCraft exports.</p></figure>
+<footer><span id="caption" aria-live="polite"></span><a id="original" target="_blank" rel="noopener">Full-size frame</a></footer>
+</main>
+<script>
+const scenes = [
+ ['opening','Opening six and On Deck','tickets','The selected face stays large while you compare keeping six with reserving one.'],
+ ['ph','Pinch hitting','dugout','Compare the outgoing PH player, the known On Deck face and the unseen Lineup top.'],
+ ['target','Pick Off','scorebook','Match each base and speed to its runner before removing one or passing.'],
+ ['double','Double Play','scorebook','See the selected runner, the second eligible runner and how many will be removed.'],
+ ['save','Visitor Save','dugout','Compare known defense, the blind draw and declining against the same home run.'],
+ ['extra','Extra innings · choose','tickets','Inspect the selected hand card while deciding how to commit.'],
+ ['sealed','Extra innings · waiting','scorebook','Show which manager has committed and keep both choices sealed.'],
+ ['reveal','Extra innings · reveal','dugout','Read both public faces together and follow Home, Visitor and surviving hits.'],
+ ['cleanup','Unused On Deck','tickets','Keep the reserved player visible while comparing its two destinations.'],
+ ['earned','Final score and revenue','scorebook','Read the recorded result and the two earnings lines before entering the Buy Round.'],
+ ['long','Nine In Play after extras','scorebook','Find the ninth contributor with all six offers still visible.']
+];
+const labels={dugout:'Dugout rail',scorebook:'Scorebook',tickets:'Player ticket'};
+const $=id=>document.getElementById(id);
+for(const [key,title] of scenes) $('scene').add(new Option(title,key));
+function show(){
+ const [key,title,recommended,note]=scenes[$('scene').selectedIndex];
+ const style=$('style').value==='mix'?recommended:$('style').value;
+ const path='private/'+style+'-'+key+'.png';
+ $('error').hidden=true;$('frame').src=path;$('frame').alt=title+' · '+labels[style]+'. '+note;
+ $('original').href=path;$('caption').textContent=labels[style]+' · '+note;
+ history.replaceState(null,'','#'+key+'/'+$('style').value);
+}
+const [scene,style]=location.hash.slice(1).split('/');
+$('scene').value=scenes.some(s=>s[0]===scene)?scene:'save';
+$('style').value=style in labels || style==='mix'?style:'mix';
+$('previous').onclick=()=>move(-1);$('next').onclick=()=>move(1);
+function move(n){$('scene').selectedIndex=($('scene').selectedIndex+n+scenes.length)%scenes.length;show()}
+$('frame').onerror=()=>{$('error').hidden=false};
+$('scene').onchange=show;$('style').onchange=show;show();
+</script>
+</html>

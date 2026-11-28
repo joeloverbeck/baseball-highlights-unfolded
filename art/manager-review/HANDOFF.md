@@ -168,3 +168,29 @@ The owner-local `hybrid-graphics.vectorcraft` holds the refined two-row and one-
 The approved native build uses a 1920 × 1080 layout, with the 1034 × 603 park moved up to make room for the larger public cards. Hand help opens over the upper outfield. The pointer can reach it through the gaps beside and below the hand. Both native clients matched the manager replay byte for byte. The demotion capture checked both bands, the nearby action and the same six unobscured market faces at 1080 × 720 and 3840 × 2160. See `baseball-native-game-two.ncgcxeem`, `baseball-native-stadium.m3mmg6qq` and `baseball-striped-demotion.xzmurbeo` under `~/.cache/agent-tmp`. The launcher in the comparison uses the tested executable with SHA-256 `0f328df55787c6f352399c7ad4e384390492ddfa9e32cc1f59a9140c0a41fbbf`.
 
 Follow-up rules consulted include AGENT-3/4/5, EVID-3/4/5/6/8, FID-4, OPS-1/3/4/7, REP-2, SIM-1/3 and WORK-3/5.
+
+## SF–NY game one through its earned Buy Round
+
+On November 28 the owner selected this milestone under [the first playable, #3](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues/3). The design comparison uses the owner-local FigCraft source and frame exports in `game-one/private/`.
+
+### Owner-selected combination
+
+Open [the three-direction comparison](game-one/review.html) maximized. Switch **Direction** at the same **Position**. **Recommended combination** presents the owner-selected frame at each decision. The frames use independent illustrated positions, with NY hosting and SF visiting. The shipped series must handle either club hosting. These static studies support choosing a layout. The native app still has to demonstrate input, confidentiality, readability and every rules consequence.
+
+| Direction | Best use | Tradeoff |
+| --- | --- | --- |
+| Dugout rail | See both physical card sources side by side during PH or a Visitor Save, and both clubs' faces at joint reveal. | Space reserved for a card leaves less room for a long explanation. A large roster needs another page. |
+| Scorebook | Compare eligible runners, distinguish selected targets and count, and trace extra-inning revenue lists back to the exact faces. Use it for sealed waiting, final result and itemized revenue. | Thumbnails give less detail than the large rail faces. Ordinary card inspection must remain available. |
+| Player ticket | Keep the selected face large when reserving a player On Deck, committing from hand or deciding where an unused On Deck card goes. | It privileges one face. Comparing multiple sources requires more reading. Grouping contributions by dollar amount changes their visual order. |
+
+Preserve the accepted field, Home pennant, mirrored In Play slots, score versus series wins, nearby focus help, market and transfer behavior in the native app. The studies focus on the new decision area. Provide read-only access to both Dugouts, the market and the manager's own On Deck card while retaining the pending decision. Double Play allows a subset of up to two eligible runners, including none. Commit the selected set once. For extra innings, also inspect the view of the manager still choosing. It must disclose no hidden card or PH source in any control, zone count, Dugout, history or diagnostic before joint reveal.
+
+The three plate designs are `game-one/{dugout,scorebook,tickets}.vectorcraft`, exported by VectorCraft 0.24.1 at scale 2. The existing Press Box field was reproduced byte for byte by hiding objects 29 and 30 in `park-0.vectorcraft` and exporting at scale 1. FigCraft 0.18.1 source is `game-one/private/game-one-review.figcraft` (SHA-256 `54b3acca3ab212e21d36af4dc85ab773e484ff4952ce016524f80c30c37ae340`). The editable frames are named by direction and position title. Export at scale 2 for the 3200 × 1800 PNGs. Frame 856 re-exported byte for byte as `scorebook-long.png`. Both 1080 × 720 and 3840 × 2160 headless browser checks loaded all 33 direction/position frames and all 11 recommended views.
+
+### Rules and implementation references
+
+[Spec #41](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues/41) records the approved scope, sibling source audit, independent rules checks and current ticket dependencies. Its shared shuffle prerequisite applies to animation work. Follow the linked issues for implementation status.
+
+The [competitive rules](../../docs/foundation/rules.md#ties-cleanup-and-buying--rb-79) record the agreed per-club mid-draw procedure and which physical players earn revenue or remain eligible for demotion. The [source register](../../docs/foundation/sources.md#extra-inning-exhaustion) records the edition history.
+
+The accepted [opening hand](opening-hand/REVIEW.md) has its own design and native verification record. [Issue #45](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues/45#issuecomment-7245874178) records the two-seat regulation replay through Home's sixth card. The full #41 route still requires native checks for its remaining decisions.
