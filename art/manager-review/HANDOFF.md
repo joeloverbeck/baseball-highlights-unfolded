@@ -152,3 +152,19 @@ The owner-confirmed read-only agent traced Mudsong, Cuba Libre and unfolded-tabl
 Issue #28 records the selected design and verification criteria. The repository contains the glossary, foundations, review pages and publishable design sources. Opening the illustrated review pages requires the matching owner-local private assets. Game implementation, the upstream hover migration and native owner acceptance remain pending.
 
 Consulted PURP-3, WORK-1/2/3/5/6, EVID-1–8, SEM-1/2, REP-1/2/3, AUTH-1/2/3, GOV-1, ADOPT-1/2, OPS-1/2/4/7, AGENT-1–5 and the adopted modules.
+
+### Playthrough follow-up
+
+The local review starts from PR #39 at `6aa2df3ddb56c63d741ad6d0e8c769b08308b6dc`. The order page and the five faces inside either public Dugout are now read-only. The actual Buy Round and demotion still offer their card help and legal actions.
+
+The focused order and Dugout routes passed at 1080 × 720 and 3840 × 2160. The full native Foxx and Maris playthrough at both sizes matched the manager replay save byte for byte. The comparison page launches the same tested executable by absolute location and creates a fresh two-seat scratch save.
+
+The [owner-local comparison](match/private/owner-follow-up/review.html) retains the original alternatives and the combined design the owner approved for implementation. The native game uses alternating full-width Scorecard rows for buying, demotion, the hand and public In Play cards. The mirrored strip pairs SF on the left with NY on the right below the 1034 × 603 park. The waiting cue identifies the next manager and the play account gives each threat once. The live runner labels appear beside the corresponding club's card when runners occupy bases.
+
+The comparison uses the existing field and printed marks. VectorCraft 0.24.1 reproduced `park-0.vectorcraft` with objects 29 and 30 hidden at scale 1. It reproduced artboards 0–3 from `symbols/print.vectorcraft` at scale 3. Both exports matched the reference PNGs byte for byte. The new panel drawings are in `match/private/owner-follow-up/review-graphics.vectorcraft`. The owner-local `owner-review.figcraft` contains the help frames 2/61/120, the match frames 179/217/245, 287/325/353 and 395/434/461, and the combined frame 504. Export each frame at scale 1 in FigCraft 0.18.1.
+
+The owner-local `hybrid-graphics.vectorcraft` holds the refined two-row and one-row papers and the shared player strip. Export artboards 0–2 at scale 1. Use FigCraft 0.18.1 to export `hybrid-review.figcraft` at scale 1. Frames 549 and 761 show two marks and one mark. Frames 608, 646 and 674 show the opening hand, waiting for NY and Glove. Frame 716 shows the selected combination. The three match exports change pixels only within the original player-slot area, with the park and decision space identical to Fixed player slots.
+
+The approved native build uses a 1920 × 1080 layout, with the 1034 × 603 park moved up to make room for the larger public cards. Hand help opens over the upper outfield. The pointer can reach it through the gaps beside and below the hand. Both native clients matched the manager replay byte for byte. The demotion capture checked both bands, the nearby action and the same six unobscured market faces at 1080 × 720 and 3840 × 2160. See `baseball-native-game-two.ncgcxeem`, `baseball-native-stadium.m3mmg6qq` and `baseball-striped-demotion.xzmurbeo` under `~/.cache/agent-tmp`. The launcher in the comparison uses the tested executable with SHA-256 `0f328df55787c6f352399c7ad4e384390492ddfa9e32cc1f59a9140c0a41fbbf`.
+
+Follow-up rules consulted include AGENT-3/4/5, EVID-3/4/5/6/8, FID-4, OPS-1/3/4/7, REP-2, SIM-1/3 and WORK-3/5.
