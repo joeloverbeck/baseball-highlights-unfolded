@@ -13,8 +13,13 @@ from native_market import client_bounds
 
 TITLE = "Baseball Highlights / Expert Game 1"
 SIZES = ((1080, 720), (1280, 800), (3840, 2160))
-CREAM = (247, 232, 204)
-GOLD = (245, 199, 122)
+PAPER = (248, 238, 217)
+GOLD = (255, 197, 125)
+DISABLED = (38, 58, 61)
+PANEL = (23, 50, 56)
+BACKGROUND = (16, 38, 43)
+PRICE = (40, 67, 71)
+POINTED = (167, 214, 201)
 
 
 @dataclass(frozen=True)
@@ -93,12 +98,30 @@ def replay_managers(executable, assets, root, seed, reserve_index):
             for i, reply in enumerate(replies):
                 check_private(reply, i)
                 read_piles(requests[i], save, views[i])
+            reserve = requests[reserve_index]
             card = views[reserve_index]["rosters"][reserve_index]["hand"][2]
             exact = card["identity"]
-            inspected = activate(requests[reserve_index], "component", f"inspect-{exact}")
-            require(inspected["table"]["hand_inspection"]["card"] == card,
-                    "The Player ticket must inspect the physical player")
-            activate(requests[reserve_index], "choice", f"set-on-deck-{exact}")
+            face = f"inspect-{exact}"
+            choice = f"set-on-deck-{exact}"
+            before = file_digest(save)
+            first = observe(reserve)
+            reserve("point", "pointed", revision=first["revision"], component=face)
+            hovered = observe(reserve)
+            require(hovered["table"]["hand_inspection"]["card"] == card
+                    and choice not in names(hovered, "choice"),
+                    "Hover must disclose the exact face without enabling Set On Deck")
+            confirmed = activate(reserve, "component", face)
+            require(choice in names(confirmed, "choice") and file_digest(save) == before,
+                    "Selection must enable Set On Deck without committing it")
+            other = views[reserve_index]["rosters"][reserve_index]["hand"][0]
+            reserve("point", "pointed", revision=confirmed["revision"], component=f"inspect-{other['identity']}")
+            hovered = observe(reserve)
+            require(hovered["table"]["hand_inspection"]["card"] == other and choice in names(hovered, "choice"),
+                    "The card being read must be independent of the selected player")
+            read_piles(reserve, save, views[reserve_index])
+            require(choice in names(observe(reserve), "choice"),
+                    "Returning from an inspection must retain the selected player")
+            activate(reserve, "choice", choice)
             pending_digest = file_digest(save)
             pending_replies = [observe(request) for request in requests]
             for i, reply in enumerate(pending_replies):
@@ -139,8 +162,8 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
     save.write_bytes(expected.initial)
     width, height = size
     seats = ("sf", "ny")
-    scale = min(width / 1920, height / 1080)
-    offset = ((width - 1920 * scale) / 2, (height - 1080 * scale) / 2)
+    scale = min(width / 1080, height / 720)
+    offset = ((width - 1080 * scale) / 2, (height - 720 * scale) / 2)
 
     def point(x, y):
         return tuple(round(origin + coordinate * scale) for origin, coordinate in zip(offset, (x, y)))
@@ -160,50 +183,88 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
         return capture_when(bounds, root / f"{name}.png",
                             lambda image: image.getpixel(target) == color)
 
+    def move(window, x, y):
+        xdotool("mousemove", "--window", window, *point(x, y), "sleep", "0.14")
+
     with open_seat(reserve_index, "reserve") as (game, window, _):
         bounds = resize(window)
         require(save.read_bytes() == expected.initial, "Opening must preserve the exact starting record")
-        capture(bounds, "opening", 1420, 917, CREAM)
+        capture(bounds, "opening-disabled", 713, 669, DISABLED)
         before = file_digest(save)
-        click(window, point(147, 965))
-        click(window, point(1190, 343))
-        capture(bounds, "buy-row", 1140, 530, CREAM)
-        click(window, point(1180, 959))
-        for x, name in ((402, "sf-dugout"), (681, "ny-dugout")):
-            click(window, point(x, 964))
-            capture(bounds, name, 1140, 941, CREAM)
-            click(window, point(1190, 960))
-        require(file_digest(save) == before, "Public desktop inspections changed the save")
-        click(window, point(1438, 345))
-        capture(bounds, "player-ticket", 1440, 835, GOLD)
+        move(window, 441, 222)
+        read = capture(bounds, "hover-without-selection", 305, 305, PAPER)
+        require(read.getpixel(point(713, 669)) == DISABLED,
+                "Hover must leave Set On Deck disabled")
         if size == SIZES[0]:
-            xdotool("key", "--clearmodifiers", "Tab", "Return")
+            # The first three Tab stops are the top three faces. Enter selects
+            # the focused face, with the same pending revision as a click.
+            for _ in range(3):
+                xdotool("key", "--clearmodifiers", "Tab", "sleep", "0.14")
+            xdotool("key", "--clearmodifiers", "Return")
         else:
-            click(window, point(1482, 850))
+            click(window, point(908, 228))
+        selected = capture(bounds, "opening-selected", 713, 669, GOLD)
+        require(selected.getpixel(point(815, 230)) == GOLD, "The chosen face needs a visible outline")
+        move(window, 441, 222)
+        read = capture(bounds, "selection-with-other-hover", 305, 305, PAPER)
+        require(read.getpixel(point(815, 230)) == GOLD and read.getpixel(point(713, 669)) == GOLD,
+                "Reading another card must leave the selection and footer action visible")
+        move(window, 440, 659)
+        capture(bounds, "selection-without-hover", 305, 305, BACKGROUND)
+
+        click(window, point(94, 543))
+        capture(bounds, "buy-row", 829, 95, PANEL)
+        move(window, 672, 501)
+        outline_start, outline_y = point(767, 386)
+        price_left, _ = point(774, 386)
+
+        def outline_pixels(image):
+            return [x for x in range(outline_start, price_left)
+                    if image.getpixel((x, outline_y)) == POINTED]
+
+        market = capture_when(bounds, root / "lower-row-buy-help.png",
+                              lambda image: image.getpixel(point(1052, 342)) == PAPER and outline_pixels(image))
+        for badge_y in (111, 386):
+            start, row = point(774, badge_y)
+            end, _ = point(818, badge_y)
+            pixels = [x for x in range(start, end) if market.getpixel((x, row)) == PRICE]
+            require(pixels and end - max(pixels) - 1 >= round(12 * scale) - 1,
+                    "The price badge must clear the deck panel and the lower-row tooltip")
+        require(price_left - max(outline_pixels(market)) - 1 >= round(2 * scale) - 1,
+                "The price badge must also clear the hovered face's outline")
+        click(window, point(967, 681))
+        capture(bounds, "after-market-selection", 713, 669, GOLD)
+        for x, name in ((94, "sf-dugout"), (233, "ny-dugout")):
+            click(window, point(x, 580))
+            capture(bounds, name, 888, 669, PANEL)
+            click(window, point(967, 681))
+        require(file_digest(save) == before, "Selection and public inspections must keep the same save")
+        click(window, point(779, 681))
         wait_for(lambda: file_digest(save) == expected.pending_digest, "the exact reserved card and replacement")
         close(game, window)
 
     with open_seat(reserve_index, "reserved-reopened") as (game, window, _):
         bounds = resize(window)
-        capture(bounds, "reserved-hand-reopened", 46, 955, CREAM)
-        click(window, point(942, 965))
-        capture(bounds, "my-on-deck", 1140, 530, CREAM)
+        capture(bounds, "reserved-hand-reopened", 42, 537, PANEL)
+        click(window, point(232, 543))
+        capture(bounds, "my-on-deck", 888, 669, PANEL)
         require(file_digest(save) == expected.pending_digest, "My On Deck inspection changed the pending save")
         close(game, window)
 
     with open_seat(1 - reserve_index, "keep-reopened") as (game, window, _):
         bounds = resize(window)
-        capture(bounds, "other-manager-reopened", 1420, 917, CREAM)
-        click(window, point(942, 965))
-        capture(bounds, "other-on-deck-empty", 1140, 941, CREAM)
-        click(window, point(1190, 960))
-        click(window, point(1482, 938))
+        capture(bounds, "other-manager-reopened", 713, 669, DISABLED)
+        click(window, point(232, 543))
+        observer = capture(bounds, "other-on-deck-empty", 888, 669, PANEL)
+        require(observer.getpixel(point(470, 260)) == BACKGROUND, "An opponent's On Deck face must stay private")
+        click(window, point(967, 681))
+        click(window, point(967, 681))
         wait_for(lambda: file_digest(save) == expected.opener_digest, "the exact Visitor opener")
         close(game, window)
 
     with open_seat(visitor_index, "visitor") as (game, window, _):
         bounds = resize(window)
-        capture(bounds, "visitor-opener", 46, 955, CREAM)
+        capture(bounds, "visitor-opener", 42, 537, PANEL)
         close(game, window)
 
 

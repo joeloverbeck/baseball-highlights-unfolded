@@ -64,37 +64,50 @@ pub(super) fn draw(
         let index = index as u8;
         draw_face(
             root,
-            layout,
+            layout.scale,
             face_rect(layout, index),
             player,
             prints,
             Target::new(view, Source::Hand(index, player.card)),
             Name::Component(format!("inspect-{}", player.card.identity)),
             format!("Inspect {}, position {}", player.name, index + 1),
+            false,
         );
     }
 }
 
 pub(super) fn draw_face(
     root: &mut ChildSpawnerCommands,
-    layout: Layout,
+    scale: f32,
     face: Rect,
     player: Player,
     prints: &Prints,
     target: Target,
     name: Name,
     label: String,
+    can_select: bool,
 ) {
-    let s = layout.scale;
+    let s = scale;
     let region = Region {
         target,
         part: Part::Face,
+    };
+    // The read-only desk puts the price beside the face. Keep its hover
+    // outline inside the card frame so it has its own space.
+    let (outline_width, outline_offset) = if matches!(target.source, Source::Offer(..)) {
+        (3. * s, -3. * s)
+    } else {
+        (4. * s, 2. * s)
     };
     let button = controls::button(
         root,
         name,
         label,
-        Input::ReadCard(region),
+        if can_select {
+            Input::SelectOnDeck(region)
+        } else {
+            Input::ReadCard(region)
+        },
         BACKGROUND,
         Node {
             border: UiRect::all(px(2. * s)),
@@ -108,7 +121,7 @@ pub(super) fn draw_face(
         .insert((
             region,
             BorderColor::all(FRAME),
-            Outline::new(px(4. * s), px(2. * s), Color::NONE),
+            Outline::new(px(outline_width), px(outline_offset), Color::NONE),
         ))
         .with_children(|button| {
             picture(
@@ -261,7 +274,7 @@ pub(in crate::tabletop) fn present(
                     ))
                     .with_children(|layer| {
                         if layout.opening {
-                            opening::disclose(layer, *layout, &view, target, player, &prints);
+                            opening::disclose(layer, *layout, target, player, &prints);
                         } else {
                             disclose(layer, *layout, &view, target, index, player, &prints);
                         }
@@ -276,10 +289,14 @@ pub(in crate::tabletop) fn present(
             Source::Hand(..) | Source::OpeningControl(_)
         ) || (opening && matches!(region.target.source, Source::Offer(..)))
         {
-            let color = if interaction.keyboard_focus() == Some(*region) {
+            let selected =
+                opening && region.part == Part::Face && Some(region.target) == ui.opening_card;
+            let color = if selected {
+                opening::SELECTED
+            } else if interaction.keyboard_focus() == Some(*region) {
                 FOCUS
             } else if region.part == Part::Face && Some(region.target) == visible {
-                GOLD
+                if opening { opening::POINTED } else { GOLD }
             } else {
                 Color::NONE
             };

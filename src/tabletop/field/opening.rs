@@ -1,24 +1,28 @@
-//! The opening Player ticket and read-only views beside the live field.
-use super::{DIVIDER, Layout, PANEL, club_name, hand, index, position};
+//! The opening hand and its read-only inspections.
+use super::{Layout, club_name, hand, index, position};
 use crate::tabletop::{
     Prints,
-    card_focus::{self, Part, Region, Source, Target},
+    card_focus::{Part, Region, Source, Target},
     card_help,
-    controls::{self, CREAM, FIELD_LABEL, GOLD, INK, Input, Selection, col, picture, text},
+    controls::{self, Input, Interface, Selection, col, picture, text},
 };
-use baseball_highlights_unfolded::{Action, Decision, FieldView, Observation, Player, Seat};
-use bevy::{picking::prelude::Pickable, prelude::*};
+use accesskit::{Node as AccessibleNode, Role};
+use baseball_highlights_unfolded::{Action, Card, Decision, FieldView, Observation, Player, Seat};
+use bevy::{a11y::AccessibilityNode, picking::prelude::Pickable, prelude::*};
 use unfolded_tabletop::seat::Name;
 
-const LEFT: f32 = 1130.;
-const PANEL_WIDTH: f32 = 744.;
-const CARD_Y: f32 = 279.;
-const CARD_W: f32 = 114.;
-const CARD_H: f32 = 158.;
-const TICKET_Y: f32 = 505.;
-const TICKET_H: f32 = 391.;
-const TICKET_FACE_W: f32 = 266.;
-const TICKET_TEXT_X: f32 = LEFT + TICKET_FACE_W + 10.;
+pub(super) const BACKGROUND: Color = Color::srgb_u8(16, 38, 43);
+pub(super) const SELECTED: Color = Color::srgb_u8(255, 197, 125);
+pub(super) const POINTED: Color = Color::srgb_u8(167, 214, 201);
+const HEADER: Color = Color::srgb_u8(12, 32, 36);
+const PANEL: Color = Color::srgb_u8(23, 50, 56);
+const EDGE: Color = Color::srgb_u8(53, 81, 87);
+const PALE: Color = Color::srgb_u8(255, 244, 221);
+const LABEL: Color = Color::srgb_u8(185, 208, 204);
+const DISABLED: Color = Color::srgb_u8(38, 58, 61);
+const PRICE: Color = Color::srgb_u8(40, 67, 71);
+const PRICE_WIDTH: f32 = 32.;
+const DESK_RAIL: f32 = 818.;
 
 pub(in crate::tabletop) fn on_opening_screen(view: &Observation) -> bool {
     view.field.is_some()
@@ -34,6 +38,21 @@ pub(in crate::tabletop) fn on_deck_inspection(
         return None;
     }
     Player::describe(view.rosters[index(view.seat)].on_deck?)
+}
+
+pub(in crate::tabletop) fn selected_card(
+    view: &Observation,
+    target: Option<Target>,
+) -> Option<Card> {
+    let target = target.filter(|target| target.matches(view))?;
+    let (Source::Hand(slot, card), Some(Decision::ArrangeOpening { hand })) =
+        (target.source, &view.decision)
+    else {
+        return None;
+    };
+    hand.get(usize::from(slot))
+        .filter(|player| player.card == card)
+        .map(|player| player.card)
 }
 
 pub(super) fn prompt(view: &Observation, field: &FieldView) -> String {
@@ -59,171 +78,299 @@ fn label(
         .with_children(|root| text(root, words, size, color));
 }
 
+fn panel(root: &mut ChildSpawnerCommands, node: Node, scale: f32) {
+    root.spawn((
+        Node {
+            border: UiRect::all(px(scale)),
+            border_radius: BorderRadius::all(px(8. * scale)),
+            ..node
+        },
+        BackgroundColor(PANEL),
+        BorderColor::all(EDGE),
+        Pickable::IGNORE,
+    ));
+}
+
+fn header(
+    root: &mut ChildSpawnerCommands,
+    layout: Layout,
+    view: &Observation,
+    field: &FieldView,
+    prints: &Prints,
+) {
+    let s = layout.scale;
+    root.spawn((
+        Node {
+            border: UiRect::bottom(px(s)),
+            ..layout.place(0., 0., 1080., 54.)
+        },
+        BackgroundColor(HEADER),
+        BorderColor::all(Color::srgb_u8(141, 115, 82)),
+        Pickable::IGNORE,
+    ));
+    label(
+        root,
+        layout.place(19., 18., 220., 25.),
+        "EXPERT / GAME 1",
+        14. * s,
+        LABEL,
+    );
+    label(
+        root,
+        layout.place(288., 7., 140., 15.),
+        "RUNS",
+        11. * s,
+        LABEL,
+    );
+    for (x, team) in [(288., Seat::SanFrancisco), (398., Seat::NewYork)] {
+        let runs = field.diamonds[index(team)].score;
+        label(
+            root,
+            layout.place(x, 22., 84., 24.),
+            format!("{}  {runs}", team.abbreviation()),
+            19. * s,
+            PALE,
+        );
+    }
+    let home_x = if field.home == Seat::SanFrancisco {
+        351.
+    } else {
+        460.
+    };
+    root.spawn((layout.place(home_x, 20., 18., 18.), Pickable::IGNORE))
+        .with_children(|pennant| picture(pennant, prints.pennant.clone(), 18. * s, 18. * s));
+    label(
+        root,
+        layout.place(home_x + 22., 23., 44., 19.),
+        "Home",
+        12. * s,
+        SELECTED,
+    );
+    if let Some(standing) = view.standing {
+        label(
+            root,
+            layout.place(639., 7., 151., 15.),
+            "SERIES WINS",
+            11. * s,
+            LABEL,
+        );
+        label(
+            root,
+            layout.place(639., 24., 151., 21.),
+            format!("SF {}   NY {}", standing.wins[0], standing.wins[1]),
+            14. * s,
+            PALE,
+        );
+    }
+    label(
+        root,
+        layout.place(895., 7., 165., 15.),
+        "VIEWING",
+        11. * s,
+        LABEL,
+    );
+    label(
+        root,
+        layout.place(895., 23., 165., 23.),
+        club_name(view.seat),
+        16. * s,
+        PALE,
+    );
+}
+
 fn button(
     root: &mut ChildSpawnerCommands,
     view: &Observation,
-    target: Source,
+    order: u8,
     name: Name,
     words: &str,
-    input: Input,
+    input: Option<Input>,
     node: Node,
     scale: f32,
 ) {
-    let id = controls::button(
-        root,
-        name,
-        words,
-        input,
-        if matches!(target, Source::Hand(..)) {
-            GOLD
-        } else {
-            CREAM
-        },
-        Node {
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            ..node
-        },
+    let primary = matches!(
+        &input,
+        Some(Input::Submit(submission)) if matches!(submission.action, Action::SetOnDeck { .. })
     );
-    root.commands()
-        .entity(id)
-        .insert((
-            Region {
-                target: Target::new(view, target),
-                part: Part::Action,
+    let node = Node {
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        border: UiRect::all(px(scale)),
+        ..node
+    };
+    let color = if primary { SELECTED } else { PANEL };
+    let ink = if primary { controls::INK } else { PALE };
+    if let Some(input) = input {
+        let id = controls::button(root, name, words, input, color, node);
+        root.commands()
+            .entity(id)
+            .insert((
+                Region {
+                    target: Target::new(view, Source::OpeningControl(order)),
+                    part: Part::Action,
+                },
+                Outline::new(px(2. * scale), px(2. * scale), Color::NONE),
+                BorderColor::all(if primary { SELECTED } else { EDGE }),
+            ))
+            .with_children(|button| text(button, words, 16. * scale, ink));
+    } else {
+        let mut accessible = AccessibleNode::new(Role::Button);
+        accessible.set_label(words);
+        accessible.set_disabled();
+        root.spawn((
+            Node {
+                border_radius: BorderRadius::all(px(5. * scale)),
+                ..node
             },
-            Outline::new(px(4. * scale), px(2. * scale), Color::NONE),
+            BackgroundColor(DISABLED),
+            BorderColor::all(EDGE),
+            AccessibilityNode::from(accessible),
+            Pickable::IGNORE,
         ))
-        .with_children(|button| text(button, words, 25. * scale, INK));
+        .with_children(|button| text(button, words, 16. * scale, LABEL));
+    }
 }
 
 fn table_readings(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
     view: &Observation,
-    selection: Option<Selection>,
+    market: bool,
 ) {
     let s = layout.scale;
-    for roster in &view.rosters {
-        let x = 39. + index(roster.seat) as f32 * 528.;
-        root.spawn((
-            Node {
-                padding: UiRect::all(px(16. * s)),
-                ..layout.place(x, 775., 506., 147.)
-            },
-            BackgroundColor(PANEL),
-            Pickable::IGNORE,
-        ))
-        .with_children(|panel| {
-            panel.spawn(col(6. * s)).with_children(|stats| {
-                text(
-                    stats,
-                    format!("{} / IN PLAY", roster.seat.abbreviation()),
-                    23. * s,
-                    FIELD_LABEL,
-                );
-                text(stats, "No play yet", 28. * s, CREAM);
-                text(
-                    stats,
-                    format!(
-                        "Hand {}   Lineup {}   On Deck {}",
-                        roster.hand_count, roster.lineup, roster.on_deck_count
-                    ),
-                    22. * s,
-                    FIELD_LABEL,
-                );
+    let x = if market { DESK_RAIL } else { 18. };
+    let y = if market { 477. } else { 464. };
+    let width = if market { 244. } else { 294. };
+    panel(root, layout.place(x, y, width, 153.), s);
+    root.spawn((
+        layout.place(x + 11., y + 13., width - 22., 43.),
+        Pickable::IGNORE,
+    ))
+    .with_children(|root| {
+        root.spawn((col(3. * s), Pickable::IGNORE))
+            .with_children(|stats| {
+                for roster in &view.rosters {
+                    text(
+                        stats,
+                        format!(
+                            "{}  {} hand   {} Lineup   {} On Deck",
+                            roster.seat.abbreviation(),
+                            roster.hand_count,
+                            roster.lineup,
+                            roster.on_deck_count
+                        ),
+                        if market { 10.5 * s } else { 12. * s },
+                        LABEL,
+                    );
+                }
             });
-        });
-    }
-    if selection.is_some() {
-        return;
-    }
-    for (order, name, words, choice) in [
-        (1, "inspect-buy-row", "Inspect Buy Row", Selection::BuyRow),
+    });
+}
+
+fn nav(root: &mut ChildSpawnerCommands, layout: Layout, view: &Observation) {
+    for (i, (name, label, selection)) in [
+        ("inspect-buy-row", "Buy Row", Selection::BuyRow),
+        ("inspect-on-deck", "My On Deck", Selection::OnDeck),
         (
-            2,
             "inspect-sf-dugout",
             "SF Dugout",
             Selection::Dugout(Seat::SanFrancisco),
         ),
         (
-            3,
             "inspect-ny-dugout",
             "NY Dugout",
             Selection::Dugout(Seat::NewYork),
         ),
-        (4, "inspect-on-deck", "My On Deck", Selection::OnDeck),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = 29. + (i % 2) as f32 * 138.;
+        let y = 528. + (i / 2) as f32 * 37.;
         button(
             root,
             view,
-            Source::OpeningControl(order),
+            2 + i as u8,
             Name::Component(name.into()),
-            words,
-            Input::Inspect(choice),
-            layout.place(39. + f32::from(order - 1) * 264., 946., 242., 60.),
-            s,
+            label,
+            Some(Input::Inspect(selection)),
+            layout.place(x, y, 130., 31.),
+            layout.scale,
         );
     }
 }
 
-fn card_rect(layout: Layout, index: usize) -> Rect {
-    layout.rect(LEFT + index as f32 * 126., CARD_Y, CARD_W, CARD_H)
-}
-
-fn draw_hand(root: &mut ChildSpawnerCommands, layout: Layout, view: &Observation, prints: &Prints) {
-    let hand = view.rosters[index(view.seat)]
-        .hand
-        .as_deref()
-        .unwrap_or_default();
-    for (index, &card) in hand.iter().enumerate() {
-        let player = Player::describe(card).expect("original starter");
-        hand::draw_face(
-            root,
-            layout,
-            card_rect(layout, index),
-            player,
-            prints,
-            Target::new(view, Source::Hand(index as u8, card)),
-            Name::Component(format!("inspect-{}", card.identity)),
-            format!("Inspect {}, position {}", player.name, index + 1),
-        );
-    }
-}
-
-fn draw_buy_row(
+fn draw_cards(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
     view: &Observation,
     prints: &Prints,
+    market: bool,
 ) {
-    for (index, offer) in view.offers.iter().enumerate() {
-        let rect = card_rect(layout, index);
-        hand::draw_face(
-            root,
-            layout,
-            rect,
-            offer.player,
-            prints,
-            Target::new(view, Source::Offer(offer.slot, offer.player.card)),
-            Name::Component(format!("inspect-slot-{}", offer.slot)),
-            format!(
-                "Inspect {}, ${}, slot {}",
-                offer.player.name, offer.cost, offer.slot
-            ),
-        );
-        let price = Rect::from_corners(
-            rect.min.with_y(rect.max.y),
-            rect.max + Vec2::Y * 38. * layout.scale,
-        );
-        label(
-            root,
-            position(price),
-            format!("${}", offer.cost),
-            25. * layout.scale,
-            CREAM,
-        );
+    let (left, stride, first, second, width, height) = if market {
+        (58., 258., 97., 372., 195., 270.)
+    } else {
+        (355., 233., 109., 377., 174., 242.)
+    };
+    if market {
+        for (i, offer) in view.offers.iter().enumerate() {
+            let x = left + (i % 3) as f32 * stride;
+            let y = if i < 3 { first } else { second };
+            hand::draw_face(
+                root,
+                layout.scale,
+                layout.rect(x, y, width, height).inflate(2. * layout.scale),
+                offer.player,
+                prints,
+                Target::new(view, Source::Offer(offer.slot, offer.player.card)),
+                Name::Component(format!("inspect-slot-{}", offer.slot)),
+                format!(
+                    "Inspect {}, ${}, slot {}",
+                    offer.player.name, offer.cost, offer.slot
+                ),
+                false,
+            );
+            price(root, layout, x + width + 5., y + 9., offer.cost);
+        }
+    } else if let Some(hand) = &view.rosters[index(view.seat)].hand {
+        let can_select = matches!(view.decision, Some(Decision::ArrangeOpening { .. }));
+        for (i, &card) in hand.iter().enumerate() {
+            let player = Player::describe(card).expect("opening player");
+            let x = left + (i % 3) as f32 * stride;
+            let y = if i < 3 { first } else { second };
+            hand::draw_face(
+                root,
+                layout.scale,
+                layout.rect(x, y, width, height).inflate(2. * layout.scale),
+                player,
+                prints,
+                Target::new(view, Source::Hand(i as u8, card)),
+                Name::Component(format!("inspect-{}", card.identity)),
+                format!(
+                    "{} {}, position {}",
+                    if can_select { "Select" } else { "Inspect" },
+                    player.name,
+                    i + 1
+                ),
+                can_select,
+            );
+        }
     }
+}
+
+fn price(root: &mut ChildSpawnerCommands, layout: Layout, x: f32, y: f32, cost: u8) {
+    let s = layout.scale;
+    root.spawn((
+        Node {
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border_radius: BorderRadius::all(px(4. * s)),
+            ..layout.place(x, y, PRICE_WIDTH, 26.)
+        },
+        BackgroundColor(PRICE),
+        Pickable::IGNORE,
+    ))
+    .with_children(|badge| text(badge, format!("${cost}"), 15. * s, SELECTED));
 }
 
 pub(super) fn draw(
@@ -232,195 +379,180 @@ pub(super) fn draw(
     view: &Observation,
     field: &FieldView,
     prints: &Prints,
-    selection: Option<Selection>,
-    error: Option<&str>,
+    ui: &Interface,
 ) {
     let s = layout.scale;
-    table_readings(root, layout, view, selection);
-    root.spawn((
-        Node {
-            border: UiRect::all(px(2. * s)),
-            border_radius: BorderRadius::all(px(10. * s)),
-            ..layout.place(1109., 130., 789., 910.)
-        },
-        BackgroundColor(PANEL),
-        BorderColor::all(DIVIDER),
-        Pickable::IGNORE,
-    ));
-    let (heading, detail) = match selection {
-        Some(Selection::BuyRow) => (
-            "Buy Row".into(),
-            format!("{} in the Free Agent Deck", view.free_agent_deck),
-        ),
-        Some(Selection::Dugout(seat)) => (
-            format!("{} Dugout", seat.abbreviation()),
-            "No players in the Dugout yet.".into(),
-        ),
-        Some(Selection::OnDeck) => (
-            "My On Deck".into(),
-            if view.rosters[index(view.seat)].on_deck_count == 0 {
-                "No player On Deck.".into()
-            } else {
-                "Only you can inspect this player.".into()
-            },
-        ),
-        _ => (
-            prompt(view, field),
-            if matches!(view.decision, Some(Decision::ArrangeOpening { .. })) {
-                "Keep all six, or set one aside face down and draw a replacement.".into()
-            } else {
-                "Your opening hand".into()
-            },
-        ),
+    let market = ui.selection == Some(Selection::BuyRow);
+    header(root, layout, view, field, prints);
+    table_readings(root, layout, view, market);
+    let title = match ui.selection {
+        Some(Selection::BuyRow) => "Buy Row".to_owned(),
+        Some(Selection::Dugout(seat)) => format!("{} Dugout", seat.abbreviation()),
+        Some(Selection::OnDeck) => "My On Deck".to_owned(),
+        _ => prompt(view, field),
     };
-    label(
-        root,
-        layout.place(LEFT, 155., PANEL_WIDTH, 60.),
-        heading,
-        34. * s,
-        CREAM,
-    );
-    label(
-        root,
-        layout.place(LEFT, 216., PANEL_WIDTH, 52.),
-        detail,
-        24. * s,
-        FIELD_LABEL,
-    );
-    match selection {
-        Some(Selection::BuyRow) => draw_buy_row(root, layout, view, prints),
-        Some(Selection::OnDeck) => {
-            if let Some(player) = on_deck_inspection(view, selection) {
-                ticket(root, layout, prints, player);
-            }
-        }
-        Some(_) => {}
-        None => draw_hand(root, layout, view, prints),
-    }
-    if selection.is_some() {
-        button(
-            root,
-            view,
-            Source::OpeningControl(5),
-            Name::Component("close-inspection".into()),
-            "Back to hand",
-            Input::Close,
-            layout.place(LEFT, 930., 292., 64.),
-            s,
-        );
-    } else if matches!(view.decision, Some(Decision::ArrangeOpening { .. })) {
-        button(
-            root,
-            view,
-            Source::OpeningControl(0),
-            Name::Choice("keep-six".into()),
-            "Keep six",
-            Input::Submit(view.submission(Action::KeepSix)),
-            layout.place(TICKET_TEXT_X, 907., 298., 64.),
-            s,
-        );
-    }
-    if let Some(error) = error {
+    let x = if market { 24. } else { 339. };
+    label(root, layout.place(x, 63., 710., 35.), title, 24. * s, PALE);
+    if market {
+        panel(root, layout.place(DESK_RAIL, 70., 244., 62.), s);
         label(
             root,
-            layout.place(LEFT, 998., PANEL_WIDTH, 34.),
-            error,
-            21. * s,
-            GOLD,
+            layout.place(835., 81., 215., 22.),
+            "Free Agent Deck",
+            17. * s,
+            PALE,
+        );
+        label(
+            root,
+            layout.place(835., 105., 215., 18.),
+            format!("{} cards", view.free_agent_deck),
+            12. * s,
+            LABEL,
+        );
+    } else {
+        label(
+            root,
+            layout.place(19., 80., 292., 25.),
+            format!("{} ballpark", club_name(field.home)),
+            16. * s,
+            PALE,
+        );
+        root.spawn((
+            Node {
+                border: UiRect::all(px(s)),
+                ..position(layout.stadium().inflate(s))
+            },
+            BorderColor::all(EDGE),
+            Pickable::IGNORE,
+        ));
+        root.spawn((
+            layout.place(322., 66., 1., 564.),
+            BackgroundColor(EDGE),
+            Pickable::IGNORE,
+        ));
+    }
+
+    match ui.selection {
+        Some(Selection::Dugout(_)) => {
+            label(
+                root,
+                layout.place(339., 110., 690., 48.),
+                "No players in the Dugout yet.",
+                16. * s,
+                LABEL,
+            );
+        }
+        Some(Selection::OnDeck) => {
+            if let Some(player) = on_deck_inspection(view, ui.selection) {
+                root.spawn((layout.place(339., 109., 260., 361.), Pickable::IGNORE))
+                    .with_children(|face| {
+                        picture(face, prints.front(player.card.identity), 260. * s, 361. * s)
+                    });
+            } else {
+                label(
+                    root,
+                    layout.place(339., 110., 690., 48.),
+                    "No player On Deck.",
+                    16. * s,
+                    LABEL,
+                );
+            }
+        }
+        _ => draw_cards(root, layout, view, prints, market),
+    }
+
+    root.spawn((
+        Node {
+            border: UiRect::top(px(s)),
+            ..layout.place(0., 647., 1080., 73.)
+        },
+        BorderColor::all(EDGE),
+        BackgroundColor(HEADER),
+        Pickable::IGNORE,
+    ));
+    if ui.selection.is_some() {
+        button(
+            root,
+            view,
+            6,
+            Name::Component("close-inspection".into()),
+            "Back to hand",
+            Some(Input::Close),
+            layout.place(879., 661., 184., 42.),
+            s,
+        );
+    } else {
+        nav(root, layout, view);
+        if matches!(view.decision, Some(Decision::ArrangeOpening { .. })) {
+            let card = selected_card(view, ui.opening_card);
+            button(
+                root,
+                view,
+                0,
+                Name::Choice(card.map_or_else(
+                    || "set-on-deck".into(),
+                    |card| format!("set-on-deck-{}", card.identity),
+                )),
+                "Set On Deck",
+                card.map(|card| Input::Submit(view.submission(Action::SetOnDeck { card }))),
+                layout.place(700., 661., 167., 42.),
+                s,
+            );
+            button(
+                root,
+                view,
+                1,
+                Name::Choice("keep-six".into()),
+                "Keep six",
+                Some(Input::Submit(view.submission(Action::KeepSix))),
+                layout.place(879., 661., 184., 42.),
+                s,
+            );
+        }
+    }
+    if let Some(error) = &ui.error {
+        label(
+            root,
+            layout.place(19., 664., 660., 48.),
+            error.as_str(),
+            15. * s,
+            SELECTED,
         );
     }
-}
-
-fn ticket(root: &mut ChildSpawnerCommands, layout: Layout, prints: &Prints, player: Player) {
-    let s = layout.scale;
-    root.spawn((
-        Node {
-            padding: UiRect::all(px(12. * s)),
-            align_items: AlignItems::Center,
-            ..layout.place(LEFT, TICKET_Y, TICKET_FACE_W, TICKET_H)
-        },
-        BackgroundColor(CREAM),
-        Pickable::IGNORE,
-    ))
-    .with_children(|face| {
-        face.spawn(Node {
-            align_items: AlignItems::Center,
-            ..col(5. * s)
-        })
-        .with_children(|plate| {
-            picture(
-                plate,
-                prints.front(player.card.identity),
-                237. * s,
-                329. * s,
-            );
-            text(plate, player.name, 23. * s, INK);
-        });
-    });
-    let detail_width = PANEL_WIDTH - TICKET_FACE_W - 10.;
-    root.spawn((
-        Node {
-            padding: UiRect::all(px(13. * s)),
-            ..layout.place(TICKET_TEXT_X, TICKET_Y, detail_width, 123.)
-        },
-        BackgroundColor(CREAM),
-        Pickable::IGNORE,
-    ))
-    .with_children(|details| {
-        details.spawn(col(3. * s)).with_children(|lines| {
-            if !player.immediate_action.is_empty() {
-                text(lines, player.immediate_action, 26. * s, INK);
-            }
-            if !player.threatened_hits.is_empty() {
-                text(lines, player.threatened_hits.join(" · "), 22. * s, INK);
-            }
-        });
-    });
-    let help = layout.place(
-        TICKET_TEXT_X,
-        TICKET_Y + 127.,
-        detail_width,
-        if player.pinch_hitter { 185. } else { 98. },
-    );
-    root.spawn((
-        card_help::frame(help, s),
-        BackgroundColor(CREAM),
-        BorderColor::all(card_help::BORDER),
-        Pickable::IGNORE,
-    ))
-    .with_children(|help| card_help::draw(help, prints, player, 1.42 * s));
 }
 
 pub(super) fn disclose(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
-    view: &Observation,
     target: Target,
     player: Player,
     prints: &Prints,
 ) {
-    let strip = layout.rect(
-        LEFT,
-        CARD_Y + CARD_H - 1.,
-        PANEL_WIDTH,
-        TICKET_Y - CARD_Y - CARD_H + TICKET_H + 1.,
-    );
-    card_focus::bridge(root, target, position(strip));
-    ticket(root, layout, prints, player);
-
-    if let Source::Hand(_, card) = target.source
-        && matches!(view.decision, Some(Decision::ArrangeOpening { .. }))
-    {
-        let s = layout.scale;
-        button(
-            root,
-            view,
-            target.source,
-            Name::Choice(format!("set-on-deck-{}", card.identity)),
-            "Set On Deck",
-            Input::Submit(view.submission(Action::SetOnDeck { card })),
-            layout.place(TICKET_TEXT_X, 825., 298., 64.),
-            s,
-        );
-    }
+    let rows = if player.pinch_hitter { 2. } else { 1. };
+    let (x, y, width, height) = match target.source {
+        Source::Hand(index, _) => {
+            let height = 60. * rows;
+            (
+                18.,
+                if index < 3 { 295. } else { 421. - height },
+                294.,
+                height,
+            )
+        }
+        Source::Offer(slot, _) => (
+            DESK_RAIL,
+            if slot <= 3 { 151. } else { 333. },
+            244.,
+            68. * rows,
+        ),
+        _ => return,
+    };
+    let scale = 0.9 * layout.scale;
+    root.spawn((
+        card_help::frame(layout.place(x, y, width, height), scale),
+        BackgroundColor(controls::CREAM),
+        BorderColor::all(card_help::BORDER),
+        Pickable::IGNORE,
+    ))
+    .with_children(|help| card_help::draw(help, prints, player, scale));
 }

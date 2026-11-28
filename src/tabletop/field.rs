@@ -4,7 +4,9 @@ pub(super) mod opening;
 
 use super::{
     Prints,
-    controls::{Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Selection, col, picture, row, text},
+    controls::{
+        Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Interface, Selection, col, picture, row, text,
+    },
 };
 use baseball_highlights_unfolded::{
     Card, Decision, Diamond, Event, FieldView, Observation, Player, Seat,
@@ -14,6 +16,7 @@ use bevy::{picking::prelude::Pickable, prelude::*};
 const BACKGROUND: Color = Color::srgb_u8(21, 40, 47);
 const DIVIDER: Color = Color::srgb_u8(61, 84, 87);
 const DESIGN: Vec2 = Vec2::new(1920., 1080.);
+const OPENING_DESIGN: Vec2 = Vec2::new(1080., 720.);
 const PANEL: Color = Color::srgb_u8(32, 56, 62);
 const HELP_TOP: f32 = 235.;
 
@@ -26,19 +29,28 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn new(size: Vec2) -> Self {
-        let ratio = size / DESIGN;
+    pub(super) fn new(size: Vec2, opening: bool) -> Self {
+        let design = if opening { OPENING_DESIGN } else { DESIGN };
+        let ratio = size / design;
         let scale = ratio.min_element();
         Self {
             size,
-            origin: (size - DESIGN * scale) / 2.,
+            origin: (size - design * scale) / 2.,
             scale,
-            opening: false,
+            opening,
         }
     }
 
+    pub(super) fn for_view(size: Vec2, view: &Observation) -> Self {
+        Self::new(size, opening::on_opening_screen(view))
+    }
+
     pub(super) fn stadium(self) -> Rect {
-        self.rect(39., 155., 1034., 603.)
+        if self.opening {
+            self.rect(19., 108., 290., 168.)
+        } else {
+            self.rect(39., 155., 1034., 603.)
+        }
     }
 
     fn rect(self, x: f32, y: f32, width: f32, height: f32) -> Rect {
@@ -477,14 +489,12 @@ fn adjacent(
 
 pub fn draw(
     commands: &mut Commands,
-    mut layout: Layout,
+    layout: Layout,
     view: &Observation,
     field: &FieldView,
     prints: &Prints,
-    selection: Option<Selection>,
-    error: Option<&str>,
+    ui: &Interface,
 ) {
-    layout.opening = opening::on_opening_screen(view);
     commands
         .spawn((
             Board {
@@ -499,26 +509,42 @@ pub fn draw(
             Pickable::IGNORE,
         ))
         .with_children(|root| {
-            // Leave this exact rectangle clear for the independent stadium camera.
-            let park = layout.stadium();
-            for (min, max) in [
-                (Vec2::ZERO, Vec2::new(layout.size.x, park.min.y)),
-                (Vec2::new(0., park.min.y), Vec2::new(park.min.x, park.max.y)),
-                (
-                    Vec2::new(park.max.x, park.min.y),
-                    Vec2::new(layout.size.x, park.max.y),
-                ),
-                (Vec2::new(0., park.max.y), layout.size),
-            ] {
-                area(root, min, max, BACKGROUND);
-            }
-            game_header(root, layout, view, field, prints);
-            ballpark(root, layout, field);
             if layout.opening {
-                opening::draw(root, layout, view, field, prints, selection, error);
+                if ui.selection == Some(Selection::BuyRow) {
+                    area(root, Vec2::ZERO, layout.size, opening::BACKGROUND);
+                } else {
+                    surround_stadium(root, layout, opening::BACKGROUND);
+                }
+                opening::draw(root, layout, view, field, prints, ui);
             } else {
+                surround_stadium(root, layout, BACKGROUND);
+                game_header(root, layout, view, field, prints);
+                ballpark(root, layout, field);
                 glove::draw_faces(root, layout, view, field, prints);
-                adjacent(root, layout, view, field, prints, selection, error);
+                adjacent(
+                    root,
+                    layout,
+                    view,
+                    field,
+                    prints,
+                    ui.selection,
+                    ui.error.as_deref(),
+                );
             }
         });
+}
+
+fn surround_stadium(root: &mut ChildSpawnerCommands, layout: Layout, color: Color) {
+    let park = layout.stadium();
+    for (min, max) in [
+        (Vec2::ZERO, Vec2::new(layout.size.x, park.min.y)),
+        (Vec2::new(0., park.min.y), Vec2::new(park.min.x, park.max.y)),
+        (
+            Vec2::new(park.max.x, park.min.y),
+            Vec2::new(layout.size.x, park.max.y),
+        ),
+        (Vec2::new(0., park.max.y), layout.size),
+    ] {
+        area(root, min, max, color);
+    }
 }

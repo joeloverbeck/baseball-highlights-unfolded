@@ -254,6 +254,9 @@ pub(super) fn interact(
                         .flatten()
                 });
                 match focused_input {
+                    Some(Input::SelectOnDeck(region)) => {
+                        controls::select_opening_card(&session, &mut ui, region.target);
+                    }
                     Some(Input::Submit(action)) => {
                         controls::submit(&mut session, &mut ui, action.clone());
                         return;

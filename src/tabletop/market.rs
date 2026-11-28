@@ -875,6 +875,10 @@ pub(super) fn present(
         }
     }
 
+    // Opening inspection has its own layout and focus outline.
+    if layout.is_empty() {
+        return;
+    }
     for (region, mut border) in &mut existing {
         if !matches!(
             region.target.source,
