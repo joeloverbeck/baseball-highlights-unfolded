@@ -70,6 +70,16 @@ def point(size, x, y):
     return round(size[0] * x), round(size[1] * y)
 
 
+def order_ready(image, *, chooser):
+    size = image.size
+    ledger = image.getpixel(point(size, 0.028, 0.735)) == (36, 59, 64)
+    offer = image.crop((*point(size, 0.305, 0.255), *point(size, 0.325, 0.285)))
+    rendered_face = offer.getcolors(8) is None
+    button_color = (245, 199, 122) if chooser else (26, 41, 33)
+    buttons = all(image.getpixel(point(size, x, 0.78)) == button_color for x in (0.76, 0.92))
+    return ledger and rendered_face and buttons
+
+
 def exercise_native(executable, assets, evidence, size, first):
     save = evidence / "native.json"
     save.write_bytes(FIXTURE.read_bytes())
@@ -80,13 +90,13 @@ def exercise_native(executable, assets, evidence, size, first):
         sf_first = point(size, 0.76, 0.80)
         ny_first = point(size, 0.92, 0.80)
 
-        def order_ready(image):
-            return all(image.getpixel(point(image.size, x, 0.78))[0] > 230 for x in (0.76, 0.92))
+        def chooser_ready(image):
+            return order_ready(image, chooser=True)
 
-        initial = capture_when(table, evidence / "order.png", order_ready)
+        initial = capture_when(table, evidence / "order.png", chooser_ready)
         for index, (x, y) in enumerate(((0.30, 0.30), (0.14, 0.605), (0.14, 0.657)), 1):
             click(window, point(size, x, y))
-            passive = capture_when(table, evidence / f"passive-{index}.png", order_ready)
+            passive = capture_when(table, evidence / f"passive-{index}.png", chooser_ready)
             require(ImageChops.difference(initial, passive).getbbox() is None,
                     "Hover or click changed the read-only buy-order page")
             require(save.read_bytes() == before, "Clicking order information changed the save")

@@ -10,7 +10,9 @@ import time
 
 from PIL import Image, ImageChops, ImageStat
 
-from native_buy_round import build, check_display, close, launch, position, require, wait_for, xdotool
+from native_buy_round import (
+    build, capture_when, check_display, close, launch, position, require, wait_for, xdotool,
+)
 from native_game_two import FIXTURE, activate, file_digest, manager, observe
 from native_market import (
     FOCUS, FRAME, GOLD, SIZES, annotation, capture_client, card_boxes, client_bounds, move, row_runs,
@@ -251,6 +253,23 @@ def demotion_action(image, face, scale, color=GOLD):
     return None
 
 
+def check_demotion_scorecard(window, bounds, rest, scale, evidence):
+    # The first SF demotion candidate is the Rookie Cyborg with speed and PH.
+    face = card_boxes(rest)[0]
+    move(window, center(face))
+    path = evidence / "sf-recovered-scorecard.png"
+    help_frame = capture_when(bounds, path, lambda image: demotion_action(image, face, scale))
+    _, _, right, bottom = face
+    left = right + round(14 * scale)
+    for color, top in (((248, 238, 217), 18), ((237, 220, 186), 70)):
+        require(any(row_runs(help_frame, y, color, round(140 * scale), left, left + round(412 * scale))
+                    for y in range(bottom + round(top * scale), bottom + round((top + 20) * scale))),
+                f"Demotion help must show both Scorecard rows beside the action. See {path}")
+    for offer in secondary_offer_faces(rest):
+        require(ImageChops.difference(rest.crop(offer), help_frame.crop(offer)).getbbox() is None,
+                f"Demotion help must leave all six replenished faces visible. See {path}")
+
+
 def finish_buttons(image, scale):
     return [
         ((left + right) // 2, round(88 * scale))
@@ -394,9 +413,13 @@ def review_recovery_and_pass(executable, assets, evidence, save, size, seat, sig
                 seat=seat, origin=(0, 0), args=("--recover-from", str(save))) as (game, window, _):
         xdotool("windowsize", "--sync", window, width, height)
         bounds = (0, 0, width, height)
-        wait_for(lambda: secondary_offers(capture_client(bounds)), "restored pending demotion")
-        capture_client(bounds).save(evidence / f"{seat}-recovery.png")
+        rest = capture_when(bounds, evidence / f"{seat}-recovery.png",
+                            lambda image: secondary_offers(image) and card_boxes(image))
         require(position(recovery) == signed, "Recovery must open the prior pending demotion exactly")
+        if seat == "sf":
+            before = recovery.read_bytes()
+            check_demotion_scorecard(window, bounds, rest, scale, evidence)
+            require(recovery.read_bytes() == before, "Opening the demotion Scorecard changed the save")
         close(game, window)
     if seat == "ny":
         return

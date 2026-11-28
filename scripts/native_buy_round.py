@@ -14,33 +14,14 @@ from contextlib import contextmanager
 
 from PIL import ImageGrab
 
+from build_game import build
+
 
 TITLE = "Baseball Highlights / Expert Buy Round"
 GAME_SIZE = (1280, 800)
 # Purchase order and completion use the ordinary launch at 96 DPI.
 SF_FIRST = (966, 641)
 ROUND_HISTORY = (1160, 52)
-
-
-def build():
-    command = [
-        "cargo", "build", "--locked", "--bin", "baseball-highlights-unfolded",
-        "--message-format=json-render-diagnostics",
-    ]
-    executable = None
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as cargo:
-        for line in cargo.stdout:
-            message = json.loads(line)
-            if message["reason"] == "compiler-message":
-                diagnostic = message["message"]["rendered"]
-                if diagnostic:
-                    print(diagnostic, file=sys.stderr, end="")
-            if (message["reason"] == "compiler-artifact"
-                    and message["target"]["name"] == "baseball-highlights-unfolded"):
-                executable = message["executable"]
-        if cargo.wait() or executable is None:
-            raise RuntimeError("Cargo failed to build the ordinary Ubuntu game")
-    return executable
 
 
 def wait_for(check, description):

@@ -7,6 +7,8 @@ from pathlib import Path
 import tempfile
 import time
 
+from PIL import ImageChops
+
 from native_buy_round import build, check_display, click, close, launch, require, wait_for, xdotool
 from native_game_start import HANDS, card_keys, named
 from native_game_two import FIXTURE, activate, file_digest, manager, observe, purchase
@@ -203,6 +205,19 @@ def check_park(image, park):
             "The stadium art must be rendered inside its viewport")
 
 
+def check_visible_bases(rest, help_frame, park, scale, failure):
+    # Base centers read from the selected match artwork in 1920 × 1080 design units.
+    for base, x, y in (("first", 680, 589), ("second", 556, 494),
+                       ("third", 432, 589), ("home", 556, 690)):
+        px = round(park[0] + (x - 39) * scale)
+        py = round(park[1] + (y - 155) * scale)
+        margin = round(26 * scale)
+        area = (px - margin, py - margin, px + margin, py + margin)
+        if ImageChops.difference(rest.crop(area), help_frame.crop(area)).getbbox() is not None:
+            help_frame.save(failure)
+            raise RuntimeError(f"Hand help must leave {base} base visible. See {failure}")
+
+
 def review_window(executable, assets, evidence, size, opener, committed):
     width, height = size
     s, park, faces = geometry(size)
@@ -253,6 +268,7 @@ def review_window(executable, assets, evidence, size, opener, committed):
             require(abs((action_bottom - action_top) - 32 * s) <= 2,
                     f"The displayed Play control on face {index + 1} must be 32 design units")
             highlight = frame()
+            check_visible_bases(rest, highlight, park, s, evidence / f"face-{index + 1}-help.png")
             visible_y = [y for y in range(bottom, action_top)
                          if highlight.getpixel((x, y)) in (GOLD, FOCUS)]
             require(visible_y and abs((action_top - visible_y[-1] - 1) - 14 * s) <= 2,
