@@ -1,8 +1,6 @@
 use super::{Prints, Session, between_games, card_focus, field, market, market_transfer, revenue};
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
-use baseball_highlights_unfolded::{
-    Action, Card, Decision, Event, Observation, Player, Refusal, Seat, Submission,
-};
+use baseball_highlights_unfolded::{Event, Observation, Player, Refusal, Seat, Submission};
 use bevy::{
     a11y::{AccessibilityNode, ActionRequest},
     input_focus::{FocusCause, InputFocus},
@@ -14,7 +12,6 @@ use serde_json::json;
 use unfolded_tabletop::seat::{self, Admission, Hit, Name as SeatName, Observed};
 
 pub(super) const INK: Color = Color::srgb(0.14, 0.10, 0.07);
-pub(super) const MUTED: Color = Color::srgb(0.34, 0.24, 0.15);
 pub(super) const CREAM: Color = Color::srgb(0.97, 0.91, 0.80);
 pub(super) const PAPER: Color = Color::srgb(0.92, 0.84, 0.69);
 pub(super) const GOLD: Color = Color::srgb(0.96, 0.78, 0.48);
@@ -23,10 +20,7 @@ pub(super) const FIELD_LABEL: Color = Color::srgb(0.81, 0.88, 0.77);
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Selection {
-    Offer { slot: u8, card: Card },
-    PublicCard(Card),
     Dugout(Seat),
-    DugoutCard { seat: Seat, card: Card },
     History,
     Glove(card_focus::Target),
 }
@@ -160,21 +154,12 @@ pub(super) fn submit(session: &mut Session, ui: &mut Interface, submission: Subm
 
 pub fn hover(
     mut buttons: Query<
-        (
-            &Hovered,
-            &Control,
-            &mut BackgroundColor,
-            Has<revenue::ReadingControl>,
-        ),
+        (&Hovered, &Control, &mut BackgroundColor),
         (Changed<Hovered>, Without<card_focus::Region>),
     >,
 ) {
-    for (hovered, control, mut color, reading) in &mut buttons {
-        color.0 = match (hovered.get(), reading) {
-            (true, true) => revenue::READ_HIGHLIGHT,
-            (true, false) => GOLD,
-            (false, _) => control.color,
-        };
+    for (hovered, control, mut color) in &mut buttons {
+        color.0 = if hovered.get() { GOLD } else { control.color };
     }
 }
 
@@ -287,14 +272,8 @@ pub(super) fn short_button(
         .with_children(|button| text(button, label, 16., INK));
 }
 
-pub(super) fn inspector(
-    parent: &mut ChildSpawnerCommands,
-    view: &Observation,
-    prints: &Prints,
-    selection: Option<Selection>,
-    scale: f32,
-) {
-    let panel = parent
+pub(super) fn history(parent: &mut ChildSpawnerCommands, view: &Observation, scale: f32) {
+    parent
         .spawn((
             Node {
                 width: percent(100.),
@@ -305,51 +284,28 @@ pub(super) fn inspector(
             },
             BackgroundColor(PAPER),
         ))
-        .id();
-    parent.commands().entity(panel).with_children(|panel| {
-        if selection == Some(Selection::History) {
+        .with_children(|panel| {
             text(panel, "Buy Round history", 20. * scale, INK);
-            panel.spawn(Node {
-                flex_grow: 1.,
-                min_height: px(0.),
-                overflow: Overflow::clip_y(),
-                ..col(5. * scale)
-            }).with_children(|history| {
-                for &event in &view.events {
-                    text(history, event_text(event), 14. * scale, INK);
-                }
-            });
-            short_button(panel, SeatName::Component("close-history".into()), "Close history".into(), Input::Close, CREAM);
-            return;
-        }
-        let Some(Selection::PublicCard(card)) = selection else {
-            return;
-        };
-        let Some(player) = view.rosters.iter()
-            .flat_map(|roster| roster.in_play.iter().chain(&roster.dugout))
-            .find(|player| player.card == card) else {
-                text(panel, "This player is no longer in a public pile.", 17. * scale, INK);
-                return;
-            };
-        panel.spawn(row(12. * scale)).with_children(|reading| {
-            picture(reading, prints.front(player.card.identity), 139. * scale, 194. * scale);
-            reading.spawn(col(8. * scale)).with_children(|details| {
-                text(details, player.name, 19. * scale, INK);
-                let pinch = if player.pinch_hitter { " / PH" } else { "" };
-                text(details, format!("{} / ${} revenue{pinch}", player.speed, player.revenue), 14. * scale, MUTED);
-                if matches!(&view.decision, Some(Decision::Demote { eligible }) if eligible.contains(&card)) {
-                    short_button(
-                        details,
-                        SeatName::Choice(format!("demote-{}-{}", card.identity, card.instance)),
-                        format!("Send {} to Minors", player.name),
-                        Input::Submit(view.submission(Action::Demote { card })),
-                        GOLD,
-                    );
-                }
-                short_button(details, SeatName::Component("close-inspection".into()), "Close face".into(), Input::Close, CREAM);
-            });
+            panel
+                .spawn(Node {
+                    flex_grow: 1.,
+                    min_height: px(0.),
+                    overflow: Overflow::clip_y(),
+                    ..col(5. * scale)
+                })
+                .with_children(|history| {
+                    for &event in &view.events {
+                        text(history, event_text(event), 14. * scale, INK);
+                    }
+                });
+            short_button(
+                panel,
+                SeatName::Component("close-history".into()),
+                "Close history".into(),
+                Input::Close,
+                CREAM,
+            );
         });
-    });
 }
 
 pub(super) fn event_text(event: Event) -> String {
@@ -469,9 +425,7 @@ pub fn draw(
             )
         });
     } else if view.first_buyer.is_none() {
-        board.with_children(|root| {
-            revenue::draw(root, &view, &prints, ui.selection, ui.error.as_deref())
-        });
+        board.with_children(|root| revenue::draw(root, &view, &prints, ui.error.as_deref()));
     } else {
         let layout = market::Layout::new(size, view.demotion_pending);
         board.insert((layout, market::background()));
@@ -509,7 +463,6 @@ impl seat::Game for AgentTable {
         }
         let refresh_error = refreshed.is_err();
         let selection = world.resource::<Interface>().selection;
-        let revenue_inspection = revenue::inspected_contributor(&view, selection);
         let dugout_inspection = between_games::inspection(&view, selection);
         let round_history =
             (selection == Some(Selection::History) && view.field.is_none()).then(|| {
@@ -558,7 +511,7 @@ impl seat::Game for AgentTable {
                 "stadium": stadium, "hand_inspection": hand_inspection,
                 "glove_inspection": glove_inspection,
                 "round_history": round_history,
-                "refresh_error": refresh_error, "revenue_inspection": revenue_inspection,
+                "refresh_error": refresh_error,
                 "dugout_inspection": dugout_inspection,
             }),
         }

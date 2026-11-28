@@ -1,4 +1,4 @@
-"""Exercise the purchase-order decision in both manager seats and the Ubuntu window."""
+"""Check public purchase-order information and the only available actions."""
 
 import argparse
 from contextlib import ExitStack
@@ -42,29 +42,19 @@ def exercise_seats(executable, assets, evidence, first):
             for club, revenue, roster in zip(CONTRIBUTORS, view["revenue"], view["rosters"]):
                 abbreviation, total, ledger = club
                 require(revenue["total"] == total, f"Wrong earned total for {abbreviation}")
-                ordered_controls = sorted(
-                    (control for control in initial["table"]["controls"]
-                     if (control["component"] or "").startswith(f"revenue-{abbreviation.lower()}-")),
-                    key=lambda control: tuple(control["position"]),
-                )
-                require(len(ordered_controls) == len(ledger),
-                        f"Expected all six contributors in the {abbreviation} ledger")
-                for control, (name, amount), contribution, player in zip(
-                    ordered_controls, ledger, revenue["contributions"], roster["in_play"],
+                require(len(revenue["contributions"]) == len(ledger)
+                        and len(roster["in_play"]) == len(ledger),
+                        f"Expected all six contributions for {abbreviation}")
+                for (name, amount), contribution, player in zip(
+                    ledger, revenue["contributions"], roster["in_play"],
                 ):
-                    require(control["on_screen"] and control["label"] == f"Inspect {abbreviation} {name} (+${amount})",
-                            f"Incorrect {abbreviation} ledger order or entry for {name}")
-                    require(contribution == {"card": player["card"], "amount": amount},
-                            f"Incorrect public contribution for {name}")
-                    request("activate", "activated", revision=initial["revision"],
-                            component=control["component"])
-                    inspected = observe(request)
-                    require(inspected["table"]["revenue_inspection"] == player,
-                            f"Inspection did not show the exact {abbreviation} {name} face")
-                    require(inspected["observation"] == view and save.read_bytes() == start,
-                            "Revenue inspection changed the save or pending choice")
-            request("activate", "activated", revision=initial["revision"], component="close-inspection")
-            require(observe(request)["table"]["revenue_inspection"] is None, "The face stayed open")
+                    require(player["name"] == name and contribution == {
+                        "card": player["card"], "amount": amount,
+                    }, f"Incorrect public contribution for {name}")
+            require(all(control["component"] is None
+                        for control in initial["table"]["controls"]),
+                    "Order information should not advertise inspection actions")
+            require(save.read_bytes() == start, "Observing earnings changed the save")
         chooser = seats[0]
         chooser("activate", "activated", revision=observe(chooser)["revision"], choice=f"buy-first-{first}")
         buyer = {"sf": "san_francisco", "ny": "new_york"}[first]
@@ -80,11 +70,6 @@ def point(size, x, y):
     return round(size[0] * x), round(size[1] * y)
 
 
-def panel_visible(image):
-    red, green, blue = image.getpixel(point(image.size, 0.978, 0.115))
-    return red > 215 and green > 190 and 130 < blue < 220
-
-
 def exercise_native(executable, assets, evidence, size, first):
     save = evidence / "native.json"
     save.write_bytes(FIXTURE.read_bytes())
@@ -98,19 +83,13 @@ def exercise_native(executable, assets, evidence, size, first):
         def order_ready(image):
             return all(image.getpixel(point(image.size, x, 0.78))[0] > 230 for x in (0.76, 0.92))
 
-        capture_when(table, evidence / "order.png", order_ready)
-        faces = []
-        for index, y in enumerate((0.605, 0.657), start=1):
-            click(window, point(size, 0.14, y))
-            # Compare the face art at one location, away from the amounts and title.
-            printed = (*point(size, 0.915, 0.20), *point(size, 0.96, 0.36))
-            def expected_face(image):
-                return panel_visible(image) and (
-                    not faces or ImageChops.difference(faces[0], image.crop(printed)).getbbox() is not None
-                )
-            inspected = capture_when(table, evidence / f"rookie-natural-{index}.png", expected_face)
-            faces.append(inspected.crop(printed))
-            require(save.read_bytes() == before, "Native inspection changed the saved decision")
+        initial = capture_when(table, evidence / "order.png", order_ready)
+        for index, (x, y) in enumerate(((0.30, 0.30), (0.14, 0.605), (0.14, 0.657)), 1):
+            click(window, point(size, x, y))
+            passive = capture_when(table, evidence / f"passive-{index}.png", order_ready)
+            require(ImageChops.difference(initial, passive).getbbox() is None,
+                    "Hover or click changed the read-only buy-order page")
+            require(save.read_bytes() == before, "Clicking order information changed the save")
         click(window, sf_first if first == "sf" else ny_first)
         buyer = {"sf": "san_francisco", "ny": "new_york"}[first]
         wait_for(lambda: position(save)["first_buyer"] == buyer, "the selected order to be saved")
@@ -135,7 +114,7 @@ def main():
             exercise_native(executable, args.assets, run, size, first)
     print("Both manager seats accounted for all 12 contributions and saw either first buyer.")
     if not args.seats_only:
-        print("Native X11 order inspection and selection passed at 1080 × 720 and 3840 × 2160.")
+        print("Native X11 order information stayed passive and both first-buyer choices passed at 1080 × 720 and 3840 × 2160.")
 
 
 if __name__ == "__main__":

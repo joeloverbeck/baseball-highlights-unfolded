@@ -1,7 +1,7 @@
 //! Purchase-order view of each team's public In Play earnings.
 use super::{
     Prints,
-    controls::{self, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input, PAPER, Selection},
+    controls::{self, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input},
 };
 use baseball_highlights_unfolded::{Action, Decision, Observation, Player, Revenue, Seat};
 use bevy::{picking::prelude::Pickable, prelude::*};
@@ -9,11 +9,6 @@ use unfolded_tabletop::seat::Name as SeatName;
 
 const LEDGER: Color = Color::srgb(0.14, 0.23, 0.25);
 const RULE: Color = Color::srgb(0.28, 0.39, 0.39);
-pub(super) const READ_HIGHLIGHT: Color = Color::srgb(0.25, 0.37, 0.39);
-
-#[derive(Component)]
-pub(super) struct ReadingControl;
-
 fn club(seat: Seat) -> &'static str {
     match seat {
         Seat::SanFrancisco => "San Francisco",
@@ -61,44 +56,6 @@ fn vertical(gap: f32) -> Node {
     }
 }
 
-fn reveal_button(
-    parent: &mut ChildSpawnerCommands,
-    name: &str,
-    label: String,
-    action: Input,
-    color: Color,
-) {
-    let id = controls::button(
-        parent,
-        SeatName::Component(name.into()),
-        &label,
-        action,
-        color,
-        Node {
-            padding: UiRect::axes(vw(0.8), vh(0.6)),
-            ..default()
-        },
-    );
-    parent
-        .commands()
-        .entity(id)
-        .with_children(|button| text(button, label, 1.8, INK));
-}
-
-pub(super) fn inspected_contributor(
-    view: &Observation,
-    selection: Option<Selection>,
-) -> Option<Player> {
-    let Some(Selection::PublicCard(card)) = selection.filter(|_| view.first_buyer.is_none()) else {
-        return None;
-    };
-    view.rosters
-        .iter()
-        .flat_map(|roster| &roster.in_play)
-        .find(|player| player.card == card)
-        .copied()
-}
-
 fn market(root: &mut ChildSpawnerCommands, view: &Observation, prints: &Prints) {
     root.spawn(Node {
         height: vh(35.),
@@ -122,35 +79,29 @@ fn market(root: &mut ChildSpawnerCommands, view: &Observation, prints: &Prints) 
                 );
             });
         for offer in &view.offers {
-            let player = offer.player;
-            let id = controls::button(
-                market,
-                SeatName::Component(format!("inspect-slot-{}", offer.slot)),
-                format!("Inspect {}", player.name),
-                Input::Inspect(Selection::Offer {
-                    slot: offer.slot,
-                    card: player.card,
-                }),
-                DARK,
-                Node {
-                    align_items: AlignItems::Start,
-                    padding: UiRect::all(vh(0.4)),
-                    ..vertical(0.6)
-                },
-            );
             market
-                .commands()
-                .entity(id)
-                .insert(ReadingControl)
+                .spawn((
+                    Node {
+                        align_items: AlignItems::Start,
+                        padding: UiRect::all(vh(0.4)),
+                        ..vertical(0.6)
+                    },
+                    Pickable::IGNORE,
+                ))
                 .with_children(|offer_card| {
-                    face(offer_card, prints.front(player.card.identity), 27., 12.6);
+                    face(
+                        offer_card,
+                        prints.front(offer.player.card.identity),
+                        27.,
+                        12.6,
+                    );
                     text(offer_card, format!("${}", offer.cost), 2.0, CREAM);
                 });
         }
     });
 }
 
-fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue, selection: Option<Selection>) {
+fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue) {
     ledgers
         .spawn((
             Node {
@@ -191,41 +142,26 @@ fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue, selection: Opti
                                 for entry in contributions {
                                     let player = Player::describe(entry.card)
                                         .expect("revenue entries are public");
-                                    let target = Selection::PublicCard(entry.card);
-                                    let abbreviation = revenue.seat.abbreviation();
-                                    let amount = format!("+${}", entry.amount);
-                                    let id = controls::button(
-                                        column,
-                                        SeatName::Component(format!(
-                                            "revenue-{}-{}",
-                                            abbreviation.to_lowercase(),
-                                            entry.card.instance
-                                        )),
-                                        format!(
-                                            "Inspect {abbreviation} {} ({amount})",
-                                            player.name
-                                        ),
-                                        Input::Inspect(target),
-                                        if selection == Some(target) {
-                                            READ_HIGHLIGHT
-                                        } else {
-                                            LEDGER
-                                        },
-                                        Node {
-                                            min_height: vh(4.8),
-                                            padding: UiRect::horizontal(vw(0.3)),
-                                            border: UiRect::bottom(px(1.)),
-                                            justify_content: JustifyContent::SpaceBetween,
-                                            ..horizontal(0.35)
-                                        },
-                                    );
                                     column
-                                        .commands()
-                                        .entity(id)
-                                        .insert((ReadingControl, BorderColor::all(RULE)))
-                                        .with_children(|entry| {
-                                            text(entry, player.name, 2.0, CREAM);
-                                            text(entry, amount, 2.0, GOLD);
+                                        .spawn((
+                                            Node {
+                                                min_height: vh(4.8),
+                                                padding: UiRect::horizontal(vw(0.3)),
+                                                border: UiRect::bottom(px(1.)),
+                                                justify_content: JustifyContent::SpaceBetween,
+                                                ..horizontal(0.35)
+                                            },
+                                            BorderColor::all(RULE),
+                                            Pickable::IGNORE,
+                                        ))
+                                        .with_children(|entry_row| {
+                                            text(entry_row, player.name, 2.0, CREAM);
+                                            text(
+                                                entry_row,
+                                                format!("+${}", entry.amount),
+                                                2.0,
+                                                GOLD,
+                                            );
                                         });
                                 }
                             });
@@ -276,58 +212,10 @@ fn purchase_order(root: &mut ChildSpawnerCommands, view: &Observation) {
     });
 }
 
-fn inspection(
-    root: &mut ChildSpawnerCommands,
-    view: &Observation,
-    prints: &Prints,
-    selection: Option<Selection>,
-) {
-    let (player, amount) = match selection {
-        Some(Selection::Offer { slot, card }) => {
-            let offer = &view.offers[usize::from(slot - 1)];
-            if offer.player.card != card {
-                return;
-            }
-            (offer.player, format!("${} to sign", offer.cost))
-        }
-        _ => {
-            let Some(player) = inspected_contributor(view, selection) else {
-                return;
-            };
-            (player, format!("${} earned", player.revenue))
-        }
-    };
-    root.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            top: vh(10.),
-            right: vw(1.5),
-            align_items: AlignItems::Center,
-            padding: UiRect::axes(vw(0.8), vh(0.8)),
-            border_radius: BorderRadius::all(vh(0.75)),
-            ..vertical(0.6)
-        },
-        GlobalZIndex(1),
-        BackgroundColor(PAPER),
-    ))
-    .with_children(|panel| {
-        text(panel, format!("{} / {amount}", player.name), 2.0, INK);
-        face(panel, prints.front(player.card.identity), 29., 21.);
-        reveal_button(
-            panel,
-            "close-inspection",
-            "Close face".into(),
-            Input::Close,
-            CREAM,
-        );
-    });
-}
-
 pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
     view: &Observation,
     prints: &Prints,
-    selection: Option<Selection>,
     error: Option<&str>,
 ) {
     root.spawn((
@@ -364,13 +252,12 @@ pub(super) fn draw(
         })
         .with_children(|ledgers| {
             for revenue in &view.revenue {
-                ledger(ledgers, revenue, selection);
+                ledger(ledgers, revenue);
             }
         });
         purchase_order(page, view);
         if let Some(error) = error {
             text(page, error, 2.0, GOLD);
         }
-        inspection(page, view, prints, selection);
     });
 }

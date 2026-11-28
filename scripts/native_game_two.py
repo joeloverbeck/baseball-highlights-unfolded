@@ -144,11 +144,8 @@ def replay_managers(executable, assets, evidence, save, trace):
         def choose_ny(kind, name):
             return activate(ny, "ny", trace, save, kind, name)
 
-        before = save.read_bytes()
-        activate(ny, "ny", [], save, "component", "inspect-slot-2")
-        require(any(control["component"] == "close-inspection" for control in observe(ny)["table"]["controls"]),
-                "NY must be able to inspect a Free Agent while waiting for the order")
-        require(save.read_bytes() == before, "Revenue offer inspection changed the save")
+        require(not observe(ny)["table"]["controls"],
+                "The waiting manager should only see read-only buy-order information")
         choose_sf("choice", "buy-first-sf")
         choose_sf("component", "inspect-slot-2")
         purchase(choose_sf, "FA-065", "ST-004", "FA-067")
@@ -224,7 +221,7 @@ def replay_managers(executable, assets, evidence, save, trace):
 def replay_desktop(executable, assets, evidence, save, trace, size):
     from native_glove import choice_point, no_choices, pawn_at, selection_is
     from native_market import GOLD, PAPER, annotation, card_boxes, client_bounds, move
-    from native_purchase_order import panel_visible, point
+    from native_purchase_order import point
     from native_signing import center, demotion_action, finish_buttons, press, secondary_offer_faces, secondary_offers
     from native_stadium import action_span, check_park, faces_visible, geometry
 
@@ -237,6 +234,12 @@ def replay_desktop(executable, assets, evidence, save, trace, size):
 
     def matchup(image):
         return image.getpixel(point(size, 0.04, 0.26)) == (36, 60, 64)
+
+    def observer_order_ready(image):
+        ledger = image.getpixel((30, 530)) == (36, 59, 64)
+        offer = image.getpixel((340, 195))[0] > 200
+        no_order_control = image.getpixel((725, 573)) == (26, 41, 33)
+        return ledger and offer and no_order_control
 
     def dugouts(image):
         return not matchup(image) and all(
@@ -333,14 +336,13 @@ def replay_desktop(executable, assets, evidence, save, trace, size):
             windows["ny"] = open_window(exits, "ny", "ny-desktop")
             _, window, bounds = windows["ny"]
             xdotool("windowraise", window, "windowfocus", "--sync", window)
-            offer = point(size, 0.32, 0.27)
-            move(window, offer)
-            capture_when(bounds, evidence / "ny-revenue.png",
-                         lambda image: image.getpixel((304, 313)) == (64, 94, 99))
+            order = capture_when(bounds, evidence / "ny-revenue.png", observer_order_ready)
             before = file_digest(save)
-            click(window, offer)
-            capture_when(bounds, evidence / "ny-revenue-offer.png", panel_visible)
-            require(file_digest(save) == before, "Reading a revenue-screen offer changed the save")
+            click(window, point(size, 0.32, 0.27))
+            passive = capture_when(bounds, evidence / "ny-revenue-offer.png", observer_order_ready)
+            require(ImageChops.difference(order, passive).getbbox() is None,
+                    "Clicking an offer changed the read-only order page")
+            require(file_digest(save) == before, "Clicking an offer on the order page changed the save")
         live_glove = None
         for step, entry in enumerate(trace, 1):
             if entry.seat not in windows:

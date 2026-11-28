@@ -5,6 +5,8 @@ from contextlib import ExitStack
 from pathlib import Path
 import tempfile
 
+from PIL import ImageChops
+
 from native_buy_round import (
     build, capture_when, check_display, click, close, launch, position, require, wait_for, xdotool,
 )
@@ -73,15 +75,10 @@ def inspect_seat(request, seat_index, save):
                 f"{team} Dugout did not contain the exact five remaining public cards")
         opened = choose(f"open-dugout-{team}")
         inspection = opened["table"]["dugout_inspection"]
-        require(inspection == {"seat": roster["seat"], "players": roster["dugout"], "player": None},
-                f"Opening {team} did not reveal the correct public faces in order")
-        for player in roster["dugout"]:
-            key = f"inspect-{player['card']['identity']}"
-            require(named(opened, "component", key), f"Missing the full-face control for {key}")
-            inspected = choose(key)
-            require(inspected["table"]["dugout_inspection"]["player"] == player,
-                    f"{key} did not show the exact selected face")
-            opened = choose("close-inspection")
+        require(inspection == {"seat": roster["seat"], "players": roster["dugout"]},
+                f"Opening {team} did not show the correct public faces in order")
+        require({item["component"] for item in opened["table"]["controls"]} == {"close-dugout"},
+                f"The {team} Dugout should offer only the close control")
         require(choose("close-dugout")["table"]["dugout_inspection"] is None,
                 f"{team} Dugout stayed open")
 
@@ -155,21 +152,15 @@ def exercise_native(executable, assets, evidence, size, expected_digest):
                     for x in (0.134, 0.317, 0.5, 0.683, 0.866)
                 )
 
-            def enlarged_face(image):
-                return not dugout_faces(image) and image.getpixel(point(size, 0.13, 0.45)) == (21, 40, 47) and (
-                    image.getpixel(point(size, 0.50, 0.43)) != (21, 40, 47)
-                )
-
             capture("matchup", lambda image: club_panel(image) and gold(image) == (team == "sf"))
             for pile, x in (("sf", 0.19), ("ny", 0.81)):
                 click(window, point(size, x, 0.72))
-                capture(f"{pile}-dugout", dugout_faces)
-                # Open the final face from each five-card row, then return to the matchup.
+                initial = capture(f"{pile}-dugout", dugout_faces)
                 click(window, point(size, 0.86, 0.47))
-                capture(f"{pile}-face", enlarged_face)
-                require(file_digest(save) == before, "Native public inspection changed the save")
-                click(window, point(size, 0.50, 0.87))
-                capture(f"{pile}-returned", dugout_faces)
+                passive = capture(f"{pile}-passive", dugout_faces)
+                require(ImageChops.difference(initial, passive).getbbox() is None,
+                        "Hover or click changed the five-card Dugout display")
+                require(file_digest(save) == before, "Native public viewing changed the save")
                 click(window, point(size, 0.50, 0.87))
                 capture(f"{pile}-closed", club_panel)
 

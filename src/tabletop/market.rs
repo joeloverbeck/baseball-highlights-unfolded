@@ -597,12 +597,8 @@ pub(super) fn draw(
             }
         }
     });
-    if let Some(selection) = ui.selection {
-        let top = if selection == Selection::History {
-            63. * s
-        } else {
-            layout.club_top()
-        };
+    if ui.selection == Some(Selection::History) {
+        let top = 63. * s;
         let width = 435. * s;
         root.spawn((
             place(
@@ -614,7 +610,7 @@ pub(super) fn draw(
             ZIndex(3),
             Pickable::IGNORE,
         ))
-        .with_children(|overlay| controls::inspector(overlay, view, prints, ui.selection, s));
+        .with_children(|overlay| controls::history(overlay, view, s));
     }
 }
 

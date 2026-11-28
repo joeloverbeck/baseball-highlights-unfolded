@@ -2,7 +2,6 @@
 use super::{
     Prints,
     controls::{self, CREAM, FIELD_LABEL, GOLD, INK, Input, Selection},
-    revenue::ReadingControl,
 };
 use baseball_highlights_unfolded::{
     Action, Decision, Event, NextGame, Observation, Player, Roster, Seat,
@@ -18,7 +17,6 @@ const CLUB_PANEL: Color = Color::srgb_u8(36, 60, 64);
 pub(super) struct Inspection<'a> {
     seat: Seat,
     players: &'a [Player],
-    player: Option<Player>,
 }
 
 pub(super) fn inspection(
@@ -26,20 +24,13 @@ pub(super) fn inspection(
     selection: Option<Selection>,
 ) -> Option<Inspection<'_>> {
     view.next_game?;
-    let (seat, selected) = match selection? {
-        Selection::Dugout(seat) => (seat, None),
-        Selection::DugoutCard { seat, card } => (seat, Some(card)),
-        _ => return None,
+    let Selection::Dugout(seat) = selection? else {
+        return None;
     };
     let roster = view.rosters.iter().find(|roster| roster.seat == seat)?;
     Some(Inspection {
         seat,
         players: &roster.dugout,
-        player: roster
-            .dugout
-            .iter()
-            .copied()
-            .find(|player| Some(player.card) == selected),
     })
 }
 
@@ -344,30 +335,6 @@ fn dugout(root: &mut ChildSpawnerCommands, reading: Inspection<'_>, prints: &Pri
             CREAM,
         );
     });
-    if let Some(player) = reading.player {
-        root.spawn((
-            Node {
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                row_gap: vh(1.1),
-                ..region(4., 23., 92., 58.)
-            },
-            Pickable::IGNORE,
-        ))
-        .with_children(|detail| {
-            face(detail, player, prints, 49., 45.);
-            text(detail, player.name, 2.75, CREAM);
-        });
-        button(
-            root,
-            SeatName::Component("close-inspection".into()),
-            "Back to Dugout",
-            Input::Inspect(Selection::Dugout(reading.seat)),
-            region(38., 84., 24., 6.),
-            None,
-        );
-        return;
-    }
     root.spawn((
         Node {
             align_items: AlignItems::Center,
@@ -378,31 +345,21 @@ fn dugout(root: &mut ChildSpawnerCommands, reading: Inspection<'_>, prints: &Pri
     ))
     .with_children(|faces| {
         let width = 88. / reading.players.len().max(5) as f32;
-        for (index, &player) in reading.players.iter().enumerate() {
-            let card = player.card;
-            let id = controls::button(
-                faces,
-                SeatName::Component(format!("inspect-{}", card.identity)),
-                format!("Inspect {}, position {}", player.name, index + 1),
-                Input::Inspect(Selection::DugoutCard {
-                    seat: reading.seat,
-                    card,
-                }),
-                CLUB_PANEL,
-                Node {
-                    width: vw(width),
-                    min_width: px(0.),
-                    padding: UiRect::all(vh(0.75)),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: vh(0.85),
-                    ..default()
-                },
-            );
+        for &player in reading.players {
             faces
-                .commands()
-                .entity(id)
-                .insert(ReadingControl)
+                .spawn((
+                    Node {
+                        width: vw(width),
+                        min_width: px(0.),
+                        padding: UiRect::all(vh(0.75)),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: vh(0.85),
+                        ..default()
+                    },
+                    BackgroundColor(CLUB_PANEL),
+                    Pickable::IGNORE,
+                ))
                 .with_children(|tile| {
                     face(tile, player, prints, 43., width - 1.5);
                     text(tile, player.name, 1.95, CREAM);

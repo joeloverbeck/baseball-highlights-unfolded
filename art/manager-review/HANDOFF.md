@@ -152,3 +152,15 @@ The owner-confirmed read-only agent traced Mudsong, Cuba Libre and unfolded-tabl
 Issue #28 records the selected design and verification criteria. The repository contains the glossary, foundations, review pages and publishable design sources. Opening the illustrated review pages requires the matching owner-local private assets. Game implementation, the upstream hover migration and native owner acceptance remain pending.
 
 Consulted PURP-3, WORK-1/2/3/5/6, EVID-1–8, SEM-1/2, REP-1/2/3, AUTH-1/2/3, GOV-1, ADOPT-1/2, OPS-1/2/4/7, AGENT-1–5 and the adopted modules.
+
+### Playthrough follow-up
+
+The local review starts from PR #39 at `6aa2df3ddb56c63d741ad6d0e8c769b08308b6dc`. The order page and the five faces inside either public Dugout are now read-only. The actual Buy Round and demotion still offer their card help and legal actions.
+
+The focused order and Dugout routes passed at 1080 × 720 and 3840 × 2160. The full native Foxx and Maris playthrough at both sizes matched the manager replay save byte for byte. The comparison page launches the same tested executable by absolute location and creates a fresh two-seat scratch save.
+
+The [owner-local comparison](match/private/owner-follow-up/review.html) contains three help treatments across the market, demotion and hand, and three match layouts at opening hand, after the first play and during Glove. Select one help treatment and one match layout. The combined preview recommends Scorecard and Fixed player slots. The selected visuals will need implementation and native review at both client sizes.
+
+The comparison uses the existing field and printed marks. VectorCraft 0.24.1 reproduced `park-0.vectorcraft` with objects 29 and 30 hidden at scale 1. It reproduced artboards 0–3 from `symbols/print.vectorcraft` at scale 3. Both exports matched the reference PNGs byte for byte. The new panel drawings are in `match/private/owner-follow-up/review-graphics.vectorcraft`. The owner-local `owner-review.figcraft` contains the help frames 2/61/120, the match frames 179/217/245, 287/325/353 and 395/434/461, and the combined frame 504. Export each frame at scale 1 in FigCraft 0.18.1.
+
+Follow-up rules consulted include AGENT-3/4/5, EVID-3/4/6/8, OPS-3/4/7, REP-2 and WORK-3/5.
