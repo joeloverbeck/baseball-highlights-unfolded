@@ -30,20 +30,13 @@ Each new decision rotates the active save into its `.previous` record. If the ex
 
 ## Follow the signings into game two
 
-Use the recorded starting position to repeat the same deals in two Ubuntu windows. Run this block in the SF terminal.
+Use the recorded starting position to repeat the same deals in two Ubuntu windows. With Python 3 and `xdotool` installed, run this from the checkout.
 
 ```sh
-baseball_review_dir=$(mktemp -d)
-cp tests/fixtures/expert-game-two-start.json "$baseball_review_dir/series.json"
-printf '%s\n' "$baseball_review_dir"
-cargo run --locked -- --save "$baseball_review_dir/series.json" --seat sf
+scripts/play-two-seats
 ```
 
-In a second terminal, replace `/path/to/scratch` with the printed directory and run the NY window.
-
-```sh
-cargo run --locked -- --save /path/to/scratch/series.json --seat ny
-```
+You can also invoke the script by its absolute path from any directory. It builds from the checkout that owns the script and prints the executable, shared scratch save, and seat logs. The windows are titled **Baseball Highlights / SF** and **Baseball Highlights / NY**. On a wide display they open side by side. Use your desktop's window switcher if they overlap or you maximize one. Keep the terminal open while you play. Pass `--save PATH` to resume an existing series, `--executable PATH` to reuse a reviewed binary, or `--assets DIRECTORY` to use another audited card collection.
 
 In SF choose **SF buys first**. Inspect **Peewee Rizzuto** in slot 2 and **Frankie Foxx** in slot 5. Both cost $4. Sign Foxx and check that Mickey Maris fills slot 5 and SF has $2 left. Inspect **Rookie Natural** in the second In Play slot from the left. Select **Send to Minors**, then **Finish buying**. In NY sign **Mickey Maris**, check that **Babe Bench** fills the slot, demote **Veteran Natural** in the second In Play slot, and finish buying. The completed round shows **10 in Lineup + 5 in Dugout = 15 active** for both clubs.
 
@@ -61,17 +54,19 @@ Close and reopen the same save to resume. Add `--seat ny` in a second window to 
 
 CI runs `cargo fmt --check`, the Buy Round rules and save tests with `cargo test --locked --no-default-features`, and `cargo check --locked --all-targets` for the Ubuntu app. With Python 3.10+ and Pillow installed, run `python3 -B -m unittest discover -s tests -v` for the original-set ledger, design restore, and game-two fixture checksum.
 
+Before handing off a two-seat playtest, run the exact launcher command from outside the checkout. Verify the reported executable, two distinct seat windows, and a shared save seeded from the recorded starting position.
+
 Run `scripts/native-buy-round` on Ubuntu with Xvfb, xauth, xdotool, Pillow with X11 capture support, and the audited owner-local card collection. It uses the normal desktop binary on an isolated display to exercise primary and secondary clicks, both signings and refills, close and resume, and the face-down piles and Dugouts. It prints the adapter and the temporary directory containing captures, logs, and the scratch save. Use `--assets DIRECTORY` for another copy of the collection or set `WGPU_ADAPTER_NAME` to select an available Vulkan adapter.
 
 Run `scripts/native-buy-round --order` to verify the offers and itemized revenue stay read-only and choose either first buyer. The check uses an isolated X11 display for the 1080 × 720 and 3840 × 2160 client sizes, then records the screenshots and seat transcript in the printed evidence directory.
 
-Run `scripts/native-buy-round --market` for six stable offers, beside-card help, pointer and keyboard input, and an unaffordable offer. Run `scripts/native-buy-round --signing` for signings, transfers, both demotions and recovery. Both routes exercise the manager seats and native X11 clients at 1080 × 720 and 3840 × 2160.
+Run `scripts/native-buy-round --market` for six stable offers, beside-card help, pointer and keyboard input, and an unaffordable offer. Run `scripts/native-buy-round --signing` for signings, transfers, both demotions and recovery. The restored SF demotion checks both Scorecard rows, the action and all six unobscured offers. Both routes exercise the manager seats and native X11 clients at 1080 × 720 and 3840 × 2160.
 
 Run `scripts/native-buy-round --game-two` for the full Foxx and Maris replay from buy order through Glove. Both JSON-lines seats and normal X11 clients at 1080 × 720 and 3840 × 2160 exercise the route. The test checks both Glove previews, the save digest after each replayed click and the final saves byte for byte. The printed evidence directory contains the control trace, captures, scratch saves and SHA-256 digests for the executable and starting position. Open a scratch copy of its `sf-hand-position.json` for additional card inspections.
 
 Run `scripts/native-buy-round --start-game` to inspect both public Dugouts from both seats and start game two. It verifies the modified opening hands and exercises the ordinary X11 window at 1080 × 720 and 3840 × 2160.
 
-Run `scripts/native-stadium` to replay the Visitor opener through both manager seats and the ordinary X11 app at 1080 × 720 and 3840 × 2160. The route checks the exact physical card, private hands, keyboard inspection, slow pointer travel across all six card gaps and the anchored stadium. It saves captures, the measured geometry, the manager transcript and the executable digest in the printed evidence directory.
+Run `scripts/native-stadium` to replay the Visitor opener through both manager seats and the ordinary X11 app at 1080 × 720 and 3840 × 2160. The route checks the exact physical card, private hands, keyboard inspection, slow pointer travel across all six card gaps and the anchored stadium. It compares the base regions before and during hand help. It saves captures, the measured geometry, the manager transcript and the executable digest in the printed evidence directory.
 
 Run `scripts/native-glove` with the same prerequisites to exercise both Glove commitments from the game-two and practice positions at both client sizes. It checks preview switching, the NY observer and reopening and recovering the pending SF choice.
 

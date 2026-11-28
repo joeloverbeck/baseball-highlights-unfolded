@@ -10,6 +10,8 @@ For a checkpoint bundle, add its path, SHA-256 digest, and inventory of modified
 
 When a spec will use a draft PR, check publication authority at activation. If it is missing, ask for permission to push the named integration branch and open a draft in the target GitHub repository. Local implementation can continue while permission is pending. Before merging, check that the owner's authorization covers the reviewed commit, evidence, and target branch. Use existing authorization when it covers the action.
 
+Link the spec and tickets in the draft with plain references. Before closing them, reconcile the merged scope with the owner's acceptance, including any criteria the owner revised. Follow the issue comment and closure steps below.
+
 ## GitHub CLI
 
 - Check the target before writing with `gh repo view --json nameWithOwner`.

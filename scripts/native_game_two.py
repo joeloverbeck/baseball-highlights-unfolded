@@ -221,7 +221,7 @@ def replay_managers(executable, assets, evidence, save, trace):
 def replay_desktop(executable, assets, evidence, save, trace, size):
     from native_glove import choice_point, no_choices, pawn_at, selection_is
     from native_market import GOLD, PAPER, annotation, card_boxes, client_bounds, move
-    from native_purchase_order import point
+    from native_purchase_order import order_ready, point
     from native_signing import center, demotion_action, finish_buttons, press, secondary_offer_faces, secondary_offers
     from native_stadium import action_span, check_park, faces_visible, geometry
 
@@ -236,10 +236,7 @@ def replay_desktop(executable, assets, evidence, save, trace, size):
         return image.getpixel(point(size, 0.04, 0.26)) == (36, 60, 64)
 
     def observer_order_ready(image):
-        ledger = image.getpixel((30, 530)) == (36, 59, 64)
-        offer = image.getpixel((340, 195))[0] > 200
-        no_order_control = image.getpixel((725, 573)) == (26, 41, 33)
-        return ledger and offer and no_order_control
+        return order_ready(image, chooser=False)
 
     def dugouts(image):
         return not matchup(image) and all(
@@ -267,7 +264,7 @@ def replay_desktop(executable, assets, evidence, save, trace, size):
         seat = entry.seat
         if name == "buy-first-sf":
             control = point(size, 0.76, 0.80)
-            capture("purchase-order", lambda image: image.getpixel(point(size, 0.76, 0.78))[0] > 230)
+            capture("purchase-order", lambda image: order_ready(image, chooser=True))
             return control
         if name.startswith("inspect-slot-"):
             slot = int(name.rsplit("-", 1)[-1]) - 1
