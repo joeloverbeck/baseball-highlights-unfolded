@@ -329,6 +329,37 @@ pub enum BuyRoundFixture {
     Reviewed,
     RevenueTie,
     RepeatPurchase,
+    MarketReview { page: MarketPage },
+}
+
+/// Six consecutive original Free Agents in a reproducible market review.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub struct MarketPage(u8);
+
+impl TryFrom<u8> for MarketPage {
+    type Error = &'static str;
+
+    fn try_from(page: u8) -> Result<Self, Self::Error> {
+        if (1..=10).contains(&page) {
+            Ok(Self(page))
+        } else {
+            Err("Choose a market review page from 1 to 10.")
+        }
+    }
+}
+
+impl From<MarketPage> for u8 {
+    fn from(page: MarketPage) -> Self {
+        page.0
+    }
+}
+
+impl MarketPage {
+    fn row(self) -> [u8; 6] {
+        let first = CardId::ORIGINAL_FREE_AGENTS.start() + (self.0 - 1) * 6;
+        std::array::from_fn(|index| first + index as u8)
+    }
 }
 
 impl BuyRoundFixture {
@@ -336,7 +367,7 @@ impl BuyRoundFixture {
 
     fn ny_in_play(self) -> [u8; 6] {
         match self {
-            Self::Reviewed => NY_IN_PLAY,
+            Self::Reviewed | Self::MarketReview { .. } => NY_IN_PLAY,
             Self::RevenueTie => [50, 53, 56, 57, 58, 59],
             Self::RepeatPurchase => [47, 49, 50, 52, 58, 60],
         }
@@ -345,7 +376,7 @@ impl BuyRoundFixture {
     fn winner(self) -> Seat {
         match self {
             Self::RevenueTie => Seat::SanFrancisco,
-            Self::Reviewed | Self::RepeatPurchase => Seat::NewYork,
+            Self::Reviewed | Self::RepeatPurchase | Self::MarketReview { .. } => Seat::NewYork,
         }
     }
 
@@ -353,6 +384,7 @@ impl BuyRoundFixture {
         match self {
             Self::Reviewed | Self::RevenueTie => &[FIRST_REFILL, SECOND_REFILL],
             Self::RepeatPurchase => &[FIRST_REFILL, SECOND_REFILL, THIRD_REFILL],
+            Self::MarketReview { .. } => &[],
         }
     }
 }
@@ -413,12 +445,31 @@ impl Position {
             club(1..=15, SF_IN_PLAY),
             club(46..=60, fixture.ny_in_play()),
         ];
-        // Keep fixed review refills at the top in draw order.
+        let row = match fixture {
+            BuyRoundFixture::MarketReview { page } => page.row(),
+            _ => OPENING_ROW,
+        };
         let refills = fixture.refills();
-        let mut free_agent_deck: Vec<_> = (FIRST_REFILL + 1..=120).map(physical).collect();
+        let market_review = matches!(fixture, BuyRoundFixture::MarketReview { .. });
+        // The older review's first refill has always been set aside before shuffling.
+        let mut free_agent_deck: Vec<_> = CardId::ORIGINAL_FREE_AGENTS
+            .filter(|id| !row.contains(id) && (market_review || *id != FIRST_REFILL))
+            .map(physical)
+            .collect();
         random.shuffle(&mut free_agent_deck);
-        free_agent_deck.retain(|card| !refills.contains(&card.identity.serial()));
-        free_agent_deck.extend(refills.iter().rev().copied().map(physical));
+        if market_review {
+            let ids = CardId::ORIGINAL_FREE_AGENTS;
+            let next = if row[5] == *ids.end() {
+                *ids.start()
+            } else {
+                row[5] + 1
+            };
+            free_agent_deck.retain(|card| card.identity.serial() != next);
+            free_agent_deck.push(physical(next));
+        } else {
+            free_agent_deck.retain(|card| !refills.contains(&card.identity.serial()));
+            free_agent_deck.extend(refills.iter().rev().copied().map(physical));
+        }
         let revenue = SEATS.map(|seat| Revenue::earned(seat, &clubs[seat.index()].in_play));
         let balances = revenue.each_ref().map(|income| income.total);
         Self {
@@ -428,7 +479,7 @@ impl Position {
             winner: fixture.winner(),
             revenue,
             balances,
-            row: OPENING_ROW.map(physical),
+            row: row.map(physical),
             free_agent_deck,
             clubs,
             events: Vec::new(),
@@ -497,7 +548,7 @@ impl Position {
         }
     }
 
-    fn acting_manager(&self) -> Option<Seat> {
+    fn acting_manager(&self, market_review: bool) -> Option<Seat> {
         if let Some(field) = &self.field_review {
             return field.manager();
         }
@@ -509,7 +560,7 @@ impl Position {
         match self.phase {
             Phase::Order => Some(self.order_chooser()),
             Phase::Shopping | Phase::Demotion => self.buyer,
-            Phase::Complete => Some(FIRST_HOME),
+            Phase::Complete => (!market_review).then_some(FIRST_HOME),
         }
     }
 
@@ -517,7 +568,7 @@ impl Position {
         self.clubs.iter().map(|club| club.in_play.len()).sum()
     }
 
-    fn observe(&self, series: &str, revision: u64, seat: Seat) -> Observation {
+    fn observe(&self, series: &str, revision: u64, seat: Seat, market_review: bool) -> Observation {
         let buyer_balance = self.buyer.map(|buyer| self.balances[buyer.index()]);
         let offers = std::array::from_fn(|index| {
             let player = Player::public(self.row[index]);
@@ -529,7 +580,7 @@ impl Position {
                 balance_after: buyer_balance.and_then(|balance| balance.checked_sub(cost)),
             }
         });
-        let acting_manager = self.acting_manager();
+        let acting_manager = self.acting_manager(market_review);
         let decision = if let Some(field) = &self.field_review {
             field.decision(seat)
         } else if let Some(field) = &self.opening {
@@ -594,15 +645,16 @@ impl Position {
             }),
             next_game: (self.phase == Phase::Complete
                 && self.opening.is_none()
-                && self.field_review.is_none())
-            .then(|| NextGame {
-                standing: Standing {
-                    game: 2,
-                    home: GAME_TWO_HOME,
-                    wins,
-                },
-                first_player: Field::opening(GAME_TWO_HOME).acting(),
-            }),
+                && self.field_review.is_none()
+                && !market_review)
+                .then(|| NextGame {
+                    standing: Standing {
+                        game: 2,
+                        home: GAME_TWO_HOME,
+                        wins,
+                    },
+                    first_player: Field::opening(GAME_TWO_HOME).acting(),
+                }),
             field: self
                 .field_review
                 .as_ref()
@@ -611,8 +663,10 @@ impl Position {
         }
     }
 
-    fn apply(&mut self, choice: ManagerChoice) -> Result<(), Refusal> {
-        let seat = self.acting_manager().ok_or(Refusal::WrongDecision)?;
+    fn apply(&mut self, choice: ManagerChoice, market_review: bool) -> Result<(), Refusal> {
+        let seat = self
+            .acting_manager(market_review)
+            .ok_or(Refusal::WrongDecision)?;
         if choice.seat != seat {
             return Err(Refusal::WrongSeat);
         }
@@ -739,6 +793,15 @@ impl StartingSetup {
             Self::Glove { fixture } => Some(fixture),
         }
     }
+
+    fn market_page(self) -> Option<MarketPage> {
+        match self {
+            Self::BuyRound {
+                fixture: BuyRoundFixture::MarketReview { page },
+            } => Some(page),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -767,8 +830,10 @@ impl SavedSeries {
         }
     }
 
-    fn require_review(&self, review: Option<GloveReview>) -> Result<(), Refusal> {
-        if self.setup.glove_review() != review {
+    fn require_review(&self, setup: StartingSetup) -> Result<(), Refusal> {
+        if self.setup.glove_review() != setup.glove_review()
+            || self.setup.market_page() != setup.market_page()
+        {
             return Err(Refusal::Save(
                 "This save belongs to a different review mode. Use the matching launch options."
                     .into(),
@@ -813,7 +878,7 @@ impl save::Format for SeriesFormat {
         let mut expected = payload.setup.position(payload.private_seed);
         for (index, &choice) in payload.choices.iter().enumerate() {
             expected
-                .apply(choice)
+                .apply(choice, payload.setup.market_page().is_some())
                 .map_err(|error| format!("Cannot replay manager choice {}. {error}", index + 1))?;
         }
         (expected == payload.position)
@@ -926,11 +991,34 @@ impl Game {
         destination: impl AsRef<Path>,
         review: Option<GloveReview>,
     ) -> Result<Self, Refusal> {
-        let original = original.as_ref();
-        let path = destination.as_ref();
+        let setup = match review {
+            Some(fixture) => StartingSetup::Glove { fixture },
+            None => StartingSetup::BuyRound {
+                fixture: BuyRoundFixture::Reviewed,
+            },
+        };
+        Self::recover_position(original.as_ref(), destination.as_ref(), setup)
+    }
+
+    pub fn recover_market_review(
+        original: impl AsRef<Path>,
+        destination: impl AsRef<Path>,
+        page: MarketPage,
+    ) -> Result<Self, Refusal> {
+        let setup = StartingSetup::BuyRound {
+            fixture: BuyRoundFixture::MarketReview { page },
+        };
+        Self::recover_position(original.as_ref(), destination.as_ref(), setup)
+    }
+
+    fn recover_position(
+        original: &Path,
+        path: &Path,
+        setup: StartingSetup,
+    ) -> Result<Self, Refusal> {
         check_recovery_paths(original, path)?;
         let (record, baseline) = save::recover(&SeriesFormat, original, path, |record| {
-            record.require_review(review)
+            record.require_review(setup)
         })?;
         Ok(Self {
             record,
@@ -942,7 +1030,7 @@ impl Game {
     fn open_position(path: &Path, setup: StartingSetup) -> Result<Self, Refusal> {
         let (record, baseline) = match save::load(&SeriesFormat, path)? {
             Some((record, baseline)) => {
-                record.require_review(setup.glove_review())?;
+                record.require_review(setup)?;
                 (record, baseline)
             }
             None => {
@@ -968,9 +1056,12 @@ impl Game {
     }
 
     pub fn observe(&self, seat: Seat) -> Observation {
-        self.record
-            .position
-            .observe(&self.record.series, self.revision(), seat)
+        self.record.position.observe(
+            &self.record.series,
+            self.revision(),
+            seat,
+            self.record.setup.market_page().is_some(),
+        )
     }
 
     pub fn glove_review(&self) -> Option<GloveReview> {
@@ -1020,7 +1111,8 @@ impl Game {
             action: submission.action,
         };
         let mut next = self.record.clone();
-        next.position.apply(choice)?;
+        next.position
+            .apply(choice, next.setup.market_page().is_some())?;
         next.choices.push(choice);
         save::write(
             &SeriesFormat,

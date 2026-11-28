@@ -62,6 +62,8 @@ Run `scripts/native-buy-round --order` to verify the offers and itemized revenue
 
 Run `scripts/native-buy-round --market` for six stable offers, beside-card help, pointer and keyboard input, and an unaffordable offer. Run `scripts/native-buy-round --signing` for signings, transfers, both demotions and recovery. The restored SF demotion checks both Scorecard rows, the action and all six unobscured offers. Both routes exercise the manager seats and native X11 clients at 1080 × 720 and 3840 × 2160.
 
+The [complete Free Agent review](docs/foundation/content.md#complete-original-free-agent-market) uses an owner-local staged collection and private print audit. Run `scripts/native-buy-round --full-market --assets local/issue-43/assets --printed-audit local/issue-43/printed-market.csv --provenance local/issue-43/provenance.json` to inspect all sixty offers, sign and refill slot 4, and exercise refusals for missing or changed artwork.
+
 Run `scripts/native-buy-round --game-two` for the full Foxx and Maris replay from buy order through Glove. Both JSON-lines seats and normal X11 clients at 1080 × 720 and 3840 × 2160 exercise the route. The test checks both Glove previews, the save digest after each replayed click and the final saves byte for byte. The printed evidence directory contains the control trace, captures, scratch saves and SHA-256 digests for the executable and starting position. Open a scratch copy of its `sf-hand-position.json` for additional card inspections.
 
 Run `scripts/native-buy-round --start-game` to inspect both public Dugouts from both seats and start game two. It verifies the modified opening hands and exercises the ordinary X11 window at 1080 × 720 and 3840 × 2160.

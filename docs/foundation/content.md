@@ -95,6 +95,18 @@ To launch with the earlier PhotoCraft collection and its donor artwork, run this
 cargo run --locked -- --assets "$HOME/Pictures/Baseball Highlights: 2045 PhotoCraft"
 ```
 
+### Complete original Free Agent market
+
+The owner-local staging pack for #43 is `local/issue-43/assets`. Its SHA-256 manifest has digest `ffe09b09b69b59a71bd5449bddff829e8d901fe21061bd78296ffcfc683bbaab`. It preserves the recovered starter mappings, nine previously corrected Free Agent fronts and the common back. The other 51 fronts are PhotoCraft crops from the verified Workshop sheets. Each `FA-061` through `FA-120` retains its original catalog entry, printed number and physical identity. The local staging handoff records the printed audit, per-front hashes and the crop rectangles for rebuilding from a retained source collection. Keep the pack and evidence in owner-local storage.
+
+An Expert launch with this pack checks all sixty fronts and the common back before opening the save. The explicit market review uses the existing six Press Box offers. Pages 1–10 show consecutive groups of six at their printed prices, with the next identity supplying the first refill. The review ends after buying. Field play for the additional cards is tracked separately.
+
+```sh
+cargo run --locked -- --assets local/issue-43/assets --review-market 2 --save local/issue-43/page-2.json
+```
+
+Select **SF buys first**, inspect **Derek Belanger** in slot 4, and choose **Sign**. **Dave Trout** fills slot 4, SF has $1 left, and the next choice is a demotion. Use the same page when reopening or recovering its save. Use a fresh save path to inspect a different page.
+
 ## Remaining content
 
 [Card content](card-content.csv) tracks every local Workshop card ID, including alternative starter teams, parks and travel stadium cards. Multiple source images or repeated game instances may refer to the same printed identity. Named park records accommodate landscape faces. The final columns track implementation, verification and evidence independently from artwork availability. Filter on pending/blocked to see outstanding work. Update affected records in the implementing PR with the rules reference, evidence and issue/commit. Verify playable identities through real deals/choices, applicable rules, artwork and persisted state. Keep duplicate sources traceable while counting a single rules implementation per equivalent behavior.

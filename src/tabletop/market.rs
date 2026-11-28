@@ -44,7 +44,7 @@ pub(super) fn reading(view: &Observation, target: Option<Target>) -> Option<Valu
             "slot": offer.slot,
             "name": offer.player.name,
             "symbols": card_help::symbols(offer.player).collect::<Vec<_>>(),
-            "budget": budget(offer, view.balance),
+            "budget": view.buyer.map(|_| budget(offer, view.balance)),
         }));
     }
     let player = target.in_play(view)?;
@@ -461,7 +461,6 @@ pub(super) fn draw(
 ) {
     let s = layout.scale;
     let outer_width = layout.width - 2. * layout.margin;
-    let buyer = view.buyer.expect("the active Buy Round has a buyer");
     let header = panel(
         root,
         Node {
@@ -496,13 +495,16 @@ pub(super) fn draw(
                 ..row(20. * s)
             })
             .with_children(|title| {
-                let prompt = match (view.seat == buyer, view.demotion_pending) {
-                    (true, true) => "Choose a player to send to the Minor Leagues".to_owned(),
-                    (true, false) => "Buy Row".to_owned(),
-                    (false, true) => {
+                let prompt = match view.buyer {
+                    None => "Buying complete".to_owned(),
+                    Some(buyer) if buyer == view.seat && view.demotion_pending => {
+                        "Choose a player to send to the Minor Leagues".to_owned()
+                    }
+                    Some(buyer) if buyer == view.seat => "Buy Row".to_owned(),
+                    Some(buyer) if view.demotion_pending => {
                         format!("Waiting for {} to choose a demotion", club_name(buyer))
                     }
-                    (false, false) => format!("Waiting for {} to buy", club_name(buyer)),
+                    Some(buyer) => format!("Waiting for {} to buy", club_name(buyer)),
                 };
                 text(
                     title,
@@ -510,8 +512,10 @@ pub(super) fn draw(
                     if view.demotion_pending { 21. } else { 25. } * s,
                     CREAM,
                 );
-                let funds = format!("{}   ${} left", buyer.abbreviation(), view.balance);
-                text(title, funds, 20. * s, GOLD);
+                if let Some(buyer) = view.buyer {
+                    let funds = format!("{}   ${} left", buyer.abbreviation(), view.balance);
+                    text(title, funds, 20. * s, GOLD);
+                }
             });
         heading.spawn(row(9. * s)).with_children(|options| {
             if matches!(view.decision, Some(Decision::Sign { .. })) {
@@ -769,7 +773,7 @@ fn disclosure(
                     13. * s,
                     GOLD,
                 );
-            } else {
+            } else if view.buyer.is_some() {
                 text(amount, budget(offer, view.balance), 13. * s, GOLD);
             }
         });
