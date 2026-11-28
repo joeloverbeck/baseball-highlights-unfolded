@@ -10,7 +10,7 @@ If the user passes a ticket reference, fetch it from the issue tracker and state
 
 For visual work, start with filenames, diff stats, and targeted excerpts. Reserve tool output for the captures needed to verify the affected behavior.
 
-Before changing a native decision layout, identify the approved components and where they will be reused. For new layouts, follow the alternatives and selection workflow in `docs/foundation/design.md`.
+Before changing a native decision layout, identify what each approved component contributes. For card decisions, keep printed information on the face, mark selection on the card, reuse the approved symbol tooltip for explanations, and give the primary action a stable control. For new layouts, follow the alternatives and selection workflow in `docs/foundation/design.md`. Compare the same real position at the minimum window size, including the widest relevant label or price and pointer travel from inspection to action.
 
 Call the Skill tool with "tdd" where possible, at pre-agreed seams.
 

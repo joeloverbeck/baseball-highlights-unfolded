@@ -62,7 +62,12 @@ def faces_visible(image):
 
 
 def capture_review(table, path, ready):
-    return capture_when(table, path, lambda image: faces_visible(image) and ready(image))
+    def frame_ready(image):
+        # The resized client can show both faces before painting the lower board.
+        lower_board = image.getpixel(design_point(image.size, 18, 1030))
+        return lower_board == BOARD and faces_visible(image) and ready(image)
+
+    return capture_when(table, path, frame_ready)
 
 
 def selection_is(image, selected):
@@ -379,13 +384,13 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path, help="Path to the audited owner-local collection")
-    parser.add_argument("--binary", type=Path, help="Use an already built desktop executable")
+    parser.add_argument("--executable", "--binary", type=Path, help="Use an already built desktop executable")
     args = parser.parse_args()
     evidence = Path(tempfile.mkdtemp(prefix="baseball-native-glove."))
     print(f"Native Glove evidence in {evidence}", flush=True)
     try:
         check_display("scripts/native-glove", SIZES[1])
-        executable = args.binary.resolve() if args.binary else build()
+        executable = args.executable.resolve() if args.executable else build()
         (evidence / "inputs.sha256").write_text(f"{file_digest(executable)}  {executable}\n")
         for practice, name in ((True, "practice"), (False, "game-two")):
             fixture = evidence / name
