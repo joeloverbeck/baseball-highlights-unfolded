@@ -11,7 +11,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageStat
 
 from native_buy_round import (
-    GAME_SIZE, build, check_display, close, launch, position, require, wait_for, xdotool,
+    GAME_SIZE, build, capture_when, check_display, close, launch, position, require, wait_for, xdotool,
 )
 from native_game_two import activate, file_digest, manager, observe
 from native_market import (
@@ -77,6 +77,7 @@ def finish_review(executable, assets, evidence, starting_save, replacement, refi
                     and [club["active"] for club in view["rosters"]] == [15, 15],
                     "Market review must end with legal rosters and no field-play control")
             read_offer(request, 4, refill)
+    return save
 
 
 def normalized(image):
@@ -160,7 +161,12 @@ def review_window(executable, assets, page, save, evidence, size, prints, fronts
             image.save(evidence / "same-slot-refill.png")
         close(game, window)
     if page == 2 and size == GAME_SIZE:
-        finish_review(executable, assets, evidence, save, replacement, refill)
+        finished = finish_review(executable, assets, evidence, save, replacement, refill)
+        with launch(executable, finished, assets, evidence / "finished-desktop.log", seat="sf",
+                    origin=(0, 0), args=review_args(page)) as (game, window, bounds):
+            image = capture_when(bounds, evidence / "buying-complete.png", card_boxes)
+            assert_face(image, card_boxes(image)[3], fronts, refill["identity"], scale)
+            close(game, window)
 
 
 def refuse_invalid_collections(executable, assets, evidence, last_face):
@@ -196,6 +202,8 @@ def main():
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--printed-audit", type=Path, required=True)
     parser.add_argument("--provenance", type=Path, required=True)
+    parser.add_argument("--smoke", action="store_true", help="Review page 2 through the end of buying")
+    parser.add_argument("--executable", type=Path, help="Use a specific built executable")
     args = parser.parse_args()
     with args.printed_audit.open(newline="") as source:
         prints = list(csv.DictReader(source))
@@ -214,17 +222,21 @@ def main():
 
     evidence = Path(tempfile.mkdtemp(prefix="baseball-full-market."))
     print(f"Full market evidence in {evidence}", flush=True)
-    check_display("scripts/native-buy-round --full-market", SIZES[-1])
-    executable = build()
+    review_sizes = (SIZES[0], GAME_SIZE) if args.smoke else SIZES
+    check_display("scripts/native-buy-round --full-market", review_sizes[-1])
+    executable = args.executable.resolve() if args.executable else build()
     inputs = [Path(executable), assets / "SHA256SUMS", args.printed_audit, args.provenance]
     digests = [file_digest(path) for path in inputs]
-    refuse_invalid_collections(executable, assets, evidence, provenance["FA-120"]["face"])
-    for page in range(1, 11):
+    if not args.smoke:
+        refuse_invalid_collections(executable, assets, evidence, provenance["FA-120"]["face"])
+    pages = (2,) if args.smoke else range(1, 11)
+    for page in pages:
         group = evidence / f"page-{page}"
         group.mkdir()
         row = prints[(page - 1) * 6:page * 6]
         ready = review_manager(executable, assets, page, group, row)
-        for size in (*SIZES, GAME_SIZE) if page == 2 else SIZES:
+        sizes = (*review_sizes, GAME_SIZE) if page == 2 and not args.smoke else review_sizes
+        for size in sizes:
             case = group / f"{size[0]}x{size[1]}"
             case.mkdir()
             save = case / "series.json"
@@ -233,7 +245,10 @@ def main():
     require([file_digest(path) for path in inputs] == digests, "An audited input changed during the replay")
     (evidence / "inputs.sha256").write_text("".join(f"{digest}  {path}\n"
                                                   for path, digest in zip(inputs, digests, strict=True)))
-    print("Verified 60 Press Box faces, names and prices, same-slot refill, and collection refusals.")
+    if args.smoke:
+        print("Verified six page-2 offers, the same-slot refill, and the completed Buy Round.")
+    else:
+        print("Verified 60 Press Box faces, names and prices, same-slot refill, and collection refusals.")
 
 
 if __name__ == "__main__":

@@ -64,6 +64,8 @@ Run `scripts/native-buy-round --market` for six stable offers, beside-card help,
 
 The [complete Free Agent review](docs/foundation/content.md#complete-original-free-agent-market) uses an owner-local staged collection and private print audit. Run `scripts/native-buy-round --full-market --assets local/issue-43/assets --printed-audit local/issue-43/printed-market.csv --provenance local/issue-43/provenance.json` to inspect all sixty offers, sign and refill slot 4, and exercise refusals for missing or changed artwork.
 
+Add `--smoke` to check the page-2 signing and refill at the minimum and default client sizes, then reopen the completed Buy Round at the default size. For a review, pass the same `--executable` path to `--market` and `--full-market` and compare the binary digests in their `inputs.sha256` files.
+
 Run `scripts/native-buy-round --game-two` for the full Foxx and Maris replay from buy order through Glove. Both JSON-lines seats and normal X11 clients at 1080 × 720 and 3840 × 2160 exercise the route. The test checks both Glove previews, the save digest after each replayed click and the final saves byte for byte. The printed evidence directory contains the control trace, captures, scratch saves and SHA-256 digests for the executable and starting position. Open a scratch copy of its `sf-hand-position.json` for additional card inspections.
 
 Run `scripts/native-buy-round --start-game` to inspect both public Dugouts from both seats and start game two. It verifies the modified opening hands and exercises the ordinary X11 window at 1080 × 720 and 3840 × 2160.

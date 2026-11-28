@@ -16,6 +16,8 @@ Call the Skill tool with "tdd" where possible, at pre-agreed seams.
 
 Run typechecking regularly, single test files regularly, and the full test suite once at the end. For desktop control changes, use the README smoke command as soon as the path works. Check the changed controls and labels at the default and minimum supported window sizes before review.
 
+For changes to seeded series setup or save replay, run `cargo test --locked --no-default-features --test game_two` before the first native smoke. It opens the current documented Expert scratch save through replay admission.
+
 Once done, call the Skill tool with "code-review" to review the work.
 
 Commit your work to the current branch.
