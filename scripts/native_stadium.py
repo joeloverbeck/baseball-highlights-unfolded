@@ -76,7 +76,7 @@ def review_managers(executable, assets, evidence):
                     and "hand" not in view["rosters"][1 - index],
                     "Each manager must see their own exact hand and only their own hand")
         require(opening["table"]["stadium"]["prompt"] == "Play your first player"
-                and observer["table"]["stadium"]["prompt"] == "San Francisco opens as Visitor"
+                and observer["table"]["stadium"]["prompt"] == "Waiting for San Francisco to open"
                 and observer["observation"]["decision"] is None
                 and observer["table"]["hand_inspection"] is None,
                 "The Home manager may watch the Visitor opener without seeing their choice")
@@ -129,10 +129,19 @@ def review_managers(executable, assets, evidence):
             require(reply["table"]["stadium"]["viewport"] == opening["table"]["stadium"]["viewport"],
                     "The stadium must remain anchored after a legal play")
         require(response["table"]["stadium"]["prompt"] == "Choose a response to the threat"
-                and waiting["table"]["stadium"]["prompt"] == "New York responds to the threat"
+                and waiting["table"]["stadium"]["prompt"] == "Waiting for New York to respond"
                 and response["table"]["stadium"]["threat"] == "San Francisco's Veteran Natural threatens a single."
+                and waiting["table"]["stadium"]["recent_plays"] == [
+                    "San Francisco played Veteran Natural, threatening a single.",
+                ]
                 and response["observation"]["field"] == waiting["observation"]["field"],
                 "Both seats must see the public threat, with the next choice going to Home")
+        sf_slot = named(waiting, "component", "inspect-field-opener")
+        park_x, park_y, park_width, park_height = waiting["table"]["stadium"]["viewport"]
+        require(sf_slot and "Veteran Natural, SF In Play" in sf_slot["label"]
+                and park_x < sf_slot["position"][0] < park_x + park_width / 2
+                and sf_slot["position"][1] > park_y + park_height,
+                "The first played card belongs in the SF slot below the park")
         require(waiting["observation"]["rosters"][0]["in_play"][-1]["card"]
                 == {"identity": "ST-013", "instance": 98},
                 "Play must use the selected physical Veteran Natural")
@@ -143,16 +152,16 @@ def review_managers(executable, assets, evidence):
 
 
 def geometry(size):
-    # Independent readings of the selected 1920 × 1000 match study.
+    # Independent readings of the selected 1920 × 1080 match study.
     width, height = size
-    s = min(width / 1920, height / 1000)
+    s = min(width / 1920, height / 1080)
     x = (width - 1920 * s) / 2
-    y = (height - 1000 * s) / 2
+    y = (height - 1080 * s) / 2
 
     def box(left, top, right, bottom):
         return tuple(round(value) for value in
                      (x + left * s, y + top * s, x + right * s, y + bottom * s))
-    park = box(36, 245, 1070, 848)
+    park = box(39, 155, 1073, 758)
     cards = [box(card_x, card_y, card_x + 222, card_y + 309)
              for card_y in (258, 633) for card_x in (1130, 1382, 1634)]
     return s, park, cards
@@ -267,14 +276,21 @@ def review_window(executable, assets, evidence, size, opener, committed):
             frame().save(evidence / f"face-{index + 1}-play.png")
             require(action_span(frame(), face, s), "The pointer could not reach Play")
 
-        # Cross horizontally along the bridge from the farthest card to the help
-        # while the other two faces in that row stay independently reachable.
+        # Travel across the row gap and then up the gutter to the help.
+        # The panel occupies the outfield above the bases for either hand row.
         last = points[-1]
         x, y = last["gap"]
+        help_x = round((width - 1920 * s) / 2 + 1122 * s)
+        help_y = round((height - 1080 * s) / 2 + 265 * s)
         move(window, (x, y))
         for fraction in (0.15, 0.35, 0.55, 0.75, 1):
-            move(window, (round(x + (round(880 * s) - x) * fraction), y))
+            move(window, (round(x + (help_x - x) * fraction), y))
             time.sleep(0.12)
+        for fraction in (0.25, 0.5, 0.75, 1):
+            move(window, (help_x, round(y + (help_y - y) * fraction)))
+            time.sleep(0.12)
+        move(window, (help_x - round(20 * s), help_y))
+        time.sleep(0.35)
         require(action_span(frame(), faces[-1], s), "Pointer travel to the help lost the source face")
         frame().save(evidence / "beside-card-help.png")
 

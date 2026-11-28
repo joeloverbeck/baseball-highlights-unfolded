@@ -666,30 +666,28 @@ fn disclosure(
         _ => return,
     };
     let gap = 12. * s;
-    let help_width = if layout.demotion {
-        (if player.pinch_hitter { 890. } else { 446. }) * s
-    } else {
-        334. * s
-    };
+    let help_width = 424. * s;
+    let help_height = card_help::height(player, s);
     let help_right = face.max.x + gap + help_width <= layout.width - layout.margin;
-    let action_y = face.max.y + if offer.is_some() { 53. } else { 14. } * s;
-    let (help_x, help_y, help_height) = if layout.demotion {
-        // Keep both rows of cards unobscured. The help uses the space between
-        // the demotion action and the Buy Row, with the two symbols side by side.
-        let left = (face.center().x - help_width / 2.).clamp(
-            layout.margin + 116. * s,
-            layout.width - layout.margin - help_width,
-        );
-        (left, layout.market_y - 65. * s, 62. * s)
+    let side = if help_right {
+        face.max.x + gap
     } else {
-        let left = if help_right {
-            face.max.x + gap
-        } else {
-            face.min.x - gap - help_width
-        };
-        let height = if player.pinch_hitter { 153. } else { 83. } * s;
-        let top = (face.max.y + 29. * s).min(layout.height - height - 20. * s);
-        (left, top, height)
+        face.min.x - gap - help_width
+    };
+    let action_y = face.max.y + if offer.is_some() { 53. } else { 14. } * s;
+    let (help_x, help_y) = match (layout.demotion, offer.is_some()) {
+        (true, true) => (
+            (face.center().x - help_width / 2.).clamp(
+                layout.margin + 115. * s,
+                layout.width - layout.margin - help_width,
+            ),
+            face.min.y - help_height - 5. * s,
+        ),
+        (true, false) => (side, face.max.y + 2. * s),
+        (false, _) => (
+            side,
+            (face.max.y + 29. * s).min(layout.height - help_height - 20. * s),
+        ),
     };
     let region = Region {
         target,
@@ -701,54 +699,41 @@ fn disclosure(
         format!("{}'s card symbols", player.name),
         Input::ReadCard(region),
         CREAM,
-        Node {
-            border: UiRect::all(px(2. * s)),
-            padding: UiRect::axes(px(7. * s), px(if layout.demotion { 2. } else { 7. } * s)),
-            justify_content: JustifyContent::Center,
-            flex_direction: if layout.demotion {
-                FlexDirection::Row
-            } else {
-                FlexDirection::Column
-            },
-            row_gap: px(5. * s),
-            column_gap: px(10. * s),
-            ..place(help_x, help_y, help_width, help_height)
-        },
+        card_help::frame(place(help_x, help_y, help_width, help_height), s),
     );
     root.commands()
         .entity(help)
-        .insert((region, BorderColor::all(CREAM)))
-        .with_children(|panel| {
-            if layout.demotion {
-                card_help::draw_side_by_side(panel, prints, player, s, 430. * s);
-            } else {
-                card_help::draw(panel, prints, player, s);
-            }
-        });
+        .insert((region, BorderColor::all(card_help::BORDER)))
+        .with_children(|panel| card_help::draw(panel, prints, player, s));
 
     if !layout.demotion || offer.is_none() {
         bridge(
             root,
             target,
-            place(face.min.x, face.max.y, face.width(), action_y - face.max.y),
+            place(
+                face.min.x,
+                face.max.y - 1.,
+                face.width(),
+                action_y - face.max.y + 2.,
+            ),
         );
     }
-    if layout.demotion {
-        let (top, bottom) = if offer.is_some() {
-            (help_y + help_height, face.min.y)
-        } else {
-            (action_y + 34. * s, help_y)
-        };
+    if layout.demotion && offer.is_some() {
         let left = face.min.x.max(help_x);
         let right = face.max.x.min(help_x + help_width);
-        bridge(root, target, place(left, top, right - left, bottom - top));
+        bridge(
+            root,
+            target,
+            place(left, help_y + help_height - 1., right - left, 5. * s + 2.),
+        );
     } else {
         let edge = if help_right {
             face.max.x
         } else {
             face.min.x - gap
         };
-        bridge(root, target, place(edge, help_y, gap, 61. * s));
+        let height = if layout.demotion { 34. * s } else { 61. * s };
+        bridge(root, target, place(edge - 1., help_y, gap + 2., height));
     }
 
     let action = if let Some(offer) = offer {

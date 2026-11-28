@@ -93,7 +93,7 @@ def review_manager(executable, assets, evidence):
 FRAME = (81, 107, 101)
 FOCUS = (255, 242, 205)
 GOLD = (245, 199, 122)
-PAPER = (247, 232, 204)
+PAPER = (248, 238, 217)
 SIZES = [(1080, 720), (3840, 2160)]
 
 

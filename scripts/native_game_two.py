@@ -199,9 +199,9 @@ def replay_managers(executable, assets, evidence, save, trace):
         field = committed["field"]
         for reply in observed:
             faces = {item["component"]: item["label"] for item in reply["table"]["controls"]}
-            require(faces.get("inspect-glove-batter") == "Inspect Mickey Maris, NY In Play / Previous batter"
-                    and faces.get("inspect-glove-defender") == "Inspect Frankie Foxx, SF In Play / Threatened hits",
-                    "Both seats must identify Foxx as the current threat and Maris as the previous batter")
+            require(faces.get("inspect-glove-batter") == "Inspect Mickey Maris, NY In Play"
+                    and faces.get("inspect-glove-defender") == "Inspect Frankie Foxx, SF In Play",
+                    "Both public faces need the correct team and printed player name")
         require(committed["decision"] is None and observer["decision"] is None and field == observer["field"],
                 "Both seats must see the same completed field without a pending action")
         sf_diamond, ny_diamond = field["diamonds"]

@@ -1,5 +1,5 @@
 //! Public In Play faces and the Glove decision beside the live stadium.
-use super::{BACKGROUND, BASES, Layout, index, runners};
+use super::{BACKGROUND, BASES, DIVIDER, HELP_TOP, Layout, PANEL, index, runners};
 use crate::tabletop::{
     Prints, Session,
     card_focus::{self, Interaction, Part, Region, Source, Target},
@@ -7,31 +7,43 @@ use crate::tabletop::{
     controls::{self, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input, PAPER, Selection, picture, text},
 };
 use baseball_highlights_unfolded::{
-    Action, FieldPlay, FieldView, GlovePreview, Observation, Player, RunnerAdvance, Seat,
+    Action, FieldView, GlovePreview, Observation, Player, RunnerAdvance, Seat,
 };
 use bevy::{picking::prelude::Pickable, prelude::*};
 use serde_json::{Value, json};
 use unfolded_tabletop::seat::Name;
 
-const CARD_LEFT: [f32; 2] = [1150., 1496.];
-const CARD_TOP: f32 = 285.;
-const CARD_WIDTH: f32 = 202.;
-const CARD_HEIGHT: f32 = 281.;
+const CARD_LEFT: [f32; 2] = [61., 897.];
+const CARD_TOP: f32 = 806.;
+const CARD_WIDTH: f32 = 154.;
+const CARD_HEIGHT: f32 = 214.;
 const FRAME: Color = Color::srgb_u8(81, 107, 101);
 const FOCUS: Color = Color::srgb_u8(255, 242, 205);
 const FACE_KEYS: [&str; 2] = ["inspect-glove-batter", "inspect-glove-defender"];
 const HELP_KEYS: [&str; 2] = ["glove-batter-help", "glove-defender-help"];
 
-fn matchup(game: &FieldView, play: &FieldPlay) -> [(Seat, Player); 2] {
-    let defender = if game.glove_pending {
-        game.acting
+fn matchup(view: &Observation, game: &FieldView) -> [(Seat, Option<Player>); 2] {
+    if let Some(play) = game.play {
+        let defender = if game.glove_pending {
+            game.acting
+        } else {
+            game.batting
+        };
+        [
+            (defender.opponent(), Some(play.batter)),
+            (defender, Some(play.defender)),
+        ]
     } else {
-        game.batting
-    };
-    [
-        (defender.opponent(), play.batter),
-        (defender, play.defender),
-    ]
+        [Seat::SanFrancisco, Seat::NewYork].map(|team| {
+            let player = view
+                .rosters
+                .iter()
+                .find(|roster| roster.seat == team)
+                .and_then(|roster| roster.in_play.last())
+                .copied();
+            (team, player)
+        })
+    }
 }
 
 fn player(view: &Observation, target: Target) -> Option<(usize, Seat, Player)> {
@@ -39,7 +51,8 @@ fn player(view: &Observation, target: Target) -> Option<(usize, Seat, Player)> {
         return None;
     };
     let game = view.field.as_ref()?;
-    let (seat, player) = *matchup(game, game.play.as_ref()?).get(usize::from(slot))?;
+    let (seat, player) = *matchup(view, game).get(usize::from(slot))?;
+    let player = player?;
     (target.matches(view) && player.card == card).then_some((usize::from(slot), seat, player))
 }
 
@@ -58,77 +71,107 @@ pub(super) fn draw_faces(
     layout: Layout,
     view: &Observation,
     game: &FieldView,
-    play: &FieldPlay,
     prints: &Prints,
 ) {
     let s = layout.scale;
-    for (slot, (team, player)) in matchup(game, play).into_iter().enumerate() {
-        let left = CARD_LEFT[slot];
-        let role = if game
-            .threatened
-            .iter()
-            .any(|hit| hit.target.card == player.card)
-        {
-            "Threatened hits"
-        } else if slot == 0 {
-            "Previous batter"
-        } else if game.glove_pending {
-            "Glove"
+    root.spawn((
+        Node {
+            border: UiRect::all(px(2. * s)),
+            border_radius: BorderRadius::all(px(10. * s)),
+            ..layout.place(39., 786., 1034., 254.)
+        },
+        BackgroundColor(PANEL),
+        BorderColor::all(FRAME),
+        Pickable::IGNORE,
+    ));
+    root.spawn((
+        layout.place(555., 809., 2., 208.),
+        BackgroundColor(DIVIDER),
+        Pickable::IGNORE,
+    ));
+    for (slot, (team, player)) in matchup(view, game).into_iter().enumerate() {
+        let side = index(team);
+        let left = CARD_LEFT[side];
+        let portrait = Node {
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border: UiRect::all(px(2. * s)),
+            ..layout.place(left, CARD_TOP, CARD_WIDTH, CARD_HEIGHT)
+        };
+        if let Some(player) = player {
+            let region = Region {
+                target: Target::new(view, Source::GloveFace(slot as u8, player.card)),
+                part: Part::Face,
+            };
+            let key = if game.play.is_some() {
+                FACE_KEYS[slot]
+            } else {
+                "inspect-field-opener"
+            };
+            let face = controls::button(
+                root,
+                Name::Component(key.into()),
+                format!("Inspect {}, {} In Play", player.name, team.abbreviation()),
+                Input::ReadCard(region),
+                BACKGROUND,
+                portrait,
+            );
+            root.commands()
+                .entity(face)
+                .insert((
+                    region,
+                    BorderColor::all(FRAME),
+                    Outline::new(px(4. * s), px(2. * s), Color::NONE),
+                ))
+                .with_children(|face| {
+                    picture(face, prints.front(player.card.identity), 148. * s, 208. * s);
+                });
         } else {
-            "Last play"
-        };
-        let accent = if team == Seat::SanFrancisco {
-            GOLD
-        } else {
-            FIELD_LABEL
-        };
-        root.spawn((layout.place(left, 252., 320., 28.), Pickable::IGNORE))
-            .with_children(|caption| {
-                text(
-                    caption,
-                    format!("{} / {role}", team.abbreviation()),
-                    23. * s,
-                    accent,
-                );
-            });
-        let region = Region {
-            target: Target::new(view, Source::GloveFace(slot as u8, player.card)),
-            part: Part::Face,
-        };
-        let face = controls::button(
-            root,
-            Name::Component(FACE_KEYS[slot].into()),
-            format!(
-                "Inspect {}, {} In Play / {role}",
-                player.name,
-                team.abbreviation()
-            ),
-            Input::ReadCard(region),
-            BACKGROUND,
-            Node {
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                border: UiRect::all(px(2. * s)),
-                ..layout.place(left, CARD_TOP, CARD_WIDTH, CARD_HEIGHT)
-            },
-        );
-        root.commands()
-            .entity(face)
-            .insert((
-                region,
+            root.spawn((
+                Node {
+                    border_radius: BorderRadius::all(px(5. * s)),
+                    ..portrait
+                },
+                BackgroundColor(BACKGROUND),
                 BorderColor::all(FRAME),
-                Outline::new(px(4. * s), px(2. * s), Color::NONE),
-            ))
-            .with_children(|face| {
-                picture(
-                    face,
-                    prints.front(player.card.identity),
-                    (CARD_WIDTH - 4.) * s,
-                    (CARD_HEIGHT - 4.) * s,
-                );
-            });
-        root.spawn((layout.place(left, 577., 322., 30.), Pickable::IGNORE))
-            .with_children(|name| text(name, player.name, 26. * s, CREAM));
+                Pickable::IGNORE,
+            ));
+        }
+        let bases = runners(&game.diamonds[side]);
+        let heading_top = if bases.is_empty() { 870. } else { 834. };
+        let justify = if side == 0 {
+            Justify::Left
+        } else {
+            Justify::Right
+        };
+        root.spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(3. * s),
+                ..layout.place([239., 563.][side], heading_top, 312., 1020. - heading_top)
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|caption| {
+            let mut line = |words: String, size: f32, color| {
+                caption.spawn((
+                    Text::new(words),
+                    TextFont::from_font_size(size * s),
+                    TextColor(color),
+                    TextLayout::justify(justify),
+                    Pickable::IGNORE,
+                ));
+            };
+            line(format!("{} In Play", team.abbreviation()), 22., FIELD_LABEL);
+            if let Some(player) = player {
+                line(player.name.into(), 28., CREAM);
+            } else {
+                line("No player yet".into(), 22., FIELD_LABEL);
+            }
+            for base in bases {
+                line(base, 16., FIELD_LABEL);
+            }
+        });
     }
 }
 
@@ -196,7 +239,7 @@ pub(super) fn draw_outcomes(
                 border: UiRect::all(px(3. * s)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(5. * s),
-                ..layout.place(left, 619., width, 247.)
+                ..layout.place(left, 347., width, 247.)
             },
         );
         root.commands()
@@ -233,7 +276,7 @@ pub(super) fn draw_outcomes(
                 Node {
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
-                    ..layout.place(left, 880., width, 47.)
+                    ..layout.place(left, 608., width, 47.)
                 },
             );
             root.commands()
@@ -260,27 +303,27 @@ fn disclose(
     layout: Layout,
     target: Target,
     slot: usize,
+    team: Seat,
     player: Player,
     prints: &Prints,
 ) {
     let s = layout.scale;
-    let left = CARD_LEFT[slot];
-    let bottom = CARD_TOP + CARD_HEIGHT;
-    let foot = 606.;
-    let help_left = 666.;
+    let face_left = CARD_LEFT[index(team)];
+    let side = index(team);
     let help_width = 464.;
-    let help_height = if player.pinch_hitter { 250. } else { 152. };
-    for bridge in [
-        layout.place(left, bottom - 2., CARD_WIDTH, foot - bottom + 2.),
-        layout.place(
-            help_left + help_width - 2.,
-            bottom + 4.,
-            left - (help_left + help_width) + 5.,
-            foot - bottom - 4.,
-        ),
-    ] {
-        card_focus::bridge(root, target, bridge);
-    }
+    let help_left = face_left.min(1073. - help_width);
+    let help_height = card_help::height(player, 1.9);
+    let bottom = HELP_TOP + help_height;
+    let corridor = if side == 0 {
+        face_left
+    } else {
+        face_left + CARD_WIDTH - 18.
+    };
+    card_focus::bridge(
+        root,
+        target,
+        layout.place(corridor, bottom - 2., 18., CARD_TOP - bottom + 4.),
+    );
     let region = Region {
         target,
         part: Part::Help,
@@ -291,18 +334,19 @@ fn disclose(
         format!("{}'s card symbols", player.name),
         Input::ReadCard(region),
         CREAM,
-        Node {
-            justify_content: JustifyContent::Center,
-            flex_direction: FlexDirection::Column,
-            row_gap: px(7. * s),
-            padding: UiRect::all(px(14. * s)),
-            ..layout.place(help_left, foot - help_height, help_width, help_height)
-        },
+        card_help::frame(
+            layout.place(help_left, HELP_TOP, help_width, help_height),
+            s,
+        ),
     );
     root.commands()
         .entity(help)
-        .insert((region, Outline::new(px(3. * s), px(2. * s), Color::NONE)))
-        .with_children(|help| card_help::draw(help, prints, player, 1.4 * s));
+        .insert((
+            region,
+            BorderColor::all(card_help::BORDER),
+            Outline::new(px(3. * s), px(2. * s), Color::NONE),
+        ))
+        .with_children(|help| card_help::draw(help, prints, player, 1.45 * s));
 }
 
 pub(in crate::tabletop) fn present(
@@ -330,7 +374,7 @@ pub(in crate::tabletop) fn present(
         }
         if let Some((root, target)) = next
             && let Ok((_, layout)) = layout.get(root)
-            && let Some((slot, _, player)) = player(&session.game.observe(session.seat), target)
+            && let Some((slot, team, player)) = player(&session.game.observe(session.seat), target)
         {
             commands.entity(root).with_children(|root| {
                 root.spawn((
@@ -344,7 +388,9 @@ pub(in crate::tabletop) fn present(
                     ZIndex(2),
                     Pickable::IGNORE,
                 ))
-                .with_children(|layer| disclose(layer, *layout, target, slot, player, &prints));
+                .with_children(|layer| {
+                    disclose(layer, *layout, target, slot, team, player, &prints)
+                });
             });
         }
     }

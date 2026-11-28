@@ -50,12 +50,10 @@ impl Target {
 
     fn order(self) -> (u8, u8) {
         match self.source {
-            Source::Hand(index, _) | Source::InPlay(index, _) | Source::GloveFace(index, _) => {
-                (0, index)
-            }
-            Source::Offer(slot, _) => (1, slot),
-            Source::GloveBox(hit_box) => (1, hit_box.number),
-            Source::Finish | Source::UseGlove => (2, 0),
+            Source::Hand(index, _) | Source::InPlay(index, _) => (0, index),
+            Source::Offer(slot, _) | Source::GloveFace(slot, _) => (1, slot),
+            Source::GloveBox(hit_box) => (2, hit_box.number),
+            Source::Finish | Source::UseGlove => (3, 0),
         }
     }
 

@@ -1,5 +1,5 @@
 //! The acting manager's hand. Inspection and Play use the same physical card.
-use super::{BACKGROUND, Layout, position};
+use super::{BACKGROUND, HELP_TOP, Layout, position};
 use crate::tabletop::{
     Prints, Session,
     card_focus::{self, Interaction, Part, Region, Source, Target},
@@ -106,15 +106,12 @@ fn disclose(
     let face = face_rect(layout, index);
     let gap = (OUTLINE + CLEARANCE) * s;
     let play_top = face.max.y + gap;
-    let help_width = layout.rect(653., 0., 464., 0.);
-    let help_height = if player.pinch_hitter { 285. } else { 158. } * s;
-    let help = Rect::from_corners(
-        Vec2::new(help_width.min.x, play_top - help_height),
-        Vec2::new(help_width.max.x, play_top),
-    );
-    // Bevy excludes the exact edge of a hit rectangle. Overlap adjacent
-    // hit regions by a logical pixel while preserving the painted clearance.
+    let height = card_help::height(player, 1.9);
+    let help = layout.rect(653., HELP_TOP, 464., height);
+    // Use the gaps beside and beneath the hand to connect to the reading
+    // without covering a base or intercepting another player's card.
     let overlap = 1.;
+    let hand_edge = layout.rect(1130., 0., 0., 0.).min.x;
     for rect in [
         Rect::from_corners(
             face.min.with_y(face.max.y - overlap),
@@ -122,7 +119,11 @@ fn disclose(
         ),
         Rect::from_corners(
             Vec2::new(help.max.x - overlap, face.max.y + OUTLINE * s),
-            Vec2::new(face.min.x + overlap, play_top),
+            Vec2::new(face.min.x + overlap, play_top + overlap),
+        ),
+        Rect::from_corners(
+            Vec2::new(help.max.x - overlap, help.min.y),
+            Vec2::new(hand_edge + overlap, play_top + overlap),
         ),
     ] {
         card_focus::bridge(root, target, position(rect));
@@ -137,18 +138,16 @@ fn disclose(
         format!("{}'s card symbols", player.name),
         Input::ReadCard(region),
         CREAM,
-        Node {
-            justify_content: JustifyContent::Center,
-            flex_direction: FlexDirection::Column,
-            row_gap: px(7. * s),
-            padding: UiRect::all(px(14. * s)),
-            ..position(help)
-        },
+        card_help::frame(position(help), s),
     );
     root.commands()
         .entity(read)
-        .insert((region, Outline::new(px(3. * s), px(0.), Color::NONE)))
-        .with_children(|help| card_help::draw(help, prints, player, 1.4 * s));
+        .insert((
+            region,
+            BorderColor::all(card_help::BORDER),
+            Outline::new(px(3. * s), px(0.), Color::NONE),
+        ))
+        .with_children(|help| card_help::draw(help, prints, player, 1.45 * s));
 
     let play = controls::button(
         root,

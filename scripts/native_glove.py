@@ -23,7 +23,8 @@ SIZES = (1080, 720), (3840, 2160)
 PAPER = (235, 214, 176)
 GOLD = (245, 199, 122)
 BOARD = (21, 40, 47)
-HELP = (247, 232, 204)
+HELP = ((248, 238, 217), (237, 220, 186))
+PANEL = (32, 56, 62)
 FRAME = (81, 107, 101)
 FOCUS = (255, 242, 205)
 FACE_KEYS = ("inspect-glove-batter", "inspect-glove-defender")
@@ -31,10 +32,10 @@ FACE_KEYS = ("inspect-glove-batter", "inspect-glove-defender")
 
 def design_point(size, x, y):
     width, height = size
-    scale = min(width / 1920, height / 1000)
+    scale = min(width / 1920, height / 1080)
     return (
         round((width - 1920 * scale) / 2 + x * scale),
-        round((height - 1000 * scale) / 2 + y * scale),
+        round((height - 1080 * scale) / 2 + y * scale),
     )
 
 
@@ -43,7 +44,7 @@ def design_rect(size, left, top, right, bottom):
 
 
 def choice_point(size, box, *, commit=False):
-    return design_point(size, 1310 + (box - 1) * 392, 904 if commit else 742)
+    return design_point(size, 1310 + (box - 1) * 392, 632 if commit else 470)
 
 
 def focus(window):
@@ -57,7 +58,7 @@ def border_at(image, x, y, colors):
 
 
 def faces_visible(image):
-    return all(border_at(image, x, 285, (FRAME, FOCUS, GOLD)) for x in (1240, 1586))
+    return all(border_at(image, x, 806, (FRAME, FOCUS, GOLD)) for x in (138, 974))
 
 
 def capture_review(table, path, ready):
@@ -69,24 +70,24 @@ def selection_is(image, selected):
         return image.getpixel(design_point(image.size, x, y))
 
     for box, delta in ((1, 0), (2, 392)):
-        if pixel(1140 + delta, 632) != PAPER:
+        if pixel(1140 + delta, 357) != PAPER:
             return False
         stroke = (GOLD,) if selected == box else (PAPER,)
-        if not border_at(image, 1310 + delta, 620, stroke):
+        if not border_at(image, 1310 + delta, 348, stroke):
             return False
-        if pixel(1140 + delta, 920) != (GOLD if selected == box else BOARD):
+        if pixel(1140 + delta, 648) != (GOLD if selected == box else PANEL):
             return False
     return True
 
 
 def no_choices(image):
-    return all(image.getpixel(design_point(image.size, x, 638)) != PAPER for x in (1140, 1532))
+    return all(image.getpixel(design_point(image.size, x, 366)) != PAPER for x in (1140, 1532))
 
 
 def stadium_rendered(image):
     # The lower diamond paint and the bottom edge render after the UI during an X11 resize.
-    lower_paint = image.getpixel(design_point(image.size, 420, 680))
-    _, green, blue = image.getpixel(design_point(image.size, 800, 847.4))
+    lower_paint = image.getpixel(design_point(image.size, 423, 590))
+    _, green, blue = image.getpixel(design_point(image.size, 803, 757.4))
     return min(lower_paint) > 75 and blue > 35 and abs(green - blue) <= 4
 
 
@@ -98,7 +99,7 @@ def blue_pawn(image, point):
 
 def pawn_at(image, base):
     # The independently authored studio background locates first and second.
-    x, y = ((677., 679.46), (553., 584.12))[base - 1]
+    x, y = ((680., 589.46), (556., 494.12))[base - 1]
     return blue_pawn(image, design_point(image.size, x, y))
 
 
@@ -178,6 +179,11 @@ def check_branch(executable, assets, evidence, practice, box, pending):
             ):
                 face = control(initial, "component", component)
                 require(face and name in face["label"], f"{name} needs a public readable face")
+                park_x, park_y, width, height = initial["table"]["stadium"]["viewport"]
+                face_x, face_y = face["position"]
+                require(face_y > park_y + height
+                        and (face_x < park_x + width / 2) == (team == "san_francisco"),
+                        f"{name} should be below the park in the {team} slot")
                 request("point", "pointed", revision=revision, component=component)
                 read = observe(request)
                 disclosure = read["table"]["glove_inspection"]
@@ -235,8 +241,8 @@ def check_branch(executable, assets, evidence, practice, box, pending):
                 "The scorecard must identify one cancellation and the surviving hit")
         status = seen["table"]["stadium"]["recent_plays"]
         require(any("used Glove to cancel Mickey Maris's" in line for line in status)
-                and any(line.startswith("Mickey Maris /") for line in status)
-                and any(f"{defender} threatens" in line for line in status),
+                and any(line.startswith("Mickey Maris hit") for line in status)
+                and any(f"{defender} now threatens" in line for line in status),
                 "The resolved panel must show what happened and the next threat")
         require(seen["table"]["stadium"]["viewport"] == start["table"]["stadium"]["viewport"],
                 "The viewport moved after resolution")
@@ -294,21 +300,21 @@ def review_desktop(executable, assets, evidence, practice, box, size, pending, c
         require(pawn_at(opening, 2) == practice, "The initial second-base runner is incorrect")
         xdotool("key", "Tab")
         capture_review(bounds, evidence / "sf-batter-help.png", lambda image: (
-            border_at(image, 1240, 281, (FOCUS,))
-            and image.getpixel(design_point(size, 690, 470)) == HELP
+            border_at(image, 974, 800, (FOCUS,))
+            and image.getpixel(design_point(size, 1055, 265)) in HELP
         ))
         xdotool("key", "Escape")
         capture_review(bounds, evidence / "sf-batter-dismissed.png",
-                       lambda image: image.getpixel(design_point(size, 690, 470)) != HELP)
-        click(window, design_point(size, 1597, 426))
+                       lambda image: image.getpixel(design_point(size, 1055, 265)) not in HELP)
+        click(window, design_point(size, 138, 913))
         capture_review(bounds, evidence / "sf-defender-help.png",
-                       lambda image: image.getpixel(design_point(size, 690, 470)) == HELP)
+                       lambda image: image.getpixel(design_point(size, 506, 266)) in HELP)
         focus(window)
         for step, selected in enumerate((box, 3 - box, box), 1):
             click(window, choice_point(size, selected))
             image = capture_review(bounds, evidence / f"sf-preview-{step}.png",
                                    lambda image: selection_is(image, selected))
-            live = design_rect(size, 0, 0, 1070, 965)
+            live = design_rect(size, 0, 0, 1073, 1040)
             require(not ImageChops.difference(opening.crop(live), image.crop(live)).getbbox(),
                     "A native preview changed the stadium, score or runners")
             require(save.read_bytes() == pending, "A native preview wrote to the committed save")
@@ -320,13 +326,13 @@ def review_desktop(executable, assets, evidence, practice, box, size, pending, c
         for target in range(2, box - 1, -1):
             xdotool("key", "shift+Tab")
             capture_review(bounds, evidence / f"sf-keyboard-box-{target}.png", lambda image: (
-                border_at(image, 1310 + (target - 1) * 392, 614, (FOCUS,))
+                border_at(image, 1310 + (target - 1) * 392, 342, (FOCUS,))
             ))
         xdotool("key", "Return")
         capture_review(bounds, evidence / "sf-selected.png", lambda image: selection_is(image, box))
         require(save.read_bytes() == pending, "Keyboard preview committed Glove")
         xdotool("key", "Tab")
-        next_focus_y = 614 if box == 1 else 875
+        next_focus_y = 342 if box == 1 else 603
         capture_review(bounds, evidence / "sf-selected-with-focus-moved.png", lambda image: (
             selection_is(image, box)
             and border_at(image, 1702, next_focus_y, (FOCUS,))
@@ -345,13 +351,13 @@ def review_desktop(executable, assets, evidence, practice, box, size, pending, c
                     and pawn_at(image, 1) == (box == 2))
 
         after = capture_review(bounds, evidence / "sf-resolved.png", resolved)
-        park = design_rect(size, 39, 248, 1067, 530)
+        park = design_rect(size, 42, 158, 1070, 440)
         require(not ImageChops.difference(opening.crop(park), after.crop(park)).getbbox(),
                 "The native stadium moved while resolving the Glove")
         close(sf, window)
     with desktop_window(executable, assets, evidence, save, "ny", practice, size, "resolved") as (ny, window, bounds):
         observer = capture_review(bounds, evidence / "ny-resolved.png", resolved)
-        stadium = design_rect(size, 36, 245, 1070, 848)
+        stadium = design_rect(size, 39, 155, 1073, 758)
         require(not ImageChops.difference(after.crop(stadium), observer.crop(stadium)).getbbox(),
                 "NY saw a different rendered stadium after the commitment")
         require(save.read_bytes() == committed, "Reopening the observing seat changed the save")
@@ -359,9 +365,9 @@ def review_desktop(executable, assets, evidence, practice, box, size, pending, c
 
     geometry = {
         "client": size,
-        "stadium": design_rect(size, 36, 245, 1070, 848),
-        "batter": design_point(size, 1251, 426),
-        "defender": design_point(size, 1597, 426),
+        "stadium": design_rect(size, 39, 155, 1073, 758),
+        "batter": design_point(size, 974, 913),
+        "defender": design_point(size, 138, 913),
         "outcomes": [choice_point(size, target) for target in (1, 2)],
         "use_glove": [choice_point(size, target, commit=True) for target in (1, 2)],
     }

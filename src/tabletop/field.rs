@@ -6,13 +6,15 @@ use super::{
     controls::{Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Selection, col, picture, row, text},
 };
 use baseball_highlights_unfolded::{
-    Decision, Diamond, Event, FieldView, Observation, Player, Seat,
+    Card, Decision, Diamond, Event, FieldView, Observation, Player, Seat,
 };
 use bevy::{picking::prelude::Pickable, prelude::*};
 
 const BACKGROUND: Color = Color::srgb_u8(21, 40, 47);
 const DIVIDER: Color = Color::srgb_u8(61, 84, 87);
-const DESIGN: Vec2 = Vec2::new(1920., 1000.);
+const DESIGN: Vec2 = Vec2::new(1920., 1080.);
+const PANEL: Color = Color::srgb_u8(32, 56, 62);
+const HELP_TOP: f32 = 235.;
 
 #[derive(Clone, Copy, Component)]
 pub(super) struct Layout {
@@ -33,7 +35,7 @@ impl Layout {
     }
 
     pub(super) fn stadium(self) -> Rect {
-        self.rect(36., 245., 1034., 603.)
+        self.rect(39., 155., 1034., 603.)
     }
 
     fn rect(self, x: f32, y: f32, width: f32, height: f32) -> Rect {
@@ -92,86 +94,126 @@ fn runners(diamond: &Diamond) -> Vec<String> {
         .collect()
 }
 
+fn hits(labels: impl IntoIterator<Item = &'static str>) -> String {
+    labels
+        .into_iter()
+        .map(|label| format!("a {}", label.to_lowercase()))
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+fn play_text(seat: Seat, card: Card) -> Option<String> {
+    Some(format!(
+        "{} played {}",
+        club_name(seat),
+        Player::describe(card)?.name
+    ))
+}
+
+fn resolved_hit(name: &str, hit: &str, runs: u16) -> String {
+    let made = if hit == "Walk" {
+        format!("{name} walked")
+    } else {
+        format!("{name} hit a {}", hit.to_lowercase())
+    };
+    match runs {
+        0 => format!("{made}."),
+        1 => format!("{made}, scoring one run."),
+        _ => format!("{made}, scoring {runs} runs."),
+    }
+}
+
 fn field_event(event: Event) -> Option<String> {
     match event {
-        Event::GloveCancelled { seat, threat, .. } => {
-            let player = Player::describe(threat.target.card)?;
-            Some(format!(
-                "{} used Glove to cancel {}'s {} (box {}).",
-                seat.abbreviation(),
-                player.name,
-                threat.hit.label().to_lowercase(),
-                threat.target.number,
-            ))
-        }
-        Event::CardPlayed { seat, card } => {
-            let player = Player::describe(card)?;
-            let ability = if player.immediate_action.is_empty() {
-                String::new()
-            } else {
-                format!(" with {}", player.immediate_action)
-            };
-            Some(format!(
-                "{} played {}{ability}.",
-                seat.abbreviation(),
-                player.name
-            ))
-        }
+        Event::CardPlayed { seat, card } => Some(format!("{}.", play_text(seat, card)?)),
+        Event::GloveCancelled { seat, threat, .. } => Some(format!(
+            "{} used Glove to cancel {}'s {} (box {}).",
+            club_name(seat),
+            Player::describe(threat.target.card)?.name,
+            threat.hit.label().to_lowercase(),
+            threat.target.number,
+        )),
         Event::FastballCancelled { seat } => Some(format!(
-            "{} cancelled all hits with Fastball.",
-            seat.abbreviation()
+            "{} canceled all hits with Fastball.",
+            club_name(seat)
         )),
         Event::ImmediateHit {
-            seat,
-            card,
-            hit,
-            runs,
-        } => Some(format!(
-            "{} / {} for {} / {runs} runs.",
+            card, hit, runs, ..
+        } => Some(resolved_hit(
             Player::describe(card)?.name,
             hit.label(),
-            seat.abbreviation(),
+            runs,
         )),
-        Event::HitResolved { seat, threat, runs } => {
-            let name = Player::describe(threat.target.card)?.name;
-            let suffix = if runs == 1 { "run" } else { "runs" };
-            Some(format!(
-                "{name} / {} for {} / {runs} {suffix}.",
-                threat.hit.label(),
-                seat.abbreviation()
-            ))
-        }
-        Event::ThreatsPlaced { seat, card, count } => {
-            let player = Player::describe(card)?;
-            let threats = if count == 0 {
-                "has no threatened hits".to_owned()
-            } else {
-                format!(
-                    "threatens {}",
-                    player.threatened_hits.join(" then ").to_lowercase()
-                )
-            };
-            Some(format!(
-                "{}'s {} {threats}.",
-                seat.abbreviation(),
-                player.name
-            ))
-        }
+        Event::HitResolved { threat, runs, .. } => Some(resolved_hit(
+            Player::describe(threat.target.card)?.name,
+            threat.hit.label(),
+            runs,
+        )),
         _ => None,
     }
 }
 
 pub(super) fn recent_plays(view: &Observation) -> Vec<String> {
-    let mut recent: Vec<_> = view
+    let displayed_threat = view
+        .field
+        .as_ref()
+        .filter(|field| field.glove_pending)
+        .and_then(|field| field.threatened.first())
+        .map(|threat| threat.target.card);
+    let mut recent = Vec::new();
+    let mut previous = None;
+    let start = view
         .events
         .iter()
-        .rev()
-        .copied()
-        .map_while(field_event)
-        .take(4)
-        .collect();
-    recent.reverse();
-    recent
+        .rposition(|event| matches!(event, Event::GameStarted { .. }))
+        .map_or(0, |index| index + 1);
+    for &event in &view.events[start..] {
+        match event {
+            Event::ThreatsPlaced { seat, card, count }
+                if count > 0 && Some(card) != displayed_threat =>
+            {
+                if let Some(player) = Player::describe(card) {
+                    let threats = hits(player.threatened_hits.iter().copied());
+                    if previous == Some(Event::CardPlayed { seat, card })
+                        && let Some(last) = recent.last_mut()
+                        && let Some(play) = play_text(seat, card)
+                    {
+                        *last = format!("{play}, threatening {threats}.");
+                    } else {
+                        recent.push(format!("{} now threatens {threats}.", player.name));
+                    }
+                }
+            }
+            Event::GloveCancelled {
+                seat,
+                threat,
+                chosen: false,
+            } => {
+                if let Some(Event::CardPlayed { seat: actor, card }) = previous
+                    && actor == seat
+                    && let Some(last) = recent.last_mut()
+                    && let Some(play) = play_text(seat, card)
+                    && let Some(batter) = Player::describe(threat.target.card)
+                {
+                    *last = format!(
+                        "{play} and canceled {}'s {} with Glove.",
+                        batter.name,
+                        threat.hit.label().to_lowercase()
+                    );
+                } else if let Some(line) = field_event(event) {
+                    recent.push(line);
+                }
+            }
+            _ => {
+                if let Some(line) = field_event(event) {
+                    recent.push(line);
+                }
+            }
+        }
+        previous = Some(event);
+    }
+    let start = recent.len().saturating_sub(4);
+    recent.into_iter().skip(start).collect()
 }
 
 fn game_header(
@@ -192,7 +234,7 @@ fn game_header(
             justify_content: JustifyContent::SpaceBetween,
             border: UiRect::bottom(px(2. * s)),
             padding: UiRect::horizontal(px(34. * s)),
-            ..layout.place(0., 0., DESIGN.x, 120.)
+            ..layout.place(0., 0., DESIGN.x, 96.)
         },
         BackgroundColor(DARK),
         BorderColor::all(GOLD),
@@ -262,12 +304,7 @@ fn game_header(
 pub(super) fn threat_summary(game: &FieldView) -> Option<String> {
     let first = game.threatened.first()?;
     let who = Player::describe(first.target.card)?.name;
-    let hits = game
-        .threatened
-        .iter()
-        .map(|threat| format!("a {}", threat.hit.label().to_lowercase()))
-        .collect::<Vec<_>>()
-        .join(" then ");
+    let hits = hits(game.threatened.iter().map(|threat| threat.hit.label()));
     Some(format!(
         "{}'s {who} threatens {hits}.",
         club_name(game.batting)
@@ -279,43 +316,15 @@ fn opening(view: &Observation) -> bool {
 }
 
 fn ballpark(root: &mut ChildSpawnerCommands, layout: Layout, game: &FieldView) {
-    let s = layout.scale;
-    root.spawn((layout.place(36., 151., 1034., 70.), Pickable::IGNORE))
+    root.spawn((layout.place(39., 109., 1034., 43.), Pickable::IGNORE))
         .with_children(|title| {
             text(
                 title,
                 format!("{} ballpark", club_name(game.home)),
-                42. * s,
+                33. * layout.scale,
                 CREAM,
-            )
+            );
         });
-    root.spawn((
-        Node {
-            align_items: AlignItems::Start,
-            ..layout.place(36., 870., 1034., 91.)
-        },
-        Pickable::IGNORE,
-    ))
-    .with_children(|live| {
-        for team in [Seat::SanFrancisco, Seat::NewYork] {
-            live.spawn(Node {
-                flex_basis: px(0.),
-                flex_grow: 1.,
-                ..col(3. * s)
-            })
-            .with_children(|club| {
-                let diamond = &game.diamonds[index(team)];
-                let positions = runners(diamond);
-                text(club, club_name(team), 26. * s, CREAM);
-                if positions.is_empty() {
-                    text(club, "Bases empty", 23. * s, FIELD_LABEL);
-                }
-                for position in positions {
-                    text(club, position, 22. * s, FIELD_LABEL);
-                }
-            });
-        }
-    });
 }
 
 pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
@@ -323,7 +332,10 @@ pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
         if view.acting_manager == Some(view.seat) {
             "Which hit will you cancel?".into()
         } else {
-            format!("{} chooses a Glove target", game.acting.abbreviation())
+            format!(
+                "Waiting for {} to choose a Glove target",
+                club_name(game.acting)
+            )
         }
     } else if view.acting_manager.is_none() {
         if view.standing.is_some() {
@@ -335,16 +347,16 @@ pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
         if view.acting_manager == Some(view.seat) {
             "Play your first player".into()
         } else {
-            format!("{} opens as Visitor", club_name(game.home.opponent()))
+            format!("Waiting for {} to open", club_name(game.home.opponent()))
         }
     } else {
         let response = !game.threatened.is_empty();
         match (view.acting_manager, response) {
             (Some(manager), true) if manager != view.seat => {
-                format!("{} responds to the threat", club_name(manager))
+                format!("Waiting for {} to respond", club_name(manager))
             }
             (Some(manager), false) if manager != view.seat => {
-                format!("{} chooses the next player", club_name(manager))
+                format!("Waiting for {} to play", club_name(manager))
             }
             (_, true) => "Choose a response to the threat".into(),
             (_, false) => "Choose the next player".into(),
@@ -362,72 +374,99 @@ fn adjacent(
     error: Option<&str>,
 ) {
     let s = layout.scale;
+    let recent = recent_plays(view);
+    root.spawn((
+        Node {
+            border: UiRect::all(px(2. * s)),
+            border_radius: BorderRadius::all(px(10. * s)),
+            ..layout.place(1109., 130., 789., 910.)
+        },
+        BackgroundColor(PANEL),
+        BorderColor::all(DIVIDER),
+        Pickable::IGNORE,
+    ));
     root.spawn((
         Node {
             flex_direction: FlexDirection::Column,
-            row_gap: px(2. * s),
-            ..layout.place(1120., 146., 768., 108.)
+            row_gap: px(3. * s),
+            ..layout.place(1130., 147., 744., 113.)
         },
         Pickable::IGNORE,
     ))
     .with_children(|heading| {
-        if let Some(manager) = view.acting_manager {
-            text(
-                heading,
-                format!("ACTING MANAGER  /  {}", club_name(manager)),
-                20. * s,
-                GOLD,
-            );
-        }
-        text(heading, prompt(view, game), 41. * s, CREAM);
-        if !game.glove_pending
-            && let Some(threat) = threat_summary(game)
-        {
-            text(heading, threat, 22. * s, FIELD_LABEL);
-        } else if opening(view) {
+        if view.acting_manager == Some(view.seat) {
             text(
                 heading,
                 format!(
-                    "{} visits and plays first.",
-                    club_name(game.home.opponent())
+                    "{} to {}",
+                    club_name(view.seat),
+                    if game.glove_pending {
+                        "choose a Glove target"
+                    } else {
+                        "play"
+                    },
                 ),
-                22. * s,
-                FIELD_LABEL,
+                19. * s,
+                GOLD,
             );
         }
-    });
-    if let Some(Decision::PlayCard { hand }) = &view.decision {
-        hand::draw(root, layout, view, hand, prints);
-        if let Some(error) = error {
-            root.spawn((layout.place(36., 970., 1034., 27.), Pickable::IGNORE))
-                .with_children(|status| text(status, error, 19. * s, GOLD));
+        text(heading, prompt(view, game), 34. * s, CREAM);
+        if game.glove_pending {
+            if let Some(threat) = threat_summary(game) {
+                text(heading, threat, 22. * s, FIELD_LABEL);
+            }
+        } else if matches!(view.decision, Some(Decision::PlayCard { .. })) {
+            if let Some(line) = recent.last() {
+                text(heading, line.as_str(), 19. * s, FIELD_LABEL);
+            }
         }
-        return;
+    });
+    match &view.decision {
+        Some(Decision::PlayCard { hand }) => hand::draw(root, layout, view, hand, prints),
+        Some(Decision::Glove { targets }) => {
+            glove::draw_outcomes(root, layout, view, game, targets, selection);
+        }
+        _ => {}
     }
-    if let Some(play) = &game.play {
-        glove::draw_faces(root, layout, view, game, play, prints);
-    }
-    if let Some(Decision::Glove { targets }) = &view.decision {
-        glove::draw_outcomes(root, layout, view, game, targets, selection);
-    } else {
-        let panel_top = if game.play.is_some() { 619. } else { 258. };
+    if !matches!(view.decision, Some(Decision::PlayCard { .. })) && !recent.is_empty() {
+        let top = if matches!(view.decision, Some(Decision::Glove { .. })) {
+            738.
+        } else if game.glove_pending {
+            325.
+        } else {
+            253.
+        };
         root.spawn((
             Node {
-                ..layout.place(1120., panel_top, 768., 240.)
+                flex_direction: FlexDirection::Column,
+                row_gap: px(7. * s),
+                padding: UiRect::all(px(16. * s)),
+                border: UiRect::all(px(1.5 * s)),
+                border_radius: BorderRadius::all(px(7. * s)),
+                ..layout.place(1130., top, 744., 248.)
             },
+            BorderColor::all(DIVIDER),
             Pickable::IGNORE,
         ))
-        .with_children(|panel| {
-            panel.spawn(col(9. * s)).with_children(|history| {
-                for entry in recent_plays(view) {
-                    text(history, entry, 22. * s, FIELD_LABEL);
-                }
-            });
+        .with_children(|history| {
+            text(
+                history,
+                if recent.len() == 1 {
+                    "Last play"
+                } else {
+                    "Recent plays"
+                },
+                20. * s,
+                FIELD_LABEL,
+            );
+            for entry in recent {
+                text(history, entry, 21. * s, CREAM);
+            }
         });
     }
     if let Some(error) = error {
-        root.spawn((layout.place(1120., 950., 768., 45.), Pickable::IGNORE))
-            .with_children(|status| text(status, error, 21. * s, GOLD));
+        root.spawn((layout.place(1130., 1000., 744., 35.), Pickable::IGNORE))
+            .with_children(|status| text(status, error, 19. * s, GOLD));
     }
 }
 
@@ -467,10 +506,9 @@ pub fn draw(
             ] {
                 area(root, min, max, BACKGROUND);
             }
-            let divider = layout.rect(1094., 146., 2., 832.);
-            area(root, divider.min, divider.max, DIVIDER);
             game_header(root, layout, view, field, prints);
             ballpark(root, layout, field);
+            glove::draw_faces(root, layout, view, field, prints);
             adjacent(root, layout, view, field, prints, selection, error);
         });
 }
