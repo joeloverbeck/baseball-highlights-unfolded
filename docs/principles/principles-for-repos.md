@@ -1,7 +1,7 @@
 # Principles for Repositories
 
-**Constitution revision:** 2026-11-23.1
-**Supersedes:** 2026-11-15.1.
+**Constitution revision:** 2026-11-28.1
+**Supersedes:** 2026-11-23.1.
 
 ## Purpose and requirements language
 
@@ -15,10 +15,10 @@ All text is normative unless labelled **Informative**. The identified rules own 
 
 Copy this block into root `CLAUDE.md` under `ADOPT-1`. Only the `Adopted modules:` line is an adopter parameter: list that repository's adopted module filenames, or `none`. Every other byte is invariant. The core and module files themselves are always copied byte for byte. Repository-specific instructions may surround the block.
 
-<!-- BEGIN PRINCIPLES-FOR-REPOS BOOTSTRAP 2026-11-23.1 -->
+<!-- BEGIN PRINCIPLES-FOR-REPOS BOOTSTRAP 2026-11-28.1 -->
 ## Repository constitution
 
-This repository adopts `docs/principles/principles-for-repos.md`, revision **2026-11-23.1**, and the modules below as binding. `CLAUDE.md` is the real root instruction file; `AGENTS.md` is its symlink.
+This repository adopts `docs/principles/principles-for-repos.md`, revision **2026-11-28.1**, and the modules below as binding. `CLAUDE.md` is the real root instruction file; `AGENTS.md` is its symlink.
 
 Adopted modules: `fidelity.md`, `agency-simulation.md`, `search-adaptation.md`, `evaluators-scores.md`, `integration.md`, `longitudinal.md`.
 
@@ -36,7 +36,7 @@ An exact quotation of a current-revision rule in a brief naming that revision sa
 - Before prerequisites, supply, substrate or a coordinated consumer iteration constrain work: read `PURP-5`, `PURP-6`, `WORK-6`.
 - Before research or relying on an origin story: read `EVID-1`, `EVID-2`.
 - Before broad exploration or a selected full sweep: read `EVID-7`.
-- Before recurrent workflow adoption or manual evaluation: read `EVID-8`.
+- Before recurrent workflow adoption or manual evaluation, or when verification cost exceeds appetite or materially delays decisions: read `EVID-8`.
 - Before narrowing accepted input or occurrence criteria: read `EVID-9`.
 - Before interpreting meaning for a consequential decision: read `SEM-1`, `SEM-2`, `AUTH-3`.
 - Before a representation, specification or structured prerequisite constrains work: read `REP-1`, `REP-2`, `REP-3`.
@@ -59,7 +59,7 @@ Human intent → constrained proposal → checks → inspectable consequences �
 Stop discretionary expansion and read the controlling rules when inputs, oracles, lifecycle evidence or no-match outcomes are missing; an essential consumer handoff remains untested; claims outrun evidence or burden exceeds appetite; presentation, scores, replay or compliance substitute for a different claim, hide failed requirements or obscure causal credit; capability, boundary, fan-out, non-convergence or terminal-decision limits arise; or authority conflicts or a human request would transfer technical investigation to the human. Use the routes above and applicable modules.
 
 If required text cannot be located or read, substantive work is unauthorized. Preserve potentially applicable safeguards while investigating. `AGENT-5` reserves only the human remainder; ordinary implementation uncertainty permits governed investigation and reversible work.
-<!-- END PRINCIPLES-FOR-REPOS BOOTSTRAP 2026-11-23.1 -->
+<!-- END PRINCIPLES-FOR-REPOS BOOTSTRAP 2026-11-28.1 -->
 
 ## Normative definitions
 
@@ -388,13 +388,15 @@ Touching every identifier establishes traversal only. Ledgers and report volume 
 
 ### EVID-8 — Operational burden is part of fitness
 
-**Trigger:** A recurrent workflow, tool, representation, test program, or manual review step is evaluated for adoption.
+**Trigger:** A recurrent workflow, tool, representation, test program, or manual review step is evaluated for adoption, or the cumulative cost of recurring automated verification exceeds accepted appetite or materially delays development or delivery decisions.
 
 **Rule:** Fitness includes whether the actual maintainer can repeatedly author, inspect, debug, test, localize, release, recover, and maintain through the proposed path at acceptable burden. A workflow the maintainer will not accept is unfit even if isolated functions work.
 
 Technical opacity of source files is not itself unfitness when their intended technical consumer can use them and the human decision surface satisfies `AUTH-3`. The relevant human burden is judging meaningful choices and consequences, not decoding every technical record. If the human reports abandoning review, approving merely to move past an incomprehensible packet, or being unable to understand a requested decision, the agent MUST simplify or demonstrate that decision surface before issuing another substantially equivalent request. It MUST NOT infer technical verification or experienced fitness from such approval. Preserve actual accepted authority while bringing unresolved factual claims and burdens back into the next intelligible decision; this creates no automatic historical re-audit.
 
 For a recurrent authoring, configuration, activation, or return path, adoption or material expansion MUST declare, in an existing authoritative artifact, the human-burden units that matter for that product and an acceptable ceiling. Repository-specific units MAY include required records or fields, workflow transitions, services or credentials, manual generation or review passes, code changes, elapsed setup effort, information that must be remembered rather than discovered from durable state, and, for agent-mediated work, interruptions, independently governed judgments, and local technical context the human must reconstruct. No universal time, field-count, screen-count, service-count, or interruption threshold and no recurring measurement system are required. Representative use that exceeds the ceiling is appetite exhaustion under `WORK-5`; further expansion of the affected path remains frozen until the acceptance authority simplifies, narrows, splits, parks, or explicitly continues under `WORK-5` with a renewed scope and burden appetite.
+
+When recurring automated verification reaches either cost condition above, further expansion of the affected gate MUST pause. Use representative run times and frequency to distinguish resource use from time a decision actually waits. Identify the failure the costly check must expose and compare its scope and frequency with a cheaper alternative where one can supply the required evidence in time for that decision. A gate with a unique purpose MAY retain its cost and cadence within accepted appetite. Resume expansion only when the gate fits that appetite. Exhaustion invokes `WORK-5`.
 
 A nominally optional field, subsystem, or workflow counts toward this burden when the standard path, schema, documentation, examples, quality claim, or downstream behavior reasonably presents omission as invalid, incomplete, materially inferior, or unsafe, or when representative use shows repeated completion, just-in-case authoring, postponement, or avoidance because omission cannot be judged confidently. Subjective preference, theoretical usefulness, or sunk cost alone is insufficient. The smallest accepted useful path SHOULD remain discoverable and operable without unrelated optional systems; when it does not, recheck operational fitness here and co-location under `BOUND-2` through `BOUND-4`.
 
