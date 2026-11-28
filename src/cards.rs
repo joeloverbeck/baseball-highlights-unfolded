@@ -115,8 +115,7 @@ pub(crate) enum Immediate {
     Fastball,
     Clutch(crate::Hit),
     QuickEye,
-    PickOff,
-    DoublePlay,
+    RemoveRunners(crate::RunnerRemoval),
     None,
 }
 
@@ -253,8 +252,8 @@ impl Player {
             CLUTCH_DOUBLE => Immediate::Clutch(crate::Hit::Double),
             CLUTCH_SINGLE => Immediate::Clutch(crate::Hit::Single),
             QUICK_EYE => Immediate::QuickEye,
-            PICK_OFF => Immediate::PickOff,
-            DOUBLE_PLAY => Immediate::DoublePlay,
+            PICK_OFF => Immediate::RemoveRunners(crate::RunnerRemoval::PickOff { count: 1 }),
+            DOUBLE_PLAY => Immediate::RemoveRunners(crate::RunnerRemoval::DoublePlay),
             "" => Immediate::None,
             _ => unreachable!("unknown Immediate Action"),
         }

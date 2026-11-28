@@ -26,7 +26,7 @@ pub(super) enum Source {
     UseGlove,
     Offer(u8, Card),
     Finish,
-    OpeningControl(u8),
+    FieldControl(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,14 +55,14 @@ impl Target {
             Source::Offer(slot, _) | Source::GloveFace(slot, _) => (1, slot),
             Source::GloveBox(hit_box) => (2, hit_box.number),
             Source::Finish | Source::UseGlove => (3, 0),
-            Source::OpeningControl(index) => (3, index),
+            Source::FieldControl(index) => (3, index),
         }
     }
 
     fn has_help(self) -> bool {
         !matches!(
             self.source,
-            Source::Finish | Source::GloveBox(_) | Source::UseGlove | Source::OpeningControl(_)
+            Source::Finish | Source::GloveBox(_) | Source::UseGlove | Source::FieldControl(_)
         )
     }
 }
@@ -261,10 +261,14 @@ pub(super) fn interact(
                         controls::submit(&mut session, &mut ui, action.clone());
                         return;
                     }
+                    Some(Input::PreviewRunners(bases)) => {
+                        ui.runner_bases = *bases;
+                        ui.error = None;
+                    }
                     Some(Input::Inspect(selection @ Selection::Glove(_))) => {
                         ui.inspect(*selection);
                     }
-                    Some(Input::Inspect(selection)) if opening => {
+                    Some(Input::Inspect(selection)) => {
                         ui.inspect(*selection);
                         interaction.hover.dismiss();
                         interaction.focus = None;

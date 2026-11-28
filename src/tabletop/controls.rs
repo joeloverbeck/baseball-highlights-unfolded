@@ -30,6 +30,7 @@ pub(super) enum Selection {
 #[derive(Resource, Default)]
 pub struct Interface {
     pub(super) selection: Option<Selection>,
+    pub(super) runner_bases: [bool; 3],
     pub(super) opening_card: Option<card_focus::Target>,
     pub(super) error: Option<String>,
 }
@@ -54,6 +55,7 @@ impl Interface {
                         Selection::BuyRow | Selection::Dugout(_) | Selection::OnDeck
                     )
             }),
+            runner_bases: [false; 3],
             opening_card,
             error: None,
         };
@@ -63,6 +65,7 @@ impl Interface {
 #[derive(Clone)]
 pub(super) enum Input {
     Inspect(Selection),
+    PreviewRunners([bool; 3]),
     ReadCard(card_focus::Region),
     SelectOpeningCard(card_focus::Region),
     Submit(Submission),
@@ -150,6 +153,12 @@ fn activate(
             ui.inspect(*selection);
             if let Some(region) = region {
                 card_focus.click(*region);
+            }
+        }
+        Input::PreviewRunners(bases) => {
+            if region.is_some_and(|r| r.target.matches(&session.game.observe(session.seat))) {
+                ui.runner_bases = *bases;
+                ui.error = None;
             }
         }
         Input::ReadCard(region) => card_focus.click(*region),
@@ -432,7 +441,7 @@ pub fn draw(
     if let Some(position) = &view.field {
         field::draw(
             &mut commands,
-            field::Layout::for_view(size, &view),
+            field::Layout::for_view(size, &view, ui.selection),
             &view,
             position,
             &prints,
@@ -520,7 +529,7 @@ impl seat::Game for AgentTable {
         let observation = serde_json::to_value(&view).expect("public observation serializes");
         let viewport = viewport(world);
         let stadium = view.field.as_ref().zip(viewport).and_then(|(game, size)| {
-            let layout = field::Layout::for_view(size, &view);
+            let layout = field::Layout::for_view(size, &view, selection);
             if layout.opening && selection == Some(Selection::BuyRow) {
                 return None;
             }

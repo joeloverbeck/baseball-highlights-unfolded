@@ -286,7 +286,7 @@ pub(in crate::tabletop) fn present(
     for (region, outline) in &mut existing {
         if matches!(
             region.target.source,
-            Source::Hand(..) | Source::OpeningControl(_)
+            Source::Hand(..) | Source::FieldControl(_)
         ) || (opening && matches!(region.target.source, Source::Offer(..)))
         {
             let selected =
