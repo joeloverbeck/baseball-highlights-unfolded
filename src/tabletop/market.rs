@@ -21,6 +21,7 @@ const CARD_FRAME: Color = Color::srgb_u8(81, 107, 101);
 const FOCUS: Color = Color::srgb_u8(255, 242, 205);
 const SINGLE_ROW_CARDS: usize = 6;
 const WRAPPED_ROW_CARDS: usize = 8;
+const CARD_ASPECT_RATIO: f32 = 1.393;
 
 impl Target {
     pub(super) fn offer(self, view: &Observation) -> Option<&Offer> {
@@ -96,7 +97,7 @@ impl Layout {
         };
         if demotion {
             layout.card_width = (slot_width - 22. * scale).min(130. * scale) * 0.64;
-            layout.market_y = 232. * scale + layout.single_row_width() * 1.393;
+            layout.market_y = 232. * scale + layout.single_row_width() * CARD_ASPECT_RATIO;
         }
         layout
     }
@@ -115,13 +116,18 @@ impl Layout {
         };
         let stride = (self.width - 2. * self.margin) / columns as f32;
         let width = if self.wrap_in_play {
-            82. * self.scale
+            79. * self.scale
         } else {
             self.single_row_width()
         };
         let index = usize::from(index);
         let x = self.margin + ((index % columns) as f32 + 0.5) * stride - width / 2.;
-        let y = 117. * self.scale + (index / columns) as f32 * 150. * self.scale;
+        // Each row needs room for the action below a hovered face.
+        let y = if self.wrap_in_play {
+            114. + (index / columns) as f32 * 164.
+        } else {
+            117.
+        } * self.scale;
         face_rect(x, y, width)
     }
 
@@ -132,7 +138,7 @@ impl Layout {
 
     pub(super) fn deck_top(self) -> Rect {
         let height = if self.demotion { 69. } else { 91. } * self.scale;
-        let width = height / 1.393;
+        let width = height / CARD_ASPECT_RATIO;
         face_rect(
             self.margin + (self.deck_width - width - 5. * self.scale) / 2.,
             self.face(1).max.y - height - 24. * self.scale,
@@ -159,7 +165,7 @@ impl Layout {
         let padding = if self.demotion { 5. } else { 11. } * self.scale;
         let gap = 5. * self.scale;
         let cell = (club_width - 2. * padding - 3. * gap) / 4.;
-        let width = self.pile_height() / 1.393;
+        let width = self.pile_height() / CARD_ASPECT_RATIO;
         let x = club_x
             + padding
             + (cell + gap) * f32::from(pile)
@@ -170,7 +176,10 @@ impl Layout {
 }
 
 fn face_rect(x: f32, y: f32, width: f32) -> Rect {
-    Rect::from_corners(Vec2::new(x, y), Vec2::new(x + width, y + width * 1.393))
+    Rect::from_corners(
+        Vec2::new(x, y),
+        Vec2::new(x + width, y + width * CARD_ASPECT_RATIO),
+    )
 }
 
 pub(super) fn place(x: f32, y: f32, width: f32, height: f32) -> Node {
