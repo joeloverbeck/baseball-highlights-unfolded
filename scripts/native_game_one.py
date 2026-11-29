@@ -1,4 +1,4 @@
-"""Exercise the Expert deal and regulation through the desktop and both manager seats."""
+"""Exercise Expert game one through the desktop and both manager seats."""
 
 import argparse
 from contextlib import ExitStack
@@ -39,6 +39,10 @@ SAVE_CASES = {
     "on-deck": ("visitor-save-on-deck", [5, 3]),
     "tie": ("visitor-save-on-deck", [2, 2]),
 }
+LATE_EXTRA_CASES = ("recycle", "pinch-hit", "finish")
+FINISH_PAIRS = ((12, 58), (14, 60), (13, 49), (9, 57), (8, 46), (1, 60), (15, 58))
+TICKET_PAPER = (235, 214, 176)
+SKIP_GOLD = (245, 199, 122)
 
 
 @dataclass(frozen=True)
@@ -642,10 +646,12 @@ def read_save_checkpoint(root, *, needs_glove=False):
     return pending, glove, committed
 
 
-def restore_save_checkpoint(source, root, *, needs_glove=False):
+def restore_save_checkpoint(source, root, *, needs_glove=False, with_choices=False):
     pending, glove, committed = read_save_checkpoint(source, needs_glove=needs_glove)
     root.mkdir()
     (root / "managers.json").write_bytes(committed)
+    if with_choices:
+        (root / "choices.json").write_bytes((source / "choices.json").read_bytes())
     write_save_checkpoint(root, pending, glove)
     print(f"Replaying manager evidence from {source}", flush=True)
     return pending, glove, committed
@@ -774,6 +780,174 @@ def extra_inning_desktop(executable, assets, root, size, checkpoint):
         take("settled-scorebook", lambda image: image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER)
 
 
+# The two seed-61 routes start from the same legal regulation tie. The long route
+# supplies the earned final position. The other route exercises a blind PH
+# against an empty Lineup after one manager has already sealed their choice.
+def extra_play(request, serial, source=None):
+    card = f"ST-{serial:03d}"
+    activate(request, "component", f"inspect-{card}")
+    if source is None:
+        return activate(request, "choice", f"commit-extra-{card}")
+    activate(request, "component", "pinch-hit-options")
+    return activate(request, "choice", f"pinch-hit-{source}")
+
+
+def late_extra_managers(executable, assets, root, case):
+    save = root / "managers.json"
+    save.write_bytes(tied_regulation(executable, assets, root / "regulation"))
+    with (root / "seats.jsonl").open("w") as transcript, ExitStack() as exits:
+        sf, ny = (exits.enter_context(manager(executable, save, assets, root, transcript, seat,
+                                              game_one=True)) for seat in ("sf", "ny"))
+        activate(sf, "choice", "decline-visitor-save")
+        if case == "pinch-hit":
+            extra_play(sf, 13)
+            extra_play(ny, 51)
+        extra_play(sf, 15)
+        extra_play(ny, 59, "lineup")
+        for base in ((1, 2) if case == "pinch-hit" else (2,)):
+            activate(ny, "component", f"runner-base-{base}")
+        activate(ny, "choice", "commit-runner-targets")
+
+        if case == "pinch-hit":
+            for sf_card, ny_card, source in (
+                (9, 57, None), (1, 58, None), (8, 55, None), (14, 49, "lineup"),
+                (8, 60, None), (6, 46, "lineup"), (14, 59, "lineup"),
+            ):
+                extra_play(sf, sf_card, source)
+                extra_play(ny, ny_card)
+                if sf_card == 6:
+                    activate(ny, "component", "glove-hit-box-1")
+                    activate(ny, "choice", "commit-glove-target")
+            extra_play(ny, 46)
+            before = observe(sf)["observation"]
+            club = before["rosters"][0]
+            require(club["lineup"] == 0 and len(club["dugout"]) == 2,
+                    "SF must start the blind PH with a two-card Dugout and empty Lineup")
+            pending = save.read_bytes()
+            after = extra_play(sf, 12, "lineup")["observation"]
+            events = after["events"][len(before["events"]):]
+            require(events[0]["event"] == "pinch_hit" and events[0]["recycled"] == 2
+                    and events[1]["event"] == "extra_pair_revealed",
+                    "The sealed SF pinch hitter must recycle the Dugout and reveal with NY")
+        else:
+            for sf_card, ny_card in ((9, 57), (13, 51), (8, 55), (14, 49), (1, 58)):
+                extra_play(sf, sf_card, "lineup" if sf_card == 14 else None)
+                pending = save.read_bytes()
+                after = extra_play(ny, ny_card, "lineup" if ny_card == 58 else None)["observation"]
+            require([diamond["score"] for diamond in after["field"]["diamonds"]] == [7, 7],
+                    "The first late recycle must follow the 7–7 pair")
+            require([event["from"] for event in after["events"][-3:]]
+                    == ["dugout", "played_extra_cards", "dugout"],
+                    "The 7–7 draw must use both SF recycle pools and the NY Dugout")
+            if case == "finish":
+                extra_play(sf, 6, "on-deck")
+                extra_play(ny, 59)
+                pending = save.read_bytes()
+                digests = []
+                for cards in FINISH_PAIRS:
+                    for request, serial in zip((sf, ny), cards):
+                        after = extra_play(request, serial)["observation"]
+                        digests.append(file_digest(save))
+                require([diamond["score"] for diamond in after["field"]["diamonds"]] == [16, 14]
+                        and [revenue["total"] for revenue in after["revenue"]] == [18, 19],
+                        "The long route must finish SF 16–14 with $18 and $19 in revenue")
+                (root / "choices.json").write_text(json.dumps(digests) + "\n")
+    write_save_checkpoint(root, pending, None)
+
+
+def open_extra_window(exits, executable, assets, root, save, size, seat, x=0):
+    game, window, _ = exits.enter_context(launch(
+        executable, save, assets, root / f"{seat}.log", seat, title=TITLE,
+        origin=(x, 0), game_one=True, startup_timeout=STARTUP_TIMEOUT,
+    ))
+    width, height = size
+    xdotool("windowsize", "--sync", window, width, height)
+    bounds = (x, 0, x + width, height)
+    wait_for(lambda: client_bounds(window) == bounds, f"actual {width} × {height} {seat} client")
+    return game, window, bounds
+
+
+def extra_pixel(image, x, y):
+    return image.getpixel(design_point(image.size, x, y))
+
+
+def extra_ticket_ready(image):
+    return (extra_pixel(image, 1140, 580) == TICKET_PAPER
+            and extra_pixel(image, 1420, 735) == DISABLED)
+
+
+def select_extra(save, seat, serial, window, size, capture):
+    before = save.read_bytes()
+    index = 0 if seat == "sf" else 1
+    hand = position(save)["clubs"][index]["hand"]
+    slot = next(i for i, card in enumerate(hand) if card["identity"] == f"ST-{serial:03d}")
+    click(window, design_point(size, 1198 + 162 * slot, 436))
+    capture("selected", lambda image: extra_pixel(image, 1420, 735) == GOLD)
+    require(save.read_bytes() == before, f"Selecting ST-{serial:03d} changed the save")
+
+
+def late_extra_desktop(executable, assets, root, size, checkpoint, case):
+    pending, _, final = read_save_checkpoint(checkpoint)
+    root.mkdir()
+    save = root / "desktop.json"
+    save.write_bytes(pending)
+    at = partial(design_point, size)
+    with ExitStack() as exits:
+        if case == "finish":
+            digests = json.loads((checkpoint / "choices.json").read_text())
+            require(len(digests) == 2 * len(FINISH_PAIRS), "Incomplete final continuation trace")
+            windows = {
+                seat: open_extra_window(exits, executable, assets, root, save, size, seat,
+                                        x=index * (size[0] + 32))
+                for index, seat in enumerate(("sf", "ny"))
+            }
+            step = 0
+            for cards in FINISH_PAIRS:
+                for seat, serial in zip(("sf", "ny"), cards):
+                    _, window, bounds = windows[seat]
+                    xdotool("windowraise", window, "windowfocus", "--sync", window)
+
+                    def capture(label, ready):
+                        return capture_when(bounds, root / f"{step:02}-{seat}-{label}.png", ready)
+
+                    capture("hand", extra_ticket_ready)
+                    select_extra(save, seat, serial, window, size, capture)
+                    click(window, at(1620, 735))
+                    wait_for(lambda: file_digest(save) == digests[step],
+                             f"{seat.upper()} ST-{serial:03d} matches manager choice {step + 1}")
+                    step += 1
+            for seat, (game, window, bounds) in windows.items():
+                capture_when(bounds, root / f"{seat}-final.png",
+                             lambda image: extra_pixel(image, 1142, 363) == TICKET_PAPER
+                             and extra_pixel(image, 1142, 458) == TICKET_PAPER
+                             and extra_pixel(image, 1142, 575) != TICKET_PAPER)
+                close(game, window)
+        else:
+            seat, serial = ("ny", 58) if case == "recycle" else ("sf", 12)
+            game, window, bounds = open_extra_window(exits, executable, assets, root, save, size, seat)
+
+            def capture(label, ready):
+                return capture_when(bounds, root / f"{label}.png", ready)
+
+            capture("before-recycle", extra_ticket_ready)
+            select_extra(save, seat, serial, window, size, capture)
+            click(window, at(1620, 816))
+            capture("blind-pinch-hit", lambda image: border_at(image, 1142, 345, (SKIP_GOLD,)))
+            click(window, at(1753, 741))
+            wait_for(lambda: save.read_bytes() == final, "recycle matches manager save")
+            capture("in-progress", lambda image: extra_ticket_ready(image)
+                    and extra_pixel(image, 890, 122) == SKIP_GOLD)
+            if case == "recycle":
+                # The legal ticket works while the face-down packets are moving.
+                select_extra(save, seat, 59, window, size, capture)
+            else:
+                xdotool("key", "--window", window, "space")
+            capture("settled", lambda image: extra_pixel(image, 890, 122) != SKIP_GOLD
+                    and extra_pixel(image, 1420, 735) == (GOLD if case == "recycle" else DISABLED))
+            close(game, window)
+    require(save.read_bytes() == final, "Native final position differs from the manager checkpoint")
+
+
 def play_game_one(executable, assets, root):
     fresh_position = check_fresh_desktop(executable, assets, root)
     traces = {}
@@ -809,15 +983,21 @@ def main():
     focused = parser.add_mutually_exclusive_group()
     focused.add_argument("--save-case", choices=SAVE_CASES, help="Exercise one Visitor Save case")
     focused.add_argument("--extra-inning", action="store_true", help="Exercise the first extra pair")
+    focused.add_argument("--long-extra-inning", choices=LATE_EXTRA_CASES,
+                         help="Replay the 7–7 refill, a later blind pinch hit, or the 16–14 finish")
     parser.add_argument("--size", choices=sizes, help="Client size for a focused case (default 1080x720)")
     parser.add_argument("--replay-from", type=Path, metavar="EVIDENCE",
                         help="Resume desktop verification from completed manager evidence")
     args = parser.parse_args()
-    case = "extra-inning" if args.extra_inning else args.save_case
+    case = (f"long-extra-{args.long_extra_inning}" if args.long_extra_inning
+            else "extra-inning" if args.extra_inning else args.save_case)
     if not case and (args.size or args.replay_from):
-        parser.error("--size and --replay-from require --save-case or --extra-inning")
+        parser.error("--size and --replay-from require a focused game-one case")
     size = sizes[args.size or "1080x720"]
-    check_display("scripts/native-buy-round --game-one", max(size, GAME_SIZE) if case else SIZES[-1])
+    minimum = max(size, GAME_SIZE) if case else SIZES[-1]
+    if args.long_extra_inning == "finish":
+        minimum = (max(GAME_SIZE[0], 2 * size[0] + 32), max(size[1], GAME_SIZE[1]))
+    check_display("scripts/native-buy-round --game-one", minimum)
 
     retained = args.replay_from / "baseball-highlights-unfolded" if args.replay_from else None
     source = args.executable or (retained if retained and retained.is_file() else build())
@@ -840,7 +1020,18 @@ def main():
         require(recorded == digests,
                 "Replay evidence requires the recorded executable and asset manifest. "
                 "Run the case without --replay-from to record fresh manager evidence.")
-    if args.extra_inning:
+    if args.long_extra_inning:
+        checkpoint = root / case
+        if args.replay_from:
+            restore_save_checkpoint(args.replay_from / case, checkpoint,
+                                    with_choices=args.long_extra_inning == "finish")
+        else:
+            checkpoint.mkdir()
+            late_extra_managers(executable, assets, checkpoint, args.long_extra_inning)
+        width, height = size
+        late_extra_desktop(executable, assets, root / f"{width}x{height}", size, checkpoint,
+                           args.long_extra_inning)
+    elif args.extra_inning:
         checkpoint = root / case
         if args.replay_from:
             restore_save_checkpoint(args.replay_from / case, checkpoint)
@@ -865,7 +1056,8 @@ def main():
     require((file_digest(executable), file_digest(manifest)) == digests,
             "The executable and collection manifest must stay fixed throughout the replay")
     if case:
-        label = "Extra inning" if args.extra_inning else f"Visitor Save {case}"
+        label = (f"Long extra inning {args.long_extra_inning}" if args.long_extra_inning
+                 else "Extra inning" if args.extra_inning else f"Visitor Save {case}")
         print(f"{label} matched the manager save at {size[0]}x{size[1]}.")
     else:
         print("Both manager seats and the minimum, default and maximized desktop clients agreed.")

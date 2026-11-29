@@ -29,6 +29,11 @@ elif [ "${1-}" = --game-one ]; then
     script=scripts/native_game_one.py
     screen=4096x2304x24
     deadline=15m
+    for argument do
+        case "$argument" in
+            --long-extra-inning|--long-extra-inning=*) screen=8192x2304x24 ;;
+        esac
+    done
 elif [ "${1-}" = --signing ]; then
     shift
     script=scripts/native_signing.py

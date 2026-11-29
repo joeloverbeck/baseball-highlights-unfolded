@@ -1,5 +1,8 @@
 //! Native playback of committed, seat-visible draws. Packets carry counts only.
 
+#[cfg(test)]
+mod tests;
+
 use super::{Prints, Session, controls::Interface};
 use accesskit::Action as AccessibleAction;
 use baseball_highlights_unfolded::{

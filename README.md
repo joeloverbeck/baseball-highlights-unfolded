@@ -68,7 +68,7 @@ Close and reopen the same save to resume. Add `--seat ny` in a second window to 
 
 ## Repository checks
 
-CI runs `cargo fmt --check`, tests the game rules, saves, original-card ledger, and game-two fixture checksum with `cargo test --locked --no-default-features`, and typechecks the Ubuntu app with `cargo check --locked --all-targets`. With Python 3.10+ and Pillow installed, run `python3 -B -m unittest discover -s tests -p 'test_restore.py' -v` to check FigCraft study restoration.
+CI runs `cargo fmt --check`, tests the game rules, saves, original-card ledger, and game-two fixture checksum with `cargo test --locked --no-default-features`, and typechecks the Ubuntu app with `cargo check --locked --all-targets`. Run `cargo test --locked --bin baseball-highlights-unfolded` for the headless Scorebook input and extra-inning playback checks. With Python 3.10+ and Pillow installed, run `python3 -B -m unittest discover -s tests -p 'test_restore.py' -v` to check FigCraft study restoration.
 
 Before handing off a two-seat playtest, run the exact launcher command from outside the checkout. Verify the reported executable, two distinct seat windows, and a shared save seeded from the recorded starting position.
 
@@ -83,6 +83,8 @@ Run `scripts/native-buy-round --game-one` for both seeded Home assignments, priv
 For a single Visitor Save route, run `scripts/native-buy-round --game-one --save-case on-deck --size 1080x720`. The available cases are `decline`, `lineup`, `on-deck`, and `tie`.
 
 Run `scripts/native-buy-round --game-one --extra-inning` for the seed-61 first pair. It compares SF’s complete seat replies across NY’s three sealed commitment sources and checks reopening. The desktop replay captures both seats during Home’s pending Glove, checks the two projections for text spill, and matches the settled 3–2 save. Use `--size 1280x800` or `--size 3840x2160` for another client size.
+
+Run `scripts/native-buy-round --game-one --long-extra-inning recycle` to select a private card while the 7–7 refill is in motion. Use `pinch-hit` to verify a later blind draw from the reshuffled Dugout or `finish` to drive both seats from 10–10 to SF 16–14. Repeat the same case with `--replay-from EVIDENCE --size 3840x2160` to reuse the manager checkpoint at maximized size. The `finish` case keeps the earned result in `long-extra-finish/managers.json` within the printed evidence directory. Open a scratch copy to continue from that result.
 
 Game-one runs retain the executable and collection manifest in the printed evidence directory. A focused case writes its manager checkpoint before opening the desktop. To resume, repeat the case with `--replay-from EVIDENCE` and the same collection. Older evidence directories can supply their original binary with `--executable PATH`. Run without `--replay-from` to record fresh manager evidence for a changed build.
 
