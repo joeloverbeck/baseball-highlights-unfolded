@@ -27,7 +27,7 @@
 <body>
 <main>
 <h1>On Deck width comparison</h1>
-<p>Each board shows San Francisco's seed-0 opening hand with <b>Rookie Robot</b> selected and <b>Rookie Cyborg</b> hovered, so its two-row speed and PH help is open beside the live field and both footer actions are enabled. <b>Existing</b> is the native app at <code>5b786f3</code>. The three candidates were authored in VectorCraft and FigCraft. Their park is the native Harbor Arcade render, scaled to the candidate's pane height. The camera has a fixed pose and a 38° vertical field of view, so this is exact for B and C, whose panes keep the native 1.73:1 aspect. A's wider pane is padded with the clear colour, which assumes nothing lies beside the stadium outside the native view. The native frame shows clear colour on all four sides of the stadium. Click a board to open it at full size.</p>
+<p>Each board shows San Francisco's seed-0 opening hand with <b>Rookie Robot</b> selected and <b>Rookie Cyborg</b> hovered, so its two-row speed and PH help is open beside the live field and both footer actions are enabled. <b>Existing</b> is the native app at <code>5b786f3</code>. The candidates were authored in VectorCraft and FigCraft. D merges B and C after the first review. Their park is the native Harbor Arcade render, scaled to the candidate's pane height. The camera has a fixed pose and a 38° vertical field of view, so this is exact for B, C and D, whose panes keep the native 1.73:1 aspect. A's wider pane is padded with the clear colour, which assumes nothing lies beside the stadium outside the native view. The native frame shows clear colour on all four sides of the stadium. Click a board to open it at full size.</p>
 <nav aria-label="Client size">
   <button type="button" data-size="3756" aria-pressed="true">3756 × 2074 (owner's maximized client)</button>
   <button type="button" data-size="1080" aria-pressed="false">1080 × 720 (minimum)</button>
@@ -42,6 +42,7 @@
 <tr><td>A · Wider field column</td><td class="num">1480 × 573</td><td class="num">676 × 437</td><td class="num">501 × 697</td><td class="num">0</td><td class="num">245 px</td><td>Identical to existing</td></tr>
 <tr><td>B · Field over a paired desk</td><td class="num">1728 × 1002</td><td class="num">1182 × 764</td><td class="num">482 × 670</td><td class="num">0</td><td class="num">69 px</td><td>Identical to existing</td></tr>
 <tr><td>C · Docked inspections</td><td class="num">1656 × 960</td><td class="num">1133 × 732</td><td class="num">501 × 697</td><td class="num">0</td><td class="num">69 px</td><td>Inspections move to the footer</td></tr>
+<tr><td><b>D · Full-size paired desk</b></td><td class="num">1691 × 980</td><td class="num">1157 × 747</td><td class="num">501 × 697</td><td class="num">0</td><td class="num">52 px</td><td>Identical to existing</td></tr>
 </tbody>
 </table>
 <p>The live regulation field uses 1986 × 1158 px at the same client size. The silhouette is the visible stadium inside the pane and is the best measure of how large the park looks. The PH help measures 847 × 346 px in every direction. All six faces keep the printed 174 : 242 ratio. As in the native view, the last line of the PH help touches its lower border. The layout rectangles in <code>private/measurements.json</code> show no overlap among help, park, club panel, faces and footer actions at 1080 × 720, 1280 × 800, 3756 × 2074 and 3840 × 2160. Boards are rendered only at the two compared sizes.</p>
@@ -51,15 +52,28 @@
 <p><b>B · Field over a paired desk</b> places the symbol help and the club panel side by side below the park. This happens once the window is at least about 16:9 (1.76:1). The park then takes the freed height, reaching 1728 × 1002 px with a stadium 2.1 times as large. That is the closest to the live field's 1986 × 1158 px, so the park changes size least when play starts. The faces shrink 4% at this size, to 482 × 670 px. The switch is a step: crossing 1.76:1 makes the faces 10% smaller at once. Wider clients recover toward full size, reaching 0.92 at 3840 × 2160 and 0.96 here. At 1080 × 720 and other aspects below the switch, including 1280 × 800, B behaves as A.</p>
 <p><b>C · Docked inspections</b> moves <b>Buy Row</b>, <b>My On Deck</b> and both <b>Dugout</b> buttons into the footer at every size. The club counts move to the bottom of the column. The park reaches 1656 × 960 px with full-size faces and grows at any aspect (470 × 272 px at 1280 × 800). This changes the approved minimum-size layout. Inspection buttons share the footer with <b>Set On Deck</b>, with 145 px between them at 1080 × 720, and the column leaves empty space below the help at minimum size.</p>
 
+<h2>Pros and cons</h2>
+<table>
+<thead><tr><th>Direction</th><th>Does well</th><th>Does poorly</th></tr></thead>
+<tbody>
+<tr><td>A</td><td>No new arrangement. It grows smoothly at every aspect and keeps full-size cards.</td><td>The park barely looks larger (+19%). The added width becomes empty margin around the park and beside the cards.</td></tr>
+<tr><td>B</td><td>Largest park. Inspections stay beside the field. The approved 1080 × 720 layout is unchanged.</td><td>The cards shrink when maximized (−4% here, −8% at 3840 × 2160) and drop 10% at once at the switch. Below 16:9 it is only A. The help sits far from a card in the right-hand column.</td></tr>
+<tr><td>C</td><td>Full-size cards. It grows at any aspect, including 16:10. There is no layout switch.</td><td>It changes the approved minimum layout and mixes inspections with the commit actions in the footer. It leaves empty space in the column at minimum size.</td></tr>
+<tr><td>D</td><td>B's paired desk with full-size cards at your client. The park is 2% smaller than B's. Below the switch the 1080 × 720 layout is unchanged, and the cards align with <b>Keep six</b>.</td><td>Below 1.76:1 it is still only A, so 16:10 windows gain little. At 16:9 the cards shrink 3%, and the step at the switch is at most 5%. The help is as far from right-hand cards as in B.</td></tr>
+</tbody>
+</table>
+<p>D tightens B's desk. The help stays 294 units wide, so its wording wraps as in the native view. The club panel narrows from 294 to 280, where its counts and four buttons still fit. The gaps match the footer's 18-unit margin. Card shrinkage is capped at 5%, so the cards stay full size until the client is narrower than 1.81:1. C's docking would extend the gain to 16:10, but only by moving the inspections into the footer at minimum size as well. That is a change to a selected layout, so D leaves it out.</p>
+
 <h2>Recommendation</h2>
-<p class="rec">I recommend <b>B · Field over a paired desk</b>. It gives the park the largest view at your maximized size and keeps the inspections beside the field. It leaves the approved 1080 × 720 layout unchanged, at the cost of faces 4% smaller when maximized. Choose C if 16:10 desktops matter as much as 16:9, or if full-size faces outweigh moving the inspections into the footer. No hybrid is shown. B and C serve the same decision, and combining them below 1.76:1 means docking the inspections at minimum size, which is C's main cost. For other screens, B suggests a rule: spare width goes first to the field and the choices next to it, faces shrink only slightly, and minimum-size layouts stay as approved.</p>
+<p class="rec">I recommend <b>D · Full-size paired desk</b>. It keeps B's large field at your maximized size: a 1691 × 980 px pane with a stadium 2.0 times as large. It keeps the printed faces at full size and leaves the approved minimum layout unchanged. B gives up 4% of every card for 2% more park. Choose C instead only if 16:10 windows matter. For other screens, D suggests a rule: spare width goes first to the field and the choices beside it, cards keep their size, and minimum-size layouts stay as approved.</p>
 </main>
 <script>
 const boards = {
   existing: { title: "Existing", note: "Native capture, 5b786f3", src: s => `../../../local/issue-92/park/existing-selected-help-${s}.png` },
   stretch: { title: "A · Wider field column", note: "Spare width to the park column", src: s => `private/stretch-${s}.png` },
-  paired: { title: "B · Field over a paired desk", note: "Recommended", src: s => `private/paired-${s}.png` },
+  paired: { title: "B · Field over a paired desk", note: "Paired desk", src: s => `private/paired-${s}.png` },
   docked: { title: "C · Docked inspections", note: "Inspections in the footer", src: s => `private/docked-${s}.png` },
+  merged: { title: "D · Full-size paired desk", note: "Merge of B and C · recommended", src: s => `private/merged-${s}.png` },
 };
 function show(size) {
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.size === size)));
