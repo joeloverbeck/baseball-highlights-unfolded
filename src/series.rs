@@ -12,7 +12,6 @@ use unfolded_random::SeededRandom;
 use unfolded_record_replacement::{lock_path, previous_path, save};
 
 mod game_one;
-use game_one::recycle_stream;
 
 pub(crate) const SF_IN_PLAY: [u8; 6] = [2, 4, 5, 8, 11, 14];
 pub(crate) const NY_IN_PLAY: [u8; 6] = [50, 56, 57, 58, 59, 60];
@@ -175,6 +174,10 @@ pub enum Event {
         source: ResponseSource,
         recycled: usize,
     },
+    ExtraPairRevealed {
+        /// SF and NY, in that order.
+        cards: [Card; 2],
+    },
     VisitorSaveDeclined {
         seat: Seat,
     },
@@ -329,6 +332,9 @@ pub struct Observation {
     pub opening_setup: Option<[bool; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub game_one_end: Option<GameOneEnd>,
+    /// Sealed commitments in SF, NY order, present until joint reveal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra_commitments: Option<[bool; 2]>,
     pub events: Vec<Event>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub standing: Option<Standing>,
@@ -415,6 +421,8 @@ impl Club {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 enum Phase {
     GameOne { pending: [bool; 2] },
+    ExtraInning { sealed: [Option<Action>; 2] },
+    ExtraPair,
     GameOneEnded,
     Order,
     Shopping,
@@ -647,8 +655,17 @@ impl Position {
     }
 
     fn acting_manager(&self, market_review: bool) -> Option<Seat> {
-        if self.phase == Phase::GameOneEnded {
-            return None;
+        match self.phase {
+            Phase::GameOneEnded => return None,
+            Phase::ExtraInning { sealed } => {
+                return match sealed.map(|choice| choice.is_none()) {
+                    [true, false] => Some(Seat::SanFrancisco),
+                    [false, true] => Some(Seat::NewYork),
+                    _ => None,
+                };
+            }
+            Phase::ExtraPair => return self.opening.as_ref().and_then(Field::manager),
+            _ => {}
         }
         if let Phase::GameOne { pending } = self.phase {
             match pending {
@@ -676,7 +693,10 @@ impl Position {
             Phase::Order => self.order_chooser(),
             Phase::Shopping | Phase::Demotion => self.buyer,
             Phase::Complete => (!market_review).then_some(FIRST_HOME),
-            Phase::GameOne { .. } | Phase::GameOneEnded => unreachable!("game one handled above"),
+            Phase::GameOne { .. }
+            | Phase::ExtraInning { .. }
+            | Phase::ExtraPair
+            | Phase::GameOneEnded => unreachable!("game one handled above"),
         }
     }
 
@@ -701,7 +721,17 @@ impl Position {
             Phase::GameOne { pending } if pending.contains(&true) => Some(pending),
             _ => None,
         };
-        let game_one = matches!(self.phase, Phase::GameOne { .. } | Phase::GameOneEnded);
+        let extra_commitments = match self.phase {
+            Phase::ExtraInning { sealed } => Some(sealed.map(|choice| choice.is_some())),
+            _ => None,
+        };
+        let game_one = matches!(
+            self.phase,
+            Phase::GameOne { .. }
+                | Phase::ExtraInning { .. }
+                | Phase::ExtraPair
+                | Phase::GameOneEnded
+        );
         let game_one_end = if self.phase == Phase::GameOneEnded {
             Some(
                 self.winner
@@ -720,6 +750,8 @@ impl Position {
                     .map(Player::public)
                     .collect(),
             })
+        } else if let Some(committed) = extra_commitments {
+            (!committed[seat.index()]).then(|| self.clubs[seat.index()].play_decision(true))
         } else if let Some(field) = &self.field_review {
             field.decision(seat)
         } else if let Some(field) = &self.opening {
@@ -732,13 +764,7 @@ impl Position {
                         sources: club.response_sources(),
                     })
                 } else {
-                    let hand: Vec<_> = club.hand.iter().copied().map(Player::public).collect();
-                    let sources = club.response_sources();
-                    let pinch_hit = (game_one
-                        && hand.iter().any(|player| player.pinch_hitter)
-                        && (sources.on_deck || sources.lineup))
-                        .then_some(sources);
-                    Some(Decision::PlayCard { hand, pinch_hit })
+                    Some(club.play_decision(game_one))
                 }
             } else {
                 None
@@ -757,7 +783,10 @@ impl Position {
                     eligible: self.clubs[seat.index()].in_play.clone(),
                 }),
                 Phase::Complete => Some(Decision::StartGame),
-                Phase::GameOne { .. } | Phase::GameOneEnded => {
+                Phase::GameOne { .. }
+                | Phase::ExtraInning { .. }
+                | Phase::ExtraPair
+                | Phase::GameOneEnded => {
                     unreachable!("game one handled above")
                 }
             }
@@ -791,6 +820,7 @@ impl Position {
             decision,
             opening_setup,
             game_one_end,
+            extra_commitments,
             events: self.events.clone(),
             standing: self.field_review.is_none().then(|| Standing {
                 game: if self.opening.is_some() && !game_one {
@@ -838,6 +868,9 @@ impl Position {
             pending[index] = false;
             return Ok(());
         }
+        if let Phase::ExtraInning { sealed } = self.phase {
+            return self.commit_extra(sealed, choice, private_seed);
+        }
         let seat = self
             .acting_manager(market_review)
             .ok_or(Refusal::WrongDecision)?;
@@ -861,47 +894,27 @@ impl Position {
                 _ => return Err(Refusal::WrongDecision),
             }
             if save_pending && field.manager().is_none() {
-                self.finish_visitor_save(seat);
+                self.finish_visitor_save(seat, private_seed);
+            } else if self.phase == Phase::ExtraPair && field.manager().is_none() {
+                self.finish_extra_pair();
             }
             return Ok(());
         }
         if save_pending {
             return self.apply_visitor_save(seat, action, private_seed);
         }
-        if let Some(field) = &mut self.opening {
-            return match action {
-                Action::PlayCard { card } | Action::PinchHit { card, .. } => {
-                    let club = &mut self.clubs[seat.index()];
-                    let index = club
-                        .hand
-                        .iter()
-                        .position(|candidate| *candidate == card)
-                        .ok_or(Refusal::CardNotInHand)?;
-                    let card = if let Action::PinchHit { source, .. } = action {
-                        if !matches!(self.phase, Phase::GameOne { .. }) {
-                            return Err(Refusal::WrongDecision);
-                        }
-                        let mut random = recycle_stream(self.recycle_random, private_seed);
-                        let (incoming, recycled) = club.pinch_hit(index, source, &mut random)?;
-                        if recycled > 0 {
-                            self.recycle_random = Some(random.state());
-                        }
-                        self.events.push(Event::PinchHit {
-                            seat,
-                            outgoing: card,
-                            source,
-                            recycled,
-                        });
-                        incoming
-                    } else {
-                        club.hand.remove(index)
-                    };
-                    club.in_play.push(card);
-                    self.events.push(Event::CardPlayed { seat, card });
-                    field.play_card(card, &mut self.events)
-                }
-                _ => Err(Refusal::WrongDecision),
-            };
+        if self.opening.is_some() {
+            let card = self.take_play(
+                choice,
+                private_seed,
+                matches!(self.phase, Phase::GameOne { .. }),
+            )?;
+            self.events.push(Event::CardPlayed { seat, card });
+            return self
+                .opening
+                .as_mut()
+                .unwrap()
+                .play_card(card, &mut self.events);
         }
         let club = &mut self.clubs[seat.index()];
         let balance = &mut self.balances[seat.index()];

@@ -50,7 +50,7 @@ impl Interface {
     }
 
     fn reset_for(&mut self, view: &Observation) {
-        let opening = field::opening::on_opening_screen(view);
+        let opening = field::opening::on_opening_screen(view) || view.extra_commitments.is_some();
         let opening_card = self.opening_card.and_then(|selected| {
             let current = card_focus::Target::new(view, selected.source);
             field::opening::selected_card(view, Some(current)).map(|_| current)
@@ -66,7 +66,10 @@ impl Interface {
             runner_bases: [false; 3],
             glove_target: None,
             opening_card,
-            pinch_card: None,
+            pinch_card: self.pinch_card.and_then(|target| {
+                let current = card_focus::Target::new(view, target.source);
+                field::pinch_hit::options(view, current).map(|_| current)
+            }),
             error: None,
         };
     }

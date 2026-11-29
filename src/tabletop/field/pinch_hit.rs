@@ -95,7 +95,11 @@ pub(super) fn draw(
             "From your hand",
             Face::Player(outgoing, RailFace::Outgoing),
             "play-normally",
-            "Play normally",
+            if view.extra_commitments.is_some() {
+                "Commit from hand"
+            } else {
+                "Play normally"
+            },
             Some(submit(Action::PlayCard { card })),
         ),
         (
@@ -125,7 +129,9 @@ pub(super) fn draw(
             }),
         ),
     ];
-    let consequence = if roster.lineup == 0 && options.lineup {
+    let consequence = if view.extra_commitments.is_some() {
+        "Both choices stay sealed until the joint reveal."
+    } else if roster.lineup == 0 && options.lineup {
         "Recycle the Dugout, draw, then discard the selected player."
     } else {
         "A substitution sends the selected player to the Dugout."

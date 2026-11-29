@@ -1,6 +1,6 @@
 use super::{
-    Action, Card, CardId, Club, Event, Field, Phase, Player, Position, Refusal, ResponseSource,
-    ResponseSources, Revenue, SEATS, Seat, SeededRandom, physical_cards,
+    Action, Card, CardId, Club, Decision, Event, Field, ManagerChoice, Phase, Player, Position,
+    Refusal, ResponseSource, ResponseSources, Revenue, SEATS, Seat, SeededRandom, physical_cards,
 };
 
 #[cfg(test)]
@@ -48,17 +48,48 @@ impl Position {
             _ => return Err(Refusal::WrongDecision),
         }
         if field.manager().is_none() {
-            self.finish_visitor_save(seat);
+            self.finish_visitor_save(seat, private_seed);
         }
         Ok(())
     }
 
-    pub(super) fn finish_visitor_save(&mut self, seat: Seat) {
+    pub(super) fn finish_visitor_save(&mut self, seat: Seat, private_seed: u64) {
         let field = self.opening.as_mut().expect("game one has a field");
         if let Some(card) = field.visitor_save_card() {
             self.clubs[seat.index()].dugout.push(card);
         }
         let runs = field.finish_visitor_save(&mut self.events);
+        if runs[0] == runs[1] {
+            let mut random = recycle_stream(self.recycle_random, private_seed);
+            for club in &mut self.clubs {
+                for _ in 0..3 {
+                    let (card, recycled) = club
+                        .draw_response(ResponseSource::Lineup, &mut random)
+                        .expect("the first extra inning has three available players");
+                    club.hand.push(card);
+                    if recycled > 0 {
+                        self.recycle_random = Some(random.state());
+                    }
+                }
+            }
+            self.phase = Phase::ExtraInning { sealed: [None; 2] };
+        } else {
+            self.finish_game_one(runs);
+        }
+    }
+
+    pub(super) fn finish_extra_pair(&mut self) {
+        let runs = self
+            .opening
+            .as_ref()
+            .unwrap()
+            .view()
+            .diamonds
+            .map(|diamond| diamond.score);
+        self.finish_game_one(runs);
+    }
+
+    fn finish_game_one(&mut self, runs: [u16; 2]) {
         self.winner = match runs[0].cmp(&runs[1]) {
             std::cmp::Ordering::Greater => Some(SEATS[0]),
             std::cmp::Ordering::Less => Some(SEATS[1]),
@@ -68,6 +99,80 @@ impl Position {
             self.events.push(Event::GameFinished { winner, runs });
         }
         self.phase = Phase::GameOneEnded;
+    }
+
+    pub(super) fn commit_extra(
+        &mut self,
+        mut sealed: [Option<Action>; 2],
+        choice: ManagerChoice,
+        private_seed: u64,
+    ) -> Result<(), Refusal> {
+        let index = choice.seat.index();
+        if sealed[index].is_some() {
+            return Err(Refusal::WrongSeat);
+        }
+        self.clubs[index].play_selection(choice.action, true)?;
+        sealed[index] = Some(choice.action);
+        let [Some(sf), Some(ny)] = sealed else {
+            // Keep the public zones and private draws untouched until both are sealed.
+            self.phase = Phase::ExtraInning { sealed };
+            return Ok(());
+        };
+        let cards = [
+            self.take_play(
+                ManagerChoice {
+                    seat: SEATS[0],
+                    action: sf,
+                },
+                private_seed,
+                true,
+            )?,
+            self.take_play(
+                ManagerChoice {
+                    seat: SEATS[1],
+                    action: ny,
+                },
+                private_seed,
+                true,
+            )?,
+        ];
+        self.phase = Phase::ExtraPair;
+        let field = self.opening.as_mut().expect("extra innings have a field");
+        field.reveal_extra_pair(cards, &mut self.events);
+        if field.manager().is_none() {
+            self.finish_extra_pair();
+        }
+        Ok(())
+    }
+
+    pub(super) fn take_play(
+        &mut self,
+        choice: ManagerChoice,
+        private_seed: u64,
+        allow_ph: bool,
+    ) -> Result<Card, Refusal> {
+        let seat = choice.seat;
+        let club = &mut self.clubs[seat.index()];
+        let (index, source) = club.play_selection(choice.action, allow_ph)?;
+        let card = if let Some(source) = source {
+            let outgoing = club.hand[index];
+            let mut random = recycle_stream(self.recycle_random, private_seed);
+            let (incoming, recycled) = club.pinch_hit(index, source, &mut random)?;
+            if recycled > 0 {
+                self.recycle_random = Some(random.state());
+            }
+            self.events.push(Event::PinchHit {
+                seat,
+                outgoing,
+                source,
+                recycled,
+            });
+            incoming
+        } else {
+            club.hand.remove(index)
+        };
+        club.in_play.push(card);
+        Ok(card)
     }
 
     pub(super) fn new_game_one(private_seed: u64) -> Self {
@@ -107,6 +212,44 @@ impl Position {
 }
 
 impl Club {
+    pub(super) fn play_decision(&self, allow_ph: bool) -> Decision {
+        let hand: Vec<_> = self.hand.iter().copied().map(Player::public).collect();
+        let sources = self.response_sources();
+        let pinch_hit = (allow_ph
+            && hand.iter().any(|player| player.pinch_hitter)
+            && (sources.on_deck || sources.lineup))
+            .then_some(sources);
+        Decision::PlayCard { hand, pinch_hit }
+    }
+
+    fn play_selection(
+        &self,
+        action: Action,
+        allow_ph: bool,
+    ) -> Result<(usize, Option<ResponseSource>), Refusal> {
+        let (card, source) = match action {
+            Action::PlayCard { card } => (card, None),
+            Action::PinchHit { card, source } if allow_ph => (card, Some(source)),
+            _ => return Err(Refusal::WrongDecision),
+        };
+        let index = self
+            .hand
+            .iter()
+            .position(|&candidate| candidate == card)
+            .ok_or(Refusal::CardNotInHand)?;
+        if let Some(source) = source {
+            let sources = self.response_sources();
+            let available = match source {
+                ResponseSource::OnDeck => sources.on_deck,
+                ResponseSource::Lineup => sources.lineup,
+            };
+            if !available || !Player::public(card).pinch_hitter {
+                return Err(Refusal::PinchHitUnavailable);
+            }
+        }
+        Ok((index, source))
+    }
+
     pub(super) fn response_sources(&self) -> ResponseSources {
         ResponseSources {
             on_deck: self.on_deck.is_some(),

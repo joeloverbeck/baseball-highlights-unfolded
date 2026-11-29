@@ -24,7 +24,9 @@ const FACE_KEYS: [&str; 2] = ["inspect-glove-batter", "inspect-glove-defender"];
 const HELP_KEYS: [&str; 2] = ["glove-batter-help", "glove-defender-help"];
 
 fn matchup(view: &Observation, game: &FieldView) -> [(Seat, Option<Player>); 2] {
-    if let Some(play) = game.play {
+    if let Some(cards) = game.extra_pair {
+        [game.home, game.home.opponent()].map(|seat| (seat, Player::describe(cards[index(seat)])))
+    } else if let Some(play) = game.play {
         let defender = if game.glove_pending || game.runner_choice.is_some() {
             game.acting
         } else {
@@ -47,6 +49,14 @@ fn matchup(view: &Observation, game: &FieldView) -> [(Seat, Option<Player>); 2] 
     }
 }
 
+fn face_role(game: &FieldView, position: usize, seat: Seat) -> usize {
+    if game.extra_pair.is_some() {
+        usize::from(seat == game.acting)
+    } else {
+        position
+    }
+}
+
 fn player(view: &Observation, target: Target) -> Option<(usize, Seat, Player)> {
     let Source::GloveFace(slot, card) = target.source else {
         return None;
@@ -54,7 +64,11 @@ fn player(view: &Observation, target: Target) -> Option<(usize, Seat, Player)> {
     let game = view.field.as_ref()?;
     let (seat, player) = *matchup(view, game).get(usize::from(slot))?;
     let player = player?;
-    (target.matches(view) && player.card == card).then_some((usize::from(slot), seat, player))
+    (target.matches(view) && player.card == card).then_some((
+        face_role(game, usize::from(slot), seat),
+        seat,
+        player,
+    ))
 }
 
 pub(in crate::tabletop) fn reading(view: &Observation, target: Option<Target>) -> Option<Value> {
@@ -76,16 +90,25 @@ pub(super) fn draw_faces(
     draw: Option<&PendingDraw>,
 ) {
     let s = layout.scale;
+    let joint_reveal = game.extra_pair.is_some();
     root.spawn((
         Node {
-            border: UiRect::all(px(2. * s)),
+            border: if joint_reveal {
+                UiRect::top(px(3. * s))
+            } else {
+                UiRect::all(px(2. * s))
+            },
             border_radius: BorderRadius::all(px(10. * s)),
             ..layout.place(39., 786., 1034., 254.)
         },
         BackgroundColor(PANEL),
-        BorderColor::all(FRAME),
+        BorderColor::all(if joint_reveal { GOLD } else { FRAME }),
         Pickable::IGNORE,
     ));
+    if joint_reveal {
+        root.spawn((layout.place(39., 756., 501., 30.), Pickable::IGNORE))
+            .with_children(|title| text(title, "Joint reveal", 23. * s, GOLD));
+    }
     root.spawn((
         layout.place(555., 809., 2., 208.),
         BackgroundColor(DIVIDER),
@@ -97,7 +120,9 @@ pub(super) fn draw_faces(
             draw.is_some_and(|draw| player.is_some_and(|player| player.card == draw.card));
         let player = player.filter(|_| !drawing);
         let side = index(team);
-        let zone = if slot == 1
+        let zone = if joint_reveal {
+            if team == game.home { "Home" } else { "Visitor" }
+        } else if slot == 1
             && game.play.is_some()
             && view.game_one_end == Some(GameOneEnd::VisitorSave)
             && (game.glove_pending || game.runner_choice.is_some())
@@ -118,9 +143,9 @@ pub(super) fn draw_faces(
                 target: Target::new(view, Source::GloveFace(slot as u8, player.card)),
                 part: Part::Face,
             };
-            let key = if game.play.is_some() {
-                FACE_KEYS[slot]
-            } else if view.game_one_end.is_some() {
+            let key = if game.play.is_some() && (!joint_reveal || view.game_one_end.is_none()) {
+                FACE_KEYS[face_role(game, slot, team)]
+            } else if view.game_one_end.is_some() || view.extra_commitments.is_some() {
                 ["inspect-sf-in-play", "inspect-ny-in-play"][side]
             } else {
                 "inspect-field-opener"
@@ -187,6 +212,26 @@ pub(super) fn draw_faces(
             } else {
                 line("No player yet".into(), 22., FIELD_LABEL);
             }
+            if joint_reveal && let Some(player) = player {
+                let settled = view.game_one_end.is_some();
+                let threats = if settled {
+                    super::hits(player.threatened_hits.iter().copied())
+                } else {
+                    super::hits(
+                        game.threatened
+                            .iter()
+                            .filter(|threat| threat.target.card == player.card)
+                            .map(|threat| threat.hit.label()),
+                    )
+                };
+                let caption = match (settled, threats.is_empty()) {
+                    (true, true) => "No threats at reveal".into(),
+                    (true, false) => format!("At reveal / {threats}"),
+                    (false, true) => "No surviving threats".into(),
+                    (false, false) => format!("Threats / {threats}"),
+                };
+                line(caption, 22., GOLD);
+            }
             for base in bases {
                 line(base, 16., FIELD_LABEL);
             }
@@ -217,7 +262,9 @@ pub(super) fn draw_outcomes(
     let s = layout.scale;
     let gap = 12.;
     let width = (772. + gap) / targets.len() as f32 - gap;
-    let (panel_height, action_top) = if view.game_one_end == Some(GameOneEnd::VisitorSave) {
+    let (panel_height, action_top) = if game.extra_pair.is_some() {
+        (415., 780.)
+    } else if view.game_one_end == Some(GameOneEnd::VisitorSave) {
         (338., 696.)
     } else {
         (247., 608.)
@@ -244,10 +291,18 @@ pub(super) fn draw_outcomes(
             .collect::<Vec<_>>()
             .join(" then ");
         let remains = format!("Survives: {surviving}");
-        let score = format!(
-            "Projected  NY {}  /  SF {}",
-            preview.diamonds[1].score, preview.diamonds[0].score
-        );
+        let score = if game.extra_pair.is_some() {
+            format!(
+                "Projected {} score / {}",
+                game.batting.abbreviation(),
+                preview.diamonds[index(game.batting)].score,
+            )
+        } else {
+            format!(
+                "Projected  NY {}  /  SF {}",
+                preview.diamonds[1].score, preview.diamonds[0].score
+            )
+        };
         let movements: Vec<_> = preview.runner_advances.iter().map(movement).collect();
         let mut bases = runners(&preview.diamonds[index(game.batting)]);
         if bases.is_empty() {

@@ -539,7 +539,7 @@ def visitor_save_managers(executable, assets, root, pending, source, runs):
         require([diamond["score"] for diamond in final["field"]["diamonds"]] == runs
                 and final["standing"]["wins"] == ([0, 0] if tied else [1, 0])
                 and not final["field"]["threatened"]
-                and current["table"]["stadium"]["prompt"] == ("Tied after regulation" if tied else "Game one final")
+                and current["table"]["stadium"]["prompt"] == ("Commit an extra-inning card" if tied else "Game one final")
                 and observe(ny)["observation"]["field"] == final["field"],
                 "Both seats must see the expected runs and wins")
         if tied:
@@ -555,7 +555,7 @@ def visitor_save_managers(executable, assets, root, pending, source, runs):
     return glove, committed
 
 
-def visitor_save_desktop(executable, assets, root, size, pending, source, expected):
+def visitor_save_desktop(executable, assets, root, size, pending, source, expected, tied):
     root.mkdir()
     save = root / "desktop.json"
     save.write_bytes(pending)
@@ -593,10 +593,11 @@ def visitor_save_desktop(executable, assets, root, size, pending, source, expect
             require(save.read_bytes() == glove, "Selecting a Save target changed the save")
             click(window, at(1702, 720))
             wait_for(lambda: save.read_bytes() == final, "Use Glove")
-        capture("visitor-final", lambda image: image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER)
+        outcome_point = at(1142, 580 if tied else 363)
+        capture("visitor-final", lambda image: image.getpixel(outcome_point) == SCOREBOOK_PAPER)
     with open_seat("ny", "home-reopened") as (_, window, _):
         resize(window)
-        capture("home-final", lambda image: image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER)
+        capture("home-final", lambda image: image.getpixel(outcome_point) == SCOREBOOK_PAPER)
         require(save.read_bytes() == final, "Reopening the result changed the save")
 
 
@@ -615,7 +616,7 @@ def run_save_case(executable, assets, root, case, pending, sizes):
     write_save_checkpoint(root, pending, expected[0])
     for width, height in sizes:
         visitor_save_desktop(executable, assets, root / f"{width}x{height}",
-                             (width, height), pending, source, expected)
+                             (width, height), pending, source, expected, case == "tie")
 
 
 def replay_save_case(executable, assets, root, evidence, digests, case, size):
@@ -645,7 +646,7 @@ def replay_save_case(executable, assets, root, evidence, digests, case, size):
     source, _ = SAVE_CASES[case]
     width, height = size
     visitor_save_desktop(executable, assets, root / f"{width}x{height}",
-                         size, pending, source, (glove, committed))
+                         size, pending, source, (glove, committed), case == "tie")
 
 
 def play_game_one(executable, assets, root):

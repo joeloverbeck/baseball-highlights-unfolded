@@ -278,6 +278,9 @@ pub struct FieldView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play: Option<FieldPlay>,
     pub threatened: Vec<Threat>,
+    /// Jointly revealed players in SF, NY order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra_pair: Option<[Card; 2]>,
     pub glove_pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runner_choice: Option<RunnerRemoval>,
@@ -315,6 +318,8 @@ pub(crate) struct Field {
     runner_choice: Option<RunnerRemoval>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     playing_save: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extra_pair: Option<[Card; 2]>,
 }
 
 impl Field {
@@ -332,6 +337,7 @@ impl Field {
             glove_pending: false,
             runner_choice: None,
             playing_save: false,
+            extra_pair: None,
         }
     }
 
@@ -353,6 +359,7 @@ impl Field {
             glove_pending: false,
             runner_choice: None,
             playing_save: false,
+            extra_pair: None,
         };
         if let Some(card) = runner {
             field.diamonds[Seat::SanFrancisco.index()].score = 1;
@@ -386,6 +393,44 @@ impl Field {
             defender: card,
             opposing,
         });
+        self.resolve_immediate(card, opposing, events);
+        Ok(())
+    }
+
+    pub(crate) fn reveal_extra_pair(&mut self, cards: [Card; 2], events: &mut Vec<Event>) {
+        self.extra_pair = Some(cards);
+        events.push(Event::ExtraPairRevealed { cards });
+        for seat in [self.home, self.home.opponent()] {
+            let card = cards[seat.index()];
+            let threats = Threat::on(card);
+            events.push(Event::ThreatsPlaced {
+                seat,
+                card,
+                count: threats.len() as u8,
+            });
+            self.threatened.extend(threats);
+        }
+        self.acting = self.home;
+        self.extra_immediate(events);
+    }
+
+    fn extra_immediate(&mut self, events: &mut Vec<Event>) {
+        let cards = self.extra_pair.expect("the pair has been revealed");
+        let defender = cards[self.acting.index()];
+        let opposing = cards[self.acting.opponent().index()];
+        self.play = Some(Play {
+            defender,
+            opposing: Some(opposing),
+        });
+        self.resolve_immediate(defender, Some(opposing), events);
+    }
+
+    fn opposing_threat(&self, threat: &Threat) -> bool {
+        self.extra_pair
+            .is_none_or(|cards| threat.target.card == cards[self.acting.opponent().index()])
+    }
+
+    fn resolve_immediate(&mut self, card: Card, opposing: Option<Card>, events: &mut Vec<Event>) {
         let player = Player::public(card);
         let opposing = opposing.map(Player::public);
         let batting = self.acting.index();
@@ -398,17 +443,25 @@ impl Field {
         let immediate_hit = match immediate {
             Immediate::Glove => {
                 self.resolve_glove(events);
-                return Ok(());
+                return;
             }
             Immediate::Walk => {
-                for hit in &mut self.threatened {
-                    hit.hit = Hit::Walk;
+                let opposing = self
+                    .extra_pair
+                    .map(|cards| cards[self.acting.opponent().index()]);
+                for threat in &mut self.threatened {
+                    if opposing.is_none_or(|card| threat.target.card == card) {
+                        threat.hit = Hit::Walk;
+                    }
                 }
                 None
             }
             Immediate::Fastball if opposing.is_some_and(Player::is_natural) => {
-                if !self.threatened.is_empty() {
-                    self.threatened.clear();
+                let before = self.threatened.len();
+                let own_extra = self.extra_pair.map(|cards| cards[self.acting.index()]);
+                self.threatened
+                    .retain(|threat| own_extra == Some(threat.target.card));
+                if self.threatened.len() != before {
                     events.push(Event::FastballCancelled { seat: self.acting });
                 }
                 None
@@ -429,7 +482,7 @@ impl Field {
                     .contains(&true)
                 {
                     self.runner_choice = Some(effect);
-                    return Ok(());
+                    return;
                 }
                 None
             }
@@ -449,7 +502,6 @@ impl Field {
             });
         }
         self.resolve(events);
-        Ok(())
     }
 
     pub(crate) fn play_visitor_save(
@@ -468,11 +520,15 @@ impl Field {
     }
 
     fn resolve_glove(&mut self, events: &mut Vec<Event>) {
-        match self.threatened.as_slice() {
-            [] => self.resolve(events),
-            [only] => {
+        let mut targets = self
+            .threatened
+            .iter()
+            .filter(|threat| self.opposing_threat(threat));
+        match (targets.next(), targets.next()) {
+            (None, _) => self.resolve(events),
+            (Some(only), None) => {
                 self.cancel(only.target, false, events)
-                    .expect("the only hit box is present");
+                    .expect("the only opposing hit box is present");
                 self.resolve(events);
             }
             _ => self.glove_pending = true,
@@ -496,6 +552,7 @@ impl Field {
                 })
             }),
             threatened: self.threatened.clone(),
+            extra_pair: self.extra_pair,
             glove_pending: self.glove_pending,
             runner_choice: self.runner_choice,
         }
@@ -515,12 +572,15 @@ impl Field {
             targets: self
                 .threatened
                 .iter()
+                .filter(|threat| self.opposing_threat(threat))
                 .map(|threat| {
                     let surviving: Vec<_> = self
                         .threatened
                         .iter()
                         .copied()
-                        .filter(|other| other.target != threat.target)
+                        .filter(|other| {
+                            self.opposing_threat(other) && other.target != threat.target
+                        })
                         .collect();
                     let mut diamonds = self.diamonds;
                     let diamond = &mut diamonds[self.acting.opponent().index()];
@@ -597,7 +657,7 @@ impl Field {
         let index = self
             .threatened
             .iter()
-            .position(|threat| threat.target == target)
+            .position(|threat| self.opposing_threat(threat) && threat.target == target)
             .ok_or(Refusal::HitChanged)?;
         let threat = self.threatened.remove(index);
         events.push(Event::GloveCancelled {
@@ -632,6 +692,23 @@ impl Field {
         self.glove_pending = false;
         if self.playing_save {
             // The series discards the Save card before resolving surviving Home hits.
+            return;
+        }
+        if let Some(cards) = self.extra_pair {
+            if self.acting == self.home {
+                self.acting = self.home.opponent();
+                self.extra_immediate(events);
+            } else {
+                for threat in self.threatened.drain(..) {
+                    let seat = if threat.target.card == cards[self.home.index()] {
+                        self.home
+                    } else {
+                        self.home.opponent()
+                    };
+                    let runs = self.diamonds[seat.index()].resolve(threat);
+                    events.push(Event::HitResolved { seat, threat, runs });
+                }
+            }
             return;
         }
         self.settle_threats(events);
