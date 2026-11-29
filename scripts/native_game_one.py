@@ -946,7 +946,11 @@ def check_previous_pair_help(save, window, bounds, size, root):
     move(window, extra_face_point(size, 1))
     private = capture("private-help", lambda image: image.getpixel(first) == PAPER
                       and image.getpixel(second) == (237, 220, 186))
-    public_help = []
+    clear("before-average-help")
+    # The third private card ST-056 has the same sole Average symbol as the public pair.
+    move(window, extra_face_point(size, 2))
+    average = capture("average-help", lambda image: image.getpixel(first) == PAPER
+                      and image.getpixel(second) != (237, 220, 186)).crop(help_box)
     for index, seat in enumerate(("sf", "ny")):
         def showing_target(image):
             return (image.getpixel(first) == PAPER
@@ -958,9 +962,8 @@ def check_previous_pair_help(save, window, bounds, size, root):
         clear(f"before-{seat}-thumbnail")
         move(window, at(44, thumbnail_top + 53 + 55 * index))
         public = capture(f"{seat}-thumbnail-help", showing_target)
-        public_help.append(public.crop(help_box))
-    require(ImageChops.difference(public_help[0], public_help[1]).getbbox() is None,
-            "Both public cards have the same Average runner help")
+        require(ImageChops.difference(public.crop(help_box), average).getbbox() is None,
+                f"The {seat.upper()} public card must show the same Average runner help as ST-056")
     require(save.read_bytes() == before, "Reading a public thumbnail changed the save")
 
 
@@ -1208,6 +1211,9 @@ def earned_buy_desktop(executable, assets, root, size, manager_root, previous, *
     start, _, final = read_save_checkpoint(manager_root)
     require(choices and choices[-1]["save_digest"] == file_digest(manager_root / "managers.json"),
             "The manager trace must reach the completed Buy Round")
+    first_demotion = next((step for step, entry in enumerate(choices, 1)
+                           if entry["name"].startswith("demote-")), None)
+    require(first_demotion is not None, "The manager trace must include a demotion")
     completed, checkpoint = earned_buy_return_point(previous, choices)
     root.mkdir()
     save = root / "desktop.json"
@@ -1224,7 +1230,7 @@ def earned_buy_desktop(executable, assets, root, size, manager_root, previous, *
             seat, name = entry["seat"], entry["name"]
             eligible = entry.get("eligible", [])
             # Reopen at the first pending demotion before making its choice.
-            if current != seat or step == 4:
+            if current != seat or step == first_demotion:
                 if current is not None:
                     close(game, window)
                 session = root / f"{step:02}-{seat}"
@@ -1283,7 +1289,7 @@ def earned_buy_desktop(executable, assets, root, size, manager_root, previous, *
             require(file_digest(save) == before, f"Preparing {name} changed the committed save")
             click(window, target)
             wait_for(lambda: file_digest(save) == entry["save_digest"], f"{seat.upper()} commits {name}")
-            if after_extras and step == 4:
+            if after_extras and step == first_demotion:
                 close(game, window)
                 current = None
                 session = root / "recovery"
@@ -1313,19 +1319,27 @@ def earned_buy_desktop(executable, assets, root, size, manager_root, previous, *
     if completed < len(choices):
         record_earned_step(root, len(choices), save)
     if after_extras:
-        for seat in ("sf", "ny"):
+        clubs = ("sf", "ny")
+        dugout_counts = tuple(len(club["dugout"]) for club in position(save)["clubs"])
+        require(dugout_counts == (14, 11), "Both reopened Dugouts must contain the expected In Play survivors")
+        for seat in clubs:
             with ExitStack() as reopening:
                 session = root / f"reopened-{seat}"
                 session.mkdir()
                 game, window, bounds = open_extra_window(reopening, executable, assets, session, save, size, seat)
                 def completed_page(image):
-                    return image.getpixel(point(size, .04, .26)) == (36, 60, 64)
+                    return all(image.getpixel(point(size, x, .26)) == (36, 60, 64) for x in (.04, .96))
+
+                def dugout_page(image, count):
+                    y = point(size, 0., .34)[1]
+                    tiles = row_runs(image, y, (36, 60, 64), size[0] // 35)
+                    return (image.getpixel(point(size, .40, .85)) == (247, 232, 204)
+                            and len(tiles) == count)
 
                 capture_when(bounds, session / "completed.png", completed_page)
-                for club, x in (("sf", .175), ("ny", .825)):
+                for club, x, count in zip(clubs, (.175, .825), dugout_counts):
                     click(window, point(size, x, .724))
-                    capture_when(bounds, session / f"{club}-dugout.png",
-                                 lambda image: image.getpixel(point(size, .40, .85)) == (247, 232, 204))
+                    capture_when(bounds, session / f"{club}-dugout.png", partial(dugout_page, count=count))
                     click(window, point(size, .5, .87))
                     capture_when(bounds, session / f"after-{club}-dugout.png", completed_page)
                 require(save.read_bytes() == final, "Reopening or reading the Dugouts changed the completed save")
