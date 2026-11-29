@@ -441,7 +441,7 @@ pub(super) fn draw(
         label(
             root,
             layout.place(19., 80., 292., 25.),
-            format!("{} ballpark", club_name(field.home)),
+            crate::tabletop::harbor::NAME,
             16. * s,
             PALE,
         );

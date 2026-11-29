@@ -55,11 +55,11 @@ impl Desk {
         Layout::fit(self.layout.size, self.layout.design * 1.5)
     }
 
-    pub(super) fn ballpark_title(&self, root: &mut ChildSpawnerCommands, home: Seat) {
+    pub(super) fn ballpark_title(&self, root: &mut ChildSpawnerCommands) {
         line(
             root,
             self.layout.place(FIELD_LEFT, 100., self.field_width, 25.),
-            format!("{} ballpark", club_name(home)),
+            crate::tabletop::harbor::NAME,
             17. * self.layout.scale,
             CREAM,
         );

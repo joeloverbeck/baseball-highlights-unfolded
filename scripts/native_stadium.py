@@ -15,8 +15,11 @@ from native_game_two import FIXTURE, activate, file_digest, manager, observe, pu
 from native_market import FOCUS, FRAME, GOLD, capture_client, client_bounds, move, row_runs
 
 
-SIZES = (1080, 720), (3840, 2160)
+SIZES = (1080, 720), (1280, 800), (3840, 2160)
 BOARD = (21, 40, 47)
+# Centers at Home, in the 1920 × 1080 field composition. The native camera
+# projects the four base anchors from the measured park.
+BASE_POINTS = ((655, 585), (556, 512), (457, 585), (556, 671))
 
 
 def refuse(request, revision, choice, reason):
@@ -192,6 +195,10 @@ def action_span(image, face, scale, color=GOLD):
     return (painted[0], painted[-1] + 1) if painted else None
 
 
+def harbor_rendered(image, park):
+    return image.crop(park).resize((32, 16)).getcolors(16) is None
+
+
 def check_park(image, park):
     x, y, right, bottom = park
     mid_x, mid_y = (x + right) // 2, (y + bottom) // 2
@@ -201,17 +208,15 @@ def check_park(image, park):
               image.getpixel((right - 2, mid_y)), image.getpixel((mid_x, bottom - 2)))
     require(all(pixel == BOARD for pixel in expected) and all(pixel != BOARD for pixel in actual),
             f"The rendered stadium must fill the 1034 × 603 design bounds, sampled {expected} / {actual}")
-    require(image.crop(park).resize((32, 16)).getcolors(16) is None,
+    require(harbor_rendered(image, park),
             "The stadium art must be rendered inside its viewport")
 
 
 def check_visible_bases(rest, help_frame, park, scale, failure):
-    # Base centers read from the selected match artwork in 1920 × 1080 design units.
-    for base, x, y in (("first", 680, 589), ("second", 556, 494),
-                       ("third", 432, 589), ("home", 556, 690)):
+    for base, (x, y) in zip(("first", "second", "third", "home"), BASE_POINTS):
         px = round(park[0] + (x - 39) * scale)
         py = round(park[1] + (y - 155) * scale)
-        margin = round(26 * scale)
+        margin = round(12 * scale)
         area = (px - margin, py - margin, px + margin, py + margin)
         if ImageChops.difference(rest.crop(area), help_frame.crop(area)).getbbox() is not None:
             help_frame.save(failure)
@@ -234,7 +239,7 @@ def review_window(executable, assets, evidence, size, opener, committed):
 
         def rendered():
             image = frame()
-            return image if faces_visible(image, faces, s) else None
+            return image if harbor_rendered(image, park) and faces_visible(image, faces, s) else None
 
         rest = wait_for(rendered, f"all six rendered faces in the {width} × {height} client")
         check_park(rest, park)
@@ -355,7 +360,7 @@ def main():
         capture.mkdir()
         review_window(executable, arguments.assets, capture, size, opener, committed)
     require(file_digest(executable) == digest, "The executable changed during verification")
-    print("Both seats and both X11 clients played the exact Visitor card with an anchored stadium.")
+    print("Both seats and all three X11 client sizes replayed the exact Visitor card with an anchored stadium.")
 
 
 if __name__ == "__main__":

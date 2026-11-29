@@ -84,6 +84,10 @@ impl Layout {
         }
     }
 
+    pub(super) fn shows_stadium(self, ui: &Interface) -> bool {
+        !(self.opening && ui.selection == Some(Selection::BuyRow))
+    }
+
     pub(super) fn stadium(self) -> Rect {
         if self.extra {
             extra::Desk::new(self.size).stadium()
@@ -442,19 +446,14 @@ fn opening(view: &Observation) -> bool {
     view.standing.is_some() && view.rosters.iter().all(|roster| roster.in_play.is_empty())
 }
 
-fn ballpark(root: &mut ChildSpawnerCommands, layout: Layout, game: &FieldView) {
+fn ballpark(root: &mut ChildSpawnerCommands, layout: Layout) {
     if layout.extra {
-        extra::Desk::new(layout.size).ballpark_title(root, game.home);
+        extra::Desk::new(layout.size).ballpark_title(root);
         return;
     }
     root.spawn((layout.place(39., 109., 1034., 43.), Pickable::IGNORE))
         .with_children(|title| {
-            text(
-                title,
-                format!("{} ballpark", club_name(game.home)),
-                33. * layout.scale,
-                CREAM,
-            );
+            text(title, super::harbor::NAME, 33. * layout.scale, CREAM);
         });
 }
 
@@ -917,7 +916,7 @@ pub fn draw(
                     layout
                 };
                 game_header(root, header, view, visible_field, prints);
-                ballpark(root, layout, field);
+                ballpark(root, layout);
                 glove::draw_faces(root, layout, view, field, prints, draw);
                 adjacent(root, layout, view, field, prints, ui, draw);
             }

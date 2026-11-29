@@ -3,6 +3,7 @@ mod card_focus;
 mod card_help;
 mod controls;
 mod field;
+mod harbor;
 mod market;
 mod market_transfer;
 mod revenue;
@@ -36,7 +37,6 @@ pub struct Art {
     faces: HashMap<CardId, image::DynamicImage>,
     back: image::DynamicImage,
     buy_park: image::DynamicImage,
-    field_park: image::DynamicImage,
     pennant: image::DynamicImage,
     card_symbols: [image::DynamicImage; 4],
     autograph: image::DynamicImage,
@@ -61,7 +61,6 @@ impl Art {
             faces,
             back: collection.back()?,
             buy_park: park(include_bytes!("../../art/manager-review/park-0.png"))?,
-            field_park: park(include_bytes!("../../art/manager-review/park-field.png"))?,
             pennant: park(include_bytes!("../../art/manager-review/match/pennant.png"))?,
             card_symbols: [
                 park(include_bytes!(
@@ -93,7 +92,6 @@ struct Prints {
     faces: HashMap<CardId, Handle<Image>>,
     back: Handle<Image>,
     buy_park: Handle<Image>,
-    field_park: Handle<Image>,
     pennant: Handle<Image>,
     card_symbols: [Handle<Image>; 4],
     autograph: Handle<Image>,
@@ -107,13 +105,13 @@ impl Prints {
 }
 
 fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
+    harbor::load(app);
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
     let mut texture =
         |image: image::DynamicImage| images.add(Image::from_dynamic(image, true, default()));
     let prints = Prints {
         back: texture(art.back),
         buy_park: texture(art.buy_park),
-        field_park: texture(art.field_park),
         pennant: texture(art.pennant),
         card_symbols: art.card_symbols.map(&mut texture),
         autograph: texture(art.autograph),
@@ -129,6 +127,7 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
         .init_resource::<controls::Interface>()
         .init_resource::<card_focus::Interaction>()
         .init_resource::<market_transfer::Playback>()
+        .insert_resource(stage::field_orbit())
         .add_systems(Startup, (camera, stage::setup))
         .add_systems(
             Update,
@@ -144,9 +143,13 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
                 stage::draw,
                 controls::hover,
             )
-                .chain(),
+                .chain()
+                .run_if(harbor::ready),
         )
-        .add_systems(PostUpdate, stage::viewport);
+        .add_systems(
+            PostUpdate,
+            stage::viewport.before(bevy::camera::CameraUpdateSystems),
+        );
 }
 
 fn camera(mut commands: Commands) {
@@ -185,14 +188,17 @@ pub fn run(game: Game, seat: Seat, art: Art) -> Result<(), String> {
     app.insert_resource(shuffle::Playback::new(&game, seat));
     install(&mut app, game, seat, art);
     app.add_systems(Startup, shuffle::setup);
+    app.add_systems(Last, harbor::report_failure);
     app.add_systems(
         Update,
         (
             (controls::refresh, shuffle::advance)
                 .chain()
+                .run_if(harbor::ready)
                 .before(controls::draw),
             (shuffle::draw, shuffle::animate, shuffle::status)
                 .chain()
+                .run_if(harbor::ready)
                 .after(controls::draw),
             controls::accessibility
                 .after(controls::draw)

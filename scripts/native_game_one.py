@@ -19,7 +19,7 @@ from native_glove import (
     design_point, no_choices, pawn_at, selection_is,
 )
 from native_market import client_bounds, move
-from native_stadium import BOARD, action_span, check_park, faces_visible, geometry
+from native_stadium import BOARD, action_span, check_park, faces_visible, geometry, harbor_rendered
 
 
 TITLE = "Baseball Highlights / Expert Game 1"
@@ -452,6 +452,7 @@ def regulation_desktop(executable, assets, root, size, replay):
                 else:
                     face = faces[index]
                     rendered = picture("hand", lambda image: faces_visible(image, faces[:len(hand)], scale)
+                                       and harbor_rendered(image, park)
                                        and image.getpixel(((park[0] + park[2]) // 2, park[3] + 2)) == BOARD)
                     check_park(rendered, park)
                     point = ((face[0] + face[2]) // 2, (face[1] + face[3]) // 2)
