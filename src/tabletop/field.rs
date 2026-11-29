@@ -634,7 +634,11 @@ fn adjacent(
         && !recent.is_empty()
     {
         let top = if matches!(view.decision, Some(Decision::Glove { .. })) {
-            738.
+            if view.game_one_end == Some(GameOneEnd::VisitorSave) {
+                765.
+            } else {
+                738.
+            }
         } else if view.game_one_end.is_some() {
             if view.game_one_end == Some(GameOneEnd::VisitorSave) {
                 350.

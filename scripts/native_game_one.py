@@ -573,11 +573,11 @@ def visitor_save_desktop(executable, assets, root, size, pending, source, expect
         next_save = glove if glove is not None else final
         wait_for(lambda: save.read_bytes() == next_save, source)
         if glove is not None:
-            capture("glove-pending", lambda image: selection_is(image, None))
+            capture("glove-pending", lambda image: selection_is(image, None, action_y=736))
             click(window, choice_point(size, 2))
-            capture("glove-selected", lambda image: selection_is(image, 2))
+            capture("glove-selected", lambda image: selection_is(image, 2, action_y=736))
             require(save.read_bytes() == glove, "Selecting a Save target changed the save")
-            click(window, choice_point(size, 2, commit=True))
+            click(window, at(1702, 720))
             wait_for(lambda: save.read_bytes() == final, "Use Glove")
         capture("visitor-final", lambda image: image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER)
     with open_seat("ny", "home-reopened") as (_, window, _):

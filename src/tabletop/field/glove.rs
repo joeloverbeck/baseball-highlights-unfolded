@@ -217,6 +217,11 @@ pub(super) fn draw_outcomes(
     let s = layout.scale;
     let gap = 12.;
     let width = (772. + gap) / targets.len() as f32 - gap;
+    let (panel_height, action_top) = if view.game_one_end == Some(GameOneEnd::VisitorSave) {
+        (338., 696.)
+    } else {
+        (247., 608.)
+    };
     for (slot, preview) in targets.iter().enumerate() {
         let hit_box = preview.target;
         let target = Target::new(view, Source::GloveBox(hit_box));
@@ -265,7 +270,7 @@ pub(super) fn draw_outcomes(
                 border: UiRect::all(px(3. * s)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(5. * s),
-                ..layout.place(left, 347., width, 247.)
+                ..layout.place(left, 347., width, panel_height)
             },
         );
         root.commands()
@@ -302,7 +307,7 @@ pub(super) fn draw_outcomes(
                 Node {
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
-                    ..layout.place(left, 608., width, 47.)
+                    ..layout.place(left, action_top, width, 47.)
                 },
             );
             root.commands()
