@@ -547,9 +547,8 @@ fn adjacent(
     game: &FieldView,
     prints: &Prints,
     ui: &Interface,
-    playback: Option<&shuffle::Playback>,
+    draw: Option<&shuffle::PendingDraw>,
 ) {
-    let draw = playback.and_then(shuffle::Playback::pending_draw);
     let s = layout.scale;
     let recent = match draw {
         Some(draw) => recent_plays_before(view, draw.history_len),
@@ -566,15 +565,7 @@ fn adjacent(
         Pickable::IGNORE,
     ));
     if view.extra_commitments.is_some() {
-        extra::draw(
-            root,
-            layout,
-            view,
-            game,
-            prints,
-            ui,
-            playback.is_some_and(shuffle::Playback::dealing_extras),
-        );
+        extra::draw(root, layout, view, game, prints, ui);
         return;
     }
     root.spawn((
@@ -764,7 +755,7 @@ pub fn draw(
                 game_header(root, layout, view, visible_field, prints);
                 ballpark(root, layout, field);
                 glove::draw_faces(root, layout, view, field, prints, draw);
-                adjacent(root, layout, view, field, prints, ui, playback);
+                adjacent(root, layout, view, field, prints, ui, draw);
             }
             if let Some(title) = playback.and_then(shuffle::Playback::title) {
                 shuffle_status(root, layout, title);

@@ -184,14 +184,32 @@ fn deal(seat: Seat, remaining: usize, drawn: usize, seconds: f32) -> Beat {
     take
 }
 
-fn recycle(seat: Seat, count: usize) -> Sequence {
+fn recycle_beats(seat: Seat, count: usize) -> [Beat; 3] {
     let [collection, shuffle] = collect_and_shuffle(seat, "Dugout", count);
     let take = deal(seat, count - 1, 0, COLLECT);
-    Sequence::new("Lineup recycle", vec![collection, shuffle, take])
+    [collection, shuffle, take]
 }
 
 fn extra_draws(view: &Observation, events: &[Event]) -> Option<Sequence> {
     let mut beats = Vec::new();
+    if let Some(reveal) = events
+        .iter()
+        .position(|event| matches!(event, Event::ExtraPairRevealed { .. }))
+    {
+        // Both commitments are public by the time their substitutions are animated.
+        for event in &events[..reveal] {
+            if let Event::PinchHit {
+                seat,
+                source: ResponseSource::Lineup,
+                recycled,
+                ..
+            } = *event
+                && recycled > 0
+            {
+                beats.extend(recycle_beats(seat, recycled));
+            }
+        }
+    }
     for roster in &view.rosters {
         let seat = roster.seat;
         let mut recycles = events
@@ -265,10 +283,6 @@ impl Playback {
         self.sequence.as_ref().map(|sequence| sequence.title)
     }
 
-    pub(super) fn dealing_extras(&self) -> bool {
-        self.title() == Some(EXTRA_DRAW)
-    }
-
     pub(super) fn pending_draw(&self) -> Option<&PendingDraw> {
         self.sequence.as_ref()?.pending_draw.as_ref()
     }
@@ -335,7 +349,8 @@ pub(super) fn advance(
         let field = std::mem::replace(&mut playback.field, view.field);
         playback.sequence = extra.or_else(|| {
             recycle.zip(field).map(|((seat, count, card), field)| {
-                let mut sequence = self::recycle(seat, count);
+                let mut sequence =
+                    Sequence::new("Lineup recycle", recycle_beats(seat, count).into());
                 sequence.pending_draw = Some(PendingDraw {
                     card,
                     history_len: playback.events,
