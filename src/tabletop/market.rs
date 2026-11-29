@@ -214,7 +214,7 @@ fn club_name(seat: Seat) -> &'static str {
 
 fn budget(offer: &Offer, balance: u8) -> String {
     if let Some(left) = offer.balance_after {
-        format!("${balance} − ${} = ${left} left", offer.cost)
+        format!("${balance} - ${} = ${left} left", offer.cost)
     } else {
         format!("${} short", offer.cost.saturating_sub(balance))
     }

@@ -577,7 +577,7 @@ pub(super) fn draw(
                 view,
                 1,
                 Name::Component("pinch-hit-options".into()),
-                "Pinch hit…",
+                super::pinch_hit::LABEL,
                 Some(Input::OpenPinchHit(target)),
                 layout.place(879., 661., 184., 42.),
                 s,

@@ -269,7 +269,7 @@ fn draw_hand(
         view,
         1,
         Name::Component("pinch-hit-options".into()),
-        "Pinch hit",
+        pinch_hit::LABEL,
         ui.opening_card
             .filter(|target| pinch_hit::options(view, *target).is_some())
             .map(Input::OpenPinchHit),
