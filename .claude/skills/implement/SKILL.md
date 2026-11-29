@@ -20,7 +20,7 @@ Before changing a native decision layout, identify what each approved component 
 
 Call the Skill tool with "tdd" where possible, at pre-agreed seams.
 
-Run typechecking regularly, single test files regularly, and the full test suite once at the end. For desktop control changes, use the README smoke command as soon as the path works. Check the changed controls and labels at the default and minimum supported window sizes before review.
+Run typechecking regularly, single test files regularly, and the full test suite once at the end. For desktop control changes, use the README smoke command as soon as the path works. Before exact review, list the affected decisions and the window sizes required by the approved spec, including the default and minimum supported sizes. Complete those native checks and include the most demanding rendered position in the review brief.
 
 When changing system registration or resources shared by desktop and headless seats, run the existing [Scorebook tests](../../../README.md#repository-checks) before the native smoke.
 

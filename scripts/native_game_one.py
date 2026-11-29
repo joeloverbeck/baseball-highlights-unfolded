@@ -8,9 +8,14 @@ import json
 from pathlib import Path
 import tempfile
 
-from native_buy_round import build, capture_when, check_display, click, close, launch, position, require, wait_for, xdotool
+from native_buy_round import (
+    GAME_SIZE, build, capture_when, check_display, click, close, launch, position, require, wait_for, xdotool,
+)
 from native_game_two import activate as trace_click, file_digest, manager, observe, play
-from native_glove import PAPER as SCOREBOOK_PAPER, capture_review, choice_point, design_point, no_choices, pawn_at, selection_is
+from native_glove import (
+    PAPER as SCOREBOOK_PAPER, capture_review, check_save_projections, choice_point,
+    design_point, no_choices, pawn_at, selection_is,
+)
 from native_market import client_bounds, move
 from native_stadium import BOARD, action_span, check_park, faces_visible, geometry
 
@@ -26,6 +31,12 @@ BACKGROUND = (16, 38, 43)
 PRICE = (40, 67, 71)
 POINTED = (167, 214, 201)
 SAVE_CHOICES = {"visitor-save-on-deck", "visitor-save-lineup", "decline-visitor-save"}
+SAVE_CASES = {
+    "decline": ("decline-visitor-save", [5, 4]),
+    "lineup": ("visitor-save-lineup", [5, 2]),
+    "on-deck": ("visitor-save-on-deck", [5, 3]),
+    "tie": ("visitor-save-on-deck", [2, 2]),
+}
 
 
 @dataclass(frozen=True)
@@ -299,22 +310,24 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
 
 def regulation_managers(executable, assets, root, initial, *, reserve=False):
     save = root / "managers.json"
-    save.write_bytes(initial)
+    if initial is not None:
+        save.write_bytes(initial)
     trace = []
     with ExitStack() as exits:
         transcript = exits.enter_context((root / "regulation.jsonl").open("w"))
         seats = ("sf", "ny")
         sessions = {seat: exits.enter_context(ExitStack()) for seat in seats}
 
-        def open_seat(seat, evidence):
+        def open_seat(seat, evidence, *, seed=False):
             return sessions[seat].enter_context(
-                manager(executable, save, assets, evidence, transcript, seat, game_one=True)
+                manager(executable, save, assets, evidence, transcript, seat,
+                        args=("--seed", "0") if seed else (), game_one=True)
             )
 
         def choose(seat, kind, name):
             return trace_click(requests[seat], seat, trace, save, kind, name)
 
-        requests = {seat: open_seat(seat, root) for seat in seats}
+        requests = {seat: open_seat(seat, root, seed=initial is None and seat == "sf") for seat in seats}
         reserved = {}
         for seat, serial in zip(seats, (13, 60)):
             request = requests[seat]
@@ -558,7 +571,7 @@ def visitor_save_desktop(executable, assets, root, size, pending, source, expect
         wait_for(lambda: client_bounds(window) == bounds, f"actual {size} Save client")
 
     def capture(label, ready):
-        capture_review(bounds, root / f"{label}.png", ready)
+        return capture_review(bounds, root / f"{label}.png", ready)
 
     glove, final = expected
     with open_seat("sf", "visitor") as (_, window, _):
@@ -573,7 +586,8 @@ def visitor_save_desktop(executable, assets, root, size, pending, source, expect
         next_save = glove if glove is not None else final
         wait_for(lambda: save.read_bytes() == next_save, source)
         if glove is not None:
-            capture("glove-pending", lambda image: selection_is(image, None, action_y=736))
+            image = capture("glove-pending", lambda image: selection_is(image, None, action_y=736))
+            check_save_projections(image)
             click(window, choice_point(size, 2))
             capture("glove-selected", lambda image: selection_is(image, 2, action_y=736))
             require(save.read_bytes() == glove, "Selecting a Save target changed the save")
@@ -586,55 +600,121 @@ def visitor_save_desktop(executable, assets, root, size, pending, source, expect
         require(save.read_bytes() == final, "Reopening the result changed the save")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--assets", type=Path)
-    parser.add_argument("--executable", type=Path)
-    args = parser.parse_args()
-    check_display("scripts/native-buy-round --game-one", SIZES[-1])
-    executable = str(args.executable.resolve()) if args.executable else build()
-    root = Path(tempfile.mkdtemp(prefix="baseball-native-game-one-"))
-    print(f"Game one evidence {root}", flush=True)
-    manifest = (args.assets or Path("local/issue-43/assets")) / "SHA256SUMS"
-    executable_digest = file_digest(executable)
-    manifest_digest = file_digest(manifest)
-    (root / "inputs.sha256").write_text(
-        f"{executable_digest}  {executable}\n{manifest_digest}  {manifest}\n"
-    )
-    fresh_position = check_fresh_desktop(executable, args.assets, root)
+def write_save_checkpoint(root, pending, glove):
+    if glove is not None:
+        (root / "glove.json").write_bytes(glove)
+    # Publish the pending position last so a restart can identify a complete manager run.
+    checkpoint = root / "pending.json.tmp"
+    checkpoint.write_bytes(pending)
+    checkpoint.replace(root / "pending.json")
+
+
+def run_save_case(executable, assets, root, case, pending, sizes):
+    source, runs = SAVE_CASES[case]
+    expected = visitor_save_managers(executable, assets, root, pending, source, runs)
+    write_save_checkpoint(root, pending, expected[0])
+    for width, height in sizes:
+        visitor_save_desktop(executable, assets, root / f"{width}x{height}",
+                             (width, height), pending, source, expected)
+
+
+def replay_save_case(executable, assets, root, evidence, digests, case, size):
+    inputs = evidence / "inputs.sha256"
+    require(inputs.is_file(), f"Missing game-one input digests in {evidence}")
+    recorded = tuple(line.split("  ", 1)[0] for line in inputs.read_text().splitlines())
+    require(recorded == digests,
+            "Replay evidence requires the recorded executable and asset manifest. "
+            "Run --save-case without --replay-from to record fresh manager evidence.")
+    recorded_case = evidence / case
+    pending_path = recorded_case / "pending.json"
+    committed_path = recorded_case / "managers.json"
+    glove_path = recorded_case / "glove.json"
+    require(pending_path.is_file() and committed_path.is_file()
+            and (case != "on-deck" or glove_path.is_file()),
+            f"Missing completed manager evidence for {case} in {evidence}")
+    pending = pending_path.read_bytes()
+    committed = committed_path.read_bytes()
+    glove = glove_path.read_bytes() if case == "on-deck" else None
+    require(pending and committed and pending != committed
+            and (glove is None or (glove and glove != pending and glove != committed)),
+            f"Incomplete Save replay records for {case} in {evidence}")
+    root.mkdir()
+    (root / "managers.json").write_bytes(committed)
+    write_save_checkpoint(root, pending, glove)
+    print(f"Replaying manager evidence from {recorded_case}", flush=True)
+    source, _ = SAVE_CASES[case]
+    width, height = size
+    visitor_save_desktop(executable, assets, root / f"{width}x{height}",
+                         size, pending, source, (glove, committed))
+
+
+def play_game_one(executable, assets, root):
+    fresh_position = check_fresh_desktop(executable, assets, root)
     traces = {}
     for seed, reserving in ((0, 1), (2, 0)):
         route = root / f"seed-{seed}"
         route.mkdir()
-        traces[seed] = replay_managers(executable, args.assets, route, seed, reserving)
+        traces[seed] = replay_managers(executable, assets, route, seed, reserving)
         if seed == 0:
             require(fresh_position == traces[seed].initial_position,
                     "The fresh desktop deal must match the seed-0 manager position")
     regulation = root / "regulation"
     regulation.mkdir()
-    replay = regulation_managers(executable, args.assets, regulation, traces[0].initial)
+    replay = regulation_managers(executable, assets, regulation, traces[0].initial)
     for size in SIZES:
-        regulation_desktop(executable, args.assets, regulation / f"{size[0]}x{size[1]}", size, replay)
+        regulation_desktop(executable, assets, regulation / f"{size[0]}x{size[1]}", size, replay)
     known = root / "regulation-with-reserves"
     known.mkdir()
-    _, _, with_reserve = regulation_managers(executable, args.assets, known, traces[0].initial, reserve=True)
-    tied = tied_regulation(executable, args.assets, root / "tied-regulation")
-    for suffix, pending, source, runs in (
-        ("decline", replay[2], "decline-visitor-save", [5, 4]),
-        ("lineup", replay[2], "visitor-save-lineup", [5, 2]),
-        ("on-deck", with_reserve, "visitor-save-on-deck", [5, 3]),
-        ("tie", tied, "visitor-save-on-deck", [2, 2]),
+    _, _, with_reserve = regulation_managers(executable, assets, known, traces[0].initial, reserve=True)
+    tied = tied_regulation(executable, assets, root / "tied-regulation")
+    for case, pending in (
+        ("decline", replay[2]), ("lineup", replay[2]), ("on-deck", with_reserve), ("tie", tied),
     ):
-        save_review = root / suffix
-        expected = visitor_save_managers(executable, args.assets, save_review, pending, source, runs)
-        for size in SIZES:
-            visitor_save_desktop(executable, args.assets, save_review / f"{size[0]}x{size[1]}",
-                                 size, pending, source, expected)
+        run_save_case(executable, assets, root / case, case, pending, SIZES)
     for size, seed, visitor in zip(SIZES, (0, 2, 2), (0, 1, 1)):
-        replay_desktop(executable, args.assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, traces[seed])
-    require(file_digest(executable) == executable_digest and file_digest(manifest) == manifest_digest,
+        replay_desktop(executable, assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, traces[seed])
+
+
+def main():
+    sizes = {f"{width}x{height}": (width, height) for width, height in SIZES}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--assets", type=Path)
+    parser.add_argument("--executable", type=Path)
+    parser.add_argument("--save-case", choices=SAVE_CASES, help="Exercise one Visitor Save case")
+    parser.add_argument("--size", choices=sizes, help="Client size for --save-case (default 1080x720)")
+    parser.add_argument("--replay-from", type=Path, metavar="EVIDENCE",
+                        help="Reuse completed manager evidence for --save-case")
+    args = parser.parse_args()
+    if not args.save_case and (args.size or args.replay_from):
+        parser.error("--size and --replay-from require --save-case")
+    size = sizes[args.size or "1080x720"]
+    check_display("scripts/native-buy-round --game-one", max(size, GAME_SIZE) if args.save_case else SIZES[-1])
+    executable = str(args.executable.resolve()) if args.executable else build()
+    root = Path(tempfile.mkdtemp(prefix="baseball-native-game-one-"))
+    print(f"Game one evidence {root}", flush=True)
+    manifest = (args.assets or Path("local/issue-43/assets")) / "SHA256SUMS"
+    digests = file_digest(executable), file_digest(manifest)
+    (root / "inputs.sha256").write_text(f"{digests[0]}  {executable}\n{digests[1]}  {manifest}\n")
+    if args.replay_from:
+        replay_save_case(executable, args.assets, root / args.save_case, args.replay_from, digests,
+                         args.save_case, size)
+    elif args.save_case:
+        if args.save_case == "tie":
+            pending = tied_regulation(executable, args.assets, root / "tied-regulation")
+        else:
+            regulation = root / "regulation"
+            regulation.mkdir()
+            _, _, pending = regulation_managers(executable, args.assets, regulation, None,
+                                                 reserve=args.save_case == "on-deck")
+        run_save_case(executable, args.assets, root / args.save_case, args.save_case, pending, (size,))
+    else:
+        play_game_one(executable, args.assets, root)
+    require((file_digest(executable), file_digest(manifest)) == digests,
             "The executable and collection manifest must stay fixed throughout the replay")
-    print("Both manager seats and the minimum, default and maximized desktop clients agreed.")
+    if args.save_case:
+        print(f"Visitor Save {args.save_case} matched the manager save at {size[0]}x{size[1]}.")
+    else:
+        print("Both manager seats and the minimum, default and maximized desktop clients agreed.")
 
 
 if __name__ == "__main__":

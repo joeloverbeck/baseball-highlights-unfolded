@@ -2,7 +2,9 @@
 
 Use the two Bases Loaded v5 booklets together. Read the printed card for its data, then apply documented errata. A Workshop implementation supplies artwork and instance evidence. Its scripts and its deck construction have no ruling authority. The ChatGPT research handoff located documents; cite the underlying page or ruling for each behavioral claim.
 
-| Owner-local file in rules/ | Use | SHA-256 |
+The PDFs are in the `rules/` subdirectory of the [owner-local collection](content.md#card-and-component-inventory).
+
+| Owner-local PDF | Use | SHA-256 |
 |---|---|---|
 | Bases Loaded Rulebook v5.pdf | RB 2–4 components/setup; 5–9 competitive sequence; 10–11 worked example; 12 modes; 13 tournament; 14 printed solitaire; 15 FAQ/errata | 4ae67e0077abaa63d9176adbade91c58b252391e562b05b16aeb690f20d1f398 |
 | Bases Loaded Reference Booklet v5.pdf | Ref 1–3 timing and base actions; 4–6 eight free-agent packs; 7 Coaches; 8 Ballparks; 9–11 All-Stars and promos; 12 sequence aid | 52b39a6ce0686af2ad0eae60d9fae1686f19e490336a43dbc680e864efd6142c |
