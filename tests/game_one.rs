@@ -90,7 +90,9 @@ fn assert_complete_inventory(position: &Value) {
     {
         let held = cards(&club["lineup"])
             .into_iter()
-            .chain(cards(&club["hand"]));
+            .chain(cards(&club["hand"]))
+            .chain(cards(&club["in_play"]))
+            .chain(cards(&club["dugout"]));
         let on_deck: Option<Card> = serde_json::from_value(club["on_deck"].clone()).unwrap();
         check_zone(held.chain(on_deck).collect(), serials);
     }
@@ -607,11 +609,8 @@ fn known_visitor_save_reopens_at_its_glove_choice_and_never_enters_in_play() {
     assert!(result.events.iter().any(|event| matches!(event, Event::GloveCancelled { threat, chosen: true, .. } if threat.target == targets[1].target)));
 }
 
-#[test]
-fn offensive_save_can_cycle_with_no_threats_and_carries_both_tied_diamonds_forward() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("save-tie.json");
-    let mut game = Game::open_game_one(&path, Some(61)).unwrap();
+fn tied_regulation(path: &Path, reserve_ny: bool) -> (Game, Card) {
+    let mut game = Game::open_game_one(path, Some(61)).unwrap();
     let visitor = game.observe(SF);
     let reserved = visitor.rosters[0]
         .hand
@@ -623,9 +622,16 @@ fn offensive_save_can_cycle_with_no_threats_and_carries_both_tied_diamonds_forwa
         .unwrap();
     game.submit(visitor.submission(Action::SetOnDeck { card: reserved }))
         .unwrap();
-    game.submit(game.observe(NY).submission(Action::KeepSix))
-        .unwrap();
-    for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 50)] {
+    let home = game.observe(NY);
+    let arrange = if reserve_ny {
+        let card = held_card(&home, NY, 50);
+        Action::SetOnDeck { card }
+    } else {
+        Action::KeepSix
+    };
+    game.submit(home.submission(arrange)).unwrap();
+    let closer = if reserve_ny { 51 } else { 50 };
+    for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, closer)] {
         for (seat, serial) in [(SF, sf), (NY, ny)] {
             play_card(&mut game, seat, serial);
             let view = game.observe(seat);
@@ -639,6 +645,14 @@ fn offensive_save_can_cycle_with_no_threats_and_carries_both_tied_diamonds_forwa
             game.submit(view.submission(action)).unwrap();
         }
     }
+    (game, reserved)
+}
+
+#[test]
+fn offensive_save_can_cycle_with_no_threats_and_carries_both_tied_diamonds_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("save-tie.json");
+    let (mut game, reserved) = tied_regulation(&path, false);
     let visitor = game.observe(SF);
     let field = visitor.field.as_ref().unwrap();
     assert_eq!(scores(&visitor), [2, 2]);
@@ -654,7 +668,13 @@ fn offensive_save_can_cycle_with_no_threats_and_carries_both_tied_diamonds_forwa
     };
     game.submit(visitor.submission(source)).unwrap();
     let result = game.observe(SF);
-    assert_eq!(result.game_one_end, Some(GameOneEnd::Tied));
+    for view in [&result, &game.observe(NY)] {
+        assert!(matches!(&view.decision, Some(Decision::PlayCard { hand, .. }) if hand.len() == 3));
+        assert_eq!(
+            view.rosters.each_ref().map(|roster| roster.hand_count),
+            [3, 3]
+        );
+    }
     assert_eq!(result.standing.unwrap().wins, [0, 0]);
     assert_eq!(result.field.as_ref().unwrap().diamonds, field.diamonds);
     assert_eq!(result.rosters[0].dugout[0].card, reserved);
@@ -1045,4 +1065,200 @@ fn homes_sixth_play_finishes_its_glove_before_the_visitor_save() {
     assert_eq!(field.batting, NY);
     assert_eq!(field.threatened[0].hit, Hit::Single);
     assert_eq!(field.threatened[0].target.card.identity.serial(), 46);
+}
+
+fn held_card(view: &Observation, seat: Seat, serial: u8) -> Card {
+    view.rosters
+        .iter()
+        .find(|roster| roster.seat == seat)
+        .unwrap()
+        .hand
+        .as_ref()
+        .unwrap()
+        .iter()
+        .copied()
+        .find(|card| card.identity.serial() == serial)
+        .unwrap()
+}
+
+#[test]
+fn first_extra_pair_discloses_nothing_until_both_commit_and_reopens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("extras.json");
+    let (mut game, _) = tied_regulation(&path, true);
+    game.submit(game.observe(SF).submission(Action::DeclineVisitorSave))
+        .unwrap();
+    let position = fs::read(&path).unwrap();
+    let sf = game.observe(SF);
+    let ny = game.observe(NY);
+    assert_eq!(scores(&sf), [2, 2]);
+    let selected = held_card(&ny, NY, 59);
+    let on_deck = ny.rosters[1].on_deck.unwrap();
+    let blind = *cards(&saved_position(&path)["clubs"][1]["lineup"])
+        .last()
+        .unwrap();
+    let opposing = held_card(&sf, SF, 9);
+    let mut reference = sf.clone();
+    reference.extra_commitments = Some([false, true]);
+    reference.acting_manager = Some(SF);
+    reference.revision += 1;
+    let reference = serde_json::to_vec(&reference).unwrap();
+    for (label, first, revealed) in [
+        ("hand", Action::PlayCard { card: selected }, selected),
+        (
+            "on-deck",
+            Action::PinchHit {
+                card: selected,
+                source: PinchHitSource::OnDeck,
+            },
+            on_deck,
+        ),
+        (
+            "blind",
+            Action::PinchHit {
+                card: selected,
+                source: PinchHitSource::Lineup,
+            },
+            blind,
+        ),
+    ] {
+        let fork = dir.path().join(format!("{label}.json"));
+        fs::write(&fork, &position).unwrap();
+        let mut game = Game::open_game_one(&fork, None).unwrap();
+        game.submit(ny.submission(first)).unwrap();
+        let committed = fs::read(&fork).unwrap();
+        assert_eq!(serde_json::to_vec(&game.observe(SF)).unwrap(), reference);
+        assert!(game.observe(NY).decision.is_none());
+        assert_eq!(
+            game.submit(sf.submission(Action::PlayCard { card: opposing })),
+            Err(Refusal::StaleDecision)
+        );
+        assert_eq!(
+            game.submit(game.observe(NY).submission(first)),
+            Err(Refusal::WrongSeat)
+        );
+        let mut game = Game::open_game_one(&fork, None).unwrap();
+        assert_eq!(fs::read(&fork).unwrap(), committed);
+        assert_eq!(serde_json::to_vec(&game.observe(SF)).unwrap(), reference);
+        game.submit(
+            game.observe(SF)
+                .submission(Action::PlayCard { card: opposing }),
+        )
+        .unwrap();
+        let result = game.observe(SF);
+        let field = result.field.as_ref().unwrap();
+        assert_eq!(field.extra_pair, Some([opposing, revealed]));
+        assert_eq!(
+            result.rosters.each_ref().map(|roster| roster.hand_count),
+            [2, 2]
+        );
+        assert_complete_inventory(&saved_position(&fork));
+        let events = &result.events[sf.events.len()..];
+        if label == "hand" {
+            assert_eq!(scores(&result), [5, 6]);
+            assert_eq!(
+                result.game_one_end,
+                Some(GameOneEnd::Decided { winner: NY })
+            );
+            assert_eq!(result.standing.unwrap().wins, [0, 1]);
+            assert!(matches!(
+                events,
+                [
+                    Event::ExtraPairRevealed { .. },
+                    Event::ThreatsPlaced {
+                        seat: NY,
+                        count: 1,
+                        ..
+                    },
+                    Event::ThreatsPlaced {
+                        seat: SF,
+                        count: 2,
+                        ..
+                    },
+                    Event::HitResolved {
+                        seat: NY,
+                        runs: 4,
+                        ..
+                    },
+                    Event::HitResolved {
+                        seat: SF,
+                        runs: 1,
+                        ..
+                    },
+                    Event::HitResolved {
+                        seat: SF,
+                        runs: 2,
+                        ..
+                    },
+                    Event::GameFinished {
+                        winner: NY,
+                        runs: [5, 6]
+                    }
+                ]
+            ));
+        } else {
+            assert_eq!(result.rosters[1].dugout.last().unwrap().card, selected);
+        }
+        if label == "blind" {
+            assert_eq!(revealed.identity.serial(), 55);
+            assert_eq!(scores(&result), [5, 5]);
+            assert_eq!(result.game_one_end, Some(GameOneEnd::Tied));
+        }
+        if label == "on-deck" {
+            assert!(
+                matches!(&game.observe(NY).decision, Some(Decision::Glove { targets })
+                if targets.len() == 2 && targets.iter().all(|target| target.target.card == opposing))
+            );
+            let pending = game.observe(NY);
+            let Decision::Glove { targets } = pending.decision.as_ref().unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(
+                Game::open_game_one(&fork, None).unwrap().observe(NY),
+                pending
+            );
+            game.submit(pending.submission(Action::CancelHit {
+                target: targets[0].target,
+            }))
+            .unwrap();
+            assert_eq!(scores(&game.observe(NY)), [3, 2]);
+        }
+    }
+}
+
+#[test]
+fn visitor_can_commit_first_and_the_pair_can_stay_tied_after_both_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("extras.json");
+    let (mut game, _) = tied_regulation(&path, false);
+    game.submit(game.observe(SF).submission(Action::DeclineVisitorSave))
+        .unwrap();
+    let before = game.observe(SF);
+    let sf = held_card(&before, SF, 13);
+    let ny = held_card(&game.observe(NY), NY, 57);
+    game.submit(before.submission(Action::PlayCard { card: sf }))
+        .unwrap();
+    assert_eq!(game.observe(NY).extra_commitments, Some([true, false]));
+    let mut game = Game::open_game_one(&path, None).unwrap();
+    game.submit(game.observe(NY).submission(Action::PlayCard { card: ny }))
+        .unwrap();
+    let after = game.observe(SF);
+    assert_eq!(scores(&after), [2, 2]);
+    assert_eq!(after.game_one_end, Some(GameOneEnd::Tied));
+    assert_eq!(after.standing.unwrap().wins, [0, 0]);
+    assert_eq!(
+        after.rosters.each_ref().map(|roster| roster.hand_count),
+        [2, 2]
+    );
+    assert_eq!(
+        before.field.unwrap().diamonds,
+        after.field.unwrap().diamonds
+    );
+    assert!(matches!(&after.events[before.events.len()..],
+        [Event::ExtraPairRevealed { cards },
+         Event::ThreatsPlaced { seat: NY, count: 1, .. },
+         Event::ThreatsPlaced { seat: SF, count: 1, .. },
+         Event::FastballCancelled { seat: NY },
+         Event::GloveCancelled { seat: SF, threat, chosen: false }]
+        if *cards == [sf, ny] && threat.target.card == ny));
 }

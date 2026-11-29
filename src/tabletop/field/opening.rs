@@ -44,7 +44,7 @@ pub(in crate::tabletop) fn selected_card(
     view: &Observation,
     target: Option<Target>,
 ) -> Option<Card> {
-    if !on_opening_screen(view) {
+    if !on_opening_screen(view) && view.extra_commitments.is_none() {
         return None;
     }
     let target = target.filter(|target| target.matches(view))?;
@@ -518,7 +518,10 @@ pub(super) fn draw(
                 == Some(baseball_highlights_unfolded::GameOneEnd::VisitorSave)
             {
                 "Back to Save"
-            } else if view.game_one_end.is_some() {
+            } else if view.game_one_end.is_some()
+                || (view.extra_commitments.is_some() && view.decision.is_none())
+                || field.extra_pair.is_some()
+            {
                 "Back to field"
             } else {
                 "Back to hand"

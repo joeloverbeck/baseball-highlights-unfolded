@@ -1,3 +1,4 @@
+mod extra;
 pub(super) mod glove;
 pub(super) mod hand;
 pub(super) mod opening;
@@ -49,10 +50,11 @@ impl Layout {
     pub(super) fn for_view(size: Vec2, view: &Observation, ui: &Interface) -> Self {
         let reading = (ui.pinch_card.is_some()
             || view.game_one_end.is_some()
+            || view.extra_commitments.is_some()
             || view
                 .field
                 .as_ref()
-                .is_some_and(|field| field.runner_choice.is_some()))
+                .is_some_and(|field| field.runner_choice.is_some() || field.extra_pair.is_some()))
             && matches!(
                 ui.selection,
                 Some(Selection::BuyRow | Selection::OnDeck | Selection::Dugout(_))
@@ -388,6 +390,21 @@ fn game_header(
 }
 
 pub(super) fn threat_summary(game: &FieldView) -> Option<String> {
+    if let Some(cards) = game.extra_pair {
+        let rows: Vec<_> = [Seat::SanFrancisco, Seat::NewYork]
+            .into_iter()
+            .filter_map(|seat| {
+                let hits: Vec<_> = game
+                    .threatened
+                    .iter()
+                    .filter(|threat| threat.target.card == cards[index(seat)])
+                    .map(|threat| threat.hit.label())
+                    .collect();
+                (!hits.is_empty()).then(|| format!("{} {}", seat.abbreviation(), self::hits(hits)))
+            })
+            .collect();
+        return (!rows.is_empty()).then(|| rows.join(" / "));
+    }
     let first = game.threatened.first()?;
     let who = Player::describe(first.target.card)?.name;
     let hits = hits(game.threatened.iter().map(|threat| threat.hit.label()));
@@ -414,6 +431,14 @@ fn ballpark(root: &mut ChildSpawnerCommands, layout: Layout, game: &FieldView) {
 }
 
 pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
+    if view.extra_commitments.is_some() {
+        return if view.decision.is_some() {
+            "Commit an extra-inning card".into()
+        } else {
+            format!("Waiting for {}", club_name(view.seat.opponent()))
+        };
+    }
+
     if opening::on_opening_screen(view) {
         opening::prompt(view, game)
     } else if let Some(effect) = game.runner_choice {
@@ -441,7 +466,7 @@ pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
                 "Visitor Save".into()
             }
             GameOneEnd::VisitorSave => "Waiting for the Visitor Save".into(),
-            GameOneEnd::Tied => "Tied after regulation".into(),
+            GameOneEnd::Tied => "Still tied after the first pair".into(),
             GameOneEnd::Decided { .. } => "Game one final".into(),
         }
     } else if view.acting_manager.is_none() {
@@ -541,6 +566,12 @@ fn adjacent(
         BorderColor::all(DIVIDER),
         Pickable::IGNORE,
     ));
+    if view.extra_commitments.is_some()
+        || (game.extra_pair.is_some() && view.game_one_end.is_some())
+    {
+        extra::draw(root, layout, view, game, prints, ui);
+        return;
+    }
     root.spawn((
         Node {
             flex_direction: FlexDirection::Column,
@@ -605,7 +636,7 @@ fn adjacent(
     });
     if let Some(effect) = game.runner_choice {
         runner_targets::draw(root, layout, view, game, effect, prints, ui);
-    } else if view.game_one_end.is_some() {
+    } else if view.game_one_end.is_some() || game.extra_pair.is_some() {
         opening::nav(root, layout, view);
     }
     match &view.decision {
@@ -634,7 +665,9 @@ fn adjacent(
         && !recent.is_empty()
     {
         let top = if matches!(view.decision, Some(Decision::Glove { .. })) {
-            if view.game_one_end == Some(GameOneEnd::VisitorSave) {
+            if game.extra_pair.is_some() {
+                849.
+            } else if view.game_one_end == Some(GameOneEnd::VisitorSave) {
                 765.
             } else {
                 738.
@@ -650,6 +683,11 @@ fn adjacent(
         } else {
             253.
         };
+        let recent = if game.extra_pair.is_some() && game.glove_pending {
+            &recent[recent.len().saturating_sub(2)..]
+        } else {
+            &recent[..]
+        };
         root.spawn((
             Node {
                 flex_direction: FlexDirection::Column,
@@ -657,7 +695,7 @@ fn adjacent(
                 padding: UiRect::all(px(16. * s)),
                 border: UiRect::all(px(1.5 * s)),
                 border_radius: BorderRadius::all(px(7. * s)),
-                ..layout.place(1130., top, 744., 248.)
+                ..layout.place(1130., top, 744., (1039. - top).min(248.))
             },
             BorderColor::all(DIVIDER),
             Pickable::IGNORE,

@@ -323,6 +323,8 @@ pub(in crate::tabletop) fn present(
                             super::pinch_hit::disclose(layer, *layout, player, &prints);
                         } else if layout.opening {
                             opening::disclose(layer, *layout, target, player, &prints);
+                        } else if view.extra_commitments.is_some() {
+                            super::extra::disclose(layer, *layout, player, &prints);
                         } else {
                             disclose(layer, *layout, &view, target, index, player, &prints);
                         }
@@ -338,7 +340,7 @@ pub(in crate::tabletop) fn present(
         ) || (opening && matches!(region.target.source, Source::Offer(..)))
         {
             let opening_selected =
-                opening && region.part == Part::Face && Some(region.target) == ui.opening_card;
+                region.part == Part::Face && Some(region.target) == ui.opening_card;
             let pinch_selected = matches!(
                 region.target.source,
                 Source::RailFace(RailFace::Outgoing, _)

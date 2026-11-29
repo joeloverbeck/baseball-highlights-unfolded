@@ -24,7 +24,9 @@ const FACE_KEYS: [&str; 2] = ["inspect-glove-batter", "inspect-glove-defender"];
 const HELP_KEYS: [&str; 2] = ["glove-batter-help", "glove-defender-help"];
 
 fn matchup(view: &Observation, game: &FieldView) -> [(Seat, Option<Player>); 2] {
-    if let Some(play) = game.play {
+    if let Some(cards) = game.extra_pair {
+        [game.home, game.home.opponent()].map(|seat| (seat, Player::describe(cards[index(seat)])))
+    } else if let Some(play) = game.play {
         let defender = if game.glove_pending || game.runner_choice.is_some() {
             game.acting
         } else {
@@ -120,7 +122,7 @@ pub(super) fn draw_faces(
             };
             let key = if game.play.is_some() {
                 FACE_KEYS[slot]
-            } else if view.game_one_end.is_some() {
+            } else if view.game_one_end.is_some() || view.extra_commitments.is_some() {
                 ["inspect-sf-in-play", "inspect-ny-in-play"][side]
             } else {
                 "inspect-field-opener"
@@ -187,6 +189,23 @@ pub(super) fn draw_faces(
             } else {
                 line("No player yet".into(), 22., FIELD_LABEL);
             }
+            if let Some(cards) = game.extra_pair.filter(|_| view.game_one_end.is_none()) {
+                let threats = game
+                    .threatened
+                    .iter()
+                    .filter(|threat| threat.target.card == cards[side])
+                    .map(|threat| threat.hit.label());
+                let threats = super::hits(threats);
+                line(
+                    if threats.is_empty() {
+                        "No surviving threats".into()
+                    } else {
+                        format!("Threats / {threats}")
+                    },
+                    22.,
+                    GOLD,
+                );
+            }
             for base in bases {
                 line(base, 16., FIELD_LABEL);
             }
@@ -217,7 +236,9 @@ pub(super) fn draw_outcomes(
     let s = layout.scale;
     let gap = 12.;
     let width = (772. + gap) / targets.len() as f32 - gap;
-    let (panel_height, action_top) = if view.game_one_end == Some(GameOneEnd::VisitorSave) {
+    let (panel_height, action_top) = if game.extra_pair.is_some() {
+        (415., 780.)
+    } else if view.game_one_end == Some(GameOneEnd::VisitorSave) {
         (338., 696.)
     } else {
         (247., 608.)
@@ -244,10 +265,18 @@ pub(super) fn draw_outcomes(
             .collect::<Vec<_>>()
             .join(" then ");
         let remains = format!("Survives: {surviving}");
-        let score = format!(
-            "Projected  NY {}  /  SF {}",
-            preview.diamonds[1].score, preview.diamonds[0].score
-        );
+        let score = if game.extra_pair.is_some() {
+            format!(
+                "{} hits alone / {} runs",
+                game.batting.abbreviation(),
+                preview.diamonds[index(game.batting)].score,
+            )
+        } else {
+            format!(
+                "Projected  NY {}  /  SF {}",
+                preview.diamonds[1].score, preview.diamonds[0].score
+            )
+        };
         let movements: Vec<_> = preview.runner_advances.iter().map(movement).collect();
         let mut bases = runners(&preview.diamonds[index(game.batting)]);
         if bases.is_empty() {
