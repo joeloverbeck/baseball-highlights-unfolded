@@ -76,6 +76,53 @@ pub(super) fn height(player: Player, scale: f32) -> f32 {
     }
 }
 
+pub(super) const COMPACT_ROW_HEIGHT: f32 = 30.;
+
+pub(super) fn draw_compact(
+    parent: &mut ChildSpawnerCommands,
+    prints: &Prints,
+    player: Player,
+    scale: f32,
+) {
+    for (index, symbol) in symbols(player).enumerate() {
+        parent
+            .spawn((
+                Node {
+                    height: px(COMPACT_ROW_HEIGHT * scale),
+                    flex_shrink: 0.,
+                    align_items: AlignItems::Center,
+                    column_gap: px(8. * scale),
+                    padding: UiRect::horizontal(px(8. * scale)),
+                    border: UiRect::top(px(index as f32 * scale)),
+                    ..default()
+                },
+                BackgroundColor(PAPER[index]),
+                BorderColor::all(RULE),
+                Pickable::IGNORE,
+            ))
+            .with_children(|row| {
+                picture(
+                    row,
+                    prints.card_symbols[symbol.image].clone(),
+                    18. * scale,
+                    18. * scale,
+                );
+                row.spawn((
+                    Text::new(symbol.title),
+                    TextFont::from_font_size(13. * scale).with_font_weight(FontWeight::BOLD),
+                    TextColor(INK),
+                    Pickable::IGNORE,
+                ));
+                row.spawn((
+                    Text::new(symbol.detail),
+                    TextFont::from_font_size(11.5 * scale),
+                    TextColor(INK),
+                    Pickable::IGNORE,
+                ));
+            });
+    }
+}
+
 pub(super) fn frame(node: Node, scale: f32) -> Node {
     Node {
         flex_direction: FlexDirection::Column,

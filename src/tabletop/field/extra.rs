@@ -1,13 +1,111 @@
-use super::{Layout, club_name, hand, index, opening, pinch_hit, prompt};
+use super::{DIVIDER, Layout, club_name, hand, index, opening, pinch_hit, prompt};
 use crate::tabletop::{
     Prints,
     card_focus::{Source, Target},
     card_help,
-    controls::{CREAM, FIELD_LABEL, GOLD, INK, Input, Interface, PAPER, picture, text},
+    controls::{CREAM, DARK, FIELD_LABEL, GOLD, INK, Input, Interface, PAPER, picture, text},
 };
 use baseball_highlights_unfolded::{Action, Decision, FieldView, Observation, Player, Seat};
 use bevy::{picking::prelude::Pickable, prelude::*};
 use unfolded_tabletop::seat::Name;
+
+const FIELD_LEFT: f32 = 30.;
+const FIELD_TOP: f32 = 126.;
+const CARD_TOP: f32 = 207.;
+const CARD_GAP: f32 = 12.;
+const FOOTER_TOP: f32 = 640.;
+const HAND_PANEL: Color = Color::srgb_u8(24, 51, 57);
+const HELP_WELL: Color = Color::srgb_u8(20, 45, 50);
+
+/// The left field and three-card hand share a 720-unit canvas at both playing sizes.
+pub(super) struct Desk {
+    layout: Layout,
+    width: f32,
+    field_width: f32,
+    hand_left: f32,
+    hand_width: f32,
+    face_width: f32,
+    face_height: f32,
+}
+
+impl Desk {
+    pub(super) fn new(size: Vec2) -> Self {
+        let width = (size.x / size.y * 720.).clamp(1080., 1280.);
+        let field_width = 328. + ((width - 1080.) * 0.53).round();
+        let hand_left = FIELD_LEFT + field_width + 26.;
+        let hand_width = width - hand_left - 22.;
+        let face_width = ((hand_width - 2. * CARD_GAP) / 3.).floor();
+        Self {
+            layout: Layout::fit(size, Vec2::new(width, 720.)),
+            width,
+            field_width,
+            hand_left,
+            hand_width,
+            face_width,
+            face_height: (face_width * 1.393).round(),
+        }
+    }
+
+    pub(super) fn stadium(&self) -> Rect {
+        self.layout
+            .rect(FIELD_LEFT, FIELD_TOP, self.field_width, self.field_height())
+    }
+
+    pub(super) fn header(&self) -> Layout {
+        Layout::fit(self.layout.size, self.layout.design * 1.5)
+    }
+
+    pub(super) fn ballpark_title(&self, root: &mut ChildSpawnerCommands, home: Seat) {
+        line(
+            root,
+            self.layout.place(FIELD_LEFT, 100., self.field_width, 25.),
+            format!("{} ballpark", club_name(home)),
+            17. * self.layout.scale,
+            CREAM,
+        );
+    }
+
+    pub(super) fn shuffle_controls(&self) -> (Node, Node, f32) {
+        (
+            self.layout
+                .place(FIELD_LEFT, 68., self.field_width - 108., 31.),
+            self.layout
+                .place(FIELD_LEFT + self.field_width - 99., 72., 99., 24.),
+            12. * self.layout.scale,
+        )
+    }
+
+    fn field_height(&self) -> f32 {
+        self.field_width * 7. / 12.
+    }
+
+    pub(super) fn previous_pair(&self) -> (Layout, f32, f32) {
+        (
+            self.layout,
+            FIELD_TOP + self.field_height().round() + 17.,
+            self.field_width + 20.,
+        )
+    }
+
+    fn face(&self, slot: usize) -> Rect {
+        let inset = ((self.hand_width - 3. * self.face_width - 2. * CARD_GAP) / 2.).floor();
+        self.layout.rect(
+            self.hand_left + inset + slot as f32 * (self.face_width + CARD_GAP),
+            CARD_TOP,
+            self.face_width,
+            self.face_height,
+        )
+    }
+
+    fn help(&self, height: f32) -> Node {
+        self.layout.place(
+            self.hand_left,
+            CARD_TOP + self.face_height + 13.,
+            self.hand_width,
+            height,
+        )
+    }
+}
 
 pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
@@ -17,45 +115,71 @@ pub(super) fn draw(
     prints: &Prints,
     ui: &Interface,
 ) {
-    let s = layout.scale;
-    let heading = if ui.pinch_card.is_some() {
-        "Commit a pinch hitter".into()
-    } else {
-        prompt(view, game)
-    };
-    line(
-        root,
-        layout.place(1130., 163., 744., 62.),
-        heading,
-        34. * s,
-        CREAM,
-    );
-    opening::nav(root, layout, view);
-    let committed = view.extra_commitments.expect("extra-inning commitments");
     if let Some(target) = ui.pinch_card {
-        pinch_hit::draw(root, layout, view, prints, target);
-    } else if let Some(Decision::PlayCard { hand, .. }) = &view.decision {
         line(
             root,
-            layout.place(1130., 226., 744., 42.),
+            layout.place(1130., 163., 744., 62.),
+            "Commit a pinch hitter",
+            34. * layout.scale,
+            CREAM,
+        );
+        opening::nav(root, layout, view);
+        pinch_hit::draw(root, layout, view, prints, target);
+        return;
+    }
+
+    let desk = Desk::new(layout.size);
+    let layout = desk.layout;
+    let s = layout.scale;
+    panel(
+        root,
+        layout.place(desk.hand_left - 12., 75., desk.hand_width + 23., 557.),
+        HAND_PANEL,
+        s,
+    );
+    line(
+        root,
+        layout.place(desk.hand_left, 88., desk.hand_width, 39.),
+        prompt(view, game),
+        27. * s,
+        CREAM,
+    );
+    let committed = view.extra_commitments.expect("extra-inning commitments");
+    let nav_width = ((desk.hand_width - 24.) / 4.).floor().min(149.);
+    opening::nav_at(root, view, |i| {
+        (
+            layout.place(
+                desk.hand_left + i as f32 * (nav_width + 8.),
+                151.,
+                nav_width,
+                30.,
+            ),
+            0.875 * s,
+        )
+    });
+    if let Some(Decision::PlayCard { hand, .. }) = &view.decision {
+        line(
+            root,
+            layout.place(desk.hand_left, 125., desk.hand_width, 21.),
             if committed.contains(&true) {
                 "Your opponent has committed. The cards reveal together."
             } else {
                 "Both choices stay sealed until the joint reveal."
             },
-            22. * s,
+            14. * s,
             FIELD_LABEL,
         );
-        ticket(root, layout, view, hand, prints, ui);
+        draw_hand(root, &desk, view, hand, prints, ui);
     } else {
         for seat in [Seat::SanFrancisco, Seat::NewYork] {
-            let y = 352. + index(seat) as f32 * 244.;
+            let y = 207. + index(seat) as f32 * 159.;
             let sealed = committed[index(seat)];
-            root.spawn((
-                layout.place(1130., y, 744., 230.),
-                BackgroundColor(PAPER),
-                Pickable::IGNORE,
-            ));
+            panel(
+                root,
+                layout.place(desk.hand_left, y, desk.hand_width, 143.),
+                PAPER,
+                s,
+            );
             let status = if sealed {
                 "Committed face down"
             } else {
@@ -63,42 +187,46 @@ pub(super) fn draw(
             };
             line(
                 root,
-                layout.place(1280., y + 29., 564., 50.),
+                layout.place(desk.hand_left + 85., y + 18., desk.hand_width - 100., 34.),
                 format!("{} / {status}", club_name(seat)),
-                28. * s,
+                17. * s,
                 INK,
             );
             if sealed {
-                root.spawn((layout.place(1160., y + 28., 95., 132.), Pickable::IGNORE))
-                    .with_children(|face| picture(face, prints.back.clone(), 95. * s, 132. * s));
+                root.spawn((
+                    layout.place(desk.hand_left + 15., y + 16., 56., 78.),
+                    Pickable::IGNORE,
+                ))
+                .with_children(|face| picture(face, prints.back.clone(), 56. * s, 78. * s));
             }
         }
     }
     if let Some(error) = &ui.error {
         line(
             root,
-            layout.place(1130., 1000., 744., 35.),
+            layout.place(desk.hand_left, 608., desk.hand_width, 24.),
             error.as_str(),
-            19. * s,
+            13. * s,
             GOLD,
         );
     }
 }
 
-fn ticket(
+fn draw_hand(
     root: &mut ChildSpawnerCommands,
-    layout: Layout,
+    desk: &Desk,
     view: &Observation,
     held: &[Player],
     prints: &Prints,
     ui: &Interface,
 ) {
+    let layout = desk.layout;
     let s = layout.scale;
     for (slot, &player) in held.iter().enumerate() {
         hand::draw_face(
             root,
             s,
-            layout.rect(1130. + slot as f32 * 162., 352., 137., 190.),
+            desk.face(slot),
             player,
             prints,
             Target::new(view, Source::Hand(slot as u8, player.card)),
@@ -107,33 +235,22 @@ fn ticket(
             true,
         );
     }
-    let selected = opening::selected_card(view, ui.opening_card);
+    panel(
+        root,
+        desk.help(2. * card_help::COMPACT_ROW_HEIGHT),
+        HELP_WELL,
+        s,
+    );
     root.spawn((
-        layout.place(1130., 570., 744., 399.),
-        BackgroundColor(PAPER),
+        Node {
+            border: UiRect::top(px(s)),
+            ..layout.place(0., FOOTER_TOP, desk.width, 720. - FOOTER_TOP)
+        },
+        BackgroundColor(DARK),
+        BorderColor::all(DIVIDER),
         Pickable::IGNORE,
     ));
-    if let Some(player) = selected.and_then(Player::describe) {
-        root.spawn((layout.place(1154., 594., 233., 324.), Pickable::IGNORE))
-            .with_children(|face| {
-                picture(face, prints.front(player.card.identity), 233. * s, 324. * s)
-            });
-        line(
-            root,
-            layout.place(1412., 600., 427., 72.),
-            player.name,
-            31. * s,
-            INK,
-        );
-    } else {
-        line(
-            root,
-            layout.place(1154., 597., 679., 50.),
-            "Select a player to commit.",
-            28. * s,
-            INK,
-        );
-    }
+    let selected = opening::selected_card(view, ui.opening_card);
     opening::button(
         root,
         view,
@@ -144,24 +261,21 @@ fn ticket(
         )),
         "Commit from hand",
         selected.map(|card| Input::Submit(view.submission(Action::PlayCard { card }))),
-        layout.place(1412., 700., 427., 64.),
-        1.4 * s,
+        layout.place(desk.width - 239., 656., 217., 45.),
+        s,
     );
-    if let Some(target) = ui
-        .opening_card
-        .filter(|target| pinch_hit::options(view, *target).is_some())
-    {
-        opening::button(
-            root,
-            view,
-            1,
-            Name::Component("pinch-hit-options".into()),
-            "Pinch hit…",
-            Some(Input::OpenPinchHit(target)),
-            layout.place(1412., 784., 427., 64.),
-            1.4 * s,
-        );
-    }
+    opening::button(
+        root,
+        view,
+        1,
+        Name::Component("pinch-hit-options".into()),
+        "Pinch hit",
+        ui.opening_card
+            .filter(|target| pinch_hit::options(view, *target).is_some())
+            .map(Input::OpenPinchHit),
+        layout.place(desk.width - 423., 656., 170., 45.),
+        s,
+    );
 }
 
 pub(super) fn disclose(
@@ -170,15 +284,30 @@ pub(super) fn disclose(
     player: Player,
     prints: &Prints,
 ) {
-    let s = layout.scale;
-    let height = card_help::height(player, 1.9);
+    let desk = Desk::new(layout.size);
+    let s = desk.layout.scale;
+    let height = card_help::COMPACT_ROW_HEIGHT * card_help::symbols(player).count() as f32;
     root.spawn((
-        card_help::frame(layout.place(653., 235., 438., height), s),
-        BackgroundColor(CREAM),
-        BorderColor::all(card_help::BORDER),
+        Node {
+            flex_direction: FlexDirection::Column,
+            ..desk.help(height)
+        },
         Pickable::IGNORE,
     ))
-    .with_children(|help| card_help::draw(help, prints, player, 1.4 * s));
+    .with_children(|help| card_help::draw_compact(help, prints, player, s));
+}
+
+fn panel(root: &mut ChildSpawnerCommands, node: Node, color: Color, scale: f32) {
+    root.spawn((
+        Node {
+            border: UiRect::all(px(scale)),
+            border_radius: BorderRadius::all(px(8. * scale)),
+            ..node
+        },
+        BackgroundColor(color),
+        BorderColor::all(DIVIDER),
+        Pickable::IGNORE,
+    ));
 }
 
 fn line(

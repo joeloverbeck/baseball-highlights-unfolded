@@ -274,6 +274,25 @@ fn table_readings(
 }
 
 pub(super) fn nav(root: &mut ChildSpawnerCommands, layout: Layout, view: &Observation) {
+    nav_at(root, view, |i| {
+        if layout.opening {
+            let x = 29. + (i % 2) as f32 * 138.;
+            let y = 528. + (i / 2) as f32 * 37.;
+            (layout.place(x, y, 130., 31.), layout.scale)
+        } else {
+            (
+                layout.place(1128. + i as f32 * 189., 283., 180., 46.),
+                layout.scale * 1.4,
+            )
+        }
+    });
+}
+
+pub(super) fn nav_at(
+    root: &mut ChildSpawnerCommands,
+    view: &Observation,
+    place: impl Fn(usize) -> (Node, f32),
+) {
     for (i, (name, label, selection)) in [
         ("inspect-buy-row", "Buy Row", Selection::BuyRow),
         ("inspect-on-deck", "My On Deck", Selection::OnDeck),
@@ -291,16 +310,7 @@ pub(super) fn nav(root: &mut ChildSpawnerCommands, layout: Layout, view: &Observ
     .into_iter()
     .enumerate()
     {
-        let (node, scale) = if layout.opening {
-            let x = 29. + (i % 2) as f32 * 138.;
-            let y = 528. + (i / 2) as f32 * 37.;
-            (layout.place(x, y, 130., 31.), layout.scale)
-        } else {
-            (
-                layout.place(1128. + i as f32 * 189., 283., 180., 46.),
-                layout.scale * 1.4,
-            )
-        };
+        let (node, scale) = place(i);
         button(
             root,
             view,

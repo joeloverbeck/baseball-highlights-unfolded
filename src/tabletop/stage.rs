@@ -150,9 +150,14 @@ pub fn viewport(
     let viewport = if field {
         // During a resize the window's dimensions can be newer than the board.
         // Take only the active composition from the board.
-        let opening = board.single().is_ok_and(|layout| layout.opening);
-        let rect =
-            field::Layout::new(Vec2::new(window.width(), window.height()), opening).stadium();
+        let size = Vec2::new(window.width(), window.height());
+        let rect = board
+            .single()
+            .map_or_else(
+                |_| field::Layout::new(size, false),
+                |layout| layout.resized(size),
+            )
+            .stadium();
         let start = (rect.min * scale).round().as_uvec2();
         let end = (rect.max * scale).round().as_uvec2();
         Viewport {

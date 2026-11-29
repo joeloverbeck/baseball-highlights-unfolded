@@ -29,21 +29,32 @@ const HELP_TOP: f32 = 235.;
 #[derive(Clone, Copy, Component)]
 pub(super) struct Layout {
     size: Vec2,
+    design: Vec2,
     origin: Vec2,
     scale: f32,
     pub(super) opening: bool,
+    extra: bool,
 }
 
 impl Layout {
     pub(super) fn new(size: Vec2, opening: bool) -> Self {
         let design = if opening { OPENING_DESIGN } else { DESIGN };
+        Self {
+            opening,
+            ..Self::fit(size, design)
+        }
+    }
+
+    fn fit(size: Vec2, design: Vec2) -> Self {
         let ratio = size / design;
         let scale = ratio.min_element();
         Self {
             size,
+            design,
             origin: (size - design * scale) / 2.,
             scale,
-            opening,
+            opening: false,
+            extra: false,
         }
     }
 
@@ -59,11 +70,24 @@ impl Layout {
                 ui.selection,
                 Some(Selection::BuyRow | Selection::OnDeck | Selection::Dugout(_))
             );
-        Self::new(size, opening::on_opening_screen(view) || reading)
+        let opening = opening::on_opening_screen(view) || reading;
+        Self {
+            extra: !opening && view.extra_commitments.is_some(),
+            ..Self::new(size, opening)
+        }
+    }
+
+    pub(super) fn resized(self, size: Vec2) -> Self {
+        Self {
+            extra: self.extra,
+            ..Self::new(size, self.opening)
+        }
     }
 
     pub(super) fn stadium(self) -> Rect {
-        if self.opening {
+        if self.extra {
+            extra::Desk::new(self.size).stadium()
+        } else if self.opening {
             self.rect(19., 108., 290., 168.)
         } else {
             self.rect(39., 155., 1034., 603.)
@@ -322,7 +346,7 @@ fn game_header(
             justify_content: JustifyContent::SpaceBetween,
             border: UiRect::bottom(px(2. * s)),
             padding: UiRect::horizontal(px(34. * s)),
-            ..layout.place(0., 0., DESIGN.x, 96.)
+            ..layout.place(0., 0., layout.design.x, 96.)
         },
         BackgroundColor(DARK),
         BorderColor::all(GOLD),
@@ -419,6 +443,10 @@ fn opening(view: &Observation) -> bool {
 }
 
 fn ballpark(root: &mut ChildSpawnerCommands, layout: Layout, game: &FieldView) {
+    if layout.extra {
+        extra::Desk::new(layout.size).ballpark_title(root, game.home);
+        return;
+    }
     root.spawn((layout.place(39., 109., 1034., 43.), Pickable::IGNORE))
         .with_children(|title| {
             text(
@@ -678,6 +706,10 @@ fn adjacent(
     draw: Option<&shuffle::PendingDraw>,
 ) {
     let s = layout.scale;
+    if layout.extra && ui.pinch_card.is_none() {
+        extra::draw(root, layout, view, game, prints, ui);
+        return;
+    }
     let recent = match draw {
         Some(draw) => recent_plays_before(view, draw.history_len),
         None => recent_plays(view),
@@ -879,7 +911,12 @@ pub fn draw(
                 surround_stadium(root, layout, BACKGROUND);
                 let draw = playback.and_then(shuffle::Playback::pending_draw);
                 let visible_field = draw.map_or(field, |draw| &draw.field);
-                game_header(root, layout, view, visible_field, prints);
+                let header = if layout.extra {
+                    extra::Desk::new(layout.size).header()
+                } else {
+                    layout
+                };
+                game_header(root, header, view, visible_field, prints);
                 ballpark(root, layout, field);
                 glove::draw_faces(root, layout, view, field, prints, draw);
                 adjacent(root, layout, view, field, prints, ui, draw);
@@ -892,7 +929,9 @@ pub fn draw(
 
 fn shuffle_status(root: &mut ChildSpawnerCommands, layout: Layout, title: &str) {
     let s = layout.scale;
-    let (status, button, font) = if layout.opening {
+    let (status, button, font) = if layout.extra {
+        extra::Desk::new(layout.size).shuffle_controls()
+    } else if layout.opening {
         (
             layout.place(19., 427., 290., 33.),
             layout.place(19., 661., 171., 42.),

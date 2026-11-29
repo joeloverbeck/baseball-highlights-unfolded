@@ -871,9 +871,35 @@ def extra_pixel(image, x, y):
     return image.getpixel(design_point(image.size, x, y))
 
 
+def extra_desk(size):
+    width, height = size
+    scale = min(width / 1080, height / 720)
+    desk_width = min(width / scale, 1280)
+
+    def at(x, y):
+        return (round((width - desk_width * scale) / 2 + x * scale),
+                round((height - 720 * scale) / 2 + y * scale))
+
+    return desk_width, 328 + round((desk_width - 1080) * 0.53), at
+
+
+def extra_commit(size):
+    width, _, at = extra_desk(size)
+    return at(width - 130, 678)
+
+
+def extra_commit_color(image):
+    width, _, at = extra_desk(image.size)
+    return image.getpixel(at(width - 225, 666))
+
+
+def extra_skip_color(image):
+    _, field_width, at = extra_desk(image.size)
+    return image.getpixel(at(30 + field_width - 91, 77))
+
+
 def extra_ticket_ready(image):
-    return (extra_pixel(image, 1140, 580) == TICKET_PAPER
-            and extra_pixel(image, 1420, 735) == DISABLED)
+    return extra_commit_color(image) == DISABLED
 
 
 def select_extra(save, seat, serial, window, size, capture):
@@ -881,8 +907,13 @@ def select_extra(save, seat, serial, window, size, capture):
     index = 0 if seat == "sf" else 1
     hand = position(save)["clubs"][index]["hand"]
     slot = next(i for i, card in enumerate(hand) if card["identity"] == f"ST-{serial:03d}")
-    click(window, design_point(size, 1198 + 162 * slot, 436))
-    capture("selected", lambda image: extra_pixel(image, 1420, 735) == GOLD)
+    width, field_width, at = extra_desk(size)
+    left = field_width + 56
+    span = width - left - 22
+    face = (span - 24) // 3
+    inset = (span - 3 * face - 24) // 2
+    click(window, at(left + inset + face / 2 + (face + 12) * slot, 300))
+    capture("selected", lambda image: extra_commit_color(image) == GOLD)
     require(save.read_bytes() == before, f"Selecting ST-{serial:03d} changed the save")
 
 
@@ -912,7 +943,7 @@ def late_extra_desktop(executable, assets, root, size, checkpoint, case):
 
                     capture("hand", extra_ticket_ready)
                     select_extra(save, seat, serial, window, size, capture)
-                    click(window, at(1620, 735))
+                    click(window, extra_commit(size))
                     wait_for(lambda: file_digest(save) == digests[step],
                              f"{seat.upper()} ST-{serial:03d} matches manager choice {step + 1}")
                     step += 1
@@ -931,19 +962,20 @@ def late_extra_desktop(executable, assets, root, size, checkpoint, case):
 
             capture("before-recycle", extra_ticket_ready)
             select_extra(save, seat, serial, window, size, capture)
-            click(window, at(1620, 816))
+            width, _, desk_point = extra_desk(size)
+            click(window, desk_point(width - 338, 678))
             capture("blind-pinch-hit", lambda image: border_at(image, 1142, 345, (SKIP_GOLD,)))
             click(window, at(1753, 741))
             wait_for(lambda: save.read_bytes() == final, "recycle matches manager save")
             capture("in-progress", lambda image: extra_ticket_ready(image)
-                    and extra_pixel(image, 890, 122) == SKIP_GOLD)
+                    and extra_skip_color(image) == SKIP_GOLD)
             if case == "recycle":
                 # The legal ticket works while the face-down packets are moving.
                 select_extra(save, seat, 59, window, size, capture)
             else:
                 xdotool("key", "--window", window, "space")
-            capture("settled", lambda image: extra_pixel(image, 890, 122) != SKIP_GOLD
-                    and extra_pixel(image, 1420, 735) == (GOLD if case == "recycle" else DISABLED))
+            capture("settled", lambda image: extra_skip_color(image) != SKIP_GOLD
+                    and extra_commit_color(image) == (GOLD if case == "recycle" else DISABLED))
             close(game, window)
     require(save.read_bytes() == final, "Native final position differs from the manager checkpoint")
 
