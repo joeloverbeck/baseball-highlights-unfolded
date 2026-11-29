@@ -1,7 +1,7 @@
 use super::{Prints, Session, between_games, card_focus, field, market, market_transfer, revenue};
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
-    Decision, Event, Observation, Player, Refusal, Seat, Submission,
+    Card, Decision, Event, Observation, Player, Refusal, Seat, Submission,
 };
 use bevy::{
     a11y::{AccessibilityNode, ActionRequest},
@@ -26,6 +26,7 @@ pub(super) enum Selection {
     OnDeck,
     Dugout(Seat),
     History,
+    Revenue(Card),
     Glove(card_focus::Target),
 }
 
@@ -380,7 +381,7 @@ pub(super) fn history(parent: &mut ChildSpawnerCommands, view: &Observation, sca
                     ..col(5. * scale)
                 })
                 .with_children(|history| {
-                    for &event in &view.events {
+                    for event in buy_events(view) {
                         text(history, event_text(event), 14. * scale, INK);
                     }
                 });
@@ -392,6 +393,18 @@ pub(super) fn history(parent: &mut ChildSpawnerCommands, view: &Observation, sca
                 CREAM,
             );
         });
+}
+
+pub(super) fn buy_events(view: &Observation) -> impl Iterator<Item = Event> + '_ {
+    view.events.iter().copied().filter(|event| {
+        matches!(
+            event,
+            Event::OrderChosen { .. }
+                | Event::Signed { .. }
+                | Event::Demoted { .. }
+                | Event::Passed { .. }
+        )
+    })
 }
 
 pub(super) fn event_text(event: Event) -> String {
@@ -516,7 +529,9 @@ pub fn draw(
             )
         });
     } else if view.first_buyer.is_none() {
-        board.with_children(|root| revenue::draw(root, &view, &prints, ui.error.as_deref()));
+        board.with_children(|root| {
+            revenue::draw(root, &view, &prints, ui.selection, ui.error.as_deref())
+        });
     } else {
         let layout = market::Layout::new(size, view.demotion_pending);
         board.insert((layout, market::background()));
@@ -557,24 +572,18 @@ impl seat::Game for AgentTable {
         let ui = world.resource::<Interface>();
         let selection = ui.selection;
         let dugout_inspection = between_games::inspection(&view, selection);
-        let round_history =
-            (selection == Some(Selection::History) && view.field.is_none()).then(|| {
-                view.events
-                    .iter()
-                    .copied()
-                    .map(event_text)
-                    .collect::<Vec<_>>()
-            });
+        let round_history = (selection == Some(Selection::History) && view.field.is_none())
+            .then(|| buy_events(&view).map(event_text).collect::<Vec<_>>());
         let interaction = world.resource::<card_focus::Interaction>();
         let market_inspection = market::reading(&view, interaction.visible());
         let hand_inspection = field::hand::reading(&view, interaction.visible());
         let glove_inspection = field::glove::reading(&view, interaction.visible());
         let rail_inspection = field::pinch_hit::reading(&view, ui, interaction.visible());
-        let (pinch_hit_inspection, visitor_save_inspection) =
-            if matches!(view.decision, Some(Decision::VisitorSave { .. })) {
-                (None, rail_inspection)
-            } else {
-                (rail_inspection, None)
+        let (pinch_hit_inspection, visitor_save_inspection, cleanup_inspection) =
+            match view.decision {
+                Some(Decision::VisitorSave { .. }) => (None, rail_inspection, None),
+                Some(Decision::PlaceOnDeck { .. }) => (None, None, rail_inspection),
+                _ => (rail_inspection, None, None),
             };
         let on_deck_inspection = field::opening::on_deck_inspection(&view, selection);
         let focus = interaction.focus();
@@ -616,6 +625,8 @@ impl seat::Game for AgentTable {
                 "glove_inspection": glove_inspection,
                 "pinch_hit_inspection": pinch_hit_inspection,
                 "visitor_save_inspection": visitor_save_inspection,
+                "cleanup_inspection": cleanup_inspection,
+                "revenue_inspection": revenue::inspection(&view, selection),
                 "round_history": round_history,
                 "refresh_error": refresh_error,
                 "dugout_inspection": dugout_inspection,

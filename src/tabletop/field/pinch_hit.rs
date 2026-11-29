@@ -47,6 +47,12 @@ pub(super) fn face(view: &Observation, ui: &Interface, target: Target) -> Option
             Player::describe(view.rosters[index(view.seat)].on_deck?)?
         }
         RailFace::SaveOnDeck => return None,
+        RailFace::CleanupOnDeck => {
+            let Some(Decision::PlaceOnDeck { card }) = view.decision else {
+                return None;
+            };
+            Player::describe(card)?
+        }
     };
     (ui.selection.is_none() && target.matches(view) && player.card == card).then_some(player)
 }
@@ -234,11 +240,6 @@ fn draw_rail(
         ))
         .with_children(|header| text(header, heading, 16. * type_scale * s, CREAM));
         if let Face::Player(player, role) = display {
-            let key = match role {
-                RailFace::Outgoing => "inspect-pinch-outgoing",
-                RailFace::OnDeck => "inspect-pinch-on-deck",
-                RailFace::SaveOnDeck => "inspect-save-on-deck",
-            };
             super::hand::draw_face(
                 root,
                 s,
@@ -246,7 +247,7 @@ fn draw_rail(
                 player,
                 prints,
                 Target::new(view, Source::RailFace(role, player.card)),
-                Name::Component(key.into()),
+                role.component(),
                 format!("Inspect {} ({heading})", player.name),
                 false,
             );
@@ -302,9 +303,12 @@ pub(super) fn disclose(
     layout: Layout,
     player: Player,
     prints: &Prints,
+    role: RailFace,
 ) {
     let (left, top, width, type_scale) = if layout.opening {
         (341., 510., 468., 1.)
+    } else if role == RailFace::CleanupOnDeck {
+        (1416., 823., 435., 1.4)
     } else {
         (1132., 816., 666., 1.4)
     };

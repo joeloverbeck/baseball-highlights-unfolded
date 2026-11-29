@@ -1,7 +1,7 @@
 //! Purchase-order view of each team's public In Play earnings.
 use super::{
     Prints,
-    controls::{self, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input},
+    controls::{self, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input, Selection},
 };
 use baseball_highlights_unfolded::{Action, Decision, Observation, Player, Revenue, Seat};
 use bevy::{picking::prelude::Pickable, prelude::*};
@@ -101,7 +101,7 @@ fn market(root: &mut ChildSpawnerCommands, view: &Observation, prints: &Prints) 
     });
 }
 
-fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue) {
+fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue, inspectable: bool) {
     ledgers
         .spawn((
             Node {
@@ -142,18 +142,35 @@ fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue) {
                                 for entry in contributions {
                                     let player = Player::describe(entry.card)
                                         .expect("revenue entries are public");
+                                    let node = Node {
+                                        min_height: vh(if inspectable { 4.3 } else { 4.8 }),
+                                        padding: UiRect::horizontal(vw(0.3)),
+                                        border: UiRect::bottom(px(1.)),
+                                        justify_content: JustifyContent::SpaceBetween,
+                                        ..horizontal(0.35)
+                                    };
+                                    let row = if inspectable {
+                                        controls::button(
+                                            column,
+                                            SeatName::Component(format!(
+                                                "revenue-{}-{}",
+                                                entry.card.identity, entry.card.instance
+                                            )),
+                                            format!(
+                                                "Inspect {} / ${} earned",
+                                                player.name, entry.amount
+                                            ),
+                                            Input::Inspect(Selection::Revenue(entry.card)),
+                                            LEDGER,
+                                            node,
+                                        )
+                                    } else {
+                                        column.spawn((node, Pickable::IGNORE)).id()
+                                    };
                                     column
-                                        .spawn((
-                                            Node {
-                                                min_height: vh(4.8),
-                                                padding: UiRect::horizontal(vw(0.3)),
-                                                border: UiRect::bottom(px(1.)),
-                                                justify_content: JustifyContent::SpaceBetween,
-                                                ..horizontal(0.35)
-                                            },
-                                            BorderColor::all(RULE),
-                                            Pickable::IGNORE,
-                                        ))
+                                        .commands()
+                                        .entity(row)
+                                        .insert(BorderColor::all(RULE))
                                         .with_children(|entry_row| {
                                             text(entry_row, player.name, 2.0, CREAM);
                                             text(
@@ -168,6 +185,18 @@ fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue) {
                     }
                 });
         });
+}
+
+pub(super) fn inspection(view: &Observation, selection: Option<Selection>) -> Option<Player> {
+    let Selection::Revenue(card) = selection? else {
+        return None;
+    };
+    view.revenue
+        .iter()
+        .flat_map(|team| &team.contributions)
+        .any(|entry| entry.card == card)
+        .then(|| Player::describe(card))
+        .flatten()
 }
 
 fn purchase_order(root: &mut ChildSpawnerCommands, view: &Observation) {
@@ -219,6 +248,7 @@ pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
     view: &Observation,
     prints: &Prints,
+    selection: Option<Selection>,
     error: Option<&str>,
 ) {
     root.spawn((
@@ -237,7 +267,11 @@ pub(super) fn draw(
         })
         .with_children(|heading| {
             heading.spawn(vertical(0.2)).with_children(|heading| {
-                text(heading, "Expert / Game 1 Buy Round", 1.8, FIELD_LABEL);
+                let series = view.final_runs.map_or_else(
+                    || "Expert / Game 1 Buy Round".into(),
+                    |[sf, ny]| format!("Game one final  SF {sf} | NY {ny}"),
+                );
+                text(heading, series, 1.8, FIELD_LABEL);
                 text(heading, "Who buys first?", 4.2, CREAM);
             });
             let manager = view.order_chooser.expect("completed mini-game");
@@ -249,6 +283,18 @@ pub(super) fn draw(
             };
             text(heading, status, 2.6, GOLD);
         });
+        if let Some(player) = inspection(view, selection) {
+            text(page, player.name, 3.0, CREAM);
+            face(page, prints.front(player.card.identity), 62., 45.);
+            controls::short_button(
+                page,
+                SeatName::Component("close-revenue-card".into()),
+                "Back to revenue".into(),
+                Input::Close,
+                CREAM,
+            );
+            return;
+        }
         market(page, view, prints);
         page.spawn(Node {
             min_height: vh(28.),
@@ -256,7 +302,7 @@ pub(super) fn draw(
         })
         .with_children(|ledgers| {
             for revenue in &view.revenue {
-                ledger(ledgers, revenue);
+                ledger(ledgers, revenue, view.final_runs.is_some());
             }
         });
         purchase_order(page, view);

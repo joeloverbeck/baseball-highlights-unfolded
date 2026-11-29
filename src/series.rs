@@ -61,6 +61,8 @@ impl Seat {
 pub enum Action {
     KeepSix,
     SetOnDeck { card: Card },
+    PlaceOnDeck { destination: OnDeckDestination },
+    OpenBuyRound,
     ChooseOrder { first: Seat },
     Sign { slot: u8, card: Card },
     Demote { card: Card },
@@ -72,6 +74,13 @@ pub enum Action {
     PlayVisitorSave { source: ResponseSource },
     CancelHit { target: HitBox },
     RemoveRunners { bases: [bool; 3] },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnDeckDestination {
+    Lineup,
+    Dugout,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -244,6 +253,10 @@ pub enum Decision {
     ArrangeOpening {
         hand: Vec<Player>,
     },
+    PlaceOnDeck {
+        card: Card,
+    },
+    OpenBuyRound,
     ChooseOrder,
     /// The buyer may choose any affordable card or finish buying.
     Sign {
@@ -348,6 +361,9 @@ pub struct Observation {
     pub opening_setup: Option<[bool; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub game_one_end: Option<GameOneEnd>,
+    /// Final game-one runs in SF, NY order, including after cleanup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub final_runs: Option<[u16; 2]>,
     /// Sealed commitments in SF, NY order, present until joint reveal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra_commitments: Option<[bool; 2]>,
@@ -669,9 +685,23 @@ impl Position {
         })
     }
 
+    fn game_one_home(&self) -> Option<Seat> {
+        match self.events.first() {
+            Some(Event::GameStarted { home }) => Some(*home),
+            _ => None,
+        }
+    }
+
     fn acting_manager(&self, market_review: bool) -> Option<Seat> {
         match self.phase {
-            Phase::GameOneEnded => return None,
+            Phase::GameOneEnded => {
+                return match self.clubs.each_ref().map(|club| club.on_deck.is_some()) {
+                    [true, true] => None,
+                    [true, false] => Some(Seat::SanFrancisco),
+                    [false, true] => Some(Seat::NewYork),
+                    [false, false] => self.winner,
+                };
+            }
             Phase::ExtraInning { sealed } => {
                 return match sealed.map(|choice| choice.is_none()) {
                     [true, false] => Some(Seat::SanFrancisco),
@@ -707,7 +737,9 @@ impl Position {
         match self.phase {
             Phase::Order => self.order_chooser(),
             Phase::Shopping | Phase::Demotion => self.buyer,
-            Phase::Complete => (!market_review).then_some(FIRST_HOME),
+            Phase::Complete => {
+                (!market_review && self.game_one_home().is_none()).then_some(FIRST_HOME)
+            }
             Phase::GameOne { .. }
             | Phase::ExtraInning { .. }
             | Phase::ExtraPair
@@ -762,6 +794,11 @@ impl Position {
                     .map(Player::public)
                     .collect(),
             })
+        } else if self.phase == Phase::GameOneEnded {
+            self.clubs[seat.index()]
+                .on_deck
+                .map(|card| Decision::PlaceOnDeck { card })
+                .or_else(|| (acting_manager == Some(seat)).then_some(Decision::OpenBuyRound))
         } else if let Some(committed) = extra_commitments {
             (!committed[seat.index()]).then(|| self.clubs[seat.index()].play_decision(true))
         } else if let Some(field) = &self.field_review {
@@ -806,6 +843,8 @@ impl Position {
             None
         };
         let wins = SEATS.map(|seat| u8::from(self.winner == Some(seat)));
+        let first_home = self.game_one_home().unwrap_or(FIRST_HOME);
+        let next_home = first_home.opponent();
         Observation {
             series: series.to_owned(),
             revision,
@@ -832,6 +871,10 @@ impl Position {
             decision,
             opening_setup,
             game_one_end,
+            final_runs: self.events.iter().rev().find_map(|event| match event {
+                Event::GameFinished { runs, .. } => Some(*runs),
+                _ => None,
+            }),
             extra_commitments,
             events: self.events.clone(),
             standing: self.field_review.is_none().then(|| Standing {
@@ -840,7 +883,7 @@ impl Position {
                 } else {
                     1
                 },
-                home: self.opening.as_ref().map_or(FIRST_HOME, Field::home),
+                home: self.opening.as_ref().map_or(first_home, Field::home),
                 wins,
             }),
             next_game: (self.phase == Phase::Complete
@@ -850,10 +893,10 @@ impl Position {
                 .then(|| NextGame {
                     standing: Standing {
                         game: 2,
-                        home: GAME_TWO_HOME,
+                        home: next_home,
                         wins,
                     },
-                    first_player: Field::opening(GAME_TWO_HOME).acting(),
+                    first_player: first_home,
                 }),
             field: self
                 .field_review
@@ -882,6 +925,9 @@ impl Position {
         }
         if let Phase::ExtraInning { sealed } = self.phase {
             return self.commit_extra(sealed, choice, private_seed);
+        }
+        if self.phase == Phase::GameOneEnded {
+            return self.apply_game_one_cleanup(choice);
         }
         let seat = self
             .acting_manager(market_review)

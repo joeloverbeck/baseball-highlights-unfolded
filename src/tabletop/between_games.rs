@@ -281,6 +281,14 @@ fn matchup(root: &mut ChildSpawnerCommands, view: &Observation, next: NextGame, 
             2.3,
             FIELD_LABEL,
         );
+        if let Some([sf, ny]) = view.final_runs {
+            text(
+                center,
+                format!("Game one final  SF {sf} | NY {ny}"),
+                2.3,
+                FIELD_LABEL,
+            );
+        }
         text(
             center,
             format!("{} plays first", club(next.first_player)),
@@ -432,7 +440,7 @@ pub(super) fn draw(
                     Pickable::IGNORE,
                 ))
                 .with_children(|history| {
-                    for &event in &view.events {
+                    for event in controls::buy_events(view) {
                         text(history, controls::event_text(event), 2.4, CREAM);
                     }
                 });

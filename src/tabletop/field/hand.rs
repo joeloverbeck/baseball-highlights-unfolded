@@ -319,8 +319,8 @@ pub(in crate::tabletop) fn present(
                         Pickable::IGNORE,
                     ))
                     .with_children(|layer| {
-                        if matches!(target.source, Source::RailFace(..)) {
-                            super::pinch_hit::disclose(layer, *layout, player, &prints);
+                        if let Source::RailFace(role, _) = target.source {
+                            super::pinch_hit::disclose(layer, *layout, player, &prints, role);
                         } else if layout.opening {
                             opening::disclose(layer, *layout, target, player, &prints);
                         } else if view.extra_commitments.is_some() {

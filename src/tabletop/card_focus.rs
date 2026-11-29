@@ -22,6 +22,21 @@ pub(super) enum RailFace {
     Outgoing,
     OnDeck,
     SaveOnDeck,
+    CleanupOnDeck,
+}
+
+impl RailFace {
+    pub(super) fn component(self) -> seat::Name {
+        seat::Name::Component(
+            match self {
+                Self::Outgoing => "inspect-pinch-outgoing",
+                Self::OnDeck => "inspect-pinch-on-deck",
+                Self::SaveOnDeck => "inspect-save-on-deck",
+                Self::CleanupOnDeck => "inspect-unused-on-deck",
+            }
+            .into(),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

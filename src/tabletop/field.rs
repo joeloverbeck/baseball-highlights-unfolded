@@ -14,8 +14,8 @@ use super::{
     shuffle,
 };
 use baseball_highlights_unfolded::{
-    Card, Decision, Diamond, Event, FieldView, GameOneEnd, Observation, Player, ResponseSource,
-    Seat,
+    Action, Card, Decision, Diamond, Event, FieldView, GameOneEnd, Observation, OnDeckDestination,
+    Player, ResponseSource, Seat,
 };
 use bevy::{a11y::AccessibilityNode, picking::prelude::Pickable, prelude::*};
 
@@ -499,7 +499,8 @@ fn final_scorebook(
     layout: Layout,
     view: &Observation,
     game: &FieldView,
-    end: GameOneEnd,
+    winner: Seat,
+    prints: &Prints,
 ) {
     let s = layout.scale;
     let standings = view.standing.expect("game one has a series standing");
@@ -532,12 +533,109 @@ fn final_scorebook(
             );
         });
     }
-    let outcome = match end {
-        GameOneEnd::Decided { winner } => format!("{} wins game one.", club_name(winner)),
-        GameOneEnd::VisitorSave => unreachable!("the Scorebook requires settled runs"),
-    };
+    let outcome = format!("{} wins game one.", club_name(winner));
     root.spawn((layout.place(1130., 535., 744., 45.), Pickable::IGNORE))
         .with_children(|row| text(row, outcome, 24. * s, CREAM));
+
+    match view.decision {
+        Some(Decision::PlaceOnDeck { card }) => {
+            unused_on_deck(root, layout, view, card, prints);
+        }
+        Some(Decision::OpenBuyRound) => opening::button(
+            root,
+            view,
+            6,
+            unfolded_tabletop::seat::Name::Choice("open-buy-round".into()),
+            "Open Buy Round",
+            Some(super::controls::Input::Submit(
+                view.submission(Action::OpenBuyRound),
+            )),
+            layout.place(1130., 892., 744., 64.),
+            1.4 * s,
+        ),
+        _ => {
+            let waiting = view
+                .acting_manager
+                .expect("another manager can finish cleanup");
+            let label = if waiting == winner && view.rosters[index(waiting)].on_deck_count == 0 {
+                format!("Waiting for {} to open the Buy Round", club_name(waiting))
+            } else {
+                format!("Waiting for {} to place On Deck", club_name(waiting))
+            };
+            root.spawn((layout.place(1130., 892., 744., 64.), Pickable::IGNORE))
+                .with_children(|row| text(row, label, 22. * s, FIELD_LABEL));
+        }
+    }
+}
+
+fn unused_on_deck(
+    root: &mut ChildSpawnerCommands,
+    layout: Layout,
+    view: &Observation,
+    card: Card,
+    prints: &Prints,
+) {
+    use super::{
+        card_focus::{RailFace, Source, Target},
+        controls::Input,
+    };
+    use unfolded_tabletop::seat::Name;
+
+    let s = layout.scale;
+    let player = Player::describe(card).expect("the manager's reserved player");
+    root.spawn((
+        layout.place(1130., 583., 744., 394.),
+        BackgroundColor(PAPER),
+        Pickable::IGNORE,
+    ));
+    hand::draw_face(
+        root,
+        s,
+        layout.rect(1154., 609., 233., 324.),
+        player,
+        prints,
+        Target::new(view, Source::RailFace(RailFace::CleanupOnDeck, card)),
+        RailFace::CleanupOnDeck.component(),
+        format!("Inspect {}", player.name),
+        false,
+    );
+    root.spawn((layout.place(1416., 610., 435., 67.), Pickable::IGNORE))
+        .with_children(|label| {
+            text(
+                label,
+                format!("Unused On Deck / {}", player.name),
+                26. * s,
+                INK,
+            );
+        });
+    for (index, (key, label, destination)) in [
+        (
+            "on-deck-to-lineup",
+            "Put atop Lineup",
+            OnDeckDestination::Lineup,
+        ),
+        (
+            "on-deck-to-dugout",
+            "Send to Dugout",
+            OnDeckDestination::Dugout,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        opening::button(
+            root,
+            view,
+            6 + index as u8,
+            Name::Choice(key.into()),
+            label,
+            Some(Input::Submit(
+                view.submission(Action::PlaceOnDeck { destination }),
+            )),
+            layout.place(1416., 681. + 70. * index as f32, 435., 58.),
+            1.4 * s,
+        );
+    }
 }
 
 fn adjacent(
@@ -577,7 +675,9 @@ fn adjacent(
         Pickable::IGNORE,
     ))
     .with_children(|heading| {
-        if view.acting_manager == Some(view.seat) {
+        if view.acting_manager == Some(view.seat)
+            && !matches!(view.game_one_end, Some(GameOneEnd::Decided { .. }))
+        {
             text(
                 heading,
                 format!(
@@ -652,12 +752,13 @@ fn adjacent(
         }
         _ => {}
     }
-    if let Some(end @ GameOneEnd::Decided { .. }) = view.game_one_end {
-        final_scorebook(root, layout, view, game, end);
+    if let Some(GameOneEnd::Decided { winner }) = view.game_one_end {
+        final_scorebook(root, layout, view, game, winner, prints);
     }
     if game.runner_choice.is_none()
         && !matches!(view.decision, Some(Decision::PlayCard { .. }))
         && !matches!(view.decision, Some(Decision::VisitorSave { .. }))
+        && !matches!(view.decision, Some(Decision::PlaceOnDeck { .. }))
         && !recent.is_empty()
     {
         let top = if matches!(view.decision, Some(Decision::Glove { .. })) {
