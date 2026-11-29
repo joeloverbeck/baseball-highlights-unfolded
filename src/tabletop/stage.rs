@@ -1,5 +1,5 @@
 //! Textured solids present the committed zones. Transfers are cosmetic playback.
-use super::{FIELD, HEADER, Prints, Session, field};
+use super::{FIELD, HEADER, Prints, Session, field, shuffle};
 use baseball_highlights_unfolded::{FieldView, RunnerSpeed};
 use bevy::{
     camera::{ScalingMode, Viewport},
@@ -245,18 +245,21 @@ pub fn draw(
     mut commands: Commands,
     session: Res<Session>,
     stock: Res<Stock>,
+    shuffle: Option<Res<shuffle::Playback>>,
     existing: Query<Entity, With<Scene>>,
-    mut shown: Local<Option<u64>>,
+    mut shown: Local<Option<(u64, bool)>>,
 ) {
-    if *shown == Some(session.game.revision()) {
+    let draw = shuffle.as_deref().and_then(shuffle::Playback::pending_draw);
+    let key = (session.game.revision(), draw.is_some());
+    if *shown == Some(key) {
         return;
     }
     let view = session.game.observe(session.seat);
     for entity in &existing {
         commands.entity(entity).despawn();
     }
-    *shown = Some(view.revision);
-    if let Some(field) = &view.field {
+    *shown = Some(key);
+    if let Some(field) = draw.map(|draw| &draw.field).or(view.field.as_ref()) {
         field_scene(&mut commands, &stock, field);
     }
 }

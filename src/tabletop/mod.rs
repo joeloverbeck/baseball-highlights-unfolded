@@ -6,6 +6,7 @@ mod field;
 mod market;
 mod market_transfer;
 mod revenue;
+mod shuffle;
 mod stage;
 
 use baseball_highlights_unfolded::{
@@ -180,11 +181,18 @@ pub fn run(game: Game, seat: Seat, art: Art) -> Result<(), String> {
         }),
         ..default()
     }));
+    app.insert_resource(shuffle::Playback::new(&game, seat));
     install(&mut app, game, seat, art);
+    app.add_systems(Startup, shuffle::setup);
     app.add_systems(
         Update,
         (
-            controls::refresh.before(controls::draw),
+            (controls::refresh, shuffle::advance)
+                .chain()
+                .before(controls::draw),
+            (shuffle::draw, shuffle::animate, shuffle::status)
+                .chain()
+                .after(controls::draw),
             controls::accessibility
                 .after(controls::draw)
                 .before(card_focus::interact),

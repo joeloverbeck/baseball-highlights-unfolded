@@ -104,8 +104,15 @@ fn seeded_deal_keeps_both_hands_private_until_the_visitor_opener() {
     for seed in [0, 2] {
         let path = dir.path().join(format!("game-{seed}.json"));
         let mut game = Game::open_game_one(&path, Some(seed)).unwrap();
+        assert!(game.created_on_open());
         let sf = game.observe(SF);
         let ny = game.observe(NY);
+        let bytes = fs::read(&path).unwrap();
+        let reopened = Game::open_game_one(&path, None).unwrap();
+        assert!(!reopened.created_on_open());
+        assert_eq!(reopened.observe(SF), sf);
+        assert_eq!(reopened.observe(NY), ny);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
         let standing = sf.standing.unwrap();
         homes.push(standing.home);
         assert_eq!(standing.game, 1);

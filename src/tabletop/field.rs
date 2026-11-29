@@ -9,11 +9,12 @@ use super::{
     controls::{
         Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Interface, Selection, col, picture, row, text,
     },
+    shuffle,
 };
 use baseball_highlights_unfolded::{
     Card, Decision, Diamond, Event, FieldView, Observation, Player, Seat,
 };
-use bevy::{picking::prelude::Pickable, prelude::*};
+use bevy::{a11y::AccessibilityNode, picking::prelude::Pickable, prelude::*};
 
 const BACKGROUND: Color = Color::srgb_u8(21, 40, 47);
 const DIVIDER: Color = Color::srgb_u8(61, 84, 87);
@@ -217,6 +218,10 @@ fn field_event(event: Event) -> Option<String> {
 }
 
 pub(super) fn recent_plays(view: &Observation) -> Vec<String> {
+    recent_plays_before(view, view.events.len())
+}
+
+fn recent_plays_before(view: &Observation, limit: usize) -> Vec<String> {
     let displayed_threat = view
         .field
         .as_ref()
@@ -225,12 +230,12 @@ pub(super) fn recent_plays(view: &Observation) -> Vec<String> {
         .map(|threat| threat.target.card);
     let mut recent = Vec::new();
     let mut previous = None;
-    let start = view
-        .events
+    let events = &view.events[..limit];
+    let start = events
         .iter()
         .rposition(|event| matches!(event, Event::GameStarted { .. }))
         .map_or(0, |index| index + 1);
-    for &event in &view.events[start..] {
+    for &event in &events[start..] {
         match event {
             Event::ThreatsPlaced { seat, card, count }
                 if count > 0 && Some(card) != displayed_threat =>
@@ -451,9 +456,13 @@ fn adjacent(
     game: &FieldView,
     prints: &Prints,
     ui: &Interface,
+    draw: Option<&shuffle::PendingDraw>,
 ) {
     let s = layout.scale;
-    let recent = recent_plays(view);
+    let recent = match draw {
+        Some(draw) => recent_plays_before(view, draw.history_len),
+        None => recent_plays(view),
+    };
     root.spawn((
         Node {
             border: UiRect::all(px(2. * s)),
@@ -506,7 +515,9 @@ fn adjacent(
             || game.runner_choice.is_some()
             || visitor_save_pending(view)
         {
-            if let Some(threat) = threat_summary(game) {
+            if draw.is_none()
+                && let Some(threat) = threat_summary(game)
+            {
                 text(heading, threat, 22. * s, FIELD_LABEL);
             }
         } else if matches!(view.decision, Some(Decision::PlayCard { .. })) {
@@ -584,6 +595,7 @@ pub fn draw(
     field: &FieldView,
     prints: &Prints,
     ui: &Interface,
+    playback: Option<&shuffle::Playback>,
 ) {
     commands
         .spawn((
@@ -608,12 +620,67 @@ pub fn draw(
                 opening::draw(root, layout, view, field, prints, ui);
             } else {
                 surround_stadium(root, layout, BACKGROUND);
-                game_header(root, layout, view, field, prints);
+                let draw = playback.and_then(shuffle::Playback::pending_draw);
+                let visible_field = draw.map_or(field, |draw| &draw.field);
+                game_header(root, layout, view, visible_field, prints);
                 ballpark(root, layout, field);
-                glove::draw_faces(root, layout, view, field, prints);
-                adjacent(root, layout, view, field, prints, ui);
+                glove::draw_faces(root, layout, view, field, prints, draw);
+                adjacent(root, layout, view, field, prints, ui, draw);
+            }
+            if let Some(title) = playback.and_then(shuffle::Playback::title) {
+                shuffle_status(root, layout, title);
             }
         });
+}
+
+fn shuffle_status(root: &mut ChildSpawnerCommands, layout: Layout, title: &str) {
+    let s = layout.scale;
+    let (status, button, font) = if layout.opening {
+        (
+            layout.place(19., 427., 290., 33.),
+            layout.place(19., 661., 171., 42.),
+            13. * s,
+        )
+    } else {
+        (
+            layout.place(505., 111., 359., 40.),
+            layout.place(882., 112., 191., 36.),
+            18. * s,
+        )
+    };
+    root.spawn((
+        Node {
+            flex_direction: FlexDirection::Column,
+            ..status
+        },
+        Pickable::IGNORE,
+    ))
+    .with_children(|status| {
+        text(status, title, font, CREAM);
+        status.spawn((
+            shuffle::Status,
+            Text::default(),
+            TextFont::from_font_size(font),
+            TextColor(FIELD_LABEL),
+            Pickable::IGNORE,
+        ));
+    });
+    let mut accessible = accesskit::Node::new(accesskit::Role::Button);
+    accessible.set_label("Finish card motion");
+    accessible.add_action(accesskit::Action::Click);
+    root.spawn((
+        shuffle::Skip,
+        AccessibilityNode::from(accessible),
+        Name::new("Finish card motion"),
+        Node {
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..button
+        },
+        BackgroundColor(GOLD),
+    ))
+    .observe(shuffle::click_skip)
+    .with_children(|button| text(button, "Skip / Space", font, INK));
 }
 
 fn surround_stadium(root: &mut ChildSpawnerCommands, layout: Layout, color: Color) {
