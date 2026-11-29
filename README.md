@@ -74,6 +74,8 @@ Run `scripts/native-buy-round --game-one` for both seeded Home assignments, priv
 
 Run `scripts/native-buy-round --pinch-hit` to compare all three PH choices through the two manager seats. It exercises the SF On Deck substitution and NY blind Lineup substitution at 1080 × 720, 1280 × 800 and 3840 × 2160, and checks each desktop save against the manager-seat result. The rules tests cover the empty-Lineup recycle and the six plays from Bases Loaded v5 RB 10–11.
 
+Run `scripts/native-buy-round --pinch-hit --replay-from EVIDENCE --executable PATH` to repeat only NY’s 1080 × 720 rail from a full PH run’s evidence directory. Use the executable and card collection from that run. The check returns to the selected hand card, verifies that the On Deck face owns the hover help, and compares the blind draw with the recorded manager save.
+
 Run `cargo test --locked --bin baseball-highlights-unfolded runner_tests` for the Scorebook checks used in CI. They queue selection, focus movement and commitment in one UI update and check the Pick Off limit label. They run without a display or card art.
 
 For a quick desktop replay of a keyboard change, run `scripts/native-buy-round --runner-targets --keyboard-only`. It opens the seed-7 Double Play at 1280 × 800 and compares the keyboard commitment with the manager-seat save. Then run `scripts/native-buy-round --runner-targets` for the full route. It exercises SF’s Pick Off and NY’s Double Play at all three client sizes and adds seed 11 at 1080 × 720, where selecting one Pick Off target disables the other until the selection is cleared.

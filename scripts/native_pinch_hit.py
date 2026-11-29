@@ -7,8 +7,8 @@ import json
 from pathlib import Path
 import tempfile
 
-from native_buy_round import build, capture_when, check_display, click, launch, require, wait_for, xdotool
-from native_game_one import GOLD, PANEL, SIZES, STARTUP_TIMEOUT, TITLE, activate, names, read_piles
+from native_buy_round import GAME_SIZE, build, capture_when, check_display, click, launch, require, wait_for, xdotool
+from native_game_one import GOLD, PANEL, POINTED, SIZES, STARTUP_TIMEOUT, TITLE, activate, names, read_piles
 from native_game_two import file_digest, manager, observe
 from native_glove import FOCUS, GOLD as CONTROL_GOLD, design_point, focus
 from native_market import client_bounds, move
@@ -110,75 +110,114 @@ def desktop_choice(executable, assets, evidence, size, pending, seat, choice, ex
             at = partial(opener_point, size)
             hand, ready, options = (442, 230), ((349, 230), GOLD), (970, 682)
             border, face, help_at = (360, 225, 367, 255), (696, 240), (780, 533)
+            on_deck_border, hover_color = (601, 225, 609, 255), POINTED
+            back, back_fill = (939, 682), (843, 681)
             action = (454 if choice == "play-normally" else 696, 432)
         else:
             at = partial(design_point, size)
             hand, ready, options = (1480, 410), ((1539, 596), CONTROL_GOLD), (1565, 601)
             border, face, help_at, action = (1132, 505, 1140, 535), (1500, 531), (1700, 843), (1753, 744)
+            on_deck_border, hover_color = (1383, 505, 1391, 535), CONTROL_GOLD
+            back, back_fill = (1753, 1003), (1654, 1002)
         x, y = hand
         sample = (*at(x - 15, y - 15), *at(x + 15, y + 15))
-        capture_when(bounds, evidence / "hand.png", lambda image: image.crop(sample).getcolors(50) is None)
+
+        def hand_ready(image):
+            return image.crop(sample).getcolors(50) is None
+
+        capture_when(bounds, evidence / "hand.png", hand_ready)
         click(window, at(*hand))
         point, color = ready
         capture_when(bounds, evidence / "selected.png", lambda image: image.getpixel(at(*point)) == color)
         click(window, at(*options))
 
-        outline = (*at(*border[:2]), *at(*border[2:]))
+        outgoing_outline = (*at(*border[:2]), *at(*border[2:]))
+        on_deck_outline = (*at(*on_deck_border[:2]), *at(*on_deck_border[2:]))
 
-        def outline_has(image, target):
+        def outline_has(image, outline, target):
             return any(color == target for _, color in image.crop(outline).getcolors())
 
         def rail_ready(image):
-            return outline_has(image, GOLD) and (
-                seat != "sf" or image.getpixel(at(843, 681)) == PANEL
-            )
+            return (outline_has(image, outgoing_outline, GOLD)
+                    and image.getpixel(at(*back_fill)) == PANEL)
+
+        def on_deck_help(image):
+            # The outgoing card can already have the same tooltip paper under keyboard focus.
+            return (outline_has(image, on_deck_outline, hover_color)
+                    and not outline_has(image, outgoing_outline, FOCUS)
+                    and image.getpixel(at(*help_at)) == PAPER)
 
         capture_when(bounds, evidence / "rail.png", rail_ready)
         xdotool("key", "--clearmodifiers", "Tab")
-        capture_when(bounds, evidence / "keyboard-focus.png", lambda image: outline_has(image, FOCUS))
-        if seat == "sf":
-            click(window, at(939, 682))
-            capture_when(bounds, evidence / "returned.png", lambda image: image.getpixel(at(*point)) == color)
-            require(save.read_bytes() == pending, "Back to hand changed the committed position")
-            click(window, at(*options))
-            capture_when(bounds, evidence / "rail.png", rail_ready)
+        keyboard = capture_when(bounds, evidence / "keyboard-focus.png",
+                                lambda image: outline_has(image, outgoing_outline, FOCUS))
+        require(not on_deck_help(keyboard), "The outgoing keyboard-focus frame passed the On Deck hover check")
+        click(window, at(*back))
+        if seat == "ny":
+            # The pointer is away from the hand. Enter reads the face that Back restored to focus.
+            capture_when(bounds, evidence / "returned-hand.png", hand_ready)
+            xdotool("key", "--clearmodifiers", "Return")
+        capture_when(bounds, evidence / "returned.png", lambda image: image.getpixel(at(*point)) == color)
+        require(save.read_bytes() == pending, "Back to hand changed the committed position")
+        click(window, at(*options))
+        capture_when(bounds, evidence / "rail.png", rail_ready)
         move(window, at(*face))
-        capture_when(bounds, evidence / "symbols.png", lambda image: image.getpixel(at(*help_at)) == PAPER)
+        capture_when(bounds, evidence / "symbols.png", on_deck_help)
         require(save.read_bytes() == pending, "The desktop rail wrote the save before commitment")
         click(window, at(*action))
         wait_for(lambda: save.read_bytes() == expected, "desktop PH matches the manager save")
+
+
+def replay_from(executable, assets, root, evidence, digests):
+    recorded = tuple(line.split("  ", 1)[0] for line in (evidence / "inputs.sha256").read_text().splitlines())
+    require(recorded == digests, "Replay evidence requires the binary and asset manifest used by the full PH run")
+    pending = (evidence / "normal-play" / "managers.json").read_bytes()
+    expected = (evidence / "pinch-hit-lineup" / "managers.json").read_bytes()
+    require(expected != pending, "Replay evidence requires a committed NY Lineup choice")
+    desktop_choice(executable, assets, root, SIZES[0], pending, "ny", "pinch-hit-lineup", expected)
+
+
+def replay_all(executable, assets, root):
+    opener = deal_opener(executable, assets, root)
+    normal_dir = root / "normal-play"
+    normal_dir.mkdir()
+    response = manager_choice(executable, assets, normal_dir, opener, "sf", "ST-014", "play-normally")
+    desktop_choice(executable, assets, normal_dir, SIZES[0], opener, "sf", "play-normally", response)
+    for seat, outgoing, choice, pending in (("sf", "ST-014", "pinch-hit-on-deck", opener),
+                                              ("ny", "ST-058", "pinch-hit-lineup", response)):
+        branch = root / choice
+        branch.mkdir()
+        expected = manager_choice(executable, assets, branch, pending, seat, outgoing, choice)
+        for size in SIZES:
+            evidence = branch / f"{size[0]}x{size[1]}"
+            evidence.mkdir()
+            desktop_choice(executable, assets, evidence, size, pending, seat, choice, expected)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--executable", type=Path)
+    parser.add_argument("--replay-from", type=Path, metavar="EVIDENCE",
+                        help="Replay just NY's Lineup choice at 1080x720 using a full PH run's evidence")
     args = parser.parse_args()
-    sizes = SIZES
-    check_display("scripts/native-buy-round --pinch-hit", sizes[-1])
+    check_display("scripts/native-buy-round --pinch-hit", GAME_SIZE if args.replay_from else SIZES[-1])
     executable = str(args.executable.resolve()) if args.executable else build()
     root = Path(tempfile.mkdtemp(prefix="baseball-native-pinch-hit-"))
     print(f"Pinch-hit evidence {root}", flush=True)
     manifest = (args.assets or Path("local/issue-43/assets")) / "SHA256SUMS"
     executable_digest, manifest_digest = file_digest(executable), file_digest(manifest)
     (root / "inputs.sha256").write_text(f"{executable_digest}  {executable}\n{manifest_digest}  {manifest}\n")
-    opener = deal_opener(executable, args.assets, root)
-    normal_dir = root / "normal-play"
-    normal_dir.mkdir()
-    response = manager_choice(executable, args.assets, normal_dir, opener, "sf", "ST-014", "play-normally")
-    desktop_choice(executable, args.assets, normal_dir, sizes[0], opener, "sf", "play-normally", response)
-    for seat, outgoing, choice, pending in (("sf", "ST-014", "pinch-hit-on-deck", opener),
-                                              ("ny", "ST-058", "pinch-hit-lineup", response)):
-        branch = root / choice
-        branch.mkdir()
-        expected = manager_choice(executable, args.assets, branch, pending, seat, outgoing, choice)
-        for size in sizes:
-            evidence = branch / f"{size[0]}x{size[1]}"
-            evidence.mkdir()
-            desktop_choice(executable, args.assets, evidence, size, pending, seat, choice, expected)
+    if args.replay_from:
+        replay_from(executable, args.assets, root, args.replay_from, (executable_digest, manifest_digest))
+    else:
+        replay_all(executable, args.assets, root)
     require(file_digest(executable) == executable_digest and file_digest(manifest) == manifest_digest,
             "The executable and collection manifest must stay fixed throughout the PH replay")
-    print("Normal play, On Deck and blind Lineup passed. Both desktop substitutions matched the manager saves.")
+    if args.replay_from:
+        print("NY's 1080x720 replay verified On Deck hover and return to hand. The Lineup choice matched the manager save.")
+    else:
+        print("Normal play, On Deck and blind Lineup passed. Both desktop substitutions matched the manager saves.")
 
 
 if __name__ == "__main__":
