@@ -19,7 +19,7 @@ SIZES = (1080, 720), (1280, 800), (3840, 2160)
 BOARD = (21, 40, 47)
 # Centers at Home, in the 1920 × 1080 field composition. The native camera
 # projects the four base anchors from the measured park.
-BASE_POINTS = ((655, 585), (556, 512), (457, 585), (556, 671))
+BASE_POINTS = ((651, 550), (556, 482), (461, 550), (556, 629))
 
 
 def refuse(request, revision, choice, reason):
