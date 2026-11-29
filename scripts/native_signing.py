@@ -243,6 +243,25 @@ def secondary_offers(image):
     return bool(secondary_offer_faces(image))
 
 
+def demotion_faces(image, eligible_count):
+    if eligible_count < 1:
+        return None
+    borders = []
+    for y in range(round(image.height * 0.10), round(image.height * 0.52)):
+        runs = sorted(
+            span for color in (FRAME, GOLD, FOCUS)
+            for span in row_runs(image, y, color, image.width // 12)
+        )
+        if len(runs) == eligible_count:
+            borders.append((y, runs))
+    if len(borders) >= 2:
+        top, runs = borders[0]
+        bottom, _ = borders[-1]
+        if bottom - top > image.height / 5:
+            return [(left, top, right, bottom) for left, right in runs]
+    return None
+
+
 def demotion_action(image, face, scale, color=GOLD):
     left, _, right, bottom = face
     for y in range(bottom + round(12 * scale), bottom + round(51 * scale)):
