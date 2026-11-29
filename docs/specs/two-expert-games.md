@@ -124,3 +124,23 @@ The issue #8 two-process JSON-lines run used the named controls on both seats, i
 **Ubuntu owner check.** Pending. Use the README replay and the separate Glove review to locate the runner and read its speed, explain both target outcomes, compare Rizzuto and Foxx at playing size, name Foxx's replacement and SF's remaining funds, and select a demotion. The offer inspector already displays speed, revenue and PH as text. Whether comparison needs those fields directly in the Buy Row depends on the owner's pass at playing size.
 
 Consulted PURP-3/5/6, WORK-1–3/5/6, EVID-3–6/8, SEM-1, REP-1–3, AUTH-1–3, AGENT-3–5, OPS-1–7, PUB-1, FID-1–4, SIM-4, INT-1/2/4 and LONG-1.
+
+## Issue #51 implementation
+
+[Continue tied extra innings through deck exhaustion](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues/51) extends the earned game-one route in [#41](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues/41). The fixed point is `74504a7c512a6b675c2b4b107060a792a9f8a401`, where a tied first pair reached a terminal Scorebook. Bases Loaded v5 RB 8 and the [owner's per-club mid-draw ruling](../foundation/rules.md#ties-cleanup-and-buying--rb-79) govern replenishment and revenue.
+
+| Checkout at activation | Reuse and evidence |
+| --- | --- |
+| unfolded-tabletop `fc6e62cf1720b75948208f774fd3311a9a0158dc` | Baseball already pins `SeededRandom::shuffle`, `card_shuffle::Shuffle`, `CardMove` and record replacement. |
+| Arkham `310607d119e66539f6ee875843f05fc873375e7e` | Gathering `draws::Playback` and its draw tests cover anonymous recycle and shuffle playback. Baseball consumes the same shared motion. |
+| Cuba Libre `f87cf21523afcc79f34eeb57b427383f51932565` | Tabletop pile and motion tests exercise its consumption of shared pile geometry and transfers. |
+| Netrunner `5727b703b2ef7ca5a3886b2874fe50b8d3ec3caa` | `game::turns::setup` shuffles on mulligan and its seat adapter projects private hands. |
+| Mudsong `9630c8c0bd4567cbaf91f7c14ce81b116f275641` | Its rules use the shared seeded shuffler, and `crates/app/src/moving.rs` orders reshuffles between draws. |
+
+Baseball owns the per-club draw order, the eligible recycle pool, the extra-pair reveal and the revenue ledger. The existing pin covers the shared mechanisms. The previous public pair stays on the rail when the next commitments open. During a recycle, the field shows the settled runs and runners, the shuffle uses anonymous backs, and the next private ticket opens after the deal or **Skip**.
+
+The [seed-61 rules replay](../../tests/game_one.rs) reaches a 7–7 draw with one SF player left in the Lineup. SF draws that player, one from the Dugout, then one from played extras. NY fills its hand with a different mix and reaches its played-extra recycle three pairs later. The replay forks at a sealed commitment and yields the same 16–14 SF win and exact final save. SF earns $18 and NY earns $19. Four NY contributors have left In Play by the finish. The Buy Round transition is tracked in [#52](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues/52).
+
+The owner-local `local/issue-51/evidence-final/` directory contains the retained executable and asset manifest digest, both JSON-lines seat traces, scratch saves and X11 captures. At 1080 × 720, `1080x720-settle/deal-beat-03.png` shows SF's six-card played-extra recycle and `1080x720-settle/returned-selection.png` shows NY's selected card after inspecting the SF Dugout. Both desktop seats matched the manager route through the following pair at 10–10.
+
+Consulted PURP-3/5/6, WORK-1–3/5/6, EVID-3–6, REP-2, AUTH-1–3, AGENT-3–5, OPS-1–5/7, FID-1–4, INT-1/4 and LONG-1.

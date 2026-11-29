@@ -22,7 +22,7 @@ A team's face-down draw pile. A newly signed player goes on top.
 
 **In Play**
 
-The team's stack of played cards. These players contribute revenue and supply the eligible demotions during the **Buy Round**.
+The team's stack of played cards. Only players still here at cleanup are eligible for demotion. Each physical player that appeared In Play earns revenue once, including any extra-inning player who has since been recycled.
 
 **Minor Leagues**
 

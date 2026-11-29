@@ -8,7 +8,8 @@ use crate::tabletop::{
     shuffle::PendingDraw,
 };
 use baseball_highlights_unfolded::{
-    Action, FieldView, GameOneEnd, GlovePreview, Observation, Player, RunnerAdvance, Seat,
+    Action, Card, Event, FieldView, GameOneEnd, GlovePreview, Observation, Player, RunnerAdvance,
+    Seat,
 };
 use bevy::{picking::prelude::Pickable, prelude::*};
 use serde_json::{Value, json};
@@ -23,8 +24,18 @@ const FOCUS: Color = Color::srgb_u8(255, 242, 205);
 const FACE_KEYS: [&str; 2] = ["inspect-glove-batter", "inspect-glove-defender"];
 const HELP_KEYS: [&str; 2] = ["glove-batter-help", "glove-defender-help"];
 
+fn revealed_pair(view: &Observation, game: &FieldView) -> Option<[Card; 2]> {
+    game.extra_pair.or_else(|| {
+        view.extra_commitments?;
+        view.events.iter().rev().find_map(|event| match *event {
+            Event::ExtraPairRevealed { cards } => Some(cards),
+            _ => None,
+        })
+    })
+}
+
 fn matchup(view: &Observation, game: &FieldView) -> [(Seat, Option<Player>); 2] {
-    if let Some(cards) = game.extra_pair {
+    if let Some(cards) = revealed_pair(view, game) {
         [game.home, game.home.opponent()].map(|seat| (seat, Player::describe(cards[index(seat)])))
     } else if let Some(play) = game.play {
         let defender = if game.glove_pending || game.runner_choice.is_some() {
@@ -90,7 +101,7 @@ pub(super) fn draw_faces(
     draw: Option<&PendingDraw>,
 ) {
     let s = layout.scale;
-    let joint_reveal = game.extra_pair.is_some();
+    let joint_reveal = revealed_pair(view, game).is_some();
     root.spawn((
         Node {
             border: if joint_reveal {
@@ -106,8 +117,13 @@ pub(super) fn draw_faces(
         Pickable::IGNORE,
     ));
     if joint_reveal {
+        let title = if view.extra_commitments.is_some() {
+            "Previous pair"
+        } else {
+            "Joint reveal"
+        };
         root.spawn((layout.place(39., 756., 501., 30.), Pickable::IGNORE))
-            .with_children(|title| text(title, "Joint reveal", 23. * s, GOLD));
+            .with_children(|row| text(row, title, 23. * s, GOLD));
     }
     root.spawn((
         layout.place(555., 809., 2., 208.),

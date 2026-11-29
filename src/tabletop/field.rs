@@ -466,7 +466,6 @@ pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
                 "Visitor Save".into()
             }
             GameOneEnd::VisitorSave => "Waiting for the Visitor Save".into(),
-            GameOneEnd::Tied => "Still tied after the first pair".into(),
             GameOneEnd::Decided { .. } => "Game one final".into(),
         }
     } else if view.acting_manager.is_none() {
@@ -534,10 +533,6 @@ fn final_scorebook(
         });
     }
     let outcome = match end {
-        GameOneEnd::Tied => format!(
-            "SF has {} cards left. NY has {}.",
-            view.rosters[0].hand_count, view.rosters[1].hand_count,
-        ),
         GameOneEnd::Decided { winner } => format!("{} wins game one.", club_name(winner)),
         GameOneEnd::VisitorSave => unreachable!("the Scorebook requires settled runs"),
     };
@@ -552,8 +547,9 @@ fn adjacent(
     game: &FieldView,
     prints: &Prints,
     ui: &Interface,
-    draw: Option<&shuffle::PendingDraw>,
+    playback: Option<&shuffle::Playback>,
 ) {
+    let draw = playback.and_then(shuffle::Playback::pending_draw);
     let s = layout.scale;
     let recent = match draw {
         Some(draw) => recent_plays_before(view, draw.history_len),
@@ -570,7 +566,15 @@ fn adjacent(
         Pickable::IGNORE,
     ));
     if view.extra_commitments.is_some() {
-        extra::draw(root, layout, view, game, prints, ui);
+        extra::draw(
+            root,
+            layout,
+            view,
+            game,
+            prints,
+            ui,
+            playback.is_some_and(shuffle::Playback::dealing_extras),
+        );
         return;
     }
     root.spawn((
@@ -657,7 +661,7 @@ fn adjacent(
         }
         _ => {}
     }
-    if let Some(end @ (GameOneEnd::Tied | GameOneEnd::Decided { .. })) = view.game_one_end {
+    if let Some(end @ GameOneEnd::Decided { .. }) = view.game_one_end {
         final_scorebook(root, layout, view, game, end);
     }
     if game.runner_choice.is_none()
@@ -760,7 +764,7 @@ pub fn draw(
                 game_header(root, layout, view, visible_field, prints);
                 ballpark(root, layout, field);
                 glove::draw_faces(root, layout, view, field, prints, draw);
-                adjacent(root, layout, view, field, prints, ui, draw);
+                adjacent(root, layout, view, field, prints, ui, playback);
             }
             if let Some(title) = playback.and_then(shuffle::Playback::title) {
                 shuffle_status(root, layout, title);

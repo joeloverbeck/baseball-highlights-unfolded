@@ -16,9 +16,12 @@ pub(super) fn draw(
     game: &FieldView,
     prints: &Prints,
     ui: &Interface,
+    dealing: bool,
 ) {
     let s = layout.scale;
-    let heading = if ui.pinch_card.is_some() {
+    let heading = if dealing {
+        "Dealing extra-inning hands".into()
+    } else if ui.pinch_card.is_some() {
         "Commit a pinch hitter".into()
     } else {
         prompt(view, game)
@@ -31,6 +34,9 @@ pub(super) fn draw(
         CREAM,
     );
     opening::nav(root, layout, view);
+    if dealing {
+        return;
+    }
     let committed = view.extra_commitments.expect("extra-inning commitments");
     if let Some(target) = ui.pinch_card {
         pinch_hit::draw(root, layout, view, prints, target);

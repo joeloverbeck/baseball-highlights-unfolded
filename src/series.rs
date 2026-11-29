@@ -23,6 +23,8 @@ const SEATS: [Seat; 2] = [Seat::SanFrancisco, Seat::NewYork];
 const FIRST_HOME: Seat = Seat::SanFrancisco;
 const GAME_TWO_HOME: Seat = FIRST_HOME.opponent();
 const REVIEWED_OPENING_PLAYS: usize = 3;
+const REGULATION_CARDS: usize = 6;
+pub const EXTRA_HAND_SIZE: usize = 3;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -178,6 +180,13 @@ pub enum Event {
         /// SF and NY, in that order.
         cards: [Card; 2],
     },
+    ExtraLineupRecycled {
+        seat: Seat,
+        from: ExtraRecycleSource,
+        count: usize,
+        /// Cards already drawn for this hand before the recycle.
+        drawn: usize,
+    },
     VisitorSaveDeclined {
         seat: Seat,
     },
@@ -220,6 +229,13 @@ pub enum Event {
         card: Card,
         count: u8,
     },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtraRecycleSource {
+    Dugout,
+    PlayedExtraCards,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -348,7 +364,6 @@ pub struct Observation {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum GameOneEnd {
     VisitorSave,
-    Tied,
     Decided { winner: Seat },
 }
 
@@ -392,7 +407,7 @@ struct Club {
 
 impl Club {
     fn deal_six(&mut self) {
-        self.hand = (0..6)
+        self.hand = (0..REGULATION_CARDS)
             .map(|_| self.lineup.pop().expect("opening Lineup"))
             .collect();
     }
@@ -733,10 +748,7 @@ impl Position {
                 | Phase::GameOneEnded
         );
         let game_one_end = if self.phase == Phase::GameOneEnded {
-            Some(
-                self.winner
-                    .map_or(GameOneEnd::Tied, |winner| GameOneEnd::Decided { winner }),
-            )
+            self.winner.map(|winner| GameOneEnd::Decided { winner })
         } else {
             self.visitor_save_pending()
                 .then_some(GameOneEnd::VisitorSave)
@@ -896,7 +908,7 @@ impl Position {
             if save_pending && field.manager().is_none() {
                 self.finish_visitor_save(seat, private_seed);
             } else if self.phase == Phase::ExtraPair && field.manager().is_none() {
-                self.finish_extra_pair();
+                self.finish_extra_pair(private_seed);
             }
             return Ok(());
         }
