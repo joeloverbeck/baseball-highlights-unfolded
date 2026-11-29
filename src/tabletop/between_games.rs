@@ -281,13 +281,8 @@ fn matchup(root: &mut ChildSpawnerCommands, view: &Observation, next: NextGame, 
             2.3,
             FIELD_LABEL,
         );
-        if let Some([sf, ny]) = view.final_runs {
-            text(
-                center,
-                format!("Game one final  SF {sf} | NY {ny}"),
-                2.3,
-                FIELD_LABEL,
-            );
+        if let Some(runs) = view.final_runs {
+            text(center, super::revenue::final_score(runs), 2.3, FIELD_LABEL);
         }
         text(
             center,

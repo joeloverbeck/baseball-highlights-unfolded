@@ -135,6 +135,7 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
             (
                 controls::draw,
                 card_focus::interact,
+                revenue::present,
                 market::present,
                 market_transfer::draw,
                 market_transfer::animate,

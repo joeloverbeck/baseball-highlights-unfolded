@@ -488,7 +488,7 @@ fn regulation_preserves_glove_boxes_walk_order_and_home_threats() {
         [9, 8]
     );
     assert_eq!(result.acting_manager, Some(SF));
-    assert_eq!(result.order_chooser, None);
+    assert_eq!(result.order_chooser, Some(NY));
     let recorded = fs::read(&path).unwrap();
     assert_ne!(recorded, before);
     let mut reopened = Game::open_game_one(&path, None).unwrap();

@@ -1,7 +1,7 @@
 use super::{Prints, Session, between_games, card_focus, field, market, market_transfer, revenue};
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
-    Card, Decision, Event, Observation, Player, Refusal, Seat, Submission,
+    Decision, Event, Observation, Player, Refusal, Seat, Submission,
 };
 use bevy::{
     a11y::{AccessibilityNode, ActionRequest},
@@ -26,7 +26,6 @@ pub(super) enum Selection {
     OnDeck,
     Dugout(Seat),
     History,
-    Revenue(Card),
     Glove(card_focus::Target),
 }
 
@@ -529,9 +528,10 @@ pub fn draw(
             )
         });
     } else if view.first_buyer.is_none() {
-        board.with_children(|root| {
-            revenue::draw(root, &view, &prints, ui.selection, ui.error.as_deref())
-        });
+        if view.final_runs.is_some() {
+            board.insert(revenue::OrderPage);
+        }
+        board.with_children(|root| revenue::draw(root, &view, &prints, ui.error.as_deref()));
     } else {
         let layout = market::Layout::new(size, view.demotion_pending);
         board.insert((layout, market::background()));
@@ -586,6 +586,7 @@ impl seat::Game for AgentTable {
                 _ => (rail_inspection, None, None),
             };
         let on_deck_inspection = field::opening::on_deck_inspection(&view, selection);
+        let revenue_inspection = revenue::inspection(&view, interaction.visible());
         let focus = interaction.focus();
         let cards_in_motion = world.resource::<market_transfer::Playback>().moving();
         let observation = serde_json::to_value(&view).expect("public observation serializes");
@@ -626,7 +627,7 @@ impl seat::Game for AgentTable {
                 "pinch_hit_inspection": pinch_hit_inspection,
                 "visitor_save_inspection": visitor_save_inspection,
                 "cleanup_inspection": cleanup_inspection,
-                "revenue_inspection": revenue::inspection(&view, selection),
+                "revenue_inspection": revenue_inspection,
                 "round_history": round_history,
                 "refresh_error": refresh_error,
                 "dugout_inspection": dugout_inspection,

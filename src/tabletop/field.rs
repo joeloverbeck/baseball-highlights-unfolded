@@ -11,7 +11,7 @@ use super::{
         Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Interface, PAPER, Selection, col, picture, row,
         text,
     },
-    shuffle,
+    revenue, shuffle,
 };
 use baseball_highlights_unfolded::{
     Action, Card, Decision, Diamond, Event, FieldView, GameOneEnd, Observation, OnDeckDestination,
@@ -537,6 +537,36 @@ fn final_scorebook(
     root.spawn((layout.place(1130., 535., 744., 45.), Pickable::IGNORE))
         .with_children(|row| text(row, outcome, 24. * s, CREAM));
 
+    if !matches!(view.decision, Some(Decision::PlaceOnDeck { .. })) {
+        root.spawn((
+            Node {
+                padding: UiRect::all(px(20. * s)),
+                ..layout.place(1130., 590., 744., 269.)
+            },
+            BackgroundColor(PAPER),
+            Pickable::IGNORE,
+        ))
+        .with_children(|panel| {
+            panel.spawn(col(12. * s)).with_children(|lines| {
+                text(lines, "In Play revenue", 25. * s, INK);
+                for team in &view.revenue {
+                    let amounts = team
+                        .contributions
+                        .iter()
+                        .map(|entry| format!("${}", entry.amount))
+                        .collect::<Vec<_>>()
+                        .join(" + ");
+                    text(
+                        lines,
+                        format!("{}   {amounts} = ${}", team.seat.abbreviation(), team.total),
+                        23. * s,
+                        INK,
+                    );
+                }
+                text(lines, revenue::order_reason(view), 21. * s, INK);
+            });
+        });
+    }
     match view.decision {
         Some(Decision::PlaceOnDeck { card }) => {
             unused_on_deck(root, layout, view, card, prints);
@@ -758,7 +788,7 @@ fn adjacent(
     if game.runner_choice.is_none()
         && !matches!(view.decision, Some(Decision::PlayCard { .. }))
         && !matches!(view.decision, Some(Decision::VisitorSave { .. }))
-        && !matches!(view.decision, Some(Decision::PlaceOnDeck { .. }))
+        && !matches!(view.game_one_end, Some(GameOneEnd::Decided { .. }))
         && !recent.is_empty()
     {
         let top = if matches!(view.decision, Some(Decision::Glove { .. })) {
@@ -769,12 +799,8 @@ fn adjacent(
             } else {
                 738.
             }
-        } else if view.game_one_end.is_some() {
-            if view.game_one_end == Some(GameOneEnd::VisitorSave) {
-                350.
-            } else {
-                603.
-            }
+        } else if view.game_one_end == Some(GameOneEnd::VisitorSave) {
+            350.
         } else if game.glove_pending {
             325.
         } else {

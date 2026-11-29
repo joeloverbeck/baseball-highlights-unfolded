@@ -1,7 +1,8 @@
 //! Purchase-order view of each team's public In Play earnings.
 use super::{
     Prints,
-    controls::{self, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input, Selection},
+    card_focus::{Interaction, Part, Region, Source, Target},
+    controls::{self, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input},
 };
 use baseball_highlights_unfolded::{Action, Decision, Observation, Player, Revenue, Seat};
 use bevy::{picking::prelude::Pickable, prelude::*};
@@ -9,6 +10,13 @@ use unfolded_tabletop::seat::Name as SeatName;
 
 const LEDGER: Color = Color::srgb(0.14, 0.23, 0.25);
 const RULE: Color = Color::srgb(0.28, 0.39, 0.39);
+
+#[derive(Component)]
+pub(super) struct OrderPage;
+
+#[derive(Component)]
+pub(super) struct ContributionFace;
+
 fn club(seat: Seat) -> &'static str {
     match seat {
         Seat::SanFrancisco => "San Francisco",
@@ -101,7 +109,8 @@ fn market(root: &mut ChildSpawnerCommands, view: &Observation, prints: &Prints) 
     });
 }
 
-fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue, inspectable: bool) {
+fn ledger(ledgers: &mut ChildSpawnerCommands, view: &Observation, revenue: &Revenue) {
+    let inspectable = view.final_runs.is_some();
     ledgers
         .spawn((
             Node {
@@ -131,7 +140,9 @@ fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue, inspectable: bo
                 })
                 .with_children(|entries| {
                     let column_length = revenue.contributions.len().div_ceil(2).max(1);
-                    for contributions in revenue.contributions.chunks(column_length) {
+                    for (side, contributions) in
+                        revenue.contributions.chunks(column_length).enumerate()
+                    {
                         entries
                             .spawn(Node {
                                 flex_basis: percent(0.),
@@ -139,7 +150,7 @@ fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue, inspectable: bo
                                 ..vertical(0.4)
                             })
                             .with_children(|column| {
-                                for entry in contributions {
+                                for (index, entry) in contributions.iter().enumerate() {
                                     let player = Player::describe(entry.card)
                                         .expect("revenue entries are public");
                                     let node = Node {
@@ -150,7 +161,18 @@ fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue, inspectable: bo
                                         ..horizontal(0.35)
                                     };
                                     let row = if inspectable {
-                                        controls::button(
+                                        let index = index
+                                            + side * column_length
+                                            + usize::from(revenue.seat == Seat::NewYork)
+                                                * view.revenue[0].contributions.len();
+                                        let region = Region {
+                                            target: Target::new(
+                                                view,
+                                                Source::Contribution(index as u8, entry.card),
+                                            ),
+                                            part: Part::Face,
+                                        };
+                                        let id = controls::button(
                                             column,
                                             SeatName::Component(format!(
                                                 "revenue-{}-{}",
@@ -160,10 +182,15 @@ fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue, inspectable: bo
                                                 "Inspect {} / ${} earned",
                                                 player.name, entry.amount
                                             ),
-                                            Input::Inspect(Selection::Revenue(entry.card)),
+                                            Input::ReadCard(region),
                                             LEDGER,
                                             node,
-                                        )
+                                        );
+                                        column.commands().entity(id).insert((
+                                            region,
+                                            Outline::new(px(2.), px(1.), Color::NONE),
+                                        ));
+                                        id
                                     } else {
                                         column.spawn((node, Pickable::IGNORE)).id()
                                     };
@@ -187,16 +214,109 @@ fn ledger(ledgers: &mut ChildSpawnerCommands, revenue: &Revenue, inspectable: bo
         });
 }
 
-pub(super) fn inspection(view: &Observation, selection: Option<Selection>) -> Option<Player> {
-    let Selection::Revenue(card) = selection? else {
+pub(super) fn inspection(view: &Observation, target: Option<Target>) -> Option<Player> {
+    let target = target.filter(|target| target.matches(view))?;
+    let Source::Contribution(index, card) = target.source else {
         return None;
     };
-    view.revenue
+    let contribution = view
+        .revenue
         .iter()
         .flat_map(|team| &team.contributions)
-        .any(|entry| entry.card == card)
+        .nth(usize::from(index))?;
+    (contribution.card == card)
         .then(|| Player::describe(card))
         .flatten()
+}
+
+pub(super) fn order_reason(view: &Observation) -> String {
+    let chooser = view
+        .order_chooser
+        .expect("completed mini-game")
+        .abbreviation();
+    if view.revenue[0].total == view.revenue[1].total {
+        format!("Revenue is tied. {chooser} lost and chooses who buys first.")
+    } else {
+        format!("{chooser} earned less and chooses who buys first.")
+    }
+}
+
+pub(super) fn final_score([sf, ny]: [u16; 2]) -> String {
+    format!("Game one final  SF {sf} | NY {ny}")
+}
+
+pub(super) fn present(
+    mut commands: Commands,
+    order_page: Query<Entity, With<OrderPage>>,
+    window: Single<&Window>,
+    interaction: Res<Interaction>,
+    prints: Res<Prints>,
+    mut rows: Query<(&Region, &UiGlobalTransform, &ComputedNode, &mut Outline)>,
+    existing: Query<Entity, With<ContributionFace>>,
+    mut shown: Local<Option<(Entity, Target)>>,
+) {
+    let selected = order_page
+        .single()
+        .ok()
+        .zip(interaction.visible())
+        .filter(|(_, target)| matches!(target.source, Source::Contribution(..)));
+    for (region, _, _, outline) in &mut rows {
+        if matches!(region.target.source, Source::Contribution(..)) {
+            let color = if interaction.keyboard_focus() == Some(*region)
+                || selected.is_some_and(|(_, target)| region.target == target)
+            {
+                GOLD
+            } else {
+                Color::NONE
+            };
+            outline
+                .map_unchanged(|outline| &mut outline.color)
+                .set_if_neq(color);
+        }
+    }
+    if *shown == selected {
+        return;
+    }
+    for entity in &existing {
+        commands.entity(entity).despawn();
+    }
+    *shown = None;
+    let Some((page, target)) = selected else {
+        return;
+    };
+    let Source::Contribution(_, card) = target.source else {
+        return;
+    };
+    let Some((_, transform, row, _)) = rows
+        .iter()
+        .find(|(region, _, row, _)| region.target == target && !row.is_empty())
+    else {
+        return;
+    };
+    let center = transform.translation * row.inverse_scale_factor;
+    let half_row = row.size().x * row.inverse_scale_factor * 0.5;
+    let height = window.height() * 0.28;
+    let width = height / 1.393;
+    let left = if center.x < window.width() * 0.5 {
+        center.x + half_row + 8.
+    } else {
+        center.x - half_row - width - 8.
+    };
+    commands.entity(page).with_child((
+        ContributionFace,
+        GlobalZIndex(3),
+        ImageNode::new(prints.front(card.identity)),
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(left.clamp(0., window.width() - width)),
+            top: px((center.y - height * 0.72).clamp(0., window.height() - height)),
+            width: px(width),
+            height: px(height),
+            ..default()
+        },
+        Pickable::IGNORE,
+    ));
+    *shown = selected;
 }
 
 fn purchase_order(root: &mut ChildSpawnerCommands, view: &Observation) {
@@ -205,16 +325,7 @@ fn purchase_order(root: &mut ChildSpawnerCommands, view: &Observation) {
         ..horizontal(1.2)
     })
     .with_children(|footer| {
-        let chooser = view
-            .order_chooser
-            .expect("completed mini-game")
-            .abbreviation();
-        let reason = if view.revenue[0].total == view.revenue[1].total {
-            format!("Revenue is tied. {chooser} lost the mini-game and chooses who buys first.")
-        } else {
-            format!("{chooser} earned less and chooses who buys first.")
-        };
-        text(footer, reason, 2.5, CREAM);
+        text(footer, order_reason(view), 2.5, CREAM);
         if view.decision == Some(Decision::ChooseOrder) {
             footer.spawn(horizontal(1.25)).with_children(|choices| {
                 for first in [Seat::SanFrancisco, Seat::NewYork] {
@@ -234,6 +345,18 @@ fn purchase_order(root: &mut ChildSpawnerCommands, view: &Observation) {
                             ..default()
                         },
                     );
+                    if view.final_runs.is_some() {
+                        choices.commands().entity(id).insert((
+                            Region {
+                                target: Target::new(
+                                    view,
+                                    Source::FieldControl(u8::from(first == Seat::NewYork)),
+                                ),
+                                part: Part::Action,
+                            },
+                            Outline::new(px(2.), px(1.), Color::NONE),
+                        ));
+                    }
                     choices
                         .commands()
                         .entity(id)
@@ -248,7 +371,6 @@ pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
     view: &Observation,
     prints: &Prints,
-    selection: Option<Selection>,
     error: Option<&str>,
 ) {
     root.spawn((
@@ -267,10 +389,9 @@ pub(super) fn draw(
         })
         .with_children(|heading| {
             heading.spawn(vertical(0.2)).with_children(|heading| {
-                let series = view.final_runs.map_or_else(
-                    || "Expert / Game 1 Buy Round".into(),
-                    |[sf, ny]| format!("Game one final  SF {sf} | NY {ny}"),
-                );
+                let series = view
+                    .final_runs
+                    .map_or_else(|| "Expert / Game 1 Buy Round".into(), final_score);
                 text(heading, series, 1.8, FIELD_LABEL);
                 text(heading, "Who buys first?", 4.2, CREAM);
             });
@@ -283,18 +404,6 @@ pub(super) fn draw(
             };
             text(heading, status, 2.6, GOLD);
         });
-        if let Some(player) = inspection(view, selection) {
-            text(page, player.name, 3.0, CREAM);
-            face(page, prints.front(player.card.identity), 62., 45.);
-            controls::short_button(
-                page,
-                SeatName::Component("close-revenue-card".into()),
-                "Back to revenue".into(),
-                Input::Close,
-                CREAM,
-            );
-            return;
-        }
         market(page, view, prints);
         page.spawn(Node {
             min_height: vh(28.),
@@ -302,7 +411,7 @@ pub(super) fn draw(
         })
         .with_children(|ledgers| {
             for revenue in &view.revenue {
-                ledger(ledgers, revenue, view.final_runs.is_some());
+                ledger(ledgers, view, revenue);
             }
         });
         purchase_order(page, view);

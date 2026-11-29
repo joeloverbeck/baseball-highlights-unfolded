@@ -674,9 +674,6 @@ impl Position {
 
     fn order_chooser(&self) -> Option<Seat> {
         use std::cmp::Ordering;
-        if self.phase == Phase::GameOneEnded {
-            return None;
-        }
         let winner = self.winner?;
         Some(match self.revenue[0].total.cmp(&self.revenue[1].total) {
             Ordering::Less => Seat::SanFrancisco,
