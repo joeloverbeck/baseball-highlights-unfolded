@@ -5,7 +5,10 @@ use super::{
     controls::{self, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input},
 };
 use baseball_highlights_unfolded::{Action, Decision, Observation, Player, Revenue, Seat};
-use bevy::{picking::prelude::Pickable, prelude::*};
+use bevy::{
+    picking::{hover::Hovered, prelude::Pickable},
+    prelude::*,
+};
 use unfolded_tabletop::seat::Name as SeatName;
 
 const LEDGER: Color = Color::srgb(0.14, 0.23, 0.25);
@@ -298,9 +301,9 @@ pub(super) fn present(
     let height = window.height() * 0.28;
     let width = height / 1.393;
     let left = if center.x < window.width() * 0.5 {
-        center.x + half_row + 8.
+        center.x + half_row
     } else {
-        center.x - half_row - width - 8.
+        center.x - half_row - width
     };
     commands.entity(page).with_child((
         ContributionFace,
@@ -314,7 +317,12 @@ pub(super) fn present(
             height: px(height),
             ..default()
         },
-        Pickable::IGNORE,
+        Region {
+            target,
+            part: Part::Gap,
+        },
+        Hovered::default(),
+        Pickable::default(),
     ));
     *shown = selected;
 }
