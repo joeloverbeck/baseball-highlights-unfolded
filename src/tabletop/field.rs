@@ -187,7 +187,7 @@ fn field_event(event: Event) -> Option<String> {
             ))
         }
         Event::FastballCancelled { seat } => Some(format!(
-            "{} canceled all hits with Fastball.",
+            "{} canceled the opposing threats with Fastball.",
             club_name(seat)
         )),
         Event::PinchHit {
@@ -534,7 +534,10 @@ fn final_scorebook(
         });
     }
     let outcome = match end {
-        GameOneEnd::Tied => "Both teams keep their runners for extra innings.".into(),
+        GameOneEnd::Tied => format!(
+            "SF has {} cards left. NY has {}.",
+            view.rosters[0].hand_count, view.rosters[1].hand_count,
+        ),
         GameOneEnd::Decided { winner } => format!("{} wins game one.", club_name(winner)),
         GameOneEnd::VisitorSave => unreachable!("the Scorebook requires settled runs"),
     };
@@ -566,9 +569,7 @@ fn adjacent(
         BorderColor::all(DIVIDER),
         Pickable::IGNORE,
     ));
-    if view.extra_commitments.is_some()
-        || (game.extra_pair.is_some() && view.game_one_end.is_some())
-    {
+    if view.extra_commitments.is_some() {
         extra::draw(root, layout, view, game, prints, ui);
         return;
     }
