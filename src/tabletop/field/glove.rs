@@ -5,6 +5,7 @@ use crate::tabletop::{
     card_focus::{self, Interaction, Part, Region, Source, Target},
     card_help,
     controls::{self, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input, PAPER, Selection, picture, text},
+    shuffle::PendingDraw,
 };
 use baseball_highlights_unfolded::{
     Action, FieldView, GlovePreview, Observation, Player, RunnerAdvance, Seat,
@@ -72,6 +73,7 @@ pub(super) fn draw_faces(
     view: &Observation,
     game: &FieldView,
     prints: &Prints,
+    draw: Option<&PendingDraw>,
 ) {
     let s = layout.scale;
     root.spawn((
@@ -89,7 +91,11 @@ pub(super) fn draw_faces(
         BackgroundColor(DIVIDER),
         Pickable::IGNORE,
     ));
+    let visible_field = draw.map_or(game, |draw| &draw.field);
     for (slot, (team, player)) in matchup(view, game).into_iter().enumerate() {
+        let drawing =
+            draw.is_some_and(|draw| player.is_some_and(|player| player.card == draw.card));
+        let player = player.filter(|_| !drawing);
         let side = index(team);
         let left = CARD_LEFT[side];
         let portrait = Node {
@@ -137,7 +143,7 @@ pub(super) fn draw_faces(
                 Pickable::IGNORE,
             ));
         }
-        let bases = runners(&game.diamonds[side]);
+        let bases = runners(&visible_field.diamonds[side]);
         let heading_top = if bases.is_empty() { 870. } else { 834. };
         let justify = if side == 0 {
             Justify::Left
@@ -165,6 +171,8 @@ pub(super) fn draw_faces(
             line(format!("{} In Play", team.abbreviation()), 22., FIELD_LABEL);
             if let Some(player) = player {
                 line(player.name.into(), 28., CREAM);
+            } else if drawing {
+                line("Drawing from Lineup".into(), 22., FIELD_LABEL);
             } else {
                 line("No player yet".into(), 22., FIELD_LABEL);
             }

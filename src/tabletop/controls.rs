@@ -455,13 +455,17 @@ pub fn draw(
     prints: Res<Prints>,
     existing: Query<Entity, With<Board>>,
     window: Single<&Window, With<PrimaryWindow>>,
-    mut last_size: Local<Vec2>,
+    shuffle: Option<Res<super::shuffle::Playback>>,
+    mut last_layout: Local<(Vec2, Option<&'static str>)>,
 ) {
     let size = Vec2::new(window.width(), window.height());
-    if !session.is_changed() && !ui.is_changed() && *last_size == size {
+    let shuffle = shuffle.as_deref();
+    let title = shuffle.and_then(super::shuffle::Playback::title);
+    let layout = (size, title);
+    if !session.is_changed() && !ui.is_changed() && *last_layout == layout {
         return;
     }
-    *last_size = size;
+    *last_layout = layout;
     for entity in &existing {
         commands.entity(entity).despawn();
     }
@@ -474,6 +478,7 @@ pub fn draw(
             position,
             &prints,
             &ui,
+            shuffle,
         );
         return;
     }

@@ -1130,6 +1130,7 @@ pub struct Game {
     record: SavedSeries,
     path: PathBuf,
     baseline: save::Baseline,
+    created_on_open: bool,
 }
 
 impl Game {
@@ -1209,6 +1210,7 @@ impl Game {
             record,
             path: path.to_owned(),
             baseline,
+            created_on_open: false,
         })
     }
 
@@ -1217,7 +1219,7 @@ impl Game {
         setup: StartingSetup,
         private_seed: Option<u64>,
     ) -> Result<Self, Refusal> {
-        let (record, baseline) = match save::load(&SeriesFormat, path)? {
+        let (record, baseline, created_on_open) = match save::load(&SeriesFormat, path)? {
             Some((record, baseline)) => {
                 record.require_review(setup)?;
                 if private_seed.is_some_and(|seed| seed != record.private_seed) {
@@ -1225,7 +1227,7 @@ impl Game {
                         "The supplied seed differs from this save.".into(),
                     ));
                 }
-                (record, baseline)
+                (record, baseline, false)
             }
             None => {
                 let seed = || getrandom::u64().map_err(|error| Refusal::Save(error.to_string()));
@@ -1243,14 +1245,20 @@ impl Game {
                     &record,
                     save::Write::Create,
                 )?;
-                (record, baseline)
+                (record, baseline, true)
             }
         };
         Ok(Self {
             record,
             path: path.to_owned(),
             baseline,
+            created_on_open,
         })
+    }
+
+    /// Whether this handle created the first committed record when it opened.
+    pub fn created_on_open(&self) -> bool {
+        self.created_on_open
     }
 
     pub fn observe(&self, seat: Seat) -> Observation {
