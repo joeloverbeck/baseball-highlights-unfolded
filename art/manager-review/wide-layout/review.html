@@ -27,7 +27,7 @@
 <body>
 <main>
 <h1>On Deck width comparison</h1>
-<p>Each board shows San Francisco's seed-0 opening hand with <b>Rookie Robot</b> selected and <b>Rookie Cyborg</b> hovered, so its two-row speed and PH help is open beside the live field and both footer actions are enabled. <b>Existing</b> is the native app at <code>5b786f3</code>. The three candidates were authored in VectorCraft and FigCraft. Their park is the native Harbor Arcade render, scaled to the candidate's pane height and padded to its width. The 38° vertical field of view makes this exact. Click a board to open it at full size.</p>
+<p>Each board shows San Francisco's seed-0 opening hand with <b>Rookie Robot</b> selected and <b>Rookie Cyborg</b> hovered, so its two-row speed and PH help is open beside the live field and both footer actions are enabled. <b>Existing</b> is the native app at <code>5b786f3</code>. The three candidates were authored in VectorCraft and FigCraft. Their park is the native Harbor Arcade render, scaled to the candidate's pane height. The camera has a fixed pose and a 38° vertical field of view, so this is exact for B and C, whose panes keep the native 1.73:1 aspect. A's wider pane is padded with the clear colour, which assumes nothing lies beside the stadium outside the native view. The native frame shows clear colour on all four sides of the stadium. Click a board to open it at full size.</p>
 <nav aria-label="Client size">
   <button type="button" data-size="3756" aria-pressed="true">3756 × 2074 (owner's maximized client)</button>
   <button type="button" data-size="1080" aria-pressed="false">1080 × 720 (minimum)</button>
@@ -36,23 +36,23 @@
 
 <h2>Measurements at 3756 × 2074</h2>
 <table>
-<thead><tr><th>Direction</th><th>Park pane</th><th>Park silhouette</th><th>Printed face</th><th>Unused width</th><th>At 1080 × 720</th></tr></thead>
+<thead><tr><th>Direction</th><th>Park pane</th><th>Park silhouette</th><th>Printed face</th><th>Side gutters</th><th>Right of faces</th><th>At 1080 × 720</th></tr></thead>
 <tbody>
-<tr><td>Existing</td><td class="num">836 × 484</td><td class="num">570 × 368</td><td class="num">501 × 697</td><td class="num">645 px</td><td>Approved Field and cards</td></tr>
-<tr><td>A · Wider field column</td><td class="num">1480 × 573</td><td class="num">676 × 437</td><td class="num">501 × 697</td><td class="num">0</td><td>Identical to existing</td></tr>
-<tr><td>B · Field over a paired desk</td><td class="num">1728 × 1002</td><td class="num">1182 × 764</td><td class="num">482 × 670</td><td class="num">0</td><td>Identical to existing</td></tr>
-<tr><td>C · Docked inspections</td><td class="num">1656 × 960</td><td class="num">1133 × 732</td><td class="num">501 × 697</td><td class="num">0</td><td>Inspections move to the footer</td></tr>
+<tr><td>Existing</td><td class="num">836 × 484</td><td class="num">570 × 368</td><td class="num">501 × 697</td><td class="num">645 px</td><td class="num">245 px</td><td>Approved Field and cards</td></tr>
+<tr><td>A · Wider field column</td><td class="num">1480 × 573</td><td class="num">676 × 437</td><td class="num">501 × 697</td><td class="num">0</td><td class="num">245 px</td><td>Identical to existing</td></tr>
+<tr><td>B · Field over a paired desk</td><td class="num">1728 × 1002</td><td class="num">1182 × 764</td><td class="num">482 × 670</td><td class="num">0</td><td class="num">69 px</td><td>Identical to existing</td></tr>
+<tr><td>C · Docked inspections</td><td class="num">1656 × 960</td><td class="num">1133 × 732</td><td class="num">501 × 697</td><td class="num">0</td><td class="num">69 px</td><td>Inspections move to the footer</td></tr>
 </tbody>
 </table>
-<p>The live regulation field uses 1986 × 1158 px at the same client size. The silhouette is the visible stadium inside the pane and is the best measure of how large the park looks. The PH help measures 847 × 346 px in every direction. All six faces keep the printed 174 : 242 ratio.</p>
+<p>The live regulation field uses 1986 × 1158 px at the same client size. The silhouette is the visible stadium inside the pane and is the best measure of how large the park looks. The PH help measures 847 × 346 px in every direction. All six faces keep the printed 174 : 242 ratio. As in the native view, the last line of the PH help touches its lower border. The layout rectangles in <code>private/measurements.json</code> show no overlap among help, park, club panel, faces and footer actions at 1080 × 720, 1280 × 800, 3756 × 2074 and 3840 × 2160. Boards are rendered only at the two compared sizes.</p>
 
 <h2>Tradeoffs</h2>
 <p><b>A · Wider field column</b> gives the existing column the spare width. The help and club panel still stack below the park, so the park can gain only 89 px of height. Most of the added width becomes empty margin, and the stadium grows by 19%. <b>A falls short of the brief's purpose</b>: the pane grows in both dimensions, but the park barely looks larger, and a 245 px margin remains to the right of the cards.</p>
-<p><b>B · Field over a paired desk</b> places the symbol help and the club panel side by side below the park. This happens once the window is at least about 16:9 (1.76:1). The park then takes the freed height, reaching 1728 × 1002 px with a stadium 2.1 times as large. That is the closest to the live field's 1986 × 1158 px, so the park changes size least when play starts. The faces shrink 4% at this size, to 482 × 670 px. At 1080 × 720 and other aspects below the switch, including 1280 × 800, B behaves as A.</p>
+<p><b>B · Field over a paired desk</b> places the symbol help and the club panel side by side below the park. This happens once the window is at least about 16:9 (1.76:1). The park then takes the freed height, reaching 1728 × 1002 px with a stadium 2.1 times as large. That is the closest to the live field's 1986 × 1158 px, so the park changes size least when play starts. The faces shrink 4% at this size, to 482 × 670 px. The switch is a step: crossing 1.76:1 makes the faces 10% smaller at once. Wider clients recover toward full size, reaching 0.92 at 3840 × 2160 and 0.96 here. At 1080 × 720 and other aspects below the switch, including 1280 × 800, B behaves as A.</p>
 <p><b>C · Docked inspections</b> moves <b>Buy Row</b>, <b>My On Deck</b> and both <b>Dugout</b> buttons into the footer at every size. The club counts move to the bottom of the column. The park reaches 1656 × 960 px with full-size faces and grows at any aspect (470 × 272 px at 1280 × 800). This changes the approved minimum-size layout. Inspection buttons share the footer with <b>Set On Deck</b>, with 145 px between them at 1080 × 720, and the column leaves empty space below the help at minimum size.</p>
 
 <h2>Recommendation</h2>
-<p class="rec">I recommend <b>B · Field over a paired desk</b>. It gives the park the largest view at your maximized size and keeps the inspections beside the field. It leaves the approved 1080 × 720 layout unchanged, at the cost of faces 4% smaller when maximized. Choose C if 16:10 desktops matter as much as 16:9, or if full-size faces outweigh moving the inspections into the footer. For other screens, B suggests a rule: spare width goes first to the field and the choices next to it, faces shrink only slightly, and minimum-size layouts stay as approved.</p>
+<p class="rec">I recommend <b>B · Field over a paired desk</b>. It gives the park the largest view at your maximized size and keeps the inspections beside the field. It leaves the approved 1080 × 720 layout unchanged, at the cost of faces 4% smaller when maximized. Choose C if 16:10 desktops matter as much as 16:9, or if full-size faces outweigh moving the inspections into the footer. No hybrid is shown. B and C serve the same decision, and combining them below 1.76:1 means docking the inspections at minimum size, which is C's main cost. For other screens, B suggests a rule: spare width goes first to the field and the choices next to it, faces shrink only slightly, and minimum-size layouts stay as approved.</p>
 </main>
 <script>
 const boards = {
