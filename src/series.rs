@@ -65,8 +65,22 @@ pub enum Action {
     Pass,
     StartGame,
     PlayCard { card: Card },
+    PinchHit { card: Card, source: PinchHitSource },
     CancelHit { target: HitBox },
     RemoveRunners { bases: [bool; 3] },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinchHitSource {
+    OnDeck,
+    Lineup,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct PinchHitOptions {
+    pub on_deck: bool,
+    pub lineup: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -87,6 +101,7 @@ pub enum Refusal {
     Unaffordable,
     Ineligible,
     CardNotInHand,
+    PinchHitUnavailable,
     HitChanged,
     InvalidRunners,
     Save(String),
@@ -103,6 +118,7 @@ impl fmt::Display for Refusal {
             Self::Unaffordable => "The buyer cannot afford this offer.",
             Self::Ineligible => "Choose an eligible player from the buyer’s In Play cards.",
             Self::CardNotInHand => "Choose a card from this manager’s hand.",
+            Self::PinchHitUnavailable => "Choose a PH-marked player and an available source.",
             Self::HitChanged => "That hit box is unavailable on the opposing play.",
             Self::InvalidRunners => "Choose eligible opposing bases within the printed limit.",
             Self::Save(error) => return write!(formatter, "Series save: {error}"),
@@ -147,6 +163,12 @@ pub enum Event {
     CardPlayed {
         seat: Seat,
         card: Card,
+    },
+    PinchHit {
+        seat: Seat,
+        outgoing: Card,
+        source: PinchHitSource,
+        recycled: usize,
     },
     FastballCancelled {
         seat: Seat,
@@ -196,6 +218,8 @@ pub enum Decision {
     StartGame,
     PlayCard {
         hand: Vec<Player>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pinch_hit: Option<PinchHitOptions>,
     },
     RemoveRunners {
         effect: RunnerRemoval,
@@ -458,6 +482,8 @@ struct Position {
     events: Vec<Event>,
     field_review: Option<Field>,
     opening: Option<Field>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recycle_random: Option<u64>,
 }
 
 impl Position {
@@ -520,6 +546,7 @@ impl Position {
             events: Vec::new(),
             field_review: None,
             opening: None,
+            recycle_random: None,
         }
     }
 
@@ -654,14 +681,14 @@ impl Position {
             if field.manager().is_some() {
                 field.decision(seat)
             } else if acting_manager == Some(seat) {
-                Some(Decision::PlayCard {
-                    hand: self.clubs[seat.index()]
-                        .hand
-                        .iter()
-                        .copied()
-                        .map(Player::public)
-                        .collect(),
-                })
+                let club = &self.clubs[seat.index()];
+                let hand: Vec<_> = club.hand.iter().copied().map(Player::public).collect();
+                let sources = club.pinch_hit_options();
+                let pinch_hit = (game_one
+                    && hand.iter().any(|player| player.pinch_hitter)
+                    && (sources.on_deck || sources.lineup))
+                    .then_some(sources);
+                Some(Decision::PlayCard { hand, pinch_hit })
             } else {
                 None
             }
@@ -732,7 +759,12 @@ impl Position {
         }
     }
 
-    fn apply(&mut self, choice: ManagerChoice, market_review: bool) -> Result<(), Refusal> {
+    fn apply(
+        &mut self,
+        choice: ManagerChoice,
+        market_review: bool,
+        private_seed: u64,
+    ) -> Result<(), Refusal> {
         if let Phase::GameOne { pending } = &mut self.phase
             && pending.contains(&true)
         {
@@ -761,14 +793,39 @@ impl Position {
             return match action {
                 Action::CancelHit { target } => field.cancel_hit(target, &mut self.events),
                 Action::RemoveRunners { bases } => field.remove_runners(bases, &mut self.events),
-                Action::PlayCard { card } if field.manager().is_none() => {
+                Action::PlayCard { card } | Action::PinchHit { card, .. }
+                    if field.manager().is_none() =>
+                {
                     let club = &mut self.clubs[seat.index()];
                     let index = club
                         .hand
                         .iter()
                         .position(|candidate| *candidate == card)
                         .ok_or(Refusal::CardNotInHand)?;
-                    club.in_play.push(club.hand.remove(index));
+                    let card = if let Action::PinchHit { source, .. } = action {
+                        if !matches!(self.phase, Phase::GameOne { .. }) {
+                            return Err(Refusal::WrongDecision);
+                        }
+                        // Recycles use a private stream independent of the initial deal.
+                        let mut random = SeededRandom::new(
+                            self.recycle_random
+                                .unwrap_or(private_seed ^ 0x2d42_4769_1f64_a3eb),
+                        );
+                        let (incoming, recycled) = club.pinch_hit(index, source, &mut random)?;
+                        if recycled > 0 {
+                            self.recycle_random = Some(random.state());
+                        }
+                        self.events.push(Event::PinchHit {
+                            seat,
+                            outgoing: card,
+                            source,
+                            recycled,
+                        });
+                        incoming
+                    } else {
+                        club.hand.remove(index)
+                    };
+                    club.in_play.push(card);
                     self.events.push(Event::CardPlayed { seat, card });
                     field.play_card(card, &mut self.events)
                 }
@@ -863,8 +920,16 @@ fn physical_cards(random: &mut SeededRandom) -> impl Fn(u8) -> Card + use<> {
 #[serde(tag = "review", rename_all = "snake_case")]
 enum StartingSetup {
     GameOne,
-    BuyRound { fixture: BuyRoundFixture },
-    Glove { fixture: GloveReview },
+    BuyRound {
+        fixture: BuyRoundFixture,
+    },
+    Glove {
+        fixture: GloveReview,
+    },
+    #[cfg(test)]
+    PinchHit {
+        fixture: game_one::tests::Fixture,
+    },
 }
 
 impl StartingSetup {
@@ -873,13 +938,15 @@ impl StartingSetup {
             Self::GameOne => Position::new_game_one(private_seed),
             Self::BuyRound { fixture } => Position::new(private_seed, fixture),
             Self::Glove { fixture } => Position::new_glove_review(private_seed, fixture),
+            #[cfg(test)]
+            Self::PinchHit { fixture } => fixture.position(private_seed),
         }
     }
 
     fn glove_review(self) -> Option<GloveReview> {
         match self {
-            Self::GameOne | Self::BuyRound { .. } => None,
             Self::Glove { fixture } => Some(fixture),
+            _ => None,
         }
     }
 
@@ -920,6 +987,14 @@ impl SavedSeries {
     }
 
     fn require_review(&self, setup: StartingSetup) -> Result<(), Refusal> {
+        #[cfg(test)]
+        if matches!(self.setup, StartingSetup::PinchHit { .. })
+            || matches!(setup, StartingSetup::PinchHit { .. })
+        {
+            return (self.setup == setup)
+                .then_some(())
+                .ok_or_else(|| Refusal::Save("Different Pinch Hit fixture.".into()));
+        }
         if matches!(self.setup, StartingSetup::GameOne) != matches!(setup, StartingSetup::GameOne)
             || self.setup.glove_review() != setup.glove_review()
             || self.setup.market_page() != setup.market_page()
@@ -968,7 +1043,11 @@ impl save::Format for SeriesFormat {
         let mut expected = payload.setup.position(payload.private_seed);
         for (index, &choice) in payload.choices.iter().enumerate() {
             expected
-                .apply(choice, payload.setup.market_page().is_some())
+                .apply(
+                    choice,
+                    payload.setup.market_page().is_some(),
+                    payload.private_seed,
+                )
                 .map_err(|error| format!("Cannot replay manager choice {}. {error}", index + 1))?;
         }
         (expected == payload.position)
@@ -1234,8 +1313,11 @@ impl Game {
             action: submission.action,
         };
         let mut next = self.record.clone();
-        next.position
-            .apply(choice, next.setup.market_page().is_some())?;
+        next.position.apply(
+            choice,
+            next.setup.market_page().is_some(),
+            next.private_seed,
+        )?;
         next.choices.push(choice);
         save::write(
             &SeriesFormat,

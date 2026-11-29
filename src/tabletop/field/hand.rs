@@ -2,7 +2,7 @@
 use super::{BACKGROUND, HELP_TOP, Layout, index as seat_index, opening, position};
 use crate::tabletop::{
     Prints, Session,
-    card_focus::{self, Interaction, Part, Region, Source, Target},
+    card_focus::{self, Interaction, Part, PinchFace, Region, Source, Target},
     card_help,
     controls::{self, CREAM, GOLD, INK, Input, picture, text},
 };
@@ -35,7 +35,7 @@ fn player(target: Target, view: &Observation) -> Option<(u8, Player)> {
             .as_ref()?
             .get(usize::from(index))?;
         Player::describe(*held)?
-    } else if let Some(Decision::PlayCard { hand }) = &view.decision {
+    } else if let Some(Decision::PlayCard { hand, .. }) = &view.decision {
         *hand.get(usize::from(index))?
     } else {
         return None;
@@ -99,6 +99,11 @@ pub(super) fn draw_face(
     } else {
         (4. * s, 2. * s)
     };
+    let frame = if matches!(target.source, Source::PinchHitFace(PinchFace::Outgoing, _)) {
+        opening::SELECTED
+    } else {
+        FRAME
+    };
     let button = controls::button(
         root,
         name,
@@ -120,7 +125,7 @@ pub(super) fn draw_face(
         .entity(button)
         .insert((
             region,
-            BorderColor::all(FRAME),
+            BorderColor::all(frame),
             Outline::new(px(outline_width), px(outline_offset), Color::NONE),
         ))
         .with_children(|button| {
@@ -150,6 +155,7 @@ fn disclose(
 ) {
     let s = layout.scale;
     let face = face_rect(layout, index);
+    let can_pinch_hit = super::pinch_hit::options(view, target).is_some();
     let gap = (OUTLINE + CLEARANCE) * s;
     let play_top = face.max.y + gap;
     let height = card_help::height(player, 1.9);
@@ -207,7 +213,13 @@ fn disclose(
             border: UiRect::all(px(3. * s)),
             ..position(Rect::from_corners(
                 face.min.with_y(play_top),
-                face.max.with_y(play_top + PLAY_HEIGHT * s),
+                face.max
+                    .with_x(if can_pinch_hit {
+                        face.min.x + face.width() * 0.60
+                    } else {
+                        face.max.x
+                    })
+                    .with_y(play_top + PLAY_HEIGHT * s),
             ))
         },
     );
@@ -222,6 +234,36 @@ fn disclose(
             BorderColor::all(GOLD),
         ))
         .with_children(|play| text(play, "Play", 23. * s, INK));
+
+    if can_pinch_hit {
+        let alternative = controls::button(
+            root,
+            Name::Component("pinch-hit-options".into()),
+            "Pinch hit…",
+            Input::OpenPinchHit(target),
+            GOLD,
+            Node {
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                border: UiRect::all(px(3. * s)),
+                ..position(Rect::from_corners(
+                    Vec2::new(face.min.x + face.width() * 0.63, play_top),
+                    face.max.with_y(play_top + PLAY_HEIGHT * s),
+                ))
+            },
+        );
+        root.commands()
+            .entity(alternative)
+            .insert((
+                Region {
+                    target,
+                    part: Part::Alternative,
+                },
+                PlayButton,
+                BorderColor::all(GOLD),
+            ))
+            .with_children(|button| text(button, "PH…", 23. * s, INK));
+    }
 }
 
 pub(in crate::tabletop) fn present(
@@ -239,7 +281,8 @@ pub(in crate::tabletop) fn present(
     let board = layout.single().ok();
     let opening = board.is_some_and(|(_, layout)| layout.opening);
     let visible = interaction.visible().filter(|target| match target.source {
-        Source::Hand(..) => ui.selection.is_none(),
+        Source::Hand(..) => ui.selection.is_none() && ui.pinch_card.is_none(),
+        Source::PinchHitFace(..) => ui.selection.is_none() && ui.pinch_card.is_some(),
         Source::Offer(..) => opening && ui.selection == Some(controls::Selection::BuyRow),
         _ => false,
     });
@@ -257,6 +300,9 @@ pub(in crate::tabletop) fn present(
             let view = session.game.observe(session.seat);
             let focused = match target.source {
                 Source::Offer(slot, _) => target.offer(&view).map(|offer| (slot - 1, offer.player)),
+                Source::PinchHitFace(..) => {
+                    super::pinch_hit::face(&view, &ui, target).map(|player| (0, player))
+                }
                 _ => player(target, &view),
             };
             if let Some((index, player)) = focused {
@@ -273,7 +319,9 @@ pub(in crate::tabletop) fn present(
                         Pickable::IGNORE,
                     ))
                     .with_children(|layer| {
-                        if layout.opening {
+                        if matches!(target.source, Source::PinchHitFace(..)) {
+                            super::pinch_hit::disclose(layer, *layout, player, &prints);
+                        } else if layout.opening {
                             opening::disclose(layer, *layout, target, player, &prints);
                         } else {
                             disclose(layer, *layout, &view, target, index, player, &prints);
@@ -286,15 +334,21 @@ pub(in crate::tabletop) fn present(
     for (region, outline) in &mut existing {
         if matches!(
             region.target.source,
-            Source::Hand(..) | Source::FieldControl(_)
+            Source::Hand(..) | Source::FieldControl(_) | Source::PinchHitFace(..)
         ) || (opening && matches!(region.target.source, Source::Offer(..)))
         {
-            let selected =
+            let opening_selected =
                 opening && region.part == Part::Face && Some(region.target) == ui.opening_card;
-            let color = if selected {
+            let pinch_selected = matches!(
+                region.target.source,
+                Source::PinchHitFace(PinchFace::Outgoing, _)
+            );
+            let color = if opening_selected {
                 opening::SELECTED
             } else if interaction.keyboard_focus() == Some(*region) {
                 FOCUS
+            } else if pinch_selected {
+                opening::SELECTED
             } else if region.part == Part::Face && Some(region.target) == visible {
                 if opening { opening::POINTED } else { GOLD }
             } else {

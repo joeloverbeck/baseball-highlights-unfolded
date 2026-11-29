@@ -23,13 +23,7 @@ pub(super) fn inspection(
     view: &Observation,
     selection: Option<Selection>,
 ) -> Option<Inspection<'_>> {
-    if view.next_game.is_none()
-        && !super::field::opening::on_opening_screen(view)
-        && !view
-            .field
-            .as_ref()
-            .is_some_and(|f| f.runner_choice.is_some())
-    {
+    if view.next_game.is_none() && view.field.is_none() {
         return None;
     }
     let Selection::Dugout(seat) = selection? else {

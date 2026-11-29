@@ -19,6 +19,10 @@ elif [ "${1-}" = --runner-targets ]; then
     shift
     script=scripts/native_runner_targets.py
     screen=4096x2304x24
+elif [ "${1-}" = --pinch-hit ]; then
+    shift
+    script=scripts/native_pinch_hit.py
+    screen=4096x2304x24
 elif [ "${1-}" = --game-one ]; then
     shift
     script=scripts/native_game_one.py

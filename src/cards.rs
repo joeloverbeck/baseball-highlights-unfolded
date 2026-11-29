@@ -103,6 +103,7 @@ const FASTBALL: &str = "Fastball (cancel a Natural's hits)";
 const CLUTCH_DOUBLE: &str = "Clutch (double with a runner on second or third)";
 const CLUTCH_SINGLE: &str = "Clutch (single with a runner on second or third)";
 const QUICK_EYE: &str = "Quick Eye (single against a Cyborg)";
+const QUICK_EYE_HOME_RUN: &str = "Quick Eye (home run against a Cyborg)";
 const CURVE: &str = "Curve (cancel a Robot's hits)";
 const SPIT_BALL: &str = "Spit Ball (cancel a Cyborg's hits)";
 const KNUCKLE_BALL: &str = "Knuckle Ball (reduce all hits by one base)";
@@ -114,7 +115,7 @@ pub(crate) enum Immediate {
     Walk,
     Fastball,
     Clutch(crate::Hit),
-    QuickEye,
+    QuickEye(crate::Hit),
     RemoveRunners(crate::RunnerRemoval),
     None,
 }
@@ -190,12 +191,7 @@ impl Player {
                 "Quick Eye (triple against a Cyborg)",
                 SINGLE,
             ),
-            100 => (
-                "Big Mo",
-                0,
-                "Quick Eye (home run against a Cyborg)",
-                SINGLES,
-            ),
+            100 => ("Big Mo", 0, QUICK_EYE_HOME_RUN, SINGLES),
             102 => ("Kong 35", 1, CLUTCH_SINGLE, HOME_RUN),
             103 => ("Sprint 36", 1, STOLEN_BASE, SINGLE_DOUBLE),
             104 => ("Speedo 42", 1, STOLEN_BASE, SINGLE_DOUBLE),
@@ -251,7 +247,8 @@ impl Player {
             FASTBALL => Immediate::Fastball,
             CLUTCH_DOUBLE => Immediate::Clutch(crate::Hit::Double),
             CLUTCH_SINGLE => Immediate::Clutch(crate::Hit::Single),
-            QUICK_EYE => Immediate::QuickEye,
+            QUICK_EYE => Immediate::QuickEye(crate::Hit::Single),
+            QUICK_EYE_HOME_RUN => Immediate::QuickEye(crate::Hit::HomeRun),
             PICK_OFF => Immediate::RemoveRunners(crate::RunnerRemoval::PickOff { count: 1 }),
             DOUBLE_PLAY => Immediate::RemoveRunners(crate::RunnerRemoval::DoublePlay),
             "" => Immediate::None,

@@ -12,6 +12,8 @@ Open the same save as NY with `cargo run --locked -- --seat ny`. Hover or focus 
 
 When both hands are ready, the Visitor selects an exact card and chooses **Play** in the opening desk’s footer. On subsequent turns, inspect the card you want and choose **Play** below its face. When Glove offers several targets, select a hit box to preview and choose **Use Glove** to commit. Close and reopen the save to resume a pending choice. For Pick Off or Double Play, select opposing runners by base in the Scorebook. Select a row again to clear it. Choose **Remove one runner**, **Remove 2 runners**, or **Keep all runners** to settle the pending hits. Both managers can inspect the Buy Row, their own On Deck card and both Dugouts during this decision. Regulation ends at **Visitor Save pending** after Home’s sixth card, with that card’s threats still on the field.
 
+For a PH-marked card, open **Pinch hit…** on the opening desk or **PH…** below its face on later turns. The Dugout rail shows the selected player, your On Deck face if available, and the back of the unseen Lineup top. Choose **Play normally**, **Use On Deck**, or **Draw from Lineup**. A substitution sends the selected player to the Dugout and resolves the incoming player. **Back to hand** returns to the selected card.
+
 The ordinary save is `baseball-highlights-unfolded/expert-game-one.json` under `$XDG_STATE_HOME` or `~/.local/state`. Use `--save FILE` with a new path for another series. Home is random on a fresh launch. For a reproducible opening, add `--seed 0` for NY Home or `--seed 2` for SF Home. Reopen the save without specifying its seed. Add `--agent-seat sf` or `--agent-seat ny` for the same private views and choices over JSON lines.
 
 ## Open the reviewed Buy Round
@@ -69,6 +71,8 @@ Before handing off a two-seat playtest, run the exact launcher command from outs
 Run `scripts/native-buy-round` on Ubuntu with Xvfb, xauth, xdotool, Pillow with X11 capture support, and the audited owner-local card collection. It uses the normal desktop binary on an isolated display to exercise primary and secondary clicks, both signings and refills, close and resume, and the face-down piles and Dugouts. It prints the adapter and the temporary directory containing captures, logs, and the scratch save. Use `--assets DIRECTORY` for another copy of the collection or set `WGPU_ADAPTER_NAME` to select an available Vulkan adapter.
 
 Run `scripts/native-buy-round --game-one` for both seeded Home assignments, private setup, read-only inspections and regulation through Home’s sixth play. The seed-0 regulation replay closes and reopens NY’s pending Glove on two identical single boxes, then continues to SF 5 / NY 2 with NY’s triple waiting at home. The script compares both manager seats with ordinary desktop clicks at 1080 × 720, 1280 × 800 and 3840 × 2160.
+
+Run `scripts/native-buy-round --pinch-hit` to compare all three PH choices through the two manager seats. It exercises the SF On Deck substitution and NY blind Lineup substitution at 1080 × 720, 1280 × 800 and 3840 × 2160, and checks each desktop save against the manager-seat result. The rules tests cover the empty-Lineup recycle and the six plays from Bases Loaded v5 RB 10–11.
 
 Run `cargo test --locked --bin baseball-highlights-unfolded runner_tests` for the Scorebook checks used in CI. They queue selection, focus movement and commitment in one UI update and check the Pick Off limit label. They run without a display or card art.
 

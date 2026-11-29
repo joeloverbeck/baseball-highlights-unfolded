@@ -18,10 +18,17 @@ use unfolded_tabletop::seat;
 const DWELL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PinchFace {
+    Outgoing,
+    OnDeck,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Source {
     Hand(u8, Card),
     InPlay(u8, Card),
     GloveFace(u8, Card),
+    PinchHitFace(PinchFace, Card),
     GloveBox(HitBox),
     UseGlove,
     Offer(u8, Card),
@@ -52,6 +59,7 @@ impl Target {
     fn order(self) -> (u8, u8) {
         match self.source {
             Source::Hand(index, _) | Source::InPlay(index, _) => (0, index),
+            Source::PinchHitFace(face, _) => (0, face as u8),
             Source::Offer(slot, _) | Source::GloveFace(slot, _) => (1, slot),
             Source::GloveBox(hit_box) => (2, hit_box.number),
             Source::Finish | Source::UseGlove => (3, 0),
@@ -72,6 +80,7 @@ pub(super) enum Part {
     Face,
     Help,
     Action,
+    Alternative,
     Gap,
 }
 
@@ -93,6 +102,12 @@ pub(super) struct Interaction {
 }
 
 impl Interaction {
+    pub(super) fn clear_disclosure(&mut self) {
+        self.hover.dismiss();
+        self.focus = None;
+        self.clicked = None;
+    }
+
     pub(super) fn click(&mut self, region: Region) {
         self.clicked = Some(region);
     }
@@ -256,6 +271,14 @@ pub(super) fn interact(
                 match focused_input {
                     Some(Input::SelectOpeningCard(region)) => {
                         controls::select_opening_card(&session, &mut ui, region.target);
+                    }
+                    Some(Input::OpenPinchHit(target)) => {
+                        controls::open_pinch_hit(&session, &mut ui, &mut interaction, *target);
+                        return;
+                    }
+                    Some(Input::ClosePinchHit) => {
+                        controls::close_pinch_hit(&mut ui, &mut interaction);
+                        return;
                     }
                     Some(Input::Submit(action)) => {
                         controls::submit(&mut session, &mut ui, action.clone());

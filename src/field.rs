@@ -410,8 +410,8 @@ impl Field {
             {
                 Some((hit, true))
             }
-            Immediate::QuickEye if opposing.is_some_and(Player::is_cyborg) => {
-                Some((Hit::Single, false))
+            Immediate::QuickEye(hit) if opposing.is_some_and(Player::is_cyborg) => {
+                Some((hit, false))
             }
             Immediate::RemoveRunners(effect) => {
                 if effect

@@ -895,7 +895,7 @@ pub(super) fn present(
                 Part::Action if region.target.source == Source::Finish => PAPER,
                 Part::Action => GOLD,
                 Part::Help => CREAM,
-                Part::Gap => continue,
+                Part::Gap | Part::Alternative => continue,
             }
         };
         border.set_if_neq(BorderColor::all(color));
