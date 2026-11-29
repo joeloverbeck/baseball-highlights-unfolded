@@ -45,3 +45,11 @@ A player brought in from **On Deck** or the unseen top of the **Lineup** in plac
 **Visitor Save**
 
 The Visitor’s optional defensive response to Home’s sixth play. The Visitor may reveal their **On Deck** player or the unseen top of their **Lineup**, resolve any defensive Immediate Action, and send the revealed player to the **Dugout** before Home’s remaining threats resolve.
+
+**Threatened hit**
+
+A hit box awaiting resolution. Each threatened hit has its own batter at home, even when several boxes on the same card show the same hit.
+
+**Runner**
+
+A player occupying first, second or third for a team. Each team keeps its own runners between plays, so both teams can occupy the same numbered base. Slow, Average and Fast determine advancement on subsequent hits.

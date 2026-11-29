@@ -1,0 +1,5669 @@
+{
+  "format": "vectorcraft",
+  "version": 4,
+  "generator": "VectorCraft 0.24.1",
+  "pdfCompatible": true,
+  "pdf": {
+    "mime": "application/pdf",
+    "data": "JVBERi0xLjcKJYCAgIAKCjEgMCBvYmoKPDwvVHlwZS9QYWdlcy9Db3VudCAxL0tpZHNbMyAwIFJdPj4KZW5kb2JqCjIgMCBvYmoKPDwvUHJvY1NldFsvUERGL1RleHQvSW1hZ2VDL0ltYWdlQl0+PgplbmRvYmoKMyAwIG9iago8PC9UeXBlL1BhZ2UvUmVzb3VyY2VzIDIgMCBSL01lZGlhQm94WzAgMCA3MDAgNTMwXS9CbGVlZEJveFswIDAgNzAwIDUzMF0vVHJpbUJveFswIDAgNzAwIDUzMF0vUGFyZW50IDEgMCBSL0NvbnRlbnRzIDQgMCBSPj4KZW5kb2JqCjQgMCBvYmoKPDwvTGVuZ3RoIDIwNzYvRmlsdGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnic7Vo9kt04Ds77FLjAsohfkieYeKaP4KrdCbqD2cTX3/pAUlKPx88uP1WtA3ciCg8EARD4AFL9FzFVqvQvPFwrfXqnWtijhzSnWkSHsMfIIWsTd/rvf3LOO7WK51s+MfmNzmelt5c/X/798vvLX/+4RrTqvQvWiFxPqRabRMMS1khqo3dic+Iq9EbcnVgdKzKJYbC43l7+JHclrkzvFK6TSqFCYtDIOYgVtM2Xc4ykwZTRSKTTGylXMh30RtKYrOfcyYUJYbFmRNU9ZewpJmNN2XyYw87UO72TdKN0j9ZKw7BGlWXRYppKjclvHJPfNr+NvvgX02Mnt7mRgWHlEbVTLfCwutIfv5HS519+/m4/v37Vz6Yuw1gwlGZeBxytSBcbcLTQZ2J3CF9hAJEPBLoNbNhH2WrMLaxviSvMkSKDuI7HIr9Px05jpI5enJBiz2vZSBgZw0g8lhu0DCau05WNXG5QMpiENZVsxOx3KGm5J1CyFycfd6jpJBxQEy7gfoeasDd9OSpF3KHkIGEYzuHEwjco2SpxipTBxanpDWo24LekmoNY7A41NQVBTSXUgeeVRF1yKJmy2/NKui0YStS7A4biKNXufA8OucnEIWO7C4fCdAGRW7sHiFyBu9OZehMQ6VhI5Kb3IJFrLCQy5tuQSDcUpRPugCJXGDy9eRcUKXAdprvehEXgnlhktd+FRSFtgZEr3wNGLm2BkdV2DxiF6EKjKfwxGsnoVYegr9duODzkMDtSi1MmSUCkNCP7hjO/U2SQBHwprZNlE/6syFZJfNZyIYs7DG9G4sgf6UEWdofITuK6SrkF3yCyC4kDM2UYmfc7RAaJoVrI6GTud+y49hVFJnFXFKmtMDKRm8IodMeRcb8pjkJiBZKx3RRIIbIiCUh8TyQF9xVKVuOmUAq2FUtW5Zux1IBrDKiM2iA04S7yr+HKAdVW8gaBuxGjOSLxTlwjD+0oo5p3BEEjz/Hd1mDY+s3MFr9zWzK8T7lvpI6rAvy613p8gB/Hqb1PlXFf4i2s1XSCoev8P2n9dUfvi6JabG6jXPcOjkYhqdl7954XPG8kgbo6FcXZJhUUxs0MVK5rMMCVZ3WTxe+sS4ajXc6rolRZcCez13rsaJ31D4r6qqO1GHTHgfCP3yjoM0n1UnEEa5HPd9LKJXpXIR5equA0paMXZY5+odmwMvSc+emR975LFeGiyPwh+YQqrXDtgUaiFm2uRjqk9MGqF5q1XgLFZ818XhVtxXsjRTvUkYzKUlwGruiQdKS9FZtXdvluIQUN857xvAqupVsnFcsnVGhl2ACGNy61CzamS6le0R4cNLMo7HLMfF6VVguabTXO5zupaNEYWHZEMUVh0RYltEK9g2YysFnHzOdV6VG0kXrDA4r00gaSKh+Ni/B+M9YSunmfXlqrFPTe2iAW2KRqRbiqklorbBqdNLy0PrA1J200eOuY+UiVxEHH+ueFtU2czCvkDQLvWSQQ7AAXL4n4JDaK4g+AmCO70Mw1Z3w6oeQxgKxb1VpWK5332YcWee6U7qQJVKBJXhQbX2nge7QOoyZkw1/tWhT2BQRLFoH3pTSQ0IGw/XFXcJaZtlH6UiRXndki0RC1qx2RFafp1Q4s/bBGtOOU4RlE9YvN054CETqd1LlAMVLTok0CoZpL4YlNivU7yCGXCXgxBw9G2vf0PQEBADmq4DnEg4yFjwlLn0+PC/YRkuMogm19QoFRFqQ2Nwi24K55jjI289dzZN+OhZ2A/exicnc0m8zMtvxMApqjlhty/qThs8UPrDH3HbGgjtNWfgYBraVFZldayA+tkRGVdgjgajYJoKUdCegn7UftMM97MNgxR9DZ00s7kud+HLQ14zEa8EwehLdk9yrIKEGWtb7CGy12liqMgqEWqXrhPHh42oQnglLy16Tiw9Lmxth7cmBkOffgdp4ynMGxJSdVTu6lx7fCOu3B6MD8BApnwAMXfEn6GU16/SGTcn/sNGZXDE9c2LXC5wjRh99qqtSOStI/vMWVd8JR0jllIxOdRMfxNvA2AelKtw9zDF83pzvrUdWOlS40QNc8yYPXDnsOC8wPqybyrE1YXvhGtM+Kx9cQr0X21VQGSMsA+eXTjz59cABGT5FfwzWhY4amTPA93IjRzhxvZ57hc9bMs7Azz6Kf3BjPLc7RypzNjYyCjJlnWzKoufbiXno8ho5D81r8qPnZLMnwC3j8hEZ9fXdWlOvHTdKN+rlJcdpzxQ8/M+3IPp9XI9BqXPHj8hZX3pnzWOHEAnxmPXECdk78wHn1Qv8wJyB5tUZf4seFhl7dto4RX+JHHEgHG/O33IflhbdnQyTh45dL/+bS12caENH8r5U8oOI2ZaaQRKaBoQHVmk9Aluavk9pOboxnmOVo1uODW9Fv4+pIwLElg5prL+6lx2MU6fNU1ZBleVyY+DiPLSeI/IQ2vf6YTblDflqzUs5woJd9XDXdIxXomsAmff+Kq5fLW7vyzqMtVpCd5jjumuymIa2U2dTYB/qHOTgqT1k6YSWuK11oY/JOHXUfwi8WaBxWzXZo7cLywk0tyC+f/s2nT2GICVnev+fI82yVzWRmRR5sRz6BWzO/kupxcmNs6wxPZrrK8OK2OmXYbF2X5KTKyb30uAVDfkKbnsAQs9OanXOGM9c+xgD3VgYa8nEeOto1Fy9v/oE3fYAV9ECHPCj3423gLf2gV7p/mOOyZfmmXVa60NriTR2PtupiwdFcpY1YZe7C8sJNGPLLp/TRp68vv/8Psgi9FwplbmRzdHJlYW0KZW5kb2JqCjUgMCBvYmoKPDwvVGl0bGUoU3BsaXQgUGF2aWxpb24pL0NyZWF0b3IoVmVjdG9yQ3JhZnQpL1Byb2R1Y2VyKFZlY3RvckNyYWZ0KS9Nb2REYXRlKEQ6MjAyNjExMjkxNjQyMDZaKS9DcmVhdGlvbkRhdGUoRDoyMDI2MTEyOTE2NDIwNFopPj4KZW5kb2JqCjYgMCBvYmoKPDwvTGVuZ3RoIDExMzIvVHlwZS9NZXRhZGF0YS9TdWJ0eXBlL1hNTD4+CnN0cmVhbQo8P3hwYWNrZXQgYmVnaW49Iu+7vyIgaWQ9Ilc1TTBNcENlaGlIenJlU3pOVGN6a2M5ZCI/Pjx4OnhtcG1ldGEgeG1sbnM6eD0iYWRvYmU6bnM6bWV0YS8iIHg6eG1wdGs9InhtcC13cml0ZXIiPjxyZGY6UkRGIHhtbG5zOnJkZj0iaHR0cDovL3d3dy53My5vcmcvMTk5OS8wMi8yMi1yZGYtc3ludGF4LW5zIyI+PHJkZjpEZXNjcmlwdGlvbiByZGY6YWJvdXQ9IiIgeG1sbnM6ZGM9Imh0dHA6Ly9wdXJsLm9yZy9kYy9lbGVtZW50cy8xLjEvIiAgeG1sbnM6eG1wPSJodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvIiAgeG1sbnM6eG1wTU09Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC9tbS8iICB4bWxuczp4bXBUUGc9Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC90L3BnLyIgIHhtbG5zOnBkZj0iaHR0cDovL25zLmFkb2JlLmNvbS9wZGYvMS4zLyIgPjxkYzp0aXRsZT48cmRmOkFsdD48cmRmOmxpIHhtbDpsYW5nPSJ4LWRlZmF1bHQiPlNwbGl0IFBhdmlsaW9uPC9yZGY6bGk+PC9yZGY6QWx0PjwvZGM6dGl0bGU+PHhtcDpDcmVhdG9yVG9vbD5WZWN0b3JDcmFmdDwveG1wOkNyZWF0b3JUb29sPjxwZGY6UHJvZHVjZXI+VmVjdG9yQ3JhZnQ8L3BkZjpQcm9kdWNlcj48ZGM6bGFuZ3VhZ2U+PHJkZjpCYWc+PHJkZjpsaT5lbi1VUzwvcmRmOmxpPjwvcmRmOkJhZz48L2RjOmxhbmd1YWdlPjx4bXA6TW9kaWZ5RGF0ZT4yMDI2LTExLTI5VDE2OjQyOjA2KzAwOjAwPC94bXA6TW9kaWZ5RGF0ZT48eG1wOkNyZWF0ZURhdGU+MjAyNi0xMS0yOVQxNjo0MjowNCswMDowMDwveG1wOkNyZWF0ZURhdGU+PHhtcFRQZzpOUGFnZXM+MTwveG1wVFBnOk5QYWdlcz48ZGM6Zm9ybWF0PmFwcGxpY2F0aW9uL3BkZjwvZGM6Zm9ybWF0Pjx4bXBNTTpJbnN0YW5jZUlEPm9jZ1lFQ3BhOEREUUhXdEdwTGR1K2c9PTwveG1wTU06SW5zdGFuY2VJRD48eG1wTU06RG9jdW1lbnRJRD5vY2dZRUNwYThERFFIV3RHcExkdStnPT08L3htcE1NOkRvY3VtZW50SUQ+PHhtcE1NOlJlbmRpdGlvbkNsYXNzPmRlZmF1bHQ8L3htcE1NOlJlbmRpdGlvbkNsYXNzPjxwZGY6UERGVmVyc2lvbj4xLjc8L3BkZjpQREZWZXJzaW9uPjwvcmRmOkRlc2NyaXB0aW9uPjwvcmRmOlJERj48L3g6eG1wbWV0YT48P3hwYWNrZXQgZW5kPSJyIj8+CmVuZHN0cmVhbQplbmRvYmoKNyAwIG9iago8PC9WaWV3ZXJQcmVmZXJlbmNlczw8L0Rpc3BsYXlEb2NUaXRsZSB0cnVlPj4vVHlwZS9DYXRhbG9nL1BhZ2VzIDEgMCBSL01ldGFkYXRhIDYgMCBSL0xhbmcoZW4tVVMpPj4KZW5kb2JqCnhyZWYKMCA4CjAwMDAwMDAwMDAgNjU1MzUgZg0KMDAwMDAwMDAxNiAwMDAwMCBuDQowMDAwMDAwMDY3IDAwMDAwIG4NCjAwMDAwMDAxMjAgMDAwMDAgbg0KMDAwMDAwMDI1OSAwMDAwMCBuDQowMDAwMDAyNDA0IDAwMDAwIG4NCjAwMDAwMDI1NDggMDAwMDAgbg0KMDAwMDAwMzc1NiAwMDAwMCBuDQp0cmFpbGVyCjw8L1NpemUgOC9Sb290IDcgMCBSL0luZm8gNSAwIFIvSURbKG9jZ1lFQ3BhOEREUUhXdEdwTGR1K2c9PSkob2NnWUVDcGE4RERRSFd0R3BMZHUrZz09KV0+PgpzdGFydHhyZWYKMzg3MQolJUVPRg=="
+  },
+  "document": {
+    "version": 3,
+    "title": "Split Pavilion",
+    "units": "Pixels",
+    "rulers": "artboard",
+    "color_mode": "Rgb",
+    "artboards": [
+      {
+        "id": 1,
+        "name": "Artboard 1",
+        "rect": {
+          "x0": 0.0,
+          "y0": 0.0,
+          "x1": 700.0,
+          "y1": 530.0
+        },
+        "show_center_mark": false,
+        "show_cross_hairs": false
+      }
+    ],
+    "layers": [
+      {
+        "id": 1,
+        "name": "Layer 1",
+        "kind": {
+          "type": "layer",
+          "color": {
+            "Preset": 0
+          },
+          "template": false,
+          "printable": true,
+          "children": [
+            {
+              "id": 2,
+              "name": "Site",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.15686275,
+                        "g": 0.23921569,
+                        "b": 0.23137255
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "none"
+                    },
+                    "width": 1.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            0.0,
+                            0.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            700.0,
+                            0.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            700.0,
+                            530.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            0.0,
+                            530.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 3,
+              "name": "Grandstand footprint",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.67058825,
+                        "g": 0.6156863,
+                        "b": 0.47058824
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.75686276,
+                        "g": 0.7019608,
+                        "b": 0.5882353
+                      }
+                    },
+                    "width": 3.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            47.0,
+                            207.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            145.0,
+                            102.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            185.0,
+                            135.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            71.0,
+                            245.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    },
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            553.0,
+                            101.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            653.0,
+                            207.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            632.0,
+                            240.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            516.0,
+                            137.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    },
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            54.0,
+                            270.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            97.0,
+                            228.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            310.0,
+                            439.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            271.0,
+                            480.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    },
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            646.0,
+                            270.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            603.0,
+                            228.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            390.0,
+                            439.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            429.0,
+                            480.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    },
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            151.0,
+                            88.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            284.0,
+                            30.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            300.0,
+                            94.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            202.0,
+                            135.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    },
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            549.0,
+                            88.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            416.0,
+                            30.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            400.0,
+                            94.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            498.0,
+                            135.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 4,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            155.0,
+                            94.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            284.0,
+                            38.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 5,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            53.0,
+                            207.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            149.0,
+                            109.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 6,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            158.0,
+                            99.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            285.5,
+                            45.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 7,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            57.0,
+                            210.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            153.0,
+                            112.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 8,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            161.0,
+                            104.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            287.0,
+                            52.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 9,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            61.0,
+                            213.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            157.0,
+                            115.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 10,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            164.0,
+                            109.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            288.5,
+                            59.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 11,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            65.0,
+                            216.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            161.0,
+                            118.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 12,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            167.0,
+                            114.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            290.0,
+                            66.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 13,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            69.0,
+                            219.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            165.0,
+                            121.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 14,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            170.0,
+                            119.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            291.5,
+                            73.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 15,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            73.0,
+                            222.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            169.0,
+                            124.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 16,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            173.0,
+                            124.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            293.0,
+                            80.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 17,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            77.0,
+                            225.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            173.0,
+                            127.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 18,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            545.0,
+                            94.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            416.0,
+                            38.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 19,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            647.0,
+                            207.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            551.0,
+                            109.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 20,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            542.0,
+                            99.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            414.5,
+                            45.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 21,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            643.0,
+                            210.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            547.0,
+                            112.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 22,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            539.0,
+                            104.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            413.0,
+                            52.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 23,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            639.0,
+                            213.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            543.0,
+                            115.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 24,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            536.0,
+                            109.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            411.5,
+                            59.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 25,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            635.0,
+                            216.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            539.0,
+                            118.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 26,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            533.0,
+                            114.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            410.0,
+                            66.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 27,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            631.0,
+                            219.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            535.0,
+                            121.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 28,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            530.0,
+                            119.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            408.5,
+                            73.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 29,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            627.0,
+                            222.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            531.0,
+                            124.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 30,
+              "name": "Pavilion terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.43529412,
+                        "g": 0.42745098,
+                        "b": 0.3372549
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            527.0,
+                            124.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            407.0,
+                            80.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 31,
+              "name": "Bleacher terraces",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.45490196,
+                        "g": 0.43529412,
+                        "b": 0.34117648
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            623.0,
+                            225.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            527.0,
+                            127.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 32,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            62.0,
+                            265.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            274.0,
+                            473.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 33,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            66.0,
+                            262.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            278.0,
+                            470.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 34,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            70.0,
+                            259.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            282.0,
+                            467.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 35,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            74.0,
+                            256.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            286.0,
+                            464.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 36,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            78.0,
+                            253.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            290.0,
+                            461.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 37,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            82.0,
+                            250.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            294.0,
+                            458.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 38,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            86.0,
+                            247.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            298.0,
+                            455.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 39,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            638.0,
+                            265.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            426.0,
+                            473.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 40,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            634.0,
+                            262.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            422.0,
+                            470.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 41,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            630.0,
+                            259.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            418.0,
+                            467.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 42,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            626.0,
+                            256.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            414.0,
+                            464.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 43,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            622.0,
+                            253.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            410.0,
+                            461.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 44,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            618.0,
+                            250.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            406.0,
+                            458.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 45,
+              "name": "Baseline seats",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.29803923,
+                        "g": 0.38431373,
+                        "b": 0.36862746
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            614.0,
+                            247.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            402.0,
+                            455.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 46,
+              "name": "Warning track and fence",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.7294118,
+                        "g": 0.60784316,
+                        "b": 0.46666667
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.9019608,
+                        "g": 0.80784315,
+                        "b": 0.5764706
+                      }
+                    },
+                    "width": 4.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            115.0,
+                            201.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            184.0,
+                            138.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            258.0,
+                            106.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            306.0,
+                            103.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            316.0,
+                            90.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            384.0,
+                            90.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            394.0,
+                            103.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            444.0,
+                            106.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            517.0,
+                            138.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            585.0,
+                            201.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            350.0,
+                            436.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 47,
+              "name": "Outfield grass",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.3137255,
+                        "g": 0.49803922,
+                        "b": 0.36862746
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "none"
+                    },
+                    "width": 1.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            123.0,
+                            202.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            188.0,
+                            145.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            260.0,
+                            113.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            311.0,
+                            110.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            321.0,
+                            97.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            380.0,
+                            97.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            390.0,
+                            110.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            442.0,
+                            113.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            513.0,
+                            145.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            577.0,
+                            202.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            350.0,
+                            429.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 48,
+              "name": "Mowing arc",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.34901962,
+                        "g": 0.5372549,
+                        "b": 0.40392157
+                      }
+                    },
+                    "width": 6.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            205.065,
+                            276.065
+                          ],
+                          "out": [
+                            301.68833333333333,
+                            195.02166666666668
+                          ]
+                        },
+                        {
+                          "p": [
+                            494.935,
+                            276.065
+                          ],
+                          "in": [
+                            398.31166666666667,
+                            195.02166666666668
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 49,
+              "name": "Mowing arc",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.34901962,
+                        "g": 0.5372549,
+                        "b": 0.40392157
+                      }
+                    },
+                    "width": 6.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            221.326,
+                            292.326
+                          ],
+                          "out": [
+                            307.10866666666664,
+                            220.37533333333334
+                          ]
+                        },
+                        {
+                          "p": [
+                            478.674,
+                            292.326
+                          ],
+                          "in": [
+                            392.89133333333336,
+                            220.37533333333334
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 50,
+              "name": "Mowing arc",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.34901962,
+                        "g": 0.5372549,
+                        "b": 0.40392157
+                      }
+                    },
+                    "width": 6.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            237.587,
+                            308.587
+                          ],
+                          "out": [
+                            312.529,
+                            245.72899999999998
+                          ]
+                        },
+                        {
+                          "p": [
+                            462.413,
+                            308.587
+                          ],
+                          "in": [
+                            387.471,
+                            245.72899999999998
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 51,
+              "name": "Mowing arc",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.34901962,
+                        "g": 0.5372549,
+                        "b": 0.40392157
+                      }
+                    },
+                    "width": 6.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            253.848,
+                            324.848
+                          ],
+                          "out": [
+                            317.94933333333336,
+                            271.0826666666667
+                          ]
+                        },
+                        {
+                          "p": [
+                            446.152,
+                            324.848
+                          ],
+                          "in": [
+                            382.05066666666664,
+                            271.0826666666667
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 52,
+              "name": "Mowing arc",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.34901962,
+                        "g": 0.5372549,
+                        "b": 0.40392157
+                      }
+                    },
+                    "width": 6.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            270.10900000000004,
+                            341.10900000000004
+                          ],
+                          "out": [
+                            323.36966666666666,
+                            296.4363333333334
+                          ]
+                        },
+                        {
+                          "p": [
+                            429.89099999999996,
+                            341.10900000000004
+                          ],
+                          "in": [
+                            376.63033333333334,
+                            296.4363333333334
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 53,
+              "name": "Mowing arc",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.34901962,
+                        "g": 0.5372549,
+                        "b": 0.40392157
+                      }
+                    },
+                    "width": 6.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            286.37,
+                            357.37
+                          ],
+                          "out": [
+                            328.79,
+                            321.79
+                          ]
+                        },
+                        {
+                          "p": [
+                            413.63,
+                            357.37
+                          ],
+                          "in": [
+                            371.21,
+                            321.79
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 54,
+              "name": "Mowing arc",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.34901962,
+                        "g": 0.5372549,
+                        "b": 0.40392157
+                      }
+                    },
+                    "width": 6.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            302.631,
+                            373.631
+                          ],
+                          "out": [
+                            334.2103333333333,
+                            347.14366666666666
+                          ]
+                        },
+                        {
+                          "p": [
+                            397.369,
+                            373.631
+                          ],
+                          "in": [
+                            365.7896666666667,
+                            347.14366666666666
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 55,
+              "name": "Infield skin",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.7647059,
+                        "g": 0.5686275,
+                        "b": 0.40784314
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "none"
+                    },
+                    "width": 1.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            350.0,
+                            429.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            247.0,
+                            326.0
+                          ],
+                          "out": [
+                            315.66666666666663,
+                            249.33333333333334
+                          ]
+                        },
+                        {
+                          "p": [
+                            453.0,
+                            326.0
+                          ],
+                          "in": [
+                            384.33333333333337,
+                            249.33333333333334
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 56,
+              "name": "Infield grass",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.3882353,
+                        "g": 0.54901963,
+                        "b": 0.4
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "none"
+                    },
+                    "width": 1.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            350.0,
+                            410.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            285.0,
+                            345.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            350.0,
+                            280.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            415.0,
+                            345.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 57,
+              "name": "Foul lines",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 1.0,
+                        "g": 0.94509804,
+                        "b": 0.80784315
+                      }
+                    },
+                    "width": 2.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            112.0,
+                            184.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            350.0,
+                            422.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            588.0,
+                            184.0
+                          ]
+                        }
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 58,
+              "name": "Baserunning path",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "none"
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.9019608,
+                        "g": 0.76862746,
+                        "b": 0.60784316
+                      }
+                    },
+                    "width": 4.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            350.0,
+                            422.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            427.0,
+                            345.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            350.0,
+                            268.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            273.0,
+                            345.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 59,
+              "name": "Pitcher's mound",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.7529412,
+                        "g": 0.57254905,
+                        "b": 0.40784314
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "none"
+                    },
+                    "width": 1.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            338.0,
+                            345.0
+                          ],
+                          "in": [
+                            338.0,
+                            338.37258300203047
+                          ],
+                          "out": [
+                            338.0,
+                            351.62741699796953
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            350.0,
+                            357.0
+                          ],
+                          "in": [
+                            343.37258300203047,
+                            357.0
+                          ],
+                          "out": [
+                            356.62741699796953,
+                            357.0
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            362.0,
+                            345.0
+                          ],
+                          "in": [
+                            362.0,
+                            351.62741699796953
+                          ],
+                          "out": [
+                            362.0,
+                            338.37258300203047
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            350.0,
+                            333.0
+                          ],
+                          "in": [
+                            356.62741699796953,
+                            333.0
+                          ],
+                          "out": [
+                            343.37258300203047,
+                            333.0
+                          ],
+                          "kind": "Smooth"
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 60,
+              "name": "Pitching rubber",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.9647059,
+                        "g": 0.9137255,
+                        "b": 0.7921569
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "none"
+                    },
+                    "width": 1.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            346.0,
+                            344.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            354.0,
+                            344.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            354.0,
+                            346.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            346.0,
+                            346.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 61,
+              "name": "Bag",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 1.0,
+                        "g": 0.972549,
+                        "b": 0.8666667
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "none"
+                    },
+                    "width": 1.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            427.0,
+                            339.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            433.0,
+                            345.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            427.0,
+                            351.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            421.0,
+                            345.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 62,
+              "name": "Bag",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 1.0,
+                        "g": 0.972549,
+                        "b": 0.8666667
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "none"
+                    },
+                    "width": 1.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            350.0,
+                            262.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            356.0,
+                            268.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            350.0,
+                            274.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            344.0,
+                            268.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 63,
+              "name": "Bag",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 1.0,
+                        "g": 0.972549,
+                        "b": 0.8666667
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "none"
+                    },
+                    "width": 1.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            273.0,
+                            339.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            279.0,
+                            345.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            273.0,
+                            351.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            267.0,
+                            345.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 64,
+              "name": "Plate",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 1.0,
+                        "g": 0.972549,
+                        "b": 0.8666667
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "none"
+                    },
+                    "width": 1.0
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            345.0,
+                            416.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            355.0,
+                            416.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            355.0,
+                            421.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            350.0,
+                            426.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            345.0,
+                            421.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 65,
+              "name": "Team socket",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.16078432,
+                        "g": 0.24313726,
+                        "b": 0.21960784
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.9607843,
+                        "g": 0.9372549,
+                        "b": 0.8627451
+                      }
+                    },
+                    "width": 1.3
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            332.0,
+                            258.0
+                          ],
+                          "in": [
+                            332.0,
+                            254.13400675118444
+                          ],
+                          "out": [
+                            332.0,
+                            261.8659932488155
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            339.0,
+                            265.0
+                          ],
+                          "in": [
+                            335.1340067511845,
+                            265.0
+                          ],
+                          "out": [
+                            342.8659932488155,
+                            265.0
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            346.0,
+                            258.0
+                          ],
+                          "in": [
+                            346.0,
+                            261.8659932488155
+                          ],
+                          "out": [
+                            346.0,
+                            254.13400675118444
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            339.0,
+                            251.0
+                          ],
+                          "in": [
+                            342.8659932488155,
+                            251.0
+                          ],
+                          "out": [
+                            335.1340067511845,
+                            251.0
+                          ],
+                          "kind": "Smooth"
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 66,
+              "name": "Pawn marker",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.9607843,
+                        "g": 0.9372549,
+                        "b": 0.8627451
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.14901961,
+                        "g": 0.21960784,
+                        "b": 0.22745098
+                      }
+                    },
+                    "width": 1.7
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            334.0,
+                            258.0
+                          ],
+                          "out": [
+                            332.6666666666667,
+                            256.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            336.0,
+                            250.0
+                          ],
+                          "in": [
+                            333.3333333333333,
+                            253.33333333333334
+                          ],
+                          "out": [
+                            337.3333333333333,
+                            248.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            336.0,
+                            245.0
+                          ],
+                          "in": [
+                            337.3333333333333,
+                            246.33333333333334
+                          ],
+                          "out": [
+                            334.0,
+                            241.66666666666666
+                          ]
+                        },
+                        {
+                          "p": [
+                            339.0,
+                            239.0
+                          ],
+                          "in": [
+                            335.0,
+                            239.66666666666666
+                          ],
+                          "out": [
+                            343.0,
+                            239.66666666666666
+                          ]
+                        },
+                        {
+                          "p": [
+                            342.0,
+                            245.0
+                          ],
+                          "in": [
+                            344.0,
+                            241.66666666666666
+                          ],
+                          "out": [
+                            340.6666666666667,
+                            246.33333333333334
+                          ]
+                        },
+                        {
+                          "p": [
+                            342.0,
+                            250.0
+                          ],
+                          "in": [
+                            340.6666666666667,
+                            248.0
+                          ],
+                          "out": [
+                            344.6666666666667,
+                            253.33333333333334
+                          ]
+                        },
+                        {
+                          "p": [
+                            344.0,
+                            258.0
+                          ],
+                          "in": [
+                            345.3333333333333,
+                            256.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 67,
+              "name": "Team socket",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.2,
+                        "g": 0.30588236,
+                        "b": 0.28627452
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.28627452,
+                        "g": 0.5529412,
+                        "b": 0.88235295
+                      }
+                    },
+                    "width": 1.3
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            354.0,
+                            258.0
+                          ],
+                          "in": [
+                            354.0,
+                            254.13400675118444
+                          ],
+                          "out": [
+                            354.0,
+                            261.8659932488155
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            361.0,
+                            265.0
+                          ],
+                          "in": [
+                            357.1340067511845,
+                            265.0
+                          ],
+                          "out": [
+                            364.8659932488155,
+                            265.0
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            368.0,
+                            258.0
+                          ],
+                          "in": [
+                            368.0,
+                            261.8659932488155
+                          ],
+                          "out": [
+                            368.0,
+                            254.13400675118444
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            361.0,
+                            251.0
+                          ],
+                          "in": [
+                            364.8659932488155,
+                            251.0
+                          ],
+                          "out": [
+                            357.1340067511845,
+                            251.0
+                          ],
+                          "kind": "Smooth"
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 68,
+              "name": "Pawn marker",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.19607843,
+                        "g": 0.30588236,
+                        "b": 0.36078432
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.28627452,
+                        "g": 0.5529412,
+                        "b": 0.88235295
+                      }
+                    },
+                    "width": 1.7
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            356.0,
+                            258.0
+                          ],
+                          "out": [
+                            354.6666666666667,
+                            256.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            358.0,
+                            250.0
+                          ],
+                          "in": [
+                            355.3333333333333,
+                            253.33333333333334
+                          ],
+                          "out": [
+                            359.3333333333333,
+                            248.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            358.0,
+                            245.0
+                          ],
+                          "in": [
+                            359.3333333333333,
+                            246.33333333333334
+                          ],
+                          "out": [
+                            356.0,
+                            241.66666666666666
+                          ]
+                        },
+                        {
+                          "p": [
+                            361.0,
+                            239.0
+                          ],
+                          "in": [
+                            357.0,
+                            239.66666666666666
+                          ],
+                          "out": [
+                            365.0,
+                            239.66666666666666
+                          ]
+                        },
+                        {
+                          "p": [
+                            364.0,
+                            245.0
+                          ],
+                          "in": [
+                            366.0,
+                            241.66666666666666
+                          ],
+                          "out": [
+                            362.6666666666667,
+                            246.33333333333334
+                          ]
+                        },
+                        {
+                          "p": [
+                            364.0,
+                            250.0
+                          ],
+                          "in": [
+                            362.6666666666667,
+                            248.0
+                          ],
+                          "out": [
+                            366.6666666666667,
+                            253.33333333333334
+                          ]
+                        },
+                        {
+                          "p": [
+                            366.0,
+                            258.0
+                          ],
+                          "in": [
+                            367.3333333333333,
+                            256.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 69,
+              "name": "Team socket",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.16078432,
+                        "g": 0.24313726,
+                        "b": 0.21960784
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.85490197,
+                        "g": 0.3254902,
+                        "b": 0.3019608
+                      }
+                    },
+                    "width": 1.3
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            323.0,
+                            439.0
+                          ],
+                          "in": [
+                            323.0,
+                            435.1340067511845
+                          ],
+                          "out": [
+                            323.0,
+                            442.8659932488155
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            330.0,
+                            446.0
+                          ],
+                          "in": [
+                            326.1340067511845,
+                            446.0
+                          ],
+                          "out": [
+                            333.8659932488155,
+                            446.0
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            337.0,
+                            439.0
+                          ],
+                          "in": [
+                            337.0,
+                            442.8659932488155
+                          ],
+                          "out": [
+                            337.0,
+                            435.1340067511845
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            330.0,
+                            432.0
+                          ],
+                          "in": [
+                            333.8659932488155,
+                            432.0
+                          ],
+                          "out": [
+                            326.1340067511845,
+                            432.0
+                          ],
+                          "kind": "Smooth"
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 70,
+              "name": "Pawn marker",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.85490197,
+                        "g": 0.3254902,
+                        "b": 0.3019608
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.14901961,
+                        "g": 0.21960784,
+                        "b": 0.22745098
+                      }
+                    },
+                    "width": 1.7
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            325.0,
+                            439.0
+                          ],
+                          "out": [
+                            323.6666666666667,
+                            437.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            327.0,
+                            431.0
+                          ],
+                          "in": [
+                            324.3333333333333,
+                            434.3333333333333
+                          ],
+                          "out": [
+                            328.3333333333333,
+                            429.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            327.0,
+                            426.0
+                          ],
+                          "in": [
+                            328.3333333333333,
+                            427.3333333333333
+                          ],
+                          "out": [
+                            325.0,
+                            422.6666666666667
+                          ]
+                        },
+                        {
+                          "p": [
+                            330.0,
+                            420.0
+                          ],
+                          "in": [
+                            326.0,
+                            420.6666666666667
+                          ],
+                          "out": [
+                            334.0,
+                            420.6666666666667
+                          ]
+                        },
+                        {
+                          "p": [
+                            333.0,
+                            426.0
+                          ],
+                          "in": [
+                            335.0,
+                            422.6666666666667
+                          ],
+                          "out": [
+                            331.6666666666667,
+                            427.3333333333333
+                          ]
+                        },
+                        {
+                          "p": [
+                            333.0,
+                            431.0
+                          ],
+                          "in": [
+                            331.6666666666667,
+                            429.0
+                          ],
+                          "out": [
+                            335.6666666666667,
+                            434.3333333333333
+                          ]
+                        },
+                        {
+                          "p": [
+                            335.0,
+                            439.0
+                          ],
+                          "in": [
+                            336.3333333333333,
+                            437.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 71,
+              "name": "Team socket",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.16078432,
+                        "g": 0.24313726,
+                        "b": 0.21960784
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.85490197,
+                        "g": 0.3254902,
+                        "b": 0.3019608
+                      }
+                    },
+                    "width": 1.3
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            342.0,
+                            447.0
+                          ],
+                          "in": [
+                            342.0,
+                            443.1340067511845
+                          ],
+                          "out": [
+                            342.0,
+                            450.8659932488155
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            349.0,
+                            454.0
+                          ],
+                          "in": [
+                            345.1340067511845,
+                            454.0
+                          ],
+                          "out": [
+                            352.8659932488155,
+                            454.0
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            356.0,
+                            447.0
+                          ],
+                          "in": [
+                            356.0,
+                            450.8659932488155
+                          ],
+                          "out": [
+                            356.0,
+                            443.1340067511845
+                          ],
+                          "kind": "Smooth"
+                        },
+                        {
+                          "p": [
+                            349.0,
+                            440.0
+                          ],
+                          "in": [
+                            352.8659932488155,
+                            440.0
+                          ],
+                          "out": [
+                            345.1340067511845,
+                            440.0
+                          ],
+                          "kind": "Smooth"
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": 72,
+              "name": "Pawn marker",
+              "appearance": {
+                "items": [
+                  {
+                    "kind": "fill",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.85490197,
+                        "g": 0.3254902,
+                        "b": 0.3019608
+                      }
+                    }
+                  },
+                  {
+                    "kind": "stroke",
+                    "paint": {
+                      "type": "solid",
+                      "color": {
+                        "model": "rgb",
+                        "r": 0.14901961,
+                        "g": 0.21960784,
+                        "b": 0.22745098
+                      }
+                    },
+                    "width": 1.7
+                  }
+                ]
+              },
+              "kind": {
+                "type": "path",
+                "path": {
+                  "subpaths": [
+                    {
+                      "anchors": [
+                        {
+                          "p": [
+                            344.0,
+                            447.0
+                          ],
+                          "out": [
+                            342.6666666666667,
+                            445.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            346.0,
+                            439.0
+                          ],
+                          "in": [
+                            343.3333333333333,
+                            442.3333333333333
+                          ],
+                          "out": [
+                            347.3333333333333,
+                            437.0
+                          ]
+                        },
+                        {
+                          "p": [
+                            346.0,
+                            434.0
+                          ],
+                          "in": [
+                            347.3333333333333,
+                            435.3333333333333
+                          ],
+                          "out": [
+                            344.0,
+                            430.6666666666667
+                          ]
+                        },
+                        {
+                          "p": [
+                            349.0,
+                            428.0
+                          ],
+                          "in": [
+                            345.0,
+                            428.6666666666667
+                          ],
+                          "out": [
+                            353.0,
+                            428.6666666666667
+                          ]
+                        },
+                        {
+                          "p": [
+                            352.0,
+                            434.0
+                          ],
+                          "in": [
+                            354.0,
+                            430.6666666666667
+                          ],
+                          "out": [
+                            350.6666666666667,
+                            435.3333333333333
+                          ]
+                        },
+                        {
+                          "p": [
+                            352.0,
+                            439.0
+                          ],
+                          "in": [
+                            350.6666666666667,
+                            437.0
+                          ],
+                          "out": [
+                            354.6666666666667,
+                            442.3333333333333
+                          ]
+                        },
+                        {
+                          "p": [
+                            354.0,
+                            447.0
+                          ],
+                          "in": [
+                            355.3333333333333,
+                            445.0
+                          ]
+                        }
+                      ],
+                      "closed": true
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "swatches": [
+      {
+        "name": "[None]",
+        "paint": {
+          "type": "none"
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "White",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 1.0,
+            "g": 1.0,
+            "b": 1.0
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Black",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.0,
+            "g": 0.0,
+            "b": 0.0
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Red",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.92941177,
+            "g": 0.10980392,
+            "b": 0.14117648
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Orange Red",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.94509804,
+            "g": 0.3529412,
+            "b": 0.14117648
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Orange",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.96862745,
+            "g": 0.5764706,
+            "b": 0.11764706
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Amber",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.9843137,
+            "g": 0.6901961,
+            "b": 0.23137255
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Yellow",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.9882353,
+            "g": 0.93333334,
+            "b": 0.12941177
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Yellow Green",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.8509804,
+            "g": 0.8784314,
+            "b": 0.12941177
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Lime",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.54901963,
+            "g": 0.7764706,
+            "b": 0.24705882
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Green",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.22352941,
+            "g": 0.70980394,
+            "b": 0.2901961
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Emerald",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.0,
+            "g": 0.57254905,
+            "b": 0.27058825
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Teal",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.0,
+            "g": 0.40784314,
+            "b": 0.21568628
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Aqua",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.13333334,
+            "g": 0.70980394,
+            "b": 0.4509804
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Cyan Green",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.0,
+            "g": 0.6627451,
+            "b": 0.6156863
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Cyan",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.16078432,
+            "g": 0.67058825,
+            "b": 0.8862745
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Azure",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.0,
+            "g": 0.44313726,
+            "b": 0.7372549
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Blue",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.18039216,
+            "g": 0.19215687,
+            "b": 0.57254905
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Indigo",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.105882354,
+            "g": 0.078431375,
+            "b": 0.39215687
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Violet",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.4,
+            "g": 0.1764706,
+            "b": 0.5686275
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Purple",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.5764706,
+            "g": 0.15294118,
+            "b": 0.56078434
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Magenta",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.61960787,
+            "g": 0.0,
+            "b": 0.3647059
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Rose",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.83137256,
+            "g": 0.078431375,
+            "b": 0.3529412
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Pink",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.92941177,
+            "g": 0.11764706,
+            "b": 0.4745098
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Brown",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.78039217,
+            "g": 0.69803923,
+            "b": 0.6
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Tan",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.6,
+            "g": 0.5254902,
+            "b": 0.45882353
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Coffee",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.4509804,
+            "g": 0.3882353,
+            "b": 0.34117648
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Chocolate",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.3254902,
+            "g": 0.2784314,
+            "b": 0.25490198
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Sand",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.7764706,
+            "g": 0.6117647,
+            "b": 0.42745098
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Copper",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.6509804,
+            "g": 0.4862745,
+            "b": 0.32156864
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Rust",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.54901963,
+            "g": 0.38431373,
+            "b": 0.22352941
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Walnut",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.45882353,
+            "g": 0.29803923,
+            "b": 0.14117648
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Espresso",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "model": "rgb",
+            "r": 0.3764706,
+            "g": 0.21960784,
+            "b": 0.07450981
+          }
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "White, Black",
+        "paint": {
+          "type": "gradient",
+          "gradient": {
+            "kind": "Linear",
+            "stops": [
+              {
+                "offset": 0.0,
+                "color": {
+                  "model": "rgb",
+                  "r": 1.0,
+                  "g": 1.0,
+                  "b": 1.0
+                },
+                "opacity": 1.0,
+                "midpoint": 0.5
+              },
+              {
+                "offset": 1.0,
+                "color": {
+                  "model": "rgb",
+                  "r": 0.0,
+                  "g": 0.0,
+                  "b": 0.0
+                },
+                "opacity": 1.0,
+                "midpoint": 0.5
+              }
+            ]
+          },
+          "angle": 0.0
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Radial White, Black",
+        "paint": {
+          "type": "gradient",
+          "gradient": {
+            "kind": "Radial",
+            "stops": [
+              {
+                "offset": 0.0,
+                "color": {
+                  "model": "rgb",
+                  "r": 1.0,
+                  "g": 1.0,
+                  "b": 1.0
+                },
+                "opacity": 1.0,
+                "midpoint": 0.5
+              },
+              {
+                "offset": 1.0,
+                "color": {
+                  "model": "rgb",
+                  "r": 0.0,
+                  "g": 0.0,
+                  "b": 0.0
+                },
+                "opacity": 1.0,
+                "midpoint": 0.5
+              }
+            ]
+          },
+          "angle": 0.0
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Sunset",
+        "paint": {
+          "type": "gradient",
+          "gradient": {
+            "kind": "Linear",
+            "stops": [
+              {
+                "offset": 0.0,
+                "color": {
+                  "model": "rgb",
+                  "r": 0.9843137,
+                  "g": 0.6901961,
+                  "b": 0.23137255
+                },
+                "opacity": 1.0,
+                "midpoint": 0.5
+              },
+              {
+                "offset": 1.0,
+                "color": {
+                  "model": "rgb",
+                  "r": 0.83137256,
+                  "g": 0.078431375,
+                  "b": 0.3529412
+                },
+                "opacity": 1.0,
+                "midpoint": 0.5
+              }
+            ]
+          },
+          "angle": 0.0
+        },
+        "global": false,
+        "spot": false
+      },
+      {
+        "name": "Ocean",
+        "paint": {
+          "type": "gradient",
+          "gradient": {
+            "kind": "Linear",
+            "stops": [
+              {
+                "offset": 0.0,
+                "color": {
+                  "model": "rgb",
+                  "r": 0.16078432,
+                  "g": 0.67058825,
+                  "b": 0.8862745
+                },
+                "opacity": 1.0,
+                "midpoint": 0.5
+              },
+              {
+                "offset": 1.0,
+                "color": {
+                  "model": "rgb",
+                  "r": 0.18039216,
+                  "g": 0.19215687,
+                  "b": 0.57254905
+                },
+                "opacity": 1.0,
+                "midpoint": 0.5
+              }
+            ]
+          },
+          "angle": 0.0
+        },
+        "global": false,
+        "spot": false
+      }
+    ],
+    "swatch_groups": [
+      {
+        "name": "Grays",
+        "swatches": [
+          {
+            "name": "K=90",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "gray",
+                "k": 0.9
+              }
+            },
+            "global": false,
+            "spot": false
+          },
+          {
+            "name": "K=80",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "gray",
+                "k": 0.8
+              }
+            },
+            "global": false,
+            "spot": false
+          },
+          {
+            "name": "K=70",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "gray",
+                "k": 0.7
+              }
+            },
+            "global": false,
+            "spot": false
+          },
+          {
+            "name": "K=60",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "gray",
+                "k": 0.6
+              }
+            },
+            "global": false,
+            "spot": false
+          },
+          {
+            "name": "K=50",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "gray",
+                "k": 0.5
+              }
+            },
+            "global": false,
+            "spot": false
+          },
+          {
+            "name": "K=40",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "gray",
+                "k": 0.4
+              }
+            },
+            "global": false,
+            "spot": false
+          },
+          {
+            "name": "K=30",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "gray",
+                "k": 0.3
+              }
+            },
+            "global": false,
+            "spot": false
+          },
+          {
+            "name": "K=20",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "gray",
+                "k": 0.2
+              }
+            },
+            "global": false,
+            "spot": false
+          },
+          {
+            "name": "K=10",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "gray",
+                "k": 0.1
+              }
+            },
+            "global": false,
+            "spot": false
+          }
+        ]
+      },
+      {
+        "name": "Brights",
+        "swatches": [
+          {
+            "name": "Bright Red",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "rgb",
+                "r": 1.0,
+                "g": 0.11372549,
+                "b": 0.14509805
+              }
+            },
+            "global": false,
+            "spot": false
+          },
+          {
+            "name": "Bright Yellow",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "rgb",
+                "r": 1.0,
+                "g": 0.9019608,
+                "b": 0.0
+              }
+            },
+            "global": false,
+            "spot": false
+          },
+          {
+            "name": "Bright Green",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "rgb",
+                "r": 0.0,
+                "g": 0.9019608,
+                "b": 0.4627451
+              }
+            },
+            "global": false,
+            "spot": false
+          },
+          {
+            "name": "Bright Blue",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "rgb",
+                "r": 0.16078432,
+                "g": 0.4745098,
+                "b": 1.0
+              }
+            },
+            "global": false,
+            "spot": false
+          },
+          {
+            "name": "Bright Violet",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "model": "rgb",
+                "r": 0.8352941,
+                "g": 0.0,
+                "b": 0.9764706
+              }
+            },
+            "global": false,
+            "spot": false
+          }
+        ]
+      }
+    ],
+    "graphic_styles": [
+      {
+        "name": "Default Graphic Style",
+        "appearance": {
+          "items": [
+            {
+              "kind": "fill",
+              "paint": {
+                "type": "solid",
+                "color": {
+                  "model": "rgb",
+                  "r": 1.0,
+                  "g": 1.0,
+                  "b": 1.0
+                }
+              }
+            },
+            {
+              "kind": "stroke",
+              "paint": {
+                "type": "solid",
+                "color": {
+                  "model": "rgb",
+                  "r": 0.0,
+                  "g": 0.0,
+                  "b": 0.0
+                }
+              },
+              "width": 1.0
+            }
+          ]
+        },
+        "id": 1,
+        "unit_box": true
+      },
+      {
+        "name": "Black Outline",
+        "appearance": {
+          "items": [
+            {
+              "kind": "fill",
+              "paint": {
+                "type": "none"
+              }
+            },
+            {
+              "kind": "stroke",
+              "paint": {
+                "type": "solid",
+                "color": {
+                  "model": "rgb",
+                  "r": 0.0,
+                  "g": 0.0,
+                  "b": 0.0
+                }
+              },
+              "width": 1.0
+            }
+          ]
+        },
+        "id": 2,
+        "unit_box": true
+      },
+      {
+        "name": "Heavy Ink",
+        "appearance": {
+          "items": [
+            {
+              "kind": "fill",
+              "paint": {
+                "type": "solid",
+                "color": {
+                  "model": "rgb",
+                  "r": 0.105882354,
+                  "g": 0.078431375,
+                  "b": 0.39215687
+                }
+              }
+            },
+            {
+              "kind": "stroke",
+              "paint": {
+                "type": "solid",
+                "color": {
+                  "model": "rgb",
+                  "r": 0.0,
+                  "g": 0.0,
+                  "b": 0.0
+                }
+              },
+              "width": 4.0
+            }
+          ]
+        },
+        "id": 3,
+        "unit_box": true
+      },
+      {
+        "name": "Sunshine",
+        "appearance": {
+          "items": [
+            {
+              "kind": "fill",
+              "paint": {
+                "type": "solid",
+                "color": {
+                  "model": "rgb",
+                  "r": 0.9843137,
+                  "g": 0.6901961,
+                  "b": 0.23137255
+                }
+              }
+            },
+            {
+              "kind": "stroke",
+              "paint": {
+                "type": "solid",
+                "color": {
+                  "model": "rgb",
+                  "r": 0.94509804,
+                  "g": 0.3529412,
+                  "b": 0.14117648
+                }
+              },
+              "width": 2.0
+            }
+          ]
+        },
+        "id": 4,
+        "unit_box": true
+      }
+    ],
+    "symbols": [],
+    "guides": [],
+    "grid": {
+      "spacing": 72.0,
+      "subdivisions": 8
+    },
+    "raster_effects_ppi": 72.0,
+    "images": {},
+    "next_id": 73,
+    "metadata": {
+      "author": "",
+      "authorTitle": "",
+      "description": "",
+      "keywords": [],
+      "rating": 0,
+      "copyrightStatus": "unknown",
+      "copyrightNotice": "",
+      "copyrightUrl": "",
+      "created": 1795970524,
+      "modified": 1795970526
+    }
+  },
+  "images": {}
+}

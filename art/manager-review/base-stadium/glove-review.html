@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glove decision · Harbor Arcade</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eee8dc;color:#233f40;font:16px system-ui,sans-serif}
+main{max-width:990px;margin:4vh auto;padding:12px}h1{font:600 30px Georgia,serif;margin:.2em 0}p{line-height:1.5}nav{display:flex;gap:8px;margin-bottom:12px}
+button{font:inherit;color:inherit;cursor:pointer}nav button,dialog button{border:1px solid #817e6f;border-radius:3px;background:#fffaef;padding:7px 13px}nav [aria-pressed=true]{color:#fff4da;background:#244543}
+figure{margin:0;position:relative}figure img{width:100%;display:block}.spot{position:absolute;background:transparent;border:2px solid transparent;border-radius:6px}.spot:hover{background:#dec58c28}.spot:focus-visible,button:focus-visible{outline:3px solid #367ba8;outline-offset:2px}.spot[aria-pressed=true]{border-color:#996122;box-shadow:inset 0 0 0 2px #ffda81}.disc{border-radius:50%}.disc[aria-pressed=true]{outline:2px solid #ffe393}.ticket[aria-pressed=true]:after{content:'✓';position:absolute;bottom:1%;right:4%;font-weight:800;color:#72501b}.confirm{position:absolute;right:2%;bottom:4%;font-weight:700;background:#e6bb72;border:1px solid #806733;border-radius:3px;padding:.4em 1em}.confirm:disabled{color:#7e817a;background:#e3dfd2;border-color:#c0bdae;cursor:default}
+dialog{border:1px solid #a49478;color:#233f40;padding:22px;max-width:26em;background:#fff9eb}dialog::backdrop{background:#15313799}dialog h2{margin:0;font:600 23px Georgia,serif}.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+@media(max-width:700px){main{margin:0}.scroll{overflow-x:auto}.scroll figure{min-width:700px}}
+</style>
+<main><h1>Glove decision</h1><p>Choose a stadium disc or an outcome ticket, then try the other choice. <strong>Use Glove</strong> resolves the play in this study.</p>
+<nav aria-label="Review position"><button data-case="maris">Mickey Maris</button><button data-case="wiffle">Wiffle</button></nav>
+<div class="scroll"><figure><img alt="" id="board"><div id="targets"></div><button class="confirm" disabled>Use Glove</button></figure></div>
+<p class="sr" role="status" id="status"></p>
+<dialog><h2>Play resolved</h2><p id="result"></p><button id="reset">Review again</button></dialog></main>
+<script>
+const cases={
+ maris:{name:'Mickey Maris',before:'NY leads 2–1 with an Average runner on second.',hits:['single','home run'],centers:[656,840],width:164,results:['The home run scores both runners. NY leads 4–1 with empty bases.','The single scores the runner from second. NY leads 3–1 with Mickey Maris on first.'],next:'SF now threatens a single.'},
+ wiffle:{name:'Wiffle',before:'The score is 0–0 with empty bases.',hits:['single','single','single'],centers:[628,752,876],width:112,results:Array(3).fill('The two surviving singles resolve in printed order. NY has Slow runners on first and second, with the score still 0–0.'),next:'SF now threatens a single and a double.'}
+};
+const board=document.querySelector('#board'),targets=document.querySelector('#targets'),confirm=document.querySelector('.confirm'),dialog=document.querySelector('dialog'),statusLine=document.querySelector('#status');
+let current,chosen;
+function pick(i){
+ chosen=i;
+ targets.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.box)===i));
+ confirm.disabled=false;confirm.setAttribute('aria-label','Use Glove to cancel '+current.name+'’s '+current.hits[i]+', box '+(i+1));
+ statusLine.textContent='Box '+(i+1)+' selected. '+current.results[i];
+}
+function button(kind,i,x,y,w,h){
+ const b=document.createElement('button');b.className='spot '+kind;b.dataset.box=i;
+ b.setAttribute('aria-pressed','false');b.setAttribute('aria-label',(kind==='disc'?'Field disc. ':'Outcome ticket. ')+'Cancel '+current.name+'’s '+current.hits[i]+', box '+(i+1)+'. '+current.results[i]);
+ Object.assign(b.style,{left:x/960*100+'%',top:y/425*100+'%',width:w/960*100+'%',height:h/425*100+'%'});
+ b.onclick=()=>pick(i);targets.append(b);
+}
+function load(id){
+ current=cases[id];chosen=null;confirm.disabled=true;confirm.removeAttribute('aria-label');board.src='glove-spread-'+id+'.png';
+ board.alt='SF has a Glove against NY’s '+current.name+'. '+current.before;targets.replaceChildren();statusLine.textContent=board.alt;
+ document.querySelectorAll('[data-case]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.case===id));
+ current.hits.forEach((_,i)=>button('disc',i,287+i*32,287,32,32));
+ current.centers.forEach((x,i)=>button('ticket',i,x-current.width/2,80,current.width,246));
+}
+document.querySelectorAll('[data-case]').forEach(b=>b.onclick=()=>load(b.dataset.case));
+confirm.onclick=()=>{if(chosen===null)return;document.querySelector('#result').textContent='SF cancels '+current.name+'’s '+current.hits[chosen]+' from box '+(chosen+1)+'. '+current.results[chosen]+' '+current.next;dialog.showModal()};
+function restart(){dialog.close();const id=document.querySelector('[data-case][aria-pressed=true]').dataset.case;load(id);targets.firstElementChild.focus()}
+document.querySelector('#reset').onclick=restart;dialog.oncancel=e=>{e.preventDefault();restart()};
+load('maris');
+</script></html>

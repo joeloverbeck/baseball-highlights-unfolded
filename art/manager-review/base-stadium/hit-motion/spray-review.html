@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Harbor Arcade · Hit locations</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eee8db;color:#1e3736;font:16px system-ui,sans-serif}main{max-width:1080px;margin:24px auto;padding:0 20px}h1{font:600 36px Georgia,serif;margin:0 0 18px}h2{font:600 24px Georgia,serif;margin:20px 0 8px}article{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(230px,1fr);gap:20px}figure{margin:0;background:#233e3c;color:#f4e8ca}svg{display:block;width:100%;height:auto}figcaption{padding:10px 16px;font-size:14px}button,select{font:inherit;padding:7px 10px;border-radius:3px;border:1px solid #817967;background:#fff7e3;color:#253e3c}button{cursor:pointer}button[aria-pressed=true],#next{background:#244c46;color:#fff6df}select{width:100%;margin:4px 0 13px}nav{display:flex;gap:7px;margin-bottom:14px;flex-wrap:wrap}label{display:block}p{line-height:1.45}label.check{margin:15px 0}dl{display:grid;grid-template-columns:1fr auto;gap:6px 12px}dd{margin:0}button:focus-visible,select:focus-visible{outline:3px solid #a56412}small{color:#455b55}@media(max-width:720px){article{grid-template-columns:1fr}main{margin-top:12px}h1{font-size:29px}}
+</style><main><h1>Hit locations at Harbor Arcade</h1><nav aria-label="Hit"></nav><article><figure>
+<svg viewBox="0 0 720 592" role="img" aria-labelledby="plotTitle"><title id="plotTitle">Overhead view of the sampled play</title><image href="spray-plan.png" width="720" height="592"/><g id="cloud"></g><g id="trace"></g></svg>
+<figcaption>Gold shows the batted ball · dashed blue shows the return · numbers mark the events in order.</figcaption></figure>
+<section><label>Play family<select id="family"></select></label><button id="next">Draw another play</button> <button id="repeat">Replay</button>
+<label class="check"><input type="checkbox" id="coverage"> Show 400 first-contact points</label><div aria-live="polite"><h2 id="name"></h2><p id="description"></p><dl id="data"></dl><ol id="events"></ol></div><small>Sampling weights are proposed for the game. Distances use the approved park geometry.</small></section></article></main>
+<script src="spray-study.js"></script><script>
+const get=id=>document.getElementById(id),ns='http://www.w3.org/2000/svg',names={'1B':'Single','2B':'Double','3B':'Triple',HR:'Home run'};
+let hit='1B',seed=crypto.getRandomValues(new Uint32Array(1))[0],play,animation=0;
+function node(parent,tag,attrs){const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.append(n);return n}
+const xy=p=>[360+.94*p.x,540-.94*p.y],dot=(g,p,r,fill)=>{const [cx,cy]=xy(p);return node(g,'circle',{cx,cy,r,fill})};
+function cloud(){let g=get('cloud');g.replaceChildren();if(!get('coverage').checked)return;
+ for(let i=0;i<400;i++){let p=sample(hit,(seed+Math.imul(i,2654435761))>>>0,+get('family').value);dot(g,p.marks[0].p,2.1,'#eacda288')}}
+function draw(){
+ cancelAnimationFrame(animation);const g=get('trace');g.replaceChildren();let back=false;
+ for(let i=1;i<play.points.length;i++){
+  const p=play.points[i-1],q=play.points[i];
+  // leg() retains coordinates in its last point, including when it was interpolated.
+  const pickup=play.marks.find(m=>m.label.startsWith('Pickup'));if(pickup&&Math.hypot(p.x-pickup.p.x,p.y-pickup.p.y)<1e-5)back=true;
+  if(back&&i%4>=2)continue;
+  const [x1,y1]=xy(p),[x2,y2]=xy(q);node(g,'line',{x1,y1,x2,y2,stroke:back?'#ace0f4':'#f6cb72','stroke-width':2.6});
+ }
+ play.marks.forEach((m,i)=>{const [x,y]=xy(m.p);dot(g,m.p,8.3,'#1d3536');const t=node(g,'text',{x,y:y+4,'text-anchor':'middle',fill:'#fff4cc','font-size':12});t.textContent=i+1});
+ const ball=dot(g,play.points[0],4.2,'white');const start=performance.now();
+ function tick(time){const u=Math.min(1,(time-start)/2300)*(play.points.length-1),p=play.points[Math.floor(u)],q=play.points[Math.ceil(u)],v=u%1;
+ const [x,y]=xy({x:p.x+(q.x-p.x)*v,y:p.y+(q.y-p.y)*v});ball.setAttribute('cx',x);ball.setAttribute('cy',y);
+ if(u<play.points.length-1)animation=requestAnimationFrame(tick)}animation=requestAnimationFrame(tick);
+}
+function choose(){play=sample(hit,seed,+get('family').value);get('name').textContent=play.name;get('description').textContent=play.description;
+ let metrics=[['Direction',Math.abs(play.a).toFixed(1)+'° '+(play.a<0?'left':'right')],['Fence on this line',Math.round(play.W)+' ft']];if(play.clearance)metrics.push(['Above wall cap',play.clearance.toFixed(1)+' ft']);
+ get('data').replaceChildren();for(let [k,v] of metrics){let a=document.createElement('dt'),b=document.createElement('dd');a.textContent=k;b.textContent=v;get('data').append(a,b)}
+ get('events').replaceChildren();for(let m of play.marks){let li=document.createElement('li');li.textContent=m.label+' · '+Math.round(Math.hypot(m.p.x,m.p.y))+' ft from home';get('events').append(li)}
+ cloud();draw()}
+function selectHit(h){hit=h;document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.hit===h));let f=get('family');f.replaceChildren(new Option('Random mix','-1'));families[h].forEach((v,i)=>f.add(new Option(v[0],i)));choose()}
+for(const [h,title] of Object.entries(names)){let b=document.createElement('button');b.dataset.hit=h;b.textContent=title;b.onclick=()=>selectHit(h);document.querySelector('nav').append(b)}
+get('family').onchange=choose;get('next').onclick=()=>{seed=(seed+1)>>>0;choose()};get('coverage').onchange=cloud;get('repeat').onclick=draw;selectHit(hit);
+</script></html>
