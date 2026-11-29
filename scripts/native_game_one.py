@@ -162,13 +162,28 @@ def replay_managers(executable, assets, root, seed, reserve_index):
     return OpeningReplay(initial_position, initial, pending_digest, file_digest(save))
 
 
-def check_fresh_desktop(executable, assets, root, expected):
+def opening_point(size, x, y):
+    width, height = size
+    scale = min(width / 1080, height / 720)
+    return (round((width - 1080 * scale) / 2 + x * scale),
+            round((height - 720 * scale) / 2 + y * scale))
+
+
+def check_fresh_desktop(executable, assets, root):
     save = root / "fresh-desktop.json"
-    with launch(executable, save, assets, root / "fresh-desktop.log", "sf", title=TITLE,
+    log = root / "fresh-desktop.log"
+    with launch(executable, save, assets, log, "sf", title=TITLE,
                 args=("--seed", "0"), origin=(0, 0), game_one=True,
-                startup_timeout=STARTUP_TIMEOUT) as (game, window, _):
-        require(position(save) == expected.initial_position, "Normal launch must create the seeded deal")
+                startup_timeout=STARTUP_TIMEOUT) as (game, window, bounds):
+        def opening_rendered(image):
+            if (status := game.poll()) is not None:
+                raise RuntimeError(f"Game exited with status {status}. See {log}")
+            return (image.getpixel(opening_point(image.size, 42, 537)) == PANEL
+                    and image.getpixel(opening_point(image.size, 713, 669)) == DISABLED)
+
+        capture_when(bounds, root / "fresh-desktop.png", opening_rendered)
         close(game, window)
+    return position(save)
 
 
 def replay_desktop(executable, assets, root, size, visitor_index, reserve_index, expected):
@@ -178,10 +193,7 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
     width, height = size
     seats = ("sf", "ny")
     scale = min(width / 1080, height / 720)
-    offset = ((width - 1080 * scale) / 2, (height - 720 * scale) / 2)
-
-    def point(x, y):
-        return tuple(round(origin + coordinate * scale) for origin, coordinate in zip(offset, (x, y)))
+    point = partial(opening_point, size)
 
     def open_seat(index, label):
         return launch(executable, save, assets, root / f"{label}.log", seats[index],
@@ -457,17 +469,20 @@ def main():
     (root / "inputs.sha256").write_text(
         f"{executable_digest}  {executable}\n{manifest_digest}  {manifest}\n"
     )
+    fresh_position = check_fresh_desktop(executable, args.assets, root)
     traces = {}
     for seed, reserving in ((0, 1), (2, 0)):
         route = root / f"seed-{seed}"
         route.mkdir()
         traces[seed] = replay_managers(executable, args.assets, route, seed, reserving)
+        if seed == 0:
+            require(fresh_position == traces[seed].initial_position,
+                    "The fresh desktop deal must match the seed-0 manager position")
     regulation = root / "regulation"
     regulation.mkdir()
     replay = regulation_managers(executable, args.assets, regulation, traces[0].initial)
     for size in SIZES:
         regulation_desktop(executable, args.assets, regulation / f"{size[0]}x{size[1]}", size, replay)
-    check_fresh_desktop(executable, args.assets, root, traces[0])
     for size, seed, visitor in zip(SIZES, (0, 2, 2), (0, 1, 1)):
         replay_desktop(executable, args.assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, traces[seed])
     require(file_digest(executable) == executable_digest and file_digest(manifest) == manifest_digest,
