@@ -80,7 +80,11 @@ Set `BASEBALL_NATIVE_TIMINGS=1` when investigating a slow native replay. The smo
 
 Run `scripts/native-buy-round --game-one` for both seeded Home assignments, private setup, read-only inspections, regulation and the Visitor Save. It captures a rendered seed-0 opening, reopens NY’s pending Glove, and reaches the actual Save decision. It compares both manager seats with desktop clicks at 1080 × 720, 1280 × 800 and 3840 × 2160 for declining, drawing blind, using an On Deck Glove, and cycling a card in a 2–2 tie. The Glove check detects projection text spilling below the hit boxes.
 
-For a single Visitor Save route, run `scripts/native-buy-round --game-one --save-case on-deck --size 1080x720`. The available cases are `decline`, `lineup`, `on-deck`, and `tie`. The run saves completed manager evidence before opening the desktop. After an interruption, add `--replay-from EVIDENCE --executable PATH`, using the evidence directory printed by the previous run and the same executable and collection. After rebuilding, run the case without `--replay-from` to regenerate the expected manager save.
+For a single Visitor Save route, run `scripts/native-buy-round --game-one --save-case on-deck --size 1080x720`. The available cases are `decline`, `lineup`, `on-deck`, and `tie`.
+
+Run `scripts/native-buy-round --game-one --extra-inning` for the seed-61 first pair. It compares SF’s complete seat replies across NY’s three sealed commitment sources and checks reopening. The desktop replay captures both seats during Home’s pending Glove, checks the two projections for text spill, and matches the settled 3–2 save. Use `--size 1280x800` or `--size 3840x2160` for another client size.
+
+Game-one runs retain the executable and collection manifest in the printed evidence directory. A focused case writes its manager checkpoint before opening the desktop. To resume, repeat the case with `--replay-from EVIDENCE` and the same collection. Older evidence directories can supply their original binary with `--executable PATH`. Run without `--replay-from` to record fresh manager evidence for a changed build.
 
 Run `scripts/native-buy-round --pinch-hit` to compare all three PH choices through the two manager seats. It exercises the SF On Deck substitution and NY blind Lineup substitution at 1080 × 720, 1280 × 800 and 3840 × 2160, and checks each desktop save against the manager-seat result. The rules tests cover the empty-Lineup recycle and the six plays from Bases Loaded v5 RB 10–11.
 

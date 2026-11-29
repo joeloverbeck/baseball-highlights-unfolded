@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from functools import partial
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 
 from native_buy_round import (
@@ -13,7 +14,8 @@ from native_buy_round import (
 )
 from native_game_two import activate as trace_click, file_digest, manager, observe, play
 from native_glove import (
-    PAPER as SCOREBOOK_PAPER, capture_review, check_save_projections, choice_point,
+    GOLD as SCOREBOOK_GOLD, PAPER as SCOREBOOK_PAPER, border_at, capture_review,
+    check_save_projections, choice_point,
     design_point, no_choices, pawn_at, selection_is,
 )
 from native_market import client_bounds, move
@@ -478,7 +480,7 @@ def regulation_desktop(executable, assets, root, size, replay):
         require(save.read_bytes() == expected, "Desktop regulation replay differs from both manager seats")
 
 
-def tied_regulation(executable, assets, root):
+def tied_regulation(executable, assets, root, *, home_reserves=False):
     root.mkdir()
     save = root / "managers.json"
     with ExitStack() as exits:
@@ -488,8 +490,13 @@ def tied_regulation(executable, assets, root):
         ny = exits.enter_context(manager(executable, save, assets, root, transcript, "ny", game_one=True))
         activate(sf, "component", "inspect-ST-011")
         activate(sf, "choice", "set-on-deck-ST-011")
-        activate(ny, "choice", "keep-six")
-        for pair in ((5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 50)):
+        if home_reserves:
+            activate(ny, "component", "inspect-ST-050")
+            activate(ny, "choice", "set-on-deck-ST-050")
+        else:
+            activate(ny, "choice", "keep-six")
+        closer = 51 if home_reserves else 50
+        for pair in ((5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, closer)):
             for request, serial in zip((sf, ny), pair):
                 play(lambda kind, name: activate(request, kind, name), f"ST-{serial:03d}")
                 decision = observe(request)["observation"]["decision"]
@@ -619,34 +626,152 @@ def run_save_case(executable, assets, root, case, pending, sizes):
                              (width, height), pending, source, expected, case == "tie")
 
 
-def replay_save_case(executable, assets, root, evidence, digests, case, size):
-    inputs = evidence / "inputs.sha256"
-    require(inputs.is_file(), f"Missing game-one input digests in {evidence}")
-    recorded = tuple(line.split("  ", 1)[0] for line in inputs.read_text().splitlines())
-    require(recorded == digests,
-            "Replay evidence requires the recorded executable and asset manifest. "
-            "Run --save-case without --replay-from to record fresh manager evidence.")
-    recorded_case = evidence / case
-    pending_path = recorded_case / "pending.json"
-    committed_path = recorded_case / "managers.json"
-    glove_path = recorded_case / "glove.json"
+def read_save_checkpoint(root, *, needs_glove=False):
+    pending_path = root / "pending.json"
+    committed_path = root / "managers.json"
+    glove_path = root / "glove.json"
     require(pending_path.is_file() and committed_path.is_file()
-            and (case != "on-deck" or glove_path.is_file()),
-            f"Missing completed manager evidence for {case} in {evidence}")
+            and (not needs_glove or glove_path.is_file()),
+            f"Missing completed manager evidence in {root}")
     pending = pending_path.read_bytes()
     committed = committed_path.read_bytes()
-    glove = glove_path.read_bytes() if case == "on-deck" else None
+    glove = glove_path.read_bytes() if needs_glove else None
     require(pending and committed and pending != committed
             and (glove is None or (glove and glove != pending and glove != committed)),
-            f"Incomplete Save replay records for {case} in {evidence}")
+            f"Incomplete manager checkpoint in {root}")
+    return pending, glove, committed
+
+
+def restore_save_checkpoint(source, root, *, needs_glove=False):
+    pending, glove, committed = read_save_checkpoint(source, needs_glove=needs_glove)
     root.mkdir()
     (root / "managers.json").write_bytes(committed)
     write_save_checkpoint(root, pending, glove)
-    print(f"Replaying manager evidence from {recorded_case}", flush=True)
+    print(f"Replaying manager evidence from {source}", flush=True)
+    return pending, glove, committed
+
+
+def replay_save_case(executable, assets, root, evidence, case, size):
+    pending, glove, committed = restore_save_checkpoint(
+        evidence / case, root, needs_glove=case == "on-deck",
+    )
     source, _ = SAVE_CASES[case]
     width, height = size
     visitor_save_desktop(executable, assets, root / f"{width}x{height}",
                          size, pending, source, (glove, committed), case == "tie")
+
+
+def extra_inning_managers(executable, assets, root):
+    # Keep NY's known Glove for the pair. ST-051 closes regulation in its place.
+    regulation = tied_regulation(executable, assets, root / "regulation", home_reserves=True)
+    root_save = root / "tied.json"
+    root_save.write_bytes(regulation)
+    with (root / "visitor-save.jsonl").open("w") as transcript:
+        with manager(executable, root_save, assets, root, transcript, "sf", game_one=True) as sf:
+            view = activate(sf, "choice", "decline-visitor-save")["observation"]
+            require([diamond["score"] for diamond in view["field"]["diamonds"]] == [2, 2],
+                    "Seed 61 must reach extra innings at 2–2")
+
+    expected = None
+    position_before_commit = root_save.read_bytes()
+    for source in ("hand", "on-deck", "lineup"):
+        case = root / source
+        case.mkdir()
+        save = case / "managers.json"
+        save.write_bytes(position_before_commit)
+        with (case / "seats.jsonl").open("w") as transcript:
+            def open_manager(seat):
+                return manager(executable, save, assets, case, transcript, seat, game_one=True)
+
+            with open_manager("sf") as sf, open_manager("ny") as ny:
+                before = observe(sf)
+                activate(ny, "component", "inspect-ST-059")
+                if source != "hand":
+                    activate(ny, "component", "pinch-hit-options")
+                require(observe(sf) == before and save.read_bytes() == position_before_commit,
+                        "Inspecting a private choice changed the other seat or save")
+                choice = "commit-extra-ST-059" if source == "hand" else f"pinch-hit-{source}"
+                waiting = activate(ny, "choice", choice)
+                require(waiting["observation"]["decision"] is None and not names(waiting, "choice"),
+                        "NY must wait after sealing its commitment")
+                outstanding = observe(sf)
+                require(outstanding["observation"]["extra_commitments"] == [False, True]
+                        and "extra_pair" not in outstanding["observation"]["field"],
+                        "SF saw a card before sealing its own choice")
+                if expected is None:
+                    expected = outstanding
+                require(outstanding == expected, f"{source} changed the complete SF observation")
+                sealed = save.read_bytes()
+
+            with open_manager("sf") as sf:
+                require(observe(sf) == outstanding and save.read_bytes() == sealed,
+                        f"Reopening after {source} changed the outstanding seat or save")
+                if source != "on-deck":
+                    continue
+                activate(sf, "component", "inspect-ST-009")
+                revealed = activate(sf, "choice", "commit-extra-ST-009")
+                require(revealed["observation"]["decision"] is None and not names(revealed, "choice"),
+                        "SF cannot select NY's Glove target")
+                pending = save.read_bytes()
+
+            with open_manager("ny") as ny:
+                view = observe(ny)["observation"]
+                decision = view["decision"]
+                batter, defender = view["field"]["extra_pair"]
+                require(batter["identity"] == "ST-009" and defender["identity"] == "ST-050"
+                        and decision["decision"] == "glove" and len(decision["targets"]) == 2
+                        and all(target["target"]["card"] == batter for target in decision["targets"]),
+                        "NY must choose between SF's two revealed singles")
+                for role, card in (("defender", defender), ("batter", batter)):
+                    inspected = activate(ny, "component", f"inspect-glove-{role}")
+                    reading = inspected["table"]["glove_inspection"]
+                    require(reading and reading["card"] == card and save.read_bytes() == pending,
+                            f"Wrong card or changed save for {role} inspection")
+                activate(ny, "component", "glove-hit-box-1")
+                result = activate(ny, "choice", "commit-glove-target")["observation"]
+                require([diamond["score"] for diamond in result["field"]["diamonds"]] == [3, 2],
+                        "SF must win 3–2 after NY cancels the first single")
+            final = save.read_bytes()
+    # The checkpoint is complete after the three privacy comparisons and the Glove route.
+    (root / "managers.json").write_bytes(final)
+    write_save_checkpoint(root, pending, None)
+
+
+def extra_inning_desktop(executable, assets, root, size, checkpoint):
+    pending, _, final = read_save_checkpoint(checkpoint)
+    root.mkdir()
+    save = root / "desktop.json"
+    save.write_bytes(pending)
+    at = partial(design_point, size)
+    bounds = (0, 0, *size)
+
+    def open_seat(seat):
+        return launch(executable, save, assets, root / f"{seat}.log", seat, title=TITLE,
+                      origin=(0, 0), game_one=True, startup_timeout=STARTUP_TIMEOUT)
+
+    def resize(window):
+        xdotool("windowsize", "--sync", window, *size)
+        wait_for(lambda: client_bounds(window) == bounds, f"actual extra-inning client {size}")
+
+    def take(label, ready):
+        return capture_review(bounds, root / f"{label}.png",
+                              lambda image: border_at(image, 300, 786, (SCOREBOOK_GOLD,))
+                              and ready(image))
+
+    with open_seat("sf") as (_, window, _):
+        resize(window)
+        take("visitor-observes-joint-reveal", no_choices)
+        require(save.read_bytes() == pending, "Visitor observation changed the pending reveal")
+    with open_seat("ny") as (_, window, _):
+        resize(window)
+        frame = take("home-glove", lambda image: selection_is(image, None, action_y=803))
+        check_save_projections(frame, action_top=779)
+        click(window, choice_point(size, 1))
+        take("home-glove-selected", lambda image: selection_is(image, 1, action_y=803))
+        require(save.read_bytes() == pending, "Glove selection changed the save before confirmation")
+        click(window, at(1310, 803))
+        wait_for(lambda: save.read_bytes() == final, "the manager's settled extra-inning save")
+        take("settled-scorebook", lambda image: image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER)
 
 
 def play_game_one(executable, assets, root):
@@ -681,39 +806,67 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--executable", type=Path)
-    parser.add_argument("--save-case", choices=SAVE_CASES, help="Exercise one Visitor Save case")
-    parser.add_argument("--size", choices=sizes, help="Client size for --save-case (default 1080x720)")
+    focused = parser.add_mutually_exclusive_group()
+    focused.add_argument("--save-case", choices=SAVE_CASES, help="Exercise one Visitor Save case")
+    focused.add_argument("--extra-inning", action="store_true", help="Exercise the first extra pair")
+    parser.add_argument("--size", choices=sizes, help="Client size for a focused case (default 1080x720)")
     parser.add_argument("--replay-from", type=Path, metavar="EVIDENCE",
-                        help="Reuse completed manager evidence for --save-case")
+                        help="Resume desktop verification from completed manager evidence")
     args = parser.parse_args()
-    if not args.save_case and (args.size or args.replay_from):
-        parser.error("--size and --replay-from require --save-case")
+    case = "extra-inning" if args.extra_inning else args.save_case
+    if not case and (args.size or args.replay_from):
+        parser.error("--size and --replay-from require --save-case or --extra-inning")
     size = sizes[args.size or "1080x720"]
-    check_display("scripts/native-buy-round --game-one", max(size, GAME_SIZE) if args.save_case else SIZES[-1])
-    executable = str(args.executable.resolve()) if args.executable else build()
+    check_display("scripts/native-buy-round --game-one", max(size, GAME_SIZE) if case else SIZES[-1])
+
+    retained = args.replay_from / "baseball-highlights-unfolded" if args.replay_from else None
+    source = args.executable or (retained if retained and retained.is_file() else build())
     root = Path(tempfile.mkdtemp(prefix="baseball-native-game-one-"))
     print(f"Game one evidence {root}", flush=True)
-    manifest = (args.assets or Path("local/issue-43/assets")) / "SHA256SUMS"
-    digests = file_digest(executable), file_digest(manifest)
+    # Cargo may replace its output during tests. Each replay owns the bytes it launches.
+    executable = str(root / "baseball-highlights-unfolded")
+    subprocess.run(["cp", "--reflink=auto", "--preserve=mode", "--", source, executable], check=True)
+    assets = (args.assets or Path("local/issue-43/assets")).resolve()
+    manifest = assets / "SHA256SUMS"
+    retained_manifest = root / "assets.sha256"
+    retained_manifest.write_bytes(manifest.read_bytes())
+    digests = file_digest(executable), file_digest(retained_manifest)
     (root / "inputs.sha256").write_text(f"{digests[0]}  {executable}\n{digests[1]}  {manifest}\n")
+
     if args.replay_from:
-        replay_save_case(executable, args.assets, root / args.save_case, args.replay_from, digests,
-                         args.save_case, size)
+        inputs = args.replay_from / "inputs.sha256"
+        require(inputs.is_file(), f"Missing game-one input digests in {args.replay_from}")
+        recorded = tuple(line.split("  ", 1)[0] for line in inputs.read_text().splitlines())
+        require(recorded == digests,
+                "Replay evidence requires the recorded executable and asset manifest. "
+                "Run the case without --replay-from to record fresh manager evidence.")
+    if args.extra_inning:
+        checkpoint = root / case
+        if args.replay_from:
+            restore_save_checkpoint(args.replay_from / case, checkpoint)
+        else:
+            checkpoint.mkdir()
+            extra_inning_managers(executable, assets, checkpoint)
+        width, height = size
+        extra_inning_desktop(executable, assets, root / f"{width}x{height}", size, checkpoint)
+    elif args.replay_from:
+        replay_save_case(executable, assets, root / case, args.replay_from, case, size)
     elif args.save_case:
-        if args.save_case == "tie":
-            pending = tied_regulation(executable, args.assets, root / "tied-regulation")
+        if case == "tie":
+            pending = tied_regulation(executable, assets, root / "tied-regulation")
         else:
             regulation = root / "regulation"
             regulation.mkdir()
-            _, _, pending = regulation_managers(executable, args.assets, regulation, None,
-                                                 reserve=args.save_case == "on-deck")
-        run_save_case(executable, args.assets, root / args.save_case, args.save_case, pending, (size,))
+            _, _, pending = regulation_managers(executable, assets, regulation, None,
+                                                 reserve=case == "on-deck")
+        run_save_case(executable, assets, root / case, case, pending, (size,))
     else:
-        play_game_one(executable, args.assets, root)
+        play_game_one(executable, assets, root)
     require((file_digest(executable), file_digest(manifest)) == digests,
             "The executable and collection manifest must stay fixed throughout the replay")
-    if args.save_case:
-        print(f"Visitor Save {args.save_case} matched the manager save at {size[0]}x{size[1]}.")
+    if case:
+        label = "Extra inning" if args.extra_inning else f"Visitor Save {case}"
+        print(f"{label} matched the manager save at {size[0]}x{size[1]}.")
     else:
         print("Both manager seats and the minimum, default and maximized desktop clients agreed.")
 
