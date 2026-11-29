@@ -8,8 +8,8 @@ use crate::tabletop::{
     shuffle::PendingDraw,
 };
 use baseball_highlights_unfolded::{
-    Action, Card, Event, FieldView, GameOneEnd, GlovePreview, Observation, Player, RunnerAdvance,
-    Seat,
+    Action, Card, Event, FieldView, GameOneEnd, GlovePreview, Hit, Observation, Player,
+    RunnerAdvance, Seat,
 };
 use bevy::{picking::prelude::Pickable, prelude::*};
 use serde_json::{Value, json};
@@ -116,34 +116,37 @@ fn previous_result(events: &[Event], card: Card) -> String {
         return String::new();
     };
     let mut hits = 0;
+    let mut walks = 0;
     let mut runs = 0;
-    let mut last_hit = None;
+    let mut last_result = None;
     let mut cancelled = None;
     for &event in &events[reveal + 1..] {
-        match event {
+        let resolved = match event {
             Event::ImmediateHit {
                 card: hitter,
                 hit,
                 runs: scored,
                 ..
-            } if hitter == card => {
-                hits += 1;
-                runs += scored;
-                last_hit = Some(hit.label());
-            }
+            } if hitter == card => Some((hit, scored)),
             Event::HitResolved {
                 threat,
                 runs: scored,
                 ..
-            } if threat.target.card == card => {
-                hits += 1;
-                runs += scored;
-                last_hit = Some(threat.hit.label());
-            }
+            } if threat.target.card == card => Some((threat.hit, scored)),
             Event::GloveCancelled { threat, .. } if threat.target.card == card => {
                 cancelled = Some(threat.hit.label());
+                None
             }
-            _ => {}
+            _ => None,
+        };
+        if let Some((hit, scored)) = resolved {
+            if hit == Hit::Walk {
+                walks += 1;
+            } else {
+                hits += 1;
+            }
+            runs += scored;
+            last_result = Some(hit.label());
         }
     }
     let scoring = match runs {
@@ -151,11 +154,17 @@ fn previous_result(events: &[Event], card: Card) -> String {
         1 => "1 run".into(),
         runs => format!("{runs} runs"),
     };
-    match (hits, last_hit, cancelled) {
-        (1, Some(hit), _) => format!("{hit}, {scoring}"),
-        (0, _, Some(hit)) => format!("{hit} cancelled"),
-        (0, _, _) => "No surviving threats".into(),
-        _ => format!("{hits} hits, {scoring}"),
+    match (hits, walks, last_result, cancelled) {
+        (1, 0, Some(result), _) | (0, 1, Some(result), _) => format!("{result}, {scoring}"),
+        (0, 0, _, Some(hit)) => format!("{hit} cancelled"),
+        (0, 0, _, _) => "No surviving threats".into(),
+        (_, 0, _, _) => format!("{hits} hits, {scoring}"),
+        (0, _, _, _) => format!("{walks} walks, {scoring}"),
+        _ => {
+            let hit_word = if hits == 1 { "hit" } else { "hits" };
+            let walk_word = if walks == 1 { "walk" } else { "walks" };
+            format!("{hits} {hit_word}, {walks} {walk_word}, {scoring}")
+        }
     }
 }
 
@@ -696,5 +705,51 @@ pub(in crate::tabletop) fn present(
                 .map_unchanged(|outline| &mut outline.color)
                 .set_if_neq(color);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use baseball_highlights_unfolded::{HitBox, Runner, RunnerSpeed, Threat};
+
+    #[test]
+    fn previous_pair_reports_walks_separately_from_hits() {
+        let batter = Card {
+            identity: "ST-015".parse().unwrap(),
+            instance: 77,
+        };
+        let defender = Card {
+            identity: "ST-051".parse().unwrap(),
+            instance: 111,
+        };
+        let reveal = Event::ExtraPairRevealed {
+            cards: [batter, defender],
+        };
+        let resolved = |number, hit, runs| Event::HitResolved {
+            seat: Seat::SanFrancisco,
+            threat: Threat {
+                target: HitBox {
+                    card: batter,
+                    number,
+                },
+                hit,
+                batter: Runner {
+                    card: batter,
+                    speed: RunnerSpeed::Average,
+                },
+            },
+            runs,
+        };
+        let walk = resolved(1, Hit::Walk, 0);
+        assert_eq!(previous_result(&[reveal, walk], batter), "Walk, no runs");
+        assert_eq!(
+            previous_result(&[reveal, walk, resolved(2, Hit::Walk, 1)], batter),
+            "2 walks, 1 run"
+        );
+        assert_eq!(
+            previous_result(&[reveal, walk, resolved(2, Hit::Single, 1)], batter),
+            "1 hit, 1 walk, 1 run"
+        );
     }
 }
