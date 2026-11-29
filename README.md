@@ -22,6 +22,8 @@ On the final Scorebook, each manager with an unused On Deck player chooses **Put
 
 The ordinary save is `baseball-highlights-unfolded/expert-game-one.json` under `$XDG_STATE_HOME` or `~/.local/state`. Use `--save FILE` with a new path for another series. Home is random on a fresh launch. For a reproducible opening, add `--seed 0` for NY Home or `--seed 2` for SF Home. Reopen the save without specifying its seed. Add `--agent-seat sf` or `--agent-seat ny` for the same private views and choices over JSON lines.
 
+The [seed-61 owner walkthrough](docs/specs/two-expert-games.md#play-the-seed-61-finish) follows a real refill, sealed commitments, the winning pair and the earned Buy Round through reopening.
+
 ## Open the reviewed Buy Round
 
 Run `cargo run --locked -- --review-buy-round` from the checkout. This review reads the private collection from `~/Pictures/Baseball Highlights: 2045 Recovered`, including the approved PhotoCraft fronts, shared back and the licensed iPad face for ST-055. See [restore the recovered collection](docs/foundation/content.md#restore-the-default-collection) to install that pack or use `--assets DIRECTORY` to select another audited collection.

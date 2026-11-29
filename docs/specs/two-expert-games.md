@@ -144,3 +144,48 @@ The [seed-61 rules replay](../../tests/game_one.rs) reaches a 7–7 draw with on
 The owner-local `local/issue-51/evidence-reviewed/` directory contains the retained executable and asset manifest digest, both JSON-lines seat traces, scratch saves and X11 captures. At 1080 × 720, `1080x720-settle/deal-beat-03.png` shows SF's six-card played-extra recycle with NY's private ticket available. The `1080x720-settle/returned-selection.png` capture shows NY's selected card after inspecting the SF Dugout.
 
 Consulted PURP-3/5/6, WORK-1–3/5/6, EVID-3–6, REP-2, AUTH-1–3, AGENT-3–5, OPS-1–5/7, FID-1–4, INT-1/4 and LONG-1.
+
+## Issue #53 implementation
+
+[Finish and reopen the earned Buy Round after extras](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues/53) carries the real seed-61 game through both buyers and back into its completed save. At the `5133f54` fixed point, SF's final demotion candidate was outside the client because the In Play strip only fit six cards. The buyer could inspect the visible candidates and confirm a demotion. The other manager could inspect the public cards and offers while waiting. Both could hover or focus an earnings entry and use Escape to dismiss its face. Only the lower earner had the two buyer-order controls.
+
+Long In Play lists now continue onto a second row above the six offers. Hover or focus a player to open the existing symbol help beside the card. The exact face is highlighted and **Send to Minors** sits below it. After commitment, the card moves from that row to the Minor Leagues. Shopping resumes with the committed refill and updated balance while the transfer plays. Space settles the transfer at that same decision.
+
+The independent expectations use Bases Loaded v5 RB 8–9 and 15, the printed card faces and the approved starter equivalents. At 13–13, NY's ST-058 double scores the runner on second. Its Quick Eye does not apply against SF's Robot. SF's ST-015 hits two singles. The first scores the runner on third. The second scores the two runners then on second and third, including the Average runner advanced to second on the first single. This gives SF the 16–14 win. The green circles total $18 for SF's 14 distinct contributors and $19 for NY's 15. SF's unused ST-006 was the missing dollar. NY credits four players who recycled out of In Play, so its demotion list holds only 11. SF chooses the first buyer under the lower-revenue rule. The $6 Speedo 42 and $4 Wiffle signings leave $12 and $15 to expire. The active rosters reopen at 1 + 14 for SF and 4 + 11 for NY, with SF hosting and NY playing first. With the top of each Lineup first, SF holds FA-104 and NY holds FA-096, ST-059, ST-051, ST-055. [Competitive rules](../foundation/rules.md#ties-cleanup-and-buying--rb-79) · [Source register](../foundation/sources.md)
+
+The existing shared packet, seat and record-replacement paths cover this route. The refreshed source comparison used unfolded-tabletop `fc6e62c` for `card_shuffle` and record replacement, Arkham `310607d` for Gathering draw playback, Cuba Libre `ef1636c` for pile transfers and save recovery, Netrunner `5727b70` for private seat observations and setup, and Mudsong `9630c8c` for seeded draws and reshuffle sequencing. The long demotion geometry belongs to Baseball's own market view.
+
+The JSON-lines replay starts a genuine series. The native continuation starts at its 7–7 checkpoint, compares all committed digests through 16–14 and the completed Buy Round at 1080 × 720 and 3840 × 2160, and checks the Buy Round again at the default 1280 × 800. At minimum size, NY selected a card from its new hand during the refill. At maximized size, **Skip** exposed the same committed hand. The settled field and previous pair in NY's view stayed pixel-identical when SF sealed its known On Deck card. The first-pair manager replay compares the other seat's complete reply across hand, On Deck and blind commitments. Reopening preserves the sealed decision, and joint reveal advances both managers to the same save.
+
+In the Buy Round, the last earnings face opens and dismisses without a write. Both buyers reach the last physical demotion with all six market faces visible, and pointer travel to **Send to Minors** preserves the chosen face. Fresh-destination recovery reproduces the signed but pending SF demotion, which can be submitted again in that copy. Both reopened manager windows can read either public Dugout. The Rust rules replay independently checks ordered piles, the unused extra hands, unused On Deck disposition, remaining funds and host. The owner-local captures, JSON-lines logs, snapshots and digest manifest are under `local/issue-53/`. The completed save's SHA-256 is `0a638bfa9870c30c1c13db724e3628214749695e399355b10aec9f8c96191960`.
+
+Consulted PURP-3/5/6, WORK-1–3/5/6, EVID-1–6/8, REP-1/2, AUTH-1–3, AGENT-3–5, OPS-1–5/7, FID-1–4, INT-1/4 and LONG-1.
+
+### Play the seed-61 finish
+
+Use the retained executable and seed-61 start in `local/issue-53/owner/`. The launcher checks their SHA-256 digests and the collection manifest, makes a fresh shared save, and prints the commands to reopen either seat. The full card collection is `local/issue-43/assets`. Its manifest is checked again when the game loads the required faces. Run from the checkout, then maximize the active manager window and use the desktop window switcher to change seats.
+
+```sh
+local/issue-53/owner/play refill
+```
+
+1. At 7–7, SF has already sealed its card. In NY, select the only card, ST-058, open **Pinch hit…**, and choose **Draw from Lineup**. Watch the face-down packets refill the hand. Select NY's middle card during motion, or use **Skip** to see the settled hand.
+2. In SF, select the left card, ST-006, and open **Pinch hit…**. Compare the visible ST-011 On Deck card with the face-down Lineup top. Try **Back to hand** and confirm ST-006 stays selected. Return and choose **Use On Deck**. In NY, verify only the commitment is reported. Select the middle card, ST-059, and choose **Commit from hand**. The joint reveal reaches 10–10.
+3. Follow the table in order. For each row, commit SF's card from hand, switch to NY, and commit NY's card from hand. Slots count from the left in each manager's current hand. At 16–14, check the Scorebook retains the runs and series win.
+
+| SF slot | NY slot | Score after the pair, SF–NY |
+| --- | --- | --- |
+| 2 | 2 | 10–10 |
+| 1 | 1 | 12–12 |
+| 1 | 1 | 12–12 |
+| 2 | 1 | 13–13 |
+| 1 | 1 | 13–13 |
+| 1 | 1 | 13–13 |
+| 1 (ST-015) | 1 (ST-058) | 16–14 |
+
+4. As SF, choose **Open Buy Round**. Inspect the bottom of the right NY earnings column, the $2 Veteran Robot ST-060. Dismiss its face with Escape and choose **SF buys first**. Inspect **Speedo 42** in slot five, check the $6 price, and choose **Sign**. Confirm Wiffle fills the same slot. Inspect the far-right card of SF's second In Play row, ST-015, and select **Send to Minors**. Check that all six offers stay visible during inspection. Choose **Finish buying**.
+5. As NY, sign **Wiffle** in slot five for $4. Inspect the last card of NY's second row, ST-058, and send it to the Minor Leagues. Choose **Finish buying**. Reopen either seat with the printed command. Read both public Dugouts and confirm the Game 2 host and roster totals. Stop at **Buy Round complete**.
+
+For a shorter assessment, use `play winning-pair` for the final 13–13 choice, `play buy` for the 16–14 Scorebook, or `play demotion` for SF's 14-card decision. Each run uses a fresh scratch file. The assessment is one pass at maximized playing size. Judge whether you can distinguish the known and blind choices, follow the shuffle into the draw, explain the winning pair and buyer, and find and act on the last contributor and demotion candidate. Automated input and save comparison establish the route. The owner's readability and play assessment is pending.
+
+To regenerate the starting position in another checkout with the audited collection, run `scripts/native-buy-round --game-one --long-extra-inning recycle --size 1080x720`. Copy `long-extra-recycle/pending.json` from the printed evidence directory to a fresh scratch path. Open the copy twice with the executable from that directory, passing the shared `--save` path and `--seat sf` or `--seat ny`. Pass `--assets` to both seats when using a collection outside the ordinary launch path.

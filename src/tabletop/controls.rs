@@ -533,7 +533,7 @@ pub fn draw(
         }
         board.with_children(|root| revenue::draw(root, &view, &prints, ui.error.as_deref()));
     } else {
-        let layout = market::Layout::new(size, view.demotion_pending);
+        let layout = market::Layout::for_view(size, &view);
         board.insert((layout, market::background()));
         board.with_children(|root| market::draw(root, layout, &view, &prints, &ui));
     }

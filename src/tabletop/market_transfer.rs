@@ -141,10 +141,7 @@ pub(super) fn draw(
         return;
     }
 
-    let former = Layout::new(
-        Vec2::new(layout.width, layout.height),
-        previous.demotion_pending,
-    );
+    let former = Layout::for_view(Vec2::new(layout.width, layout.height), &previous);
     let mut flights = Vec::new();
     match current.events.last().copied() {
         Some(Event::Signed {

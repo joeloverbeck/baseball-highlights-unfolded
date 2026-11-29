@@ -19,6 +19,9 @@ const BACKGROUND: Color = Color::srgb_u8(21, 40, 47);
 const CLUB_PANEL: Color = Color::srgb_u8(36, 60, 64);
 const CARD_FRAME: Color = Color::srgb_u8(81, 107, 101);
 const FOCUS: Color = Color::srgb_u8(255, 242, 205);
+const SINGLE_ROW_CARDS: usize = 6;
+const WRAPPED_ROW_CARDS: usize = 8;
+
 impl Target {
     pub(super) fn offer(self, view: &Observation) -> Option<&Offer> {
         let Source::Offer(slot, card) = self.source else {
@@ -66,10 +69,14 @@ pub(super) struct Layout {
     card_width: f32,
     market_y: f32,
     demotion: bool,
+    wrap_in_play: bool,
 }
 
 impl Layout {
-    pub(super) fn new(size: Vec2, demotion: bool) -> Self {
+    pub(super) fn for_view(size: Vec2, view: &Observation) -> Self {
+        let demotion = view.demotion_pending;
+        let wrap_in_play = demotion
+            && buying_roster(view).is_some_and(|roster| roster.in_play.len() > SINGLE_ROW_CARDS);
         let scale = (size.x / 1080.).min(size.y / 720.);
         let margin = 23. * scale;
         let deck_width = if demotion { 113. } else { 88. } * scale;
@@ -85,10 +92,11 @@ impl Layout {
             card_width,
             market_y: 123. * scale,
             demotion,
+            wrap_in_play,
         };
         if demotion {
             layout.card_width = (slot_width - 22. * scale).min(130. * scale) * 0.64;
-            layout.market_y = layout.in_play_face(0).max.y + 115. * scale;
+            layout.market_y = 232. * scale + layout.single_row_width() * 1.393;
         }
         layout
     }
@@ -100,10 +108,26 @@ impl Layout {
     }
 
     pub(super) fn in_play_face(self, index: u8) -> Rect {
-        let stride = (self.width - 2. * self.margin) / 6.;
-        let width = (stride - 21. * self.scale).min(151. * self.scale);
-        let x = self.margin + (f32::from(index) + 0.5) * stride - width / 2.;
-        face_rect(x, 117. * self.scale, width)
+        let columns = if self.wrap_in_play {
+            WRAPPED_ROW_CARDS
+        } else {
+            SINGLE_ROW_CARDS
+        };
+        let stride = (self.width - 2. * self.margin) / columns as f32;
+        let width = if self.wrap_in_play {
+            82. * self.scale
+        } else {
+            self.single_row_width()
+        };
+        let index = usize::from(index);
+        let x = self.margin + ((index % columns) as f32 + 0.5) * stride - width / 2.;
+        let y = 117. * self.scale + (index / columns) as f32 * 150. * self.scale;
+        face_rect(x, y, width)
+    }
+
+    fn single_row_width(self) -> f32 {
+        let stride = (self.width - 2. * self.margin) / SINGLE_ROW_CARDS as f32;
+        (stride - 21. * self.scale).min(151. * self.scale)
     }
 
     pub(super) fn deck_top(self) -> Rect {
@@ -557,8 +581,13 @@ pub(super) fn draw(
         for (index, &player) in roster.in_play.iter().enumerate() {
             in_play_card(root, view, layout, index as u8, player, prints);
         }
+        let heading_y = if layout.wrap_in_play {
+            layout.market_y
+        } else {
+            layout.market_y - 25. * s
+        };
         root.spawn((
-            place(layout.margin, layout.market_y - 25. * s, 110. * s, 21. * s),
+            place(layout.margin, heading_y, 110. * s, 21. * s),
             Pickable::IGNORE,
         ))
         .with_children(|heading| text(heading, "Buy Row", 17. * s, CREAM));
@@ -687,6 +716,7 @@ fn disclosure(
             ),
             face.min.y - help_height - 5. * s,
         ),
+        (true, false) if layout.wrap_in_play => (side, face.min.y),
         (true, false) => (side, face.max.y + 2. * s),
         (false, _) => (
             side,
@@ -736,7 +766,13 @@ fn disclosure(
         } else {
             face.min.x - gap
         };
-        let height = if layout.demotion { 34. * s } else { 61. * s };
+        let height = if layout.wrap_in_play {
+            help_height
+        } else if layout.demotion {
+            34. * s
+        } else {
+            61. * s
+        };
         bridge(root, target, place(edge - 1., help_y, gap + 2., height));
     }
 
@@ -806,6 +842,11 @@ fn disclosure(
     };
 
     if let Some((choice, label, action, words, icon, text_size)) = action {
+        let (action_width, icon_size, gap, text_size) = if layout.wrap_in_play && offer.is_none() {
+            (127. * s, 18. * s, 3. * s, 12. * s)
+        } else {
+            (face.width(), 27. * s, 6. * s, text_size)
+        };
         let region = Region {
             target,
             part: Part::Action,
@@ -820,15 +861,20 @@ fn disclosure(
                 border: UiRect::all(px(2. * s)),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                column_gap: px(6. * s),
-                ..place(face.min.x, action_y, face.width(), 34. * s)
+                column_gap: px(gap),
+                ..place(
+                    face.center().x - action_width / 2.,
+                    action_y,
+                    action_width,
+                    34. * s,
+                )
             },
         );
         root.commands()
             .entity(button)
             .insert((region, BorderColor::all(GOLD)))
             .with_children(|action| {
-                picture(action, icon, 27. * s, 27. * s);
+                picture(action, icon, icon_size, icon_size);
                 text(action, words, text_size, INK);
             });
     }
