@@ -93,7 +93,8 @@ def manager(executable, save, assets, evidence, transcript, seat, *, args=(), ga
 def observe(request):
     reply = request("observe", "observed")
     if not reply["settled"]:
-        reply = request("settle", "settled")
+        request("settle", "settled")
+        reply = request("observe", "observed")
     require(
         reply["settled"] and not reply["table"]["refresh_error"],
         "Could not observe the settled, current position",
