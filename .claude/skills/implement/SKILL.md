@@ -14,7 +14,7 @@ For visual work, start with filenames, diff stats, and targeted excerpts. Reserv
 
 Before editing a native decision transition, record the choices and inspections available to each affected seat at the fixed point. Replay that position on the candidate before the full smoke. When returning from a read-only inspection, verify the pending decision, any selected card, and the save bytes match their state before inspection.
 
-For animated transitions, record what each seat can see and do during each affected beat and what **Skip** exposes. Verify the legal controls and reveal timing in an in-progress frame and the settled frame at minimum size, using the widest affected heading or label.
+For animated transitions, read the [decision and motion rules](../../../docs/foundation/design.md). Before editing, record what each seat can see and do during each affected beat, the legal action you will exercise while motion is active, what **Skip** exposes, and the final position the spec or parent requires for this ticket. At minimum size, exercise the action during motion and check the widest affected label and reveal timing in both the in-progress and settled frames. Verify the specified final position at the approved sizes before exact review.
 
 Before changing a native decision layout, identify what each approved component contributes. For card decisions, keep printed information on the face, mark selection on the card, reuse the approved symbol tooltip for explanations, and give the primary action a stable control. For new layouts, follow the alternatives and selection workflow in `docs/foundation/design.md`. Compare the same real position at the minimum window size, including the widest relevant label or price and pointer travel from inspection to action.
 
@@ -22,7 +22,7 @@ Call the Skill tool with "tdd" where possible, at pre-agreed seams.
 
 Run typechecking regularly, single test files regularly, and the full test suite once at the end. For desktop control changes, use the README smoke command as soon as the path works. Before exact review, list the affected decisions and the window sizes required by the approved spec, including the default and minimum supported sizes. Complete those native checks and include the most demanding rendered position in the review brief.
 
-When changing system registration or resources shared by desktop and headless seats, run the existing [Scorebook tests](../../../README.md#repository-checks) before the native smoke.
+When changing system registration or resources shared by desktop and headless seats, run the [headless tabletop tests](../../../README.md#repository-checks) before the native smoke.
 
 For a rule probe in a modified scratch checkout, set `CARGO_TARGET_DIR` to a scratch-only path and isolate any separately configured Cargo build directory. Run the normal suite from the owning checkout with its own build output.
 
