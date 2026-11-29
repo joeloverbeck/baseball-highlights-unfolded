@@ -14,6 +14,10 @@ use bevy::{picking::prelude::Pickable, prelude::*};
 use serde_json::{Value, json};
 use unfolded_tabletop::seat::Name;
 
+pub(super) const LABEL: &str = "Pinch hit";
+pub(super) const SHORT_LABEL: &str = "PH";
+const DECLINE_SAVE_TEXT: &str = "Let Home's remaining hits resolve.";
+
 pub(in crate::tabletop) fn options(
     view: &Observation,
     target: Target,
@@ -183,7 +187,7 @@ pub(super) fn draw_save(
         ),
         (
             "Decline",
-            Face::Text("Let Home’s remaining hits resolve."),
+            Face::Text(DECLINE_SAVE_TEXT),
             "decline-visitor-save",
             "Decline Save",
             Some(submit(Action::DeclineVisitorSave)),
@@ -323,4 +327,24 @@ pub(super) fn disclose(
         Pickable::IGNORE,
     ))
     .with_children(|help| card_help::draw(help, prints, player, scale));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DECLINE_SAVE_TEXT, LABEL, SHORT_LABEL};
+    use skrifa::{FontRef, MetadataProvider};
+
+    #[test]
+    fn decision_labels_have_glyphs_in_the_bundled_font() {
+        let font = FontRef::new(bevy::text::DEFAULT_FONT_DATA).unwrap();
+        let glyphs = font.charmap();
+        for label in [LABEL, SHORT_LABEL, DECLINE_SAVE_TEXT] {
+            for character in label.chars() {
+                assert!(
+                    glyphs.map(character).is_some(),
+                    "{label:?} has no glyph for {character:?}"
+                );
+            }
+        }
+    }
 }

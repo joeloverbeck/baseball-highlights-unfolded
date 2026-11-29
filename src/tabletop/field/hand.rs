@@ -239,7 +239,7 @@ fn disclose(
         let alternative = controls::button(
             root,
             Name::Component("pinch-hit-options".into()),
-            "Pinch hit…",
+            super::pinch_hit::LABEL,
             Input::OpenPinchHit(target),
             GOLD,
             Node {
@@ -262,7 +262,7 @@ fn disclose(
                 PlayButton,
                 BorderColor::all(GOLD),
             ))
-            .with_children(|button| text(button, "PH…", 23. * s, INK));
+            .with_children(|button| text(button, super::pinch_hit::SHORT_LABEL, 23. * s, INK));
     }
 }
 

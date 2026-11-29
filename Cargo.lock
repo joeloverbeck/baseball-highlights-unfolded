@@ -497,6 +497,7 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
+ "skrifa",
  "tempfile",
  "unfolded-assets",
  "unfolded-hover",

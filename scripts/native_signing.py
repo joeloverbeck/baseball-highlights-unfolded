@@ -223,10 +223,10 @@ def center(box):
     return (left + right) // 2, (top + bottom) // 2
 
 
-def secondary_offer_faces(image):
+def secondary_offer_faces(image, *, wrapped=False):
     minimum = image.width // 19
     borders = []
-    for y in range(round(image.height * 0.53), round(image.height * 0.83)):
+    for y in range(round(image.height * (0.60 if wrapped else 0.53)), round(image.height * 0.83)):
         runs = row_runs(image, y, FRAME, minimum)
         if len(runs) == 6:
             borders.append((y, runs))
@@ -246,20 +246,31 @@ def secondary_offers(image):
 def demotion_faces(image, eligible_count):
     if eligible_count < 1:
         return None
-    borders = []
-    for y in range(round(image.height * 0.10), round(image.height * 0.52)):
-        runs = sorted(
-            span for color in (FRAME, GOLD, FOCUS)
-            for span in row_runs(image, y, color, image.width // 12)
-        )
-        if len(runs) == eligible_count:
-            borders.append((y, runs))
-    if len(borders) >= 2:
+    wrapped = eligible_count > 6
+    rows = [(0.10, 0.36 if wrapped else 0.52, min(eligible_count, 8))]
+    if eligible_count > 8:
+        rows.append((0.36, 0.56, eligible_count - 8))
+    scale = min(image.width / 1080, image.height / 720)
+    min_width = round(55 * scale) if wrapped else image.width // 12
+    min_height = round(85 * scale) if wrapped else image.height / 5
+    faces = []
+    for start, end, count in rows:
+        borders = []
+        for y in range(round(image.height * start), round(image.height * end)):
+            runs = sorted(
+                span for color in (FRAME, GOLD, FOCUS)
+                for span in row_runs(image, y, color, min_width)
+            )
+            if len(runs) == count:
+                borders.append((y, runs))
+        if len(borders) < 2:
+            return None
         top, runs = borders[0]
         bottom, _ = borders[-1]
-        if bottom - top > image.height / 5:
-            return [(left, top, right, bottom) for left, right in runs]
-    return None
+        if bottom - top <= min_height:
+            return None
+        faces.extend((left, top, right, bottom) for left, right in runs)
+    return faces
 
 
 def demotion_action(image, face, scale, color=GOLD):
