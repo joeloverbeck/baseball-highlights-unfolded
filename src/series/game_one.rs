@@ -1,7 +1,7 @@
 use super::{
     Action, Card, CardId, Club, Decision, EXTRA_HAND_SIZE, Event, ExtraRecycleSource, Field,
-    ManagerChoice, Phase, Player, Position, REGULATION_CARDS, Refusal, ResponseSource,
-    ResponseSources, Revenue, SEATS, Seat, SeededRandom, physical_cards,
+    ManagerChoice, OnDeckDestination, Phase, Player, Position, REGULATION_CARDS, Refusal,
+    ResponseSource, ResponseSources, Revenue, SEATS, Seat, SeededRandom, physical_cards,
 };
 
 #[cfg(test)]
@@ -116,6 +116,35 @@ impl Position {
         });
         self.events.push(Event::GameFinished { winner, runs });
         self.phase = Phase::GameOneEnded;
+    }
+
+    pub(super) fn apply_game_one_cleanup(&mut self, choice: ManagerChoice) -> Result<(), Refusal> {
+        if self
+            .acting_manager(false)
+            .is_some_and(|manager| manager != choice.seat)
+        {
+            return Err(Refusal::WrongSeat);
+        }
+        match choice.action {
+            Action::PlaceOnDeck { destination } => {
+                let club = &mut self.clubs[choice.seat.index()];
+                let card = club.on_deck.take().ok_or(Refusal::WrongDecision)?;
+                match destination {
+                    OnDeckDestination::Lineup => club.lineup.push(card),
+                    OnDeckDestination::Dugout => club.dugout.push(card),
+                }
+            }
+            Action::OpenBuyRound if self.clubs.iter().all(|club| club.on_deck.is_none()) => {
+                for club in &mut self.clubs {
+                    club.dugout.append(&mut club.hand);
+                }
+                self.opening = None;
+                self.balances = self.revenue.each_ref().map(|earned| earned.total);
+                self.phase = Phase::Order;
+            }
+            _ => return Err(Refusal::WrongDecision),
+        }
+        Ok(())
     }
 
     pub(super) fn commit_extra(

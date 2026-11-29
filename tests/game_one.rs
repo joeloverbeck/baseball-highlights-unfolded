@@ -1,6 +1,6 @@
 use baseball_highlights_unfolded::{
     Action, Card, Decision, Event, ExtraRecycleSource, Game, GameOneEnd, Hit, HitBox, Observation,
-    PinchHitSource, Refusal, RunnerRemoval, RunnerSpeed, Seat,
+    OnDeckDestination, PinchHitSource, Refusal, RunnerRemoval, RunnerSpeed, Seat,
 };
 use serde_json::Value;
 use std::{collections::BTreeSet, fs, path::Path};
@@ -487,8 +487,8 @@ fn regulation_preserves_glove_boxes_walk_order_and_home_threats() {
         result.revenue.each_ref().map(|revenue| revenue.total),
         [9, 8]
     );
-    assert_eq!(result.acting_manager, None);
-    assert_eq!(result.order_chooser, None);
+    assert_eq!(result.acting_manager, Some(SF));
+    assert_eq!(result.order_chooser, Some(NY));
     let recorded = fs::read(&path).unwrap();
     assert_ne!(recorded, before);
     let mut reopened = Game::open_game_one(&path, None).unwrap();
@@ -544,7 +544,7 @@ fn known_visitor_save_reopens_at_its_glove_choice_and_never_enters_in_play() {
         card
     };
     let save_card = reserve(&mut game, SF, 0, 13);
-    reserve(&mut game, NY, 1, 60);
+    let ny_reserved = reserve(&mut game, NY, 1, 60);
     for (sf, ny) in [(2, 58), (9, 46), (15, 51), (3, 52), (14, 53), (1, 54)] {
         play_card(&mut game, SF, sf);
         play_card(&mut game, NY, ny);
@@ -619,6 +619,262 @@ fn known_visitor_save_reopens_at_its_glove_choice_and_never_enters_in_play() {
     );
     assert!(result.field.as_ref().unwrap().threatened.is_empty());
     assert!(result.events.iter().any(|event| matches!(event, Event::GloveCancelled { threat, chosen: true, .. } if threat.target == targets[1].target)));
+
+    let cleanup_path = dir.path().join("unused-reserves.json");
+    fs::write(&cleanup_path, before).unwrap();
+    let mut game = Game::open_game_one(&cleanup_path, None).unwrap();
+    game.submit(visitor.submission(Action::DeclineVisitorSave))
+        .unwrap();
+    let sf = game.observe(SF);
+    let ny = game.observe(NY);
+    let final_runs = sf.final_runs.unwrap();
+    assert_eq!(sf.decision, Some(Decision::PlaceOnDeck { card: save_card }));
+    assert_eq!(
+        ny.decision,
+        Some(Decision::PlaceOnDeck { card: ny_reserved })
+    );
+    assert_eq!(sf.rosters[1].on_deck, None);
+    assert_eq!(ny.rosters[0].on_deck, None);
+    assert_eq!(sf.revenue, ny.revenue);
+    assert_eq!(sf.revenue.each_ref().map(|r| r.total), [7, 7]);
+    assert_eq!(
+        game.submit(sf.submission(Action::OpenBuyRound)),
+        Err(Refusal::WrongDecision)
+    );
+    let placed = ny.submission(Action::PlaceOnDeck {
+        destination: OnDeckDestination::Dugout,
+    });
+    game.submit(placed.clone()).unwrap();
+    assert_eq!(game.submit(placed), Err(Refusal::StaleDecision));
+    assert_eq!(game.observe(SF).rosters[1].dugout[0].card, ny_reserved);
+    let mut game = Game::open_game_one(&cleanup_path, None).unwrap();
+    assert_eq!(game.observe(SF).decision, sf.decision);
+    game.submit(game.observe(SF).submission(Action::PlaceOnDeck {
+        destination: OnDeckDestination::Lineup,
+    }))
+    .unwrap();
+    assert_eq!(
+        cards(&saved_position(&cleanup_path)["clubs"][0]["lineup"]).last(),
+        Some(&save_card)
+    );
+    assert!(
+        !serde_json::to_string(&game.observe(NY))
+            .unwrap()
+            .contains("ST-013")
+    );
+
+    let final_scorebook = game.observe(SF);
+    assert_eq!(scores(&final_scorebook), final_runs);
+    assert_eq!(final_scorebook.decision, Some(Decision::OpenBuyRound));
+    game.submit(final_scorebook.submission(Action::OpenBuyRound))
+        .unwrap();
+    let order = game.observe(NY);
+    assert_eq!(order.final_runs, Some(final_runs));
+    assert_eq!(order.order_chooser, Some(NY)); // Equal revenue and SF won.
+    assert_eq!(order.decision, Some(Decision::ChooseOrder));
+    assert_eq!(order.balances, [7, 7]);
+    game.submit(order.submission(Action::ChooseOrder { first: SF }))
+        .unwrap();
+    for buyer in [SF, NY] {
+        game.submit(game.observe(buyer).submission(Action::Pass))
+            .unwrap();
+    }
+    let complete = Game::open_game_one(&cleanup_path, None)
+        .unwrap()
+        .observe(SF);
+    assert_eq!(complete.standing.unwrap().home, NY);
+    let next = complete.next_game.unwrap();
+    assert_eq!((next.standing.home, next.first_player), (SF, NY));
+    assert_eq!(complete.final_runs, Some(final_runs));
+}
+
+#[test]
+fn regulation_earnings_fund_both_buy_orders_and_repeat_signing_from_one_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("regulation.json");
+    let mut game = start_regulation(&path, 53);
+    for (ny, sf) in [(59, 1), (53, 4), (49, 3), (52, 12), (58, 5), (55, 14)] {
+        for (seat, serial) in [(NY, ny), (SF, sf)] {
+            play_card(&mut game, seat, serial);
+            let view = game.observe(seat);
+            if let Some(Decision::Glove { targets }) = &view.decision {
+                game.submit(view.submission(Action::CancelHit {
+                    target: targets[0].target,
+                }))
+                .unwrap();
+            }
+        }
+    }
+    game.submit(game.observe(NY).submission(Action::DeclineVisitorSave))
+        .unwrap();
+    let final_scorebook = game.observe(SF);
+    assert_eq!(scores(&final_scorebook), [4, 3]);
+    assert_eq!(final_scorebook.standing.unwrap().wins, [1, 0]);
+    let ledger = final_scorebook.revenue.each_ref().map(|team| {
+        team.contributions
+            .iter()
+            .map(|entry| (entry.card.identity.serial(), entry.amount))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        ledger[0],
+        [(1, 0), (4, 2), (3, 2), (12, 2), (5, 1), (14, 0)]
+    );
+    assert_eq!(
+        ledger[1],
+        [(59, 0), (53, 1), (49, 2), (52, 2), (58, 2), (55, 1)]
+    );
+    game.submit(final_scorebook.submission(Action::OpenBuyRound))
+        .unwrap();
+    let order = game.observe(SF);
+    assert_eq!(order.order_chooser, Some(SF)); // SF earned less despite winning.
+    assert_eq!(order.final_runs, Some([4, 3]));
+    assert_eq!(order.balances, [7, 8]);
+    let order_record = fs::read(path).unwrap();
+
+    for first in [SF, NY] {
+        let path = dir.path().join(first.abbreviation());
+        fs::write(&path, &order_record).unwrap();
+        let mut game = Game::open_game_one(&path, None).unwrap();
+        game.submit(order.submission(Action::ChooseOrder { first }))
+            .unwrap();
+        assert_eq!(game.observe(NY).buyer, Some(first));
+        if first == SF {
+            game.submit(game.observe(SF).submission(Action::Pass))
+                .unwrap();
+        }
+        let mut signed = Vec::new();
+        for (purchase, refill, demote) in [(114, 65, 55), (65, 103, 58)] {
+            let shopping = game.observe(NY);
+            let offer = &shopping.offers[4];
+            assert_eq!(
+                (offer.slot, offer.player.card.identity.serial(), offer.cost),
+                (5, purchase, 4)
+            );
+            let before = fs::read(&path).unwrap();
+            if purchase == 65 {
+                let pricey = &shopping.offers[2];
+                assert_eq!(pricey.balance_after, None);
+                assert_eq!(
+                    game.submit(shopping.submission(Action::Sign {
+                        slot: pricey.slot,
+                        card: pricey.player.card,
+                    })),
+                    Err(Refusal::Unaffordable)
+                );
+                assert_eq!(fs::read(&path).unwrap(), before);
+            }
+            let sign = shopping.submission(Action::Sign {
+                slot: offer.slot,
+                card: offer.player.card,
+            });
+            game.submit(sign.clone()).unwrap();
+            signed.push(offer.player.card);
+            let pending = game.observe(NY);
+            assert_eq!(pending.balance, if purchase == 114 { 4 } else { 0 });
+            assert_eq!(pending.offers[4].player.card.identity.serial(), refill);
+            for slot in [0, 1, 2, 3, 5] {
+                assert_eq!(pending.offers[slot].player, shopping.offers[slot].player);
+            }
+            let Some(Decision::Demote { eligible }) = &pending.decision else {
+                panic!("signing owes one demotion");
+            };
+            assert_eq!(eligible.last().unwrap().identity.serial(), demote);
+            let demote = pending.submission(Action::Demote {
+                card: *eligible.last().unwrap(),
+            });
+            let before_demotion = fs::read(&path).unwrap();
+            game = Game::open_game_one(&path, None).unwrap();
+            assert_eq!(game.observe(NY), pending);
+            assert_eq!(game.observe(SF).decision, None);
+            assert_eq!(game.submit(sign), Err(Refusal::StaleDecision));
+            assert_eq!(
+                game.submit(pending.submission(Action::Demote {
+                    card: *signed.last().unwrap()
+                })),
+                Err(Refusal::Ineligible)
+            );
+            assert_eq!(fs::read(&path).unwrap(), before_demotion);
+            game.submit(demote.clone()).unwrap();
+            assert_eq!(game.observe(NY).rosters[1].active, 15);
+            let demoted = fs::read(&path).unwrap();
+            assert_eq!(game.submit(demote), Err(Refusal::StaleDecision));
+            assert_eq!(fs::read(&path).unwrap(), demoted);
+        }
+        game.submit(game.observe(NY).submission(Action::Pass))
+            .unwrap();
+        if first == NY {
+            let sf = game.observe(SF);
+            assert!(
+                matches!(sf.decision, Some(Decision::Sign { ref affordable }) if !affordable.is_empty())
+            );
+            game.submit(sf.submission(Action::Pass)).unwrap();
+        }
+        game = Game::open_game_one(&path, None).unwrap();
+        let complete = game.observe(SF);
+        assert_eq!(complete.balances, [0, 0]);
+        assert!(complete.events.contains(&Event::Passed {
+            seat: SF,
+            unspent: 7
+        }));
+        assert_eq!(complete.final_runs, Some([4, 3]));
+        assert_eq!(
+            game.observe(NY).rosters[0].dugout,
+            complete.rosters[0].dugout
+        );
+        assert_eq!(
+            game.observe(NY).rosters[1].dugout,
+            complete.rosters[1].dugout
+        );
+        let next = complete.next_game.unwrap();
+        assert_eq!(
+            (
+                next.standing.game,
+                next.standing.home,
+                next.first_player,
+                next.standing.wins
+            ),
+            (2, NY, SF, [1, 0])
+        );
+        assert_eq!(
+            complete.rosters.each_ref().map(|club| club.active),
+            [15, 15]
+        );
+        let stored = saved_position(&path);
+        for (index, lineup, dugout) in [
+            (
+                0,
+                vec![7, 11, 6, 8, 15, 10, 2, 13, 9],
+                vec![1, 4, 3, 12, 5, 14],
+            ),
+            (
+                1,
+                vec![50, 47, 48, 57, 56, 46, 60, 54, 51, 114, 65],
+                vec![59, 53, 49, 52],
+            ),
+        ] {
+            let club = &stored["clubs"][index];
+            let serials = |zone: &str| {
+                cards(&club[zone])
+                    .iter()
+                    .map(|c| c.identity.serial())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(serials("lineup"), lineup);
+            assert_eq!(serials("dugout"), dugout);
+            assert!(serials("in_play").is_empty());
+        }
+        let ny = &stored["clubs"][1];
+        assert_eq!(cards(&ny["lineup"])[9..], signed);
+        assert_eq!(
+            cards(&ny["minor_leagues"]),
+            final_scorebook.rosters[1].in_play[4..]
+                .iter()
+                .rev()
+                .map(|player| player.card)
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 fn tied_regulation(path: &Path, reserve_ny: bool) -> (Game, Card) {

@@ -2,7 +2,7 @@
 use super::{
     Session,
     controls::{self, Input, Interface, Selection},
-    field, market,
+    field, market, revenue,
 };
 use baseball_highlights_unfolded::{Card, HitBox, Observation, Seat};
 use bevy::{
@@ -22,6 +22,21 @@ pub(super) enum RailFace {
     Outgoing,
     OnDeck,
     SaveOnDeck,
+    CleanupOnDeck,
+}
+
+impl RailFace {
+    pub(super) fn component(self) -> seat::Name {
+        seat::Name::Component(
+            match self {
+                Self::Outgoing => "inspect-pinch-outgoing",
+                Self::OnDeck => "inspect-pinch-on-deck",
+                Self::SaveOnDeck => "inspect-save-on-deck",
+                Self::CleanupOnDeck => "inspect-unused-on-deck",
+            }
+            .into(),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +50,7 @@ pub(super) enum Source {
     Offer(u8, Card),
     Finish,
     FieldControl(u8),
+    Contribution(u8, Card),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +75,9 @@ impl Target {
 
     fn order(self) -> (u8, u8) {
         match self.source {
-            Source::Hand(index, _) | Source::InPlay(index, _) => (0, index),
+            Source::Hand(index, _) | Source::InPlay(index, _) | Source::Contribution(index, _) => {
+                (0, index)
+            }
             Source::RailFace(face, _) => (0, face as u8),
             Source::Offer(slot, _) | Source::GloveFace(slot, _) => (1, slot),
             Source::GloveBox(hit_box) => (2, hit_box.number),
@@ -185,7 +203,14 @@ pub(super) fn interact(
     mut shifts: Local<[bool; 2]>,
     mut keys: MessageReader<KeyboardInput>,
     mut focus_lost: MessageReader<KeyboardFocusLost>,
-    layout: Query<Option<&field::Layout>, Or<(With<market::Layout>, With<field::Layout>)>>,
+    layout: Query<
+        Option<&field::Layout>,
+        Or<(
+            With<market::Layout>,
+            With<field::Layout>,
+            With<revenue::OrderPage>,
+        )>,
+    >,
     regions: Query<(&Region, &Hovered, Option<&controls::Control>)>,
 ) {
     let mut session = session;

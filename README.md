@@ -18,6 +18,8 @@ After Home’s sixth card, the Visitor can **Use On Deck**, **Draw from Lineup**
 
 For a PH-marked card, open **Pinch hit…** on the opening desk or **PH…** below its face on later turns. The Dugout rail shows the selected player, your On Deck face if available, and the back of the unseen Lineup top. Choose **Play normally**, **Use On Deck**, or **Draw from Lineup**. A substitution sends the selected player to the Dugout and resolves the incoming player. **Back to hand** returns to the selected card.
 
+On the final Scorebook, each manager with an unused On Deck player chooses **Put atop Lineup** or **Send to Dugout**. Both clubs' revenue is itemized before the winner selects **Open Buy Round**. Hover over or focus a contribution to inspect the player's face. The club with less revenue chooses who buys first, and the losing club chooses when revenue is tied. Inspect an offer and choose **Sign**, then inspect an eligible In Play player and choose **Send to Minors**. The replacement offer is available in the same slot when buying resumes. Choose **Finish buying** to end your turn and expire any remaining budget. Reopen the same save to resume a demotion or inspect the completed rosters, public Dugouts, and next host.
+
 The ordinary save is `baseball-highlights-unfolded/expert-game-one.json` under `$XDG_STATE_HOME` or `~/.local/state`. Use `--save FILE` with a new path for another series. Home is random on a fresh launch. For a reproducible opening, add `--seed 0` for NY Home or `--seed 2` for SF Home. Reopen the save without specifying its seed. Add `--agent-seat sf` or `--agent-seat ny` for the same private views and choices over JSON lines.
 
 ## Open the reviewed Buy Round

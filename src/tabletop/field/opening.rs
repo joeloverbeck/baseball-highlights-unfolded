@@ -196,7 +196,7 @@ pub(super) fn button(
     let primary = matches!(
         &input,
         Some(Input::Submit(submission))
-            if matches!(submission.action, Action::SetOnDeck { .. } | Action::PlayCard { .. })
+            if matches!(submission.action, Action::SetOnDeck { .. } | Action::PlayCard { .. } | Action::OpenBuyRound)
     );
     let node = Node {
         align_items: AlignItems::Center,
