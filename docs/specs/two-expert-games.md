@@ -163,14 +163,14 @@ Consulted PURP-3/5/6, WORK-1–3/5/6, EVID-1–6/8, REP-1/2, AUTH-1–3, AGENT-3
 
 ### Play the seed-61 finish
 
-Use the retained executable and seed-61 start in `local/issue-53/owner/`. The launcher checks their SHA-256 digests and the collection manifest, makes a fresh shared save, and prints the commands to reopen either seat. The full card collection is `local/issue-43/assets`. Its manifest is checked again when the game loads the required faces. Run from the checkout, then maximize the active manager window and use the desktop window switcher to change seats.
+Use the retained **Left field and hand** executable and seed-61 start in `local/issue-53/left-field-and-hand/`. The launcher checks their SHA-256 digests and the collection manifest, makes a fresh shared save, and prints the commands to reopen either seat. The full card collection is `local/issue-43/assets`. Its manifest is checked again when the game loads the required faces. Run from the checkout, then maximize the active manager window and use the desktop window switcher to change seats.
 
 ```sh
-local/issue-53/owner/play refill
+local/issue-53/left-field-and-hand/play refill
 ```
 
-1. At 7–7, SF has already sealed its card. In NY, select the only card, ST-058, open **Pinch hit…**, and choose **Draw from Lineup**. Watch the face-down packets refill the hand. Select NY's middle card during motion, or use **Skip** to see the settled hand.
-2. In SF, select the left card, ST-006, and open **Pinch hit…**. Compare the visible ST-011 On Deck card with the face-down Lineup top. Try **Back to hand** and confirm ST-006 stays selected. Return and choose **Use On Deck**. In NY, verify only the commitment is reported. Select the middle card, ST-059, and choose **Commit from hand**. The joint reveal reaches 10–10.
+1. At 7–7, SF has already sealed its card. In NY, select the only card, ST-058, open **Pinch hit**, and choose **Draw from Lineup**. Watch the face-down packets refill the hand. Select NY's middle card during motion, or use **Skip** to see the settled hand.
+2. In SF, select the left card, ST-006, and open **Pinch hit**. Compare the visible ST-011 On Deck card with the face-down Lineup top. Try **Back to hand** and confirm ST-006 stays selected. Return and choose **Use On Deck**. In NY, verify only the commitment is reported. Select the middle card, ST-059, and choose **Commit from hand**. The joint reveal reaches 10–10.
 3. Follow the table in order. For each row, commit SF's card from hand, switch to NY, and commit NY's card from hand. Slots count from the left in each manager's current hand. At 16–14, check the Scorebook retains the runs and series win.
 
 | SF slot | NY slot | Score after the pair, SF–NY |
@@ -186,6 +186,6 @@ local/issue-53/owner/play refill
 4. As SF, choose **Open Buy Round**. Inspect the bottom of the right NY earnings column, the $2 Veteran Robot ST-060. Dismiss its face with Escape and choose **SF buys first**. Inspect **Speedo 42** in slot five, check the $6 price, and choose **Sign**. Confirm Wiffle fills the same slot. Inspect the far-right card of SF's second In Play row, ST-015, and select **Send to Minors**. Check that all six offers stay visible during inspection. Choose **Finish buying**.
 5. As NY, sign **Wiffle** in slot five for $4. Inspect the last card of NY's second row, ST-058, and send it to the Minor Leagues. Choose **Finish buying**. Reopen either seat with the printed command. Read both public Dugouts and confirm the Game 2 host and roster totals. Stop at **Buy Round complete**.
 
-For a shorter assessment, use `play winning-pair` for the final 13–13 choice, `play buy` for the 16–14 Scorebook, or `play demotion` for SF's 14-card decision. Each run uses a fresh scratch file. The assessment is one pass at maximized playing size. Judge whether you can distinguish the known and blind choices, follow the shuffle into the draw, explain the winning pair and buyer, and find and act on the last contributor and demotion candidate. Automated input and save comparison establish the route. The owner's readability and play assessment is pending.
+For a shorter assessment of **Left field and hand**, run its `play` launcher with no argument to start at 13–13. The original `local/issue-53/owner/play` launcher also has `buy` for the 16–14 Scorebook and `demotion` for SF's 14-card decision. Each run uses a fresh scratch file. The owner played into the Buy Round and accepted the recorded native evidence for the remaining walkthrough checkpoints. [Owner acceptance and closeout](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues/53)
 
 To regenerate the starting position in another checkout with the audited collection, run `scripts/native-buy-round --game-one --long-extra-inning recycle --size 1080x720`. Copy `long-extra-recycle/pending.json` from the printed evidence directory to a fresh scratch path. Open the copy twice with the executable from that directory, passing the shared `--save` path and `--seat sf` or `--seat ny`. Pass `--assets` to both seats when using a collection outside the ordinary launch path.
