@@ -70,7 +70,7 @@ def capture_review(table, path, ready):
     return capture_when(table, path, frame_ready)
 
 
-def selection_is(image, selected):
+def selection_is(image, selected, *, action_y=648):
     def pixel(x, y):
         return image.getpixel(design_point(image.size, x, y))
 
@@ -80,7 +80,7 @@ def selection_is(image, selected):
         stroke = (GOLD,) if selected == box else (PAPER,)
         if not border_at(image, 1310 + delta, 348, stroke):
             return False
-        if pixel(1140 + delta, 648) != (GOLD if selected == box else PANEL):
+        if pixel(1140 + delta, action_y) != (GOLD if selected == box else PANEL):
             return False
     return True
 

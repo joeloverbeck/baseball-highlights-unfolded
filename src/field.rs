@@ -313,6 +313,8 @@ pub(crate) struct Field {
     glove_pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     runner_choice: Option<RunnerRemoval>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    playing_save: bool,
 }
 
 impl Field {
@@ -329,6 +331,7 @@ impl Field {
             play: None,
             glove_pending: false,
             runner_choice: None,
+            playing_save: false,
         }
     }
 
@@ -349,6 +352,7 @@ impl Field {
             }),
             glove_pending: false,
             runner_choice: None,
+            playing_save: false,
         };
         if let Some(card) = runner {
             field.diamonds[Seat::SanFrancisco.index()].score = 1;
@@ -385,7 +389,13 @@ impl Field {
         let player = Player::public(card);
         let opposing = opposing.map(Player::public);
         let batting = self.acting.index();
-        let immediate_hit = match player.immediate() {
+        let immediate = player.immediate();
+        let immediate = if self.playing_save {
+            immediate.defensive()
+        } else {
+            immediate
+        };
+        let immediate_hit = match immediate {
             Immediate::Glove => {
                 self.resolve_glove(events);
                 return Ok(());
@@ -440,6 +450,21 @@ impl Field {
         }
         self.resolve(events);
         Ok(())
+    }
+
+    pub(crate) fn play_visitor_save(
+        &mut self,
+        card: Card,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Refusal> {
+        self.playing_save = true;
+        self.play_card(card, events)
+    }
+
+    pub(crate) fn visitor_save_card(&self) -> Option<Card> {
+        self.play
+            .filter(|_| self.playing_save)
+            .map(|play| play.defender)
     }
 
     fn resolve_glove(&mut self, events: &mut Vec<Event>) {
@@ -583,7 +608,14 @@ impl Field {
         Ok(())
     }
 
-    fn resolve(&mut self, events: &mut Vec<Event>) {
+    pub(crate) fn finish_visitor_save(&mut self, events: &mut Vec<Event>) -> [u16; 2] {
+        self.settle_threats(events);
+        self.playing_save = false;
+        self.play = None;
+        self.diamonds.map(|diamond| diamond.score)
+    }
+
+    fn settle_threats(&mut self, events: &mut Vec<Event>) {
         let batting = self.acting.opponent();
         let diamond = &mut self.diamonds[batting.index()];
         for threat in self.threatened.drain(..) {
@@ -594,6 +626,15 @@ impl Field {
                 runs,
             });
         }
+    }
+
+    fn resolve(&mut self, events: &mut Vec<Event>) {
+        self.glove_pending = false;
+        if self.playing_save {
+            // The series discards the Save card before resolving surviving Home hits.
+            return;
+        }
+        self.settle_threats(events);
         let card = self.play.as_ref().expect("a card was played").defender;
         self.threatened = Threat::on(card);
         events.push(Event::ThreatsPlaced {
@@ -601,7 +642,6 @@ impl Field {
             card,
             count: self.threatened.len() as u8,
         });
-        self.glove_pending = false;
-        self.acting = batting;
+        self.acting = self.acting.opponent();
     }
 }

@@ -3,7 +3,7 @@
 use super::{Prints, Session, controls::Interface};
 use accesskit::Action as AccessibleAction;
 use baseball_highlights_unfolded::{
-    Card, Event, FieldView, Game, Observation, PinchHitSource, Seat,
+    Card, Event, FieldView, Game, Observation, ResponseSource, Seat,
 };
 use bevy::{
     a11y::ActionRequest,
@@ -256,7 +256,7 @@ pub(super) fn advance(
                     [
                         Event::PinchHit {
                             seat,
-                            source: PinchHitSource::Lineup,
+                            source: ResponseSource::Lineup,
                             recycled,
                             ..
                         },

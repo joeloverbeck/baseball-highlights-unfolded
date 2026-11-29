@@ -8,7 +8,7 @@ use crate::tabletop::{
     shuffle::PendingDraw,
 };
 use baseball_highlights_unfolded::{
-    Action, FieldView, GlovePreview, Observation, Player, RunnerAdvance, Seat,
+    Action, FieldView, GameOneEnd, GlovePreview, Observation, Player, RunnerAdvance, Seat,
 };
 use bevy::{picking::prelude::Pickable, prelude::*};
 use serde_json::{Value, json};
@@ -97,6 +97,15 @@ pub(super) fn draw_faces(
             draw.is_some_and(|draw| player.is_some_and(|player| player.card == draw.card));
         let player = player.filter(|_| !drawing);
         let side = index(team);
+        let zone = if slot == 1
+            && game.play.is_some()
+            && view.game_one_end == Some(GameOneEnd::VisitorSave)
+            && (game.glove_pending || game.runner_choice.is_some())
+        {
+            "Save card"
+        } else {
+            "In Play"
+        };
         let left = CARD_LEFT[side];
         let portrait = Node {
             align_items: AlignItems::Center,
@@ -111,13 +120,15 @@ pub(super) fn draw_faces(
             };
             let key = if game.play.is_some() {
                 FACE_KEYS[slot]
+            } else if view.game_one_end.is_some() {
+                ["inspect-sf-in-play", "inspect-ny-in-play"][side]
             } else {
                 "inspect-field-opener"
             };
             let face = controls::button(
                 root,
                 Name::Component(key.into()),
-                format!("Inspect {}, {} In Play", player.name, team.abbreviation()),
+                format!("Inspect {}, {} {zone}", player.name, team.abbreviation()),
                 Input::ReadCard(region),
                 BACKGROUND,
                 portrait,
@@ -168,7 +179,7 @@ pub(super) fn draw_faces(
                     Pickable::IGNORE,
                 ));
             };
-            line(format!("{} In Play", team.abbreviation()), 22., FIELD_LABEL);
+            line(format!("{} {zone}", team.abbreviation()), 22., FIELD_LABEL);
             if let Some(player) = player {
                 line(player.name.into(), 28., CREAM);
             } else if drawing {
@@ -201,15 +212,20 @@ pub(super) fn draw_outcomes(
     view: &Observation,
     game: &FieldView,
     targets: &[GlovePreview],
-    selection: Option<Selection>,
+    selected: Option<Target>,
 ) {
     let s = layout.scale;
     let gap = 12.;
     let width = (772. + gap) / targets.len() as f32 - gap;
+    let (panel_height, action_top) = if view.game_one_end == Some(GameOneEnd::VisitorSave) {
+        (338., 696.)
+    } else {
+        (247., 608.)
+    };
     for (slot, preview) in targets.iter().enumerate() {
         let hit_box = preview.target;
         let target = Target::new(view, Source::GloveBox(hit_box));
-        let chosen = selection == Some(Selection::Glove(target));
+        let chosen = selected == Some(target);
         let left = 1120. + slot as f32 * (width + gap);
         let hit = preview.cancelled.label().to_lowercase();
         let batter = Player::describe(hit_box.card).map_or("Batter", |player| player.name);
@@ -254,7 +270,7 @@ pub(super) fn draw_outcomes(
                 border: UiRect::all(px(3. * s)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(5. * s),
-                ..layout.place(left, 347., width, 247.)
+                ..layout.place(left, 347., width, panel_height)
             },
         );
         root.commands()
@@ -291,7 +307,7 @@ pub(super) fn draw_outcomes(
                 Node {
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
-                    ..layout.place(left, 608., width, 47.)
+                    ..layout.place(left, action_top, width, 47.)
                 },
             );
             root.commands()

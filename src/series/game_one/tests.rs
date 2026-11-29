@@ -1,4 +1,4 @@
-use super::super::{Game, Observation, PinchHitSource, StartingSetup};
+use super::super::{Game, Observation, ResponseSource, StartingSetup};
 use super::{Action, Card, Event, Phase, Position};
 use crate::{Hit, HitBox, Refusal, Runner, RunnerSpeed, Seat};
 use serde::{Deserialize, Serialize};
@@ -80,13 +80,13 @@ fn blind_pinch_hit_recycles_before_discarding_and_replays_the_exact_piles() {
     let before = game.observe(SF);
     let before_bytes = fs::read(&path).unwrap();
     let outgoing = hand(&before, 14);
-    let source = PinchHitSource::Lineup;
+    let source = ResponseSource::Lineup;
     assert_eq!(before.rosters[0].lineup, 0);
     assert_eq!(before.rosters[0].dugout.len(), 9);
     for action in [
         Action::PinchHit {
             card: outgoing,
-            source: PinchHitSource::OnDeck,
+            source: ResponseSource::OnDeck,
         },
         Action::PinchHit {
             card: hand(&before, 9),
@@ -267,7 +267,7 @@ fn rulebook_pages_ten_and_eleven_settle_the_six_plays_in_printed_order() {
         SF,
         Action::PinchHit {
             card: bat_90,
-            source: PinchHitSource::OnDeck,
+            source: ResponseSource::OnDeck,
         },
     );
     let after_ph = game.observe(SF);

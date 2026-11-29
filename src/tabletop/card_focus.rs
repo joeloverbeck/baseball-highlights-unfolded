@@ -18,9 +18,10 @@ use unfolded_tabletop::seat;
 const DWELL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PinchFace {
+pub(super) enum RailFace {
     Outgoing,
     OnDeck,
+    SaveOnDeck,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +29,7 @@ pub(super) enum Source {
     Hand(u8, Card),
     InPlay(u8, Card),
     GloveFace(u8, Card),
-    PinchHitFace(PinchFace, Card),
+    RailFace(RailFace, Card),
     GloveBox(HitBox),
     UseGlove,
     Offer(u8, Card),
@@ -59,7 +60,7 @@ impl Target {
     fn order(self) -> (u8, u8) {
         match self.source {
             Source::Hand(index, _) | Source::InPlay(index, _) => (0, index),
-            Source::PinchHitFace(face, _) => (0, face as u8),
+            Source::RailFace(face, _) => (0, face as u8),
             Source::Offer(slot, _) | Source::GloveFace(slot, _) => (1, slot),
             Source::GloveBox(hit_box) => (2, hit_box.number),
             Source::Finish | Source::UseGlove => (3, 0),
@@ -192,8 +193,7 @@ pub(super) fn interact(
     let opening = board
         .as_ref()
         .is_ok_and(|field| field.is_some_and(|layout| layout.opening));
-    let active =
-        board.is_ok() && (opening || matches!(ui.selection, None | Some(Selection::Glove(_))));
+    let active = board.is_ok() && (opening || ui.selection.is_none());
     let revision = session.game.revision();
     let shown_revision = active.then_some(revision);
     if interaction.revision != shown_revision {

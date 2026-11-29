@@ -512,6 +512,14 @@ pub(super) fn draw(
                 "Back to runners"
             } else if ui.pinch_card.is_some() {
                 "Back to pinch hit"
+            } else if field.glove_pending {
+                "Back to Glove"
+            } else if view.game_one_end
+                == Some(baseball_highlights_unfolded::GameOneEnd::VisitorSave)
+            {
+                "Back to Save"
+            } else if view.game_one_end.is_some() {
+                "Back to field"
             } else {
                 "Back to hand"
             },
