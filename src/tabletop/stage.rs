@@ -116,12 +116,38 @@ fn field_projection() -> Projection {
     })
 }
 
+const FIELD_HOME_PITCH: f32 = 0.76;
+const FIELD_SHALLOW_PITCH: f32 = 0.57;
+const FIELD_HOME_DISTANCE: f32 = 198.;
+const FIELD_SHALLOW_CLOSE: f32 = 168.;
+const FIELD_STEEP_CLOSE: f32 = 191.;
+
 pub(super) fn field_orbit() -> Orbit {
-    Orbit::new((Vec3::new(0., 0., -56.), 198.))
-        .with_navigation(0.76, 0.57..=0.96, 191.0..=244.0)
+    Orbit::new((Vec3::new(0., 0., -47.), FIELD_HOME_DISTANCE))
+        .with_navigation(
+            FIELD_HOME_PITCH,
+            FIELD_SHALLOW_PITCH..=0.96,
+            FIELD_SHALLOW_CLOSE..=244.,
+        )
         .expect("Harbor Arcade pitch and zoom include Home")
         .with_yaw_limits(-0.48..=0.48)
         .expect("Harbor Arcade front sector includes Home")
+}
+
+fn field_camera_transform(mut pose: camera::Pose) -> Transform {
+    // Distribute the close zoom steps across the distance available at this tilt.
+    let close_zoom = ((FIELD_HOME_DISTANCE - pose.distance)
+        / (FIELD_HOME_DISTANCE - FIELD_SHALLOW_CLOSE))
+        .clamp(0., 1.);
+    let steepness = ((pose.pitch - FIELD_SHALLOW_PITCH) / (FIELD_HOME_PITCH - FIELD_SHALLOW_PITCH))
+        .clamp(0., 1.);
+    pose.distance += close_zoom * steepness * (FIELD_STEEP_CLOSE - FIELD_SHALLOW_CLOSE);
+
+    // Recentre the silhouette as the additional close zoom enlarges the foreground.
+    let mut transform = pose.transform();
+    let down = transform.rotation * Vec3::NEG_Y;
+    transform.translation += down * (3.6 * close_zoom * (1. - steepness));
+    transform
 }
 
 #[derive(SystemParam)]
@@ -185,7 +211,7 @@ pub(super) fn viewport(
         |layout| layout.resized(size),
     );
     let field = (in_match && layout.shows_stadium(&interface)).then(|| layout.stadium());
-    let step = orbit.step(input.input(field));
+    orbit.step(input.input(field));
     let show_buy_round = !in_match;
     camera.is_active = field.is_some() || show_buy_round;
     for (backdrop, mut visibility) in &mut backdrops {
@@ -204,7 +230,7 @@ pub(super) fn viewport(
     }
 
     let (rect, clear) = if let Some(rect) = field {
-        pose.set_if_neq(step.transform);
+        pose.set_if_neq(field_camera_transform(orbit.pose()));
         if !matches!(*projection, Projection::Perspective(_)) {
             *projection = field_projection();
         }
