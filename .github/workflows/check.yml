@@ -16,9 +16,9 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/check-env"
           "$RUNNER_TEMP/check-env/bin/pip" install Pillow
-      - name: Check original cards, design restore, and game-two fixture
+      - name: Check FigCraft study restore
         run: |
-          "$RUNNER_TEMP/check-env/bin/python" -B -m unittest discover -s tests -v
+          "$RUNNER_TEMP/check-env/bin/python" -B -m unittest discover -s tests -p 'test_restore.py' -v
 
   rust:
     runs-on: ubuntu-latest
@@ -28,7 +28,7 @@ jobs:
         run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt
       - name: Check formatting
         run: cargo +1.100.0 fmt --check
-      - name: Test Buy Round rules and saves
+      - name: Test game rules, saves, and repository data
         run: cargo +1.100.0 test --locked --no-default-features
       - name: Typecheck the Ubuntu app
         run: cargo +1.100.0 check --locked --all-targets

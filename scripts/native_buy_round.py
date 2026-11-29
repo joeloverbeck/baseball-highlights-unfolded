@@ -24,14 +24,25 @@ SF_FIRST = (966, 641)
 ROUND_HISTORY = (1160, 52)
 
 
+@contextmanager
+def report_wait(description):
+    started = time.monotonic() if os.environ.get("BASEBALL_NATIVE_TIMINGS") == "1" else None
+    try:
+        yield
+    finally:
+        if started is not None:
+            print(f"Waited {time.monotonic() - started:.3f} s for {description}", flush=True)
+
+
 def wait_for(check, description, *, timeout=12):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        result = check()
-        if result:
-            return result
-        time.sleep(0.15)
-    raise RuntimeError(f"Timed out waiting for {description}")
+    with report_wait(description):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            result = check()
+            if result:
+                return result
+            time.sleep(0.15)
+        raise RuntimeError(f"Timed out waiting for {description}")
 
 
 def vulkan_adapter(log):

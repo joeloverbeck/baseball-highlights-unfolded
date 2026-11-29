@@ -68,11 +68,15 @@ Close and reopen the same save to resume. Add `--seat ny` in a second window to 
 
 ## Repository checks
 
-CI runs `cargo fmt --check`, the Buy Round rules and save tests with `cargo test --locked --no-default-features`, and `cargo check --locked --all-targets` for the Ubuntu app. With Python 3.10+ and Pillow installed, run `python3 -B -m unittest discover -s tests -v` for the original-set ledger, design restore, and game-two fixture checksum.
+CI runs `cargo fmt --check`, tests the game rules, saves, original-card ledger, and game-two fixture checksum with `cargo test --locked --no-default-features`, and typechecks the Ubuntu app with `cargo check --locked --all-targets`. With Python 3.10+ and Pillow installed, run `python3 -B -m unittest discover -s tests -p 'test_restore.py' -v` to check FigCraft study restoration.
 
 Before handing off a two-seat playtest, run the exact launcher command from outside the checkout. Verify the reported executable, two distinct seat windows, and a shared save seeded from the recorded starting position.
 
 Run `scripts/native-buy-round` on Ubuntu with Xvfb, xauth, xdotool, Pillow with X11 capture support, and the audited owner-local card collection. It uses the normal desktop binary on an isolated display to exercise primary and secondary clicks, both signings and refills, close and resume, and the face-down piles and Dugouts. It prints the adapter and the temporary directory containing captures, logs, and the scratch save. Use `--assets DIRECTORY` for another copy of the collection or set `WGPU_ADAPTER_NAME` to select an available Vulkan adapter.
+
+If Xvfb reports `failed to bind listener` or `Cannot establish any listening sockets` inside an agent sandbox, retry the same smoke launcher with permission to access its isolated local X11 socket. Run it as your normal user. The sandbox can restrict socket access even when Xvfb is installed and available on PATH.
+
+Set `BASEBALL_NATIVE_TIMINGS=1` when investigating a slow native replay. The smoke output reports elapsed wall-clock time for manager readiness, windows, expected frames, and save checks, including waits that time out.
 
 Run `scripts/native-buy-round --game-one` for both seeded Home assignments, private setup, read-only inspections, regulation and the Visitor Save. It captures a rendered seed-0 opening, reopens NY’s pending Glove, and reaches the actual Save decision. It compares both manager seats with desktop clicks at 1080 × 720, 1280 × 800 and 3840 × 2160 for declining, drawing blind, using an On Deck Glove, and cycling a card in a 2–2 tie. The Glove check detects projection text spilling below the hit boxes.
 
@@ -101,8 +105,6 @@ Run `scripts/native-buy-round --start-game` to inspect both public Dugouts from 
 Run `scripts/native-stadium` to replay the Visitor opener through both manager seats and the ordinary X11 app at 1080 × 720 and 3840 × 2160. The route checks the exact physical card, private hands, keyboard inspection, slow pointer travel across all six card gaps and the anchored stadium. It compares the base regions before and during hand help. It saves captures, the measured geometry, the manager transcript and the executable digest in the printed evidence directory.
 
 Run `scripts/native-glove` with the same prerequisites to exercise both Glove commitments from the game-two and practice positions at both client sizes. It checks preview switching, the NY observer and reopening and recovering the pending SF choice.
-
-If Xvfb reports `failed to bind listener` or `Cannot establish any listening sockets` inside an agent sandbox, retry the same smoke launcher with permission to access its isolated local X11 socket. Run it as your normal user. The sandbox can restrict socket access even when Xvfb is installed and available on PATH.
 
 ## Project documents
 

@@ -4,6 +4,12 @@ Before drafting or implementing **every spec**, inspect the current shared repos
 
 If the library already provides the behavior, consume its immutable revision. If a sibling holds needed common code, extract it into unfolded-tabletop, migrate every affected existing consumer and exercise its real path. Merge the required producer and consumer PRs, pull their main branches, and record merged/pulled revisions and verification before beginning dependent Baseball work. Shared library tests alone cannot demonstrate that the sibling still works. Preserve independent builds, game policy in adapters, and a rollback path. Ordinary builds must not rely on sibling checkouts. Implement genuinely new local behavior only after this search. Shared applicability is established per behavior.
 
+## Implementation languages
+
+Use Rust for application code, automated tests, and maintained repository tools. Use Bash for command orchestration. Use shader languages where GPU work calls for them. Keep existing Python workflows available until their replacements preserve the behavior and evidence they provide.
+
+<!-- Language and test migration decision consulted GOV-1, AUTH-1/2, ADOPT-1/2, WORK-1/2/3/5, EVID-3/4/5/6, REP-2, AGENT-5, and OPS-1/4. -->
+
 ## Series saves during development
 
 Choose the clearest save structure for the rules Baseball implements today. On ordinary reopen, restore the last committed decision boundary. Explicit recovery restores the previous committed boundary into a fresh path. Both must reproduce the selected record's series, card order and pending choice. See the [exact-replay decision](../adr/0001-admit-series-saves-by-exact-replay.md).
