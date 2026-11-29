@@ -13,7 +13,7 @@ use super::{
     shuffle,
 };
 use baseball_highlights_unfolded::{
-    Card, Decision, Diamond, Event, FieldView, GameOneEnd, Observation, PinchHitSource, Player,
+    Card, Decision, Diamond, Event, FieldView, GameOneEnd, Observation, Player, ResponseSource,
     Seat,
 };
 use bevy::{a11y::AccessibilityNode, picking::prelude::Pickable, prelude::*};
@@ -195,8 +195,8 @@ fn field_event(event: Event) -> Option<String> {
             ..
         } => {
             let source = match source {
-                baseball_highlights_unfolded::PinchHitSource::OnDeck => "On Deck",
-                baseball_highlights_unfolded::PinchHitSource::Lineup => "the Lineup",
+                baseball_highlights_unfolded::ResponseSource::OnDeck => "On Deck",
+                baseball_highlights_unfolded::ResponseSource::Lineup => "the Lineup",
             };
             Some(format!(
                 "{} sent {} to the Dugout and pinch hit from {source}.",
@@ -210,8 +210,8 @@ fn field_event(event: Event) -> Option<String> {
         Event::VisitorSavePlayed { seat, card, source } => {
             let player = Player::describe(card)?;
             let from = match source {
-                PinchHitSource::OnDeck => "On Deck",
-                PinchHitSource::Lineup => "the Lineup",
+                ResponseSource::OnDeck => "On Deck",
+                ResponseSource::Lineup => "the Lineup",
             };
             Some(format!(
                 "{} used {} from {from} for the Save.",

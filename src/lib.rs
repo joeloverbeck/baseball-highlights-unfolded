@@ -10,6 +10,7 @@ pub use field::{
 };
 pub use series::{
     Action, BuyRoundFixture, Contribution, Decision, Event, Game, GameOneEnd, MarketPage, NextGame,
-    Observation, Offer, PinchHitOptions, PinchHitSource, Refusal, Revenue, Roster, Seat, Standing,
+    Observation, Offer, Refusal, ResponseSource, ResponseSources, Revenue, Roster, Seat, Standing,
     Submission,
 };
+pub use series::{ResponseSource as PinchHitSource, ResponseSources as PinchHitOptions};

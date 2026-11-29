@@ -465,6 +465,31 @@ def regulation_desktop(executable, assets, root, size, replay):
         require(save.read_bytes() == expected, "Desktop regulation replay differs from both manager seats")
 
 
+def tied_regulation(executable, assets, root):
+    root.mkdir()
+    save = root / "managers.json"
+    with ExitStack() as exits:
+        transcript = exits.enter_context((root / "seats.jsonl").open("w"))
+        sf = exits.enter_context(manager(executable, save, assets, root, transcript, "sf",
+                                         args=("--seed", "61"), game_one=True))
+        ny = exits.enter_context(manager(executable, save, assets, root, transcript, "ny", game_one=True))
+        activate(sf, "component", "inspect-ST-011")
+        activate(sf, "choice", "set-on-deck-ST-011")
+        activate(ny, "choice", "keep-six")
+        for pair in ((5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 50)):
+            for request, serial in zip((sf, ny), pair):
+                play(lambda kind, name: activate(request, kind, name), f"ST-{serial:03d}")
+                decision = observe(request)["observation"]["decision"]
+                if not decision:
+                    continue
+                if decision["decision"] == "glove":
+                    activate(request, "component", "glove-hit-box-1")
+                    activate(request, "choice", "commit-glove-target")
+                elif decision["decision"] == "remove_runners":
+                    activate(request, "choice", "commit-runner-targets")
+    return save.read_bytes()
+
+
 def visitor_save_managers(executable, assets, root, pending, source, runs):
     root.mkdir()
     save = root / "managers.json"
@@ -477,7 +502,7 @@ def visitor_save_managers(executable, assets, root, pending, source, runs):
         reserved = visitor["rosters"][0].get("on_deck")
         require("on_deck" not in home["rosters"][0] and home["decision"] is None,
                 "Home may not see Visitor's reserved face or choose a Save")
-        blind = "ST-010" if reserved else "ST-001"
+        blind = position(save)["clubs"][0]["lineup"][-1]["identity"]
         require(all(f'"identity": "{blind}"' not in json.dumps(observe(request)) for request in (sf, ny)),
                 "The top Lineup identity leaked before the Save")
         read_piles(sf, save, visitor, reserved)
@@ -488,7 +513,7 @@ def visitor_save_managers(executable, assets, root, pending, source, runs):
                     and save.read_bytes() == pending, "Inspect the exact On Deck player without committing")
         current = activate(sf, "choice", source)
         glove = None
-        if reserved:
+        if current["observation"]["field"]["glove_pending"]:
             glove = save.read_bytes()
             activate(sf, "component", "glove-hit-box-2")
             read_piles(sf, save, current["observation"])
@@ -497,11 +522,19 @@ def visitor_save_managers(executable, assets, root, pending, source, runs):
             require(not names(observe(ny), "choice"), "Home cannot choose the Save's target")
             current = activate(sf, "choice", "commit-glove-target")
         final = current["observation"]
+        tied = runs[0] == runs[1]
         require([diamond["score"] for diamond in final["field"]["diamonds"]] == runs
-                and final["standing"]["wins"] == [1, 0] and not final["field"]["threatened"]
-                and current["table"]["stadium"]["prompt"] == "Game one final"
+                and final["standing"]["wins"] == ([0, 0] if tied else [1, 0])
+                and not final["field"]["threatened"]
+                and current["table"]["stadium"]["prompt"] == ("Tied after regulation" if tied else "Game one final")
                 and observe(ny)["observation"]["field"] == final["field"],
-                "Both seats must see a settled result with exactly one win")
+                "Both seats must see the expected runs and wins")
+        if tied:
+            field = visitor["field"]
+            require(not field["threatened"] and all(any(diamond["bases"]) for diamond in field["diamonds"])
+                    and final["field"]["diamonds"] == field["diamonds"]
+                    and final["rosters"][0]["dugout"][-1]["card"] == reserved,
+                    "The cycle-only Save must move the card and preserve both tied diamonds")
         committed = save.read_bytes()
         with manager(executable, save, assets, root, transcript, "sf", game_one=True) as reopened:
             require(observe(reopened)["observation"] == final and save.read_bytes() == committed,
@@ -532,7 +565,7 @@ def visitor_save_desktop(executable, assets, root, size, pending, source, expect
         resize(window)
         back_sample = (*at(1452, 427), *at(1552, 597))
         capture("sources", lambda image: image.crop(back_sample).getcolors(50) is None)
-        if glove is not None:
+        if source == "visitor-save-on-deck":
             move(window, at(1250, 525))
             capture("on-deck-help", lambda image: image.getpixel(at(1700, 843)) == PAPER)
         source_x = {"visitor-save-on-deck": 1251, "visitor-save-lineup": 1502, "decline-visitor-save": 1753}[source]
@@ -585,14 +618,16 @@ def main():
     known = root / "regulation-with-reserves"
     known.mkdir()
     _, _, with_reserve = regulation_managers(executable, args.assets, known, traces[0].initial, reserve=True)
+    tied = tied_regulation(executable, args.assets, root / "tied-regulation")
     for suffix, pending, source, runs in (
         ("decline", replay[2], "decline-visitor-save", [5, 4]),
         ("lineup", replay[2], "visitor-save-lineup", [5, 2]),
         ("on-deck", with_reserve, "visitor-save-on-deck", [5, 3]),
+        ("tie", tied, "visitor-save-on-deck", [2, 2]),
     ):
         save_review = root / suffix
         expected = visitor_save_managers(executable, args.assets, save_review, pending, source, runs)
-        for size in SIZES[:2]:
+        for size in SIZES:
             visitor_save_desktop(executable, args.assets, save_review / f"{size[0]}x{size[1]}",
                                  size, pending, source, expected)
     for size, seed, visitor in zip(SIZES, (0, 2, 2), (0, 1, 1)):

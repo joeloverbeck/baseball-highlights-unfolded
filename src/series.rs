@@ -66,22 +66,22 @@ pub enum Action {
     Pass,
     StartGame,
     PlayCard { card: Card },
-    PinchHit { card: Card, source: PinchHitSource },
+    PinchHit { card: Card, source: ResponseSource },
     DeclineVisitorSave,
-    PlayVisitorSave { source: PinchHitSource },
+    PlayVisitorSave { source: ResponseSource },
     CancelHit { target: HitBox },
     RemoveRunners { bases: [bool; 3] },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PinchHitSource {
+pub enum ResponseSource {
     OnDeck,
     Lineup,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct PinchHitOptions {
+pub struct ResponseSources {
     pub on_deck: bool,
     pub lineup: bool,
 }
@@ -172,7 +172,7 @@ pub enum Event {
     PinchHit {
         seat: Seat,
         outgoing: Card,
-        source: PinchHitSource,
+        source: ResponseSource,
         recycled: usize,
     },
     VisitorSaveDeclined {
@@ -181,7 +181,7 @@ pub enum Event {
     VisitorSavePlayed {
         seat: Seat,
         card: Card,
-        source: PinchHitSource,
+        source: ResponseSource,
     },
     GameFinished {
         winner: Seat,
@@ -237,10 +237,10 @@ pub enum Decision {
     PlayCard {
         hand: Vec<Player>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        pinch_hit: Option<PinchHitOptions>,
+        pinch_hit: Option<ResponseSources>,
     },
     VisitorSave {
-        sources: PinchHitOptions,
+        sources: ResponseSources,
     },
     RemoveRunners {
         effect: RunnerRemoval,
@@ -729,11 +729,11 @@ impl Position {
                 let club = &self.clubs[seat.index()];
                 if game_one_end == Some(GameOneEnd::VisitorSave) {
                     Some(Decision::VisitorSave {
-                        sources: club.pinch_hit_options(),
+                        sources: club.response_sources(),
                     })
                 } else {
                     let hand: Vec<_> = club.hand.iter().copied().map(Player::public).collect();
-                    let sources = club.pinch_hit_options();
+                    let sources = club.response_sources();
                     let pinch_hit = (game_one
                         && hand.iter().any(|player| player.pinch_hitter)
                         && (sources.on_deck || sources.lineup))
@@ -851,16 +851,26 @@ impl Position {
                 _ => Err(Refusal::WrongDecision),
             };
         }
-        if self.visitor_save_pending() {
+        let save_pending = self.visitor_save_pending();
+        if let Some(field) = &mut self.opening
+            && field.manager().is_some()
+        {
+            match action {
+                Action::CancelHit { target } => field.cancel_hit(target, &mut self.events)?,
+                Action::RemoveRunners { bases } => field.remove_runners(bases, &mut self.events)?,
+                _ => return Err(Refusal::WrongDecision),
+            }
+            if save_pending && field.manager().is_none() {
+                self.finish_visitor_save(seat);
+            }
+            return Ok(());
+        }
+        if save_pending {
             return self.apply_visitor_save(seat, action, private_seed);
         }
         if let Some(field) = &mut self.opening {
             return match action {
-                Action::CancelHit { target } => field.cancel_hit(target, &mut self.events),
-                Action::RemoveRunners { bases } => field.remove_runners(bases, &mut self.events),
-                Action::PlayCard { card } | Action::PinchHit { card, .. }
-                    if field.manager().is_none() =>
-                {
+                Action::PlayCard { card } | Action::PinchHit { card, .. } => {
                     let club = &mut self.clubs[seat.index()];
                     let index = club
                         .hand

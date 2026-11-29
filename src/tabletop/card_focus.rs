@@ -18,7 +18,7 @@ use unfolded_tabletop::seat;
 const DWELL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PinchFace {
+pub(super) enum RailFace {
     Outgoing,
     OnDeck,
     SaveOnDeck,
@@ -29,7 +29,7 @@ pub(super) enum Source {
     Hand(u8, Card),
     InPlay(u8, Card),
     GloveFace(u8, Card),
-    PinchHitFace(PinchFace, Card),
+    RailFace(RailFace, Card),
     GloveBox(HitBox),
     UseGlove,
     Offer(u8, Card),
@@ -60,7 +60,7 @@ impl Target {
     fn order(self) -> (u8, u8) {
         match self.source {
             Source::Hand(index, _) | Source::InPlay(index, _) => (0, index),
-            Source::PinchHitFace(face, _) => (0, face as u8),
+            Source::RailFace(face, _) => (0, face as u8),
             Source::Offer(slot, _) | Source::GloveFace(slot, _) => (1, slot),
             Source::GloveBox(hit_box) => (2, hit_box.number),
             Source::Finish | Source::UseGlove => (3, 0),

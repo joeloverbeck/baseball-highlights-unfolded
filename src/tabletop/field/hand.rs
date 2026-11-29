@@ -2,7 +2,7 @@
 use super::{BACKGROUND, HELP_TOP, Layout, index as seat_index, opening, position};
 use crate::tabletop::{
     Prints, Session,
-    card_focus::{self, Interaction, Part, PinchFace, Region, Source, Target},
+    card_focus::{self, Interaction, Part, RailFace, Region, Source, Target},
     card_help,
     controls::{self, CREAM, GOLD, INK, Input, picture, text},
 };
@@ -99,7 +99,7 @@ pub(super) fn draw_face(
     } else {
         (4. * s, 2. * s)
     };
-    let frame = if matches!(target.source, Source::PinchHitFace(PinchFace::Outgoing, _)) {
+    let frame = if matches!(target.source, Source::RailFace(RailFace::Outgoing, _)) {
         opening::SELECTED
     } else {
         FRAME
@@ -282,7 +282,7 @@ pub(in crate::tabletop) fn present(
     let opening = board.is_some_and(|(_, layout)| layout.opening);
     let visible = interaction.visible().filter(|target| match target.source {
         Source::Hand(..) => ui.selection.is_none() && ui.pinch_card.is_none(),
-        Source::PinchHitFace(..) => ui.selection.is_none(),
+        Source::RailFace(..) => ui.selection.is_none(),
         Source::Offer(..) => opening && ui.selection == Some(controls::Selection::BuyRow),
         _ => false,
     });
@@ -300,7 +300,7 @@ pub(in crate::tabletop) fn present(
             let view = session.game.observe(session.seat);
             let focused = match target.source {
                 Source::Offer(slot, _) => target.offer(&view).map(|offer| (slot - 1, offer.player)),
-                Source::PinchHitFace(..) => {
+                Source::RailFace(..) => {
                     super::pinch_hit::face(&view, &ui, target).map(|player| (0, player))
                 }
                 _ => player(target, &view),
@@ -319,7 +319,7 @@ pub(in crate::tabletop) fn present(
                         Pickable::IGNORE,
                     ))
                     .with_children(|layer| {
-                        if matches!(target.source, Source::PinchHitFace(..)) {
+                        if matches!(target.source, Source::RailFace(..)) {
                             super::pinch_hit::disclose(layer, *layout, player, &prints);
                         } else if layout.opening {
                             opening::disclose(layer, *layout, target, player, &prints);
@@ -334,14 +334,14 @@ pub(in crate::tabletop) fn present(
     for (region, outline) in &mut existing {
         if matches!(
             region.target.source,
-            Source::Hand(..) | Source::FieldControl(_) | Source::PinchHitFace(..)
+            Source::Hand(..) | Source::FieldControl(_) | Source::RailFace(..)
         ) || (opening && matches!(region.target.source, Source::Offer(..)))
         {
             let opening_selected =
                 opening && region.part == Part::Face && Some(region.target) == ui.opening_card;
             let pinch_selected = matches!(
                 region.target.source,
-                Source::PinchHitFace(PinchFace::Outgoing, _)
+                Source::RailFace(RailFace::Outgoing, _)
             );
             let color = if opening_selected {
                 opening::SELECTED

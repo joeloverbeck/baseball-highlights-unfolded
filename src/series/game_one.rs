@@ -1,6 +1,6 @@
 use super::{
-    Action, Card, CardId, Club, Event, Field, Phase, PinchHitOptions, PinchHitSource, Player,
-    Position, Refusal, Revenue, SEATS, Seat, SeededRandom, physical_cards,
+    Action, Card, CardId, Club, Event, Field, Phase, Player, Position, Refusal, ResponseSource,
+    ResponseSources, Revenue, SEATS, Seat, SeededRandom, physical_cards,
 };
 
 #[cfg(test)]
@@ -31,41 +31,33 @@ impl Position {
         private_seed: u64,
     ) -> Result<(), Refusal> {
         let field = self.opening.as_mut().expect("game one has a field");
-        if field.manager().is_some() {
-            match action {
-                Action::CancelHit { target } => field.cancel_hit(target, &mut self.events)?,
-                Action::RemoveRunners { bases } => field.remove_runners(bases, &mut self.events)?,
-                _ => return Err(Refusal::WrongDecision),
-            }
-        } else {
-            match action {
-                Action::DeclineVisitorSave => self.events.push(Event::VisitorSaveDeclined { seat }),
-                Action::PlayVisitorSave { source } => {
-                    let mut random = recycle_stream(self.recycle_random, private_seed);
-                    let (card, recycled) = self.clubs[seat.index()]
-                        .draw_response(source, &mut random)
-                        .ok_or(Refusal::VisitorSaveUnavailable)?;
-                    if recycled > 0 {
-                        self.recycle_random = Some(random.state());
-                    }
-                    self.events
-                        .push(Event::VisitorSavePlayed { seat, card, source });
-                    field.play_visitor_save(card, &mut self.events)?;
+        match action {
+            Action::DeclineVisitorSave => self.events.push(Event::VisitorSaveDeclined { seat }),
+            Action::PlayVisitorSave { source } => {
+                let mut random = recycle_stream(self.recycle_random, private_seed);
+                let (card, recycled) = self.clubs[seat.index()]
+                    .draw_response(source, &mut random)
+                    .ok_or(Refusal::VisitorSaveUnavailable)?;
+                if recycled > 0 {
+                    self.recycle_random = Some(random.state());
                 }
-                _ => return Err(Refusal::WrongDecision),
+                self.events
+                    .push(Event::VisitorSavePlayed { seat, card, source });
+                field.play_visitor_save(card, &mut self.events)?;
             }
+            _ => return Err(Refusal::WrongDecision),
         }
         if field.manager().is_none() {
-            if let Some(card) = field.visitor_save_card() {
-                self.clubs[seat.index()].dugout.push(card);
-            }
-            self.finish_visitor_save();
+            self.finish_visitor_save(seat);
         }
         Ok(())
     }
 
-    fn finish_visitor_save(&mut self) {
+    pub(super) fn finish_visitor_save(&mut self, seat: Seat) {
         let field = self.opening.as_mut().expect("game one has a field");
+        if let Some(card) = field.visitor_save_card() {
+            self.clubs[seat.index()].dugout.push(card);
+        }
         let runs = field.finish_visitor_save(&mut self.events);
         self.winner = match runs[0].cmp(&runs[1]) {
             std::cmp::Ordering::Greater => Some(SEATS[0]),
@@ -115,8 +107,8 @@ impl Position {
 }
 
 impl Club {
-    pub(super) fn pinch_hit_options(&self) -> PinchHitOptions {
-        PinchHitOptions {
+    pub(super) fn response_sources(&self) -> ResponseSources {
+        ResponseSources {
             on_deck: self.on_deck.is_some(),
             lineup: !self.lineup.is_empty() || !self.dugout.is_empty(),
         }
@@ -125,7 +117,7 @@ impl Club {
     pub(super) fn pinch_hit(
         &mut self,
         hand_index: usize,
-        source: PinchHitSource,
+        source: ResponseSource,
         random: &mut SeededRandom,
     ) -> Result<(Card, usize), Refusal> {
         if !Player::public(self.hand[hand_index]).pinch_hitter {
@@ -141,13 +133,13 @@ impl Club {
 
     fn draw_response(
         &mut self,
-        source: PinchHitSource,
+        source: ResponseSource,
         random: &mut SeededRandom,
     ) -> Option<(Card, usize)> {
         let mut recycled = 0;
         let incoming = match source {
-            PinchHitSource::OnDeck => self.on_deck.take(),
-            PinchHitSource::Lineup => {
+            ResponseSource::OnDeck => self.on_deck.take(),
+            ResponseSource::Lineup => {
                 if self.lineup.is_empty() && !self.dugout.is_empty() {
                     self.lineup = std::mem::take(&mut self.dugout);
                     recycled = self.lineup.len();

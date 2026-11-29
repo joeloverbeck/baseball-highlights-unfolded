@@ -98,7 +98,7 @@ Run `scripts/native-buy-round --start-game` to inspect both public Dugouts from 
 
 Run `scripts/native-stadium` to replay the Visitor opener through both manager seats and the ordinary X11 app at 1080 × 720 and 3840 × 2160. The route checks the exact physical card, private hands, keyboard inspection, slow pointer travel across all six card gaps and the anchored stadium. It compares the base regions before and during hand help. It saves captures, the measured geometry, the manager transcript and the executable digest in the printed evidence directory.
 
-Run `scripts/native-buy-round --game-one` for the actual Expert deal and regulation. Its Visitor Save checks compare declining, a blind draw, and a known On Deck Glove through both manager seats and the minimum and default X11 clients. The evidence includes pending and final positions and the save bytes following native input.
+Run `scripts/native-buy-round --game-one` for the actual Expert deal and regulation. Its Visitor Save checks cover declining, a blind draw, a known On Deck Glove, and cycling a card in a 2–2 tie. It compares both manager seats and the minimum, default and maximized X11 clients, with saved positions and native captures in the evidence directory.
 
 Run `scripts/native-glove` with the same prerequisites to exercise both Glove commitments from the game-two and practice positions at both client sizes. It checks preview switching, the NY observer and reopening and recovering the pending SF choice.
 

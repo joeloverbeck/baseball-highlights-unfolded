@@ -3,12 +3,12 @@
 use super::{DIVIDER, Layout, PANEL, index, opening};
 use crate::tabletop::{
     Prints,
-    card_focus::{PinchFace, Source, Target},
+    card_focus::{RailFace, Source, Target},
     card_help,
     controls::{CREAM, FIELD_LABEL, GOLD, Input, Interface, picture, text},
 };
 use baseball_highlights_unfolded::{
-    Action, Decision, Observation, PinchHitOptions, PinchHitSource, Player,
+    Action, Decision, Observation, Player, ResponseSource, ResponseSources,
 };
 use bevy::{picking::prelude::Pickable, prelude::*};
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use unfolded_tabletop::seat::Name;
 pub(in crate::tabletop) fn options(
     view: &Observation,
     target: Target,
-) -> Option<(Player, PinchHitOptions)> {
+) -> Option<(Player, ResponseSources)> {
     let Source::Hand(slot, card) = target.source else {
         return None;
     };
@@ -34,25 +34,25 @@ pub(in crate::tabletop) fn options(
 }
 
 pub(super) fn face(view: &Observation, ui: &Interface, target: Target) -> Option<Player> {
-    let Source::PinchHitFace(role, card) = target.source else {
+    let Source::RailFace(role, card) = target.source else {
         return None;
     };
     let player = match role {
-        PinchFace::Outgoing => options(view, ui.pinch_card?)?.0,
-        PinchFace::OnDeck => {
+        RailFace::Outgoing => options(view, ui.pinch_card?)?.0,
+        RailFace::OnDeck => {
             options(view, ui.pinch_card?)?;
             Player::describe(view.rosters[index(view.seat)].on_deck?)?
         }
-        PinchFace::SaveOnDeck if matches!(view.decision, Some(Decision::VisitorSave { .. })) => {
+        RailFace::SaveOnDeck if matches!(view.decision, Some(Decision::VisitorSave { .. })) => {
             Player::describe(view.rosters[index(view.seat)].on_deck?)?
         }
-        PinchFace::SaveOnDeck => return None,
+        RailFace::SaveOnDeck => return None,
     };
     (ui.selection.is_none() && target.matches(view) && player.card == card).then_some(player)
 }
 
 enum Face {
-    Player(Player, PinchFace),
+    Player(Player, RailFace),
     Back,
     Text(&'static str),
 }
@@ -93,7 +93,7 @@ pub(super) fn draw(
     let columns = [
         (
             "From your hand",
-            Face::Player(outgoing, PinchFace::Outgoing),
+            Face::Player(outgoing, RailFace::Outgoing),
             "play-normally",
             "Play normally",
             Some(submit(Action::PlayCard { card })),
@@ -101,14 +101,14 @@ pub(super) fn draw(
         (
             "On Deck",
             on_deck.map_or(Face::Text("No player On Deck"), |player| {
-                Face::Player(player, PinchFace::OnDeck)
+                Face::Player(player, RailFace::OnDeck)
             }),
             "pinch-hit-on-deck",
             "Use On Deck",
             options.on_deck.then(|| {
                 submit(Action::PinchHit {
                     card,
-                    source: PinchHitSource::OnDeck,
+                    source: ResponseSource::OnDeck,
                 })
             }),
         ),
@@ -120,7 +120,7 @@ pub(super) fn draw(
             options.lineup.then(|| {
                 submit(Action::PinchHit {
                     card,
-                    source: PinchHitSource::Lineup,
+                    source: ResponseSource::Lineup,
                 })
             }),
         ),
@@ -138,7 +138,7 @@ pub(super) fn draw_save(
     layout: Layout,
     view: &Observation,
     prints: &Prints,
-    options: PinchHitOptions,
+    options: ResponseSources,
 ) {
     let on_deck = view.rosters[index(view.seat)]
         .on_deck
@@ -148,13 +148,13 @@ pub(super) fn draw_save(
         (
             "On Deck",
             on_deck.map_or(Face::Text("No player On Deck"), |player| {
-                Face::Player(player, PinchFace::SaveOnDeck)
+                Face::Player(player, RailFace::SaveOnDeck)
             }),
             "visitor-save-on-deck",
             "Use On Deck",
             options.on_deck.then(|| {
                 submit(Action::PlayVisitorSave {
-                    source: PinchHitSource::OnDeck,
+                    source: ResponseSource::OnDeck,
                 })
             }),
         ),
@@ -165,7 +165,7 @@ pub(super) fn draw_save(
             "Draw from Lineup",
             options.lineup.then(|| {
                 submit(Action::PlayVisitorSave {
-                    source: PinchHitSource::Lineup,
+                    source: ResponseSource::Lineup,
                 })
             }),
         ),
@@ -229,9 +229,9 @@ fn draw_rail(
         .with_children(|header| text(header, heading, 16. * type_scale * s, CREAM));
         if let Face::Player(player, role) = display {
             let key = match role {
-                PinchFace::Outgoing => "inspect-pinch-outgoing",
-                PinchFace::OnDeck => "inspect-pinch-on-deck",
-                PinchFace::SaveOnDeck => "inspect-save-on-deck",
+                RailFace::Outgoing => "inspect-pinch-outgoing",
+                RailFace::OnDeck => "inspect-pinch-on-deck",
+                RailFace::SaveOnDeck => "inspect-save-on-deck",
             };
             super::hand::draw_face(
                 root,
@@ -239,7 +239,7 @@ fn draw_rail(
                 face,
                 player,
                 prints,
-                Target::new(view, Source::PinchHitFace(role, player.card)),
+                Target::new(view, Source::RailFace(role, player.card)),
                 Name::Component(key.into()),
                 format!("Inspect {} ({heading})", player.name),
                 false,
