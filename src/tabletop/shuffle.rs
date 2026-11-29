@@ -3,7 +3,8 @@
 use super::{Prints, Session, controls::Interface};
 use accesskit::Action as AccessibleAction;
 use baseball_highlights_unfolded::{
-    Card, Event, FieldView, Game, Observation, ResponseSource, Seat,
+    Card, EXTRA_HAND_SIZE, Event, ExtraRecycleSource, FieldView, Game, Observation, ResponseSource,
+    Seat,
 };
 use bevy::{
     a11y::ActionRequest,
@@ -22,6 +23,10 @@ const THICKNESS: f32 = 0.022;
 const COLLECT: f32 = 0.72;
 const DEAL: f32 = 0.20;
 const SETTLE: f32 = 0.24;
+const EXTRA_DRAW: &str = "Extra-inning draw";
+const LINEUP: Vec3 = Vec3::new(0., 0., -1.4);
+const DISCARD: Vec3 = Vec3::new(-3.5, 0., -1.4);
+const DRAW: Vec3 = Vec3::new(3.5, 0., -1.4);
 
 #[derive(Clone, Copy)]
 enum Motion {
@@ -155,22 +160,94 @@ fn opening(view: &Observation) -> Sequence {
     Sequence::new("Opening shuffle", beats)
 }
 
-fn recycle(seat: Seat, count: usize) -> Sequence {
+fn collect_and_shuffle(seat: Seat, source: &str, count: usize) -> [Beat; 2] {
     let team = seat.abbreviation();
-    let lineup = Vec3::new(0., 0., -1.4);
-    let dugout = lineup - 3.5 * Vec3::X;
-    let draw = lineup + 3.5 * Vec3::X;
-    let mut collection = Beat::new(COLLECT, format!("{team} Dugout to Lineup / {count} cards"));
-    collection.carry(count, dugout, lineup);
+    let mut collection = Beat::new(COLLECT, format!("{team} {source} to Lineup / {count}"));
+    collection.carry(count, DISCARD, LINEUP);
     let mut shuffle = Beat::new(
         card_shuffle::duration(count) + SETTLE,
         format!("{team} Lineup {count}"),
     );
-    shuffle.shuffle(count, lineup);
-    let mut take = Beat::new(COLLECT, format!("{team} Lineup {} / Draw one", count - 1));
-    take.rest(count - 1, lineup);
-    take.carry(1, lineup + (count - 1) as f32 * THICKNESS * Vec3::Y, draw);
-    Sequence::new("Lineup recycle", vec![collection, shuffle, take])
+    shuffle.shuffle(count, LINEUP);
+    [collection, shuffle]
+}
+
+fn deal(seat: Seat, remaining: usize, drawn: usize, seconds: f32) -> Beat {
+    let mut take = Beat::new(
+        seconds,
+        format!("{} Lineup {remaining} / Draw one", seat.abbreviation()),
+    );
+    take.rest(remaining, LINEUP);
+    take.rest(drawn, DRAW);
+    let height = |count: usize| count as f32 * THICKNESS * Vec3::Y;
+    take.carry(1, LINEUP + height(remaining), DRAW + height(drawn));
+    take
+}
+
+fn recycle_beats(seat: Seat, count: usize) -> [Beat; 3] {
+    let [collection, shuffle] = collect_and_shuffle(seat, "Dugout", count);
+    let take = deal(seat, count - 1, 0, COLLECT);
+    [collection, shuffle, take]
+}
+
+fn extra_draws(view: &Observation, events: &[Event]) -> Option<Sequence> {
+    let mut beats = Vec::new();
+    if let Some(reveal) = events
+        .iter()
+        .position(|event| matches!(event, Event::ExtraPairRevealed { .. }))
+    {
+        // Both commitments are public by the time their substitutions are animated.
+        for event in &events[..reveal] {
+            if let Event::PinchHit {
+                seat,
+                source: ResponseSource::Lineup,
+                recycled,
+                ..
+            } = *event
+                && recycled > 0
+            {
+                beats.extend(recycle_beats(seat, recycled));
+            }
+        }
+    }
+    for roster in &view.rosters {
+        let seat = roster.seat;
+        let mut recycles = events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::ExtraLineupRecycled {
+                    seat: team,
+                    from,
+                    count,
+                    drawn,
+                } if team == seat => Some((from, count, drawn)),
+                _ => None,
+            })
+            .peekable();
+        // The other club may still have enough cards for an ordinary deal.
+        let Some(&(_, _, first_drawn)) = recycles.peek() else {
+            continue;
+        };
+        for drawn in 0..first_drawn {
+            beats.push(deal(seat, first_drawn - drawn - 1, drawn, DEAL));
+        }
+        while let Some((from, count, drawn)) = recycles.next() {
+            let source = match from {
+                ExtraRecycleSource::Dugout => "Dugout",
+                ExtraRecycleSource::PlayedExtraCards => "played extras",
+            };
+            let mut recycle = collect_and_shuffle(seat, source, count);
+            for beat in &mut recycle {
+                beat.rest(drawn, DRAW);
+            }
+            beats.extend(recycle);
+            let until = recycles.peek().map_or(EXTRA_HAND_SIZE, |next| next.2);
+            for card in drawn..until {
+                beats.push(deal(seat, count - (card - drawn) - 1, card, DEAL));
+            }
+        }
+    }
+    (!beats.is_empty()).then(|| Sequence::new(EXTRA_DRAW, beats))
 }
 
 #[derive(Resource)]
@@ -248,35 +325,39 @@ pub(super) fn advance(
     if revision != playback.revision {
         let view = session.game.observe(session.seat);
         // A reopened or lagging seat renders the latest decision directly.
-        let recycle = (playback.revision.checked_add(1) == Some(revision))
+        let events = (playback.revision.checked_add(1) == Some(revision))
             .then(|| view.events.get(playback.events..))
-            .flatten()
-            .and_then(|events| {
-                events.windows(2).find_map(|pair| match pair {
-                    [
-                        Event::PinchHit {
-                            seat,
-                            source: ResponseSource::Lineup,
-                            recycled,
-                            ..
-                        },
-                        Event::CardPlayed {
-                            seat: played_by,
-                            card,
-                        },
-                    ] if *recycled > 0 && seat == played_by => Some((*seat, *recycled, *card)),
-                    _ => None,
-                })
-            });
+            .flatten();
+        let recycle = events.and_then(|events| {
+            events.windows(2).find_map(|pair| match pair {
+                [
+                    Event::PinchHit {
+                        seat,
+                        source: ResponseSource::Lineup,
+                        recycled,
+                        ..
+                    },
+                    Event::CardPlayed {
+                        seat: played_by,
+                        card,
+                    },
+                ] if *recycled > 0 && seat == played_by => Some((*seat, *recycled, *card)),
+                _ => None,
+            })
+        });
+        let extra = events.and_then(|events| extra_draws(&view, events));
         let field = std::mem::replace(&mut playback.field, view.field);
-        playback.sequence = recycle.zip(field).map(|((seat, count, card), field)| {
-            let mut sequence = self::recycle(seat, count);
-            sequence.pending_draw = Some(PendingDraw {
-                card,
-                history_len: playback.events,
-                field,
-            });
-            sequence
+        playback.sequence = extra.or_else(|| {
+            recycle.zip(field).map(|((seat, count, card), field)| {
+                let mut sequence =
+                    Sequence::new("Lineup recycle", recycle_beats(seat, count).into());
+                sequence.pending_draw = Some(PendingDraw {
+                    card,
+                    history_len: playback.events,
+                    field,
+                });
+                sequence
+            })
         });
         playback.revision = revision;
         playback.events = view.events.len();

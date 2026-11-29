@@ -414,6 +414,15 @@ impl Field {
         self.extra_immediate(events);
     }
 
+    pub(crate) fn clear_extra_pair(&mut self) {
+        self.extra_pair = None;
+        self.play = None;
+    }
+
+    pub(crate) fn runs(&self) -> [u16; 2] {
+        self.diamonds.map(|diamond| diamond.score)
+    }
+
     fn extra_immediate(&mut self, events: &mut Vec<Event>) {
         let cards = self.extra_pair.expect("the pair has been revealed");
         let defender = cards[self.acting.index()];
@@ -672,7 +681,7 @@ impl Field {
         self.settle_threats(events);
         self.playing_save = false;
         self.play = None;
-        self.diamonds.map(|diamond| diamond.score)
+        self.runs()
     }
 
     fn settle_threats(&mut self, events: &mut Vec<Event>) {

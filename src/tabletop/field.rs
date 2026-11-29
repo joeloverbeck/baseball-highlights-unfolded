@@ -466,7 +466,6 @@ pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
                 "Visitor Save".into()
             }
             GameOneEnd::VisitorSave => "Waiting for the Visitor Save".into(),
-            GameOneEnd::Tied => "Still tied after the first pair".into(),
             GameOneEnd::Decided { .. } => "Game one final".into(),
         }
     } else if view.acting_manager.is_none() {
@@ -534,10 +533,6 @@ fn final_scorebook(
         });
     }
     let outcome = match end {
-        GameOneEnd::Tied => format!(
-            "SF has {} cards left. NY has {}.",
-            view.rosters[0].hand_count, view.rosters[1].hand_count,
-        ),
         GameOneEnd::Decided { winner } => format!("{} wins game one.", club_name(winner)),
         GameOneEnd::VisitorSave => unreachable!("the Scorebook requires settled runs"),
     };
@@ -657,7 +652,7 @@ fn adjacent(
         }
         _ => {}
     }
-    if let Some(end @ (GameOneEnd::Tied | GameOneEnd::Decided { .. })) = view.game_one_end {
+    if let Some(end @ GameOneEnd::Decided { .. }) = view.game_one_end {
         final_scorebook(root, layout, view, game, end);
     }
     if game.runner_choice.is_none()

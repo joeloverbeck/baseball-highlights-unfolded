@@ -1,6 +1,7 @@
 use super::{
-    Action, Card, CardId, Club, Decision, Event, Field, ManagerChoice, Phase, Player, Position,
-    Refusal, ResponseSource, ResponseSources, Revenue, SEATS, Seat, SeededRandom, physical_cards,
+    Action, Card, CardId, Club, Decision, EXTRA_HAND_SIZE, Event, ExtraRecycleSource, Field,
+    ManagerChoice, Phase, Player, Position, REGULATION_CARDS, Refusal, ResponseSource,
+    ResponseSources, Revenue, SEATS, Seat, SeededRandom, physical_cards,
 };
 
 #[cfg(test)]
@@ -60,44 +61,60 @@ impl Position {
         }
         let runs = field.finish_visitor_save(&mut self.events);
         if runs[0] == runs[1] {
-            let mut random = recycle_stream(self.recycle_random, private_seed);
-            for club in &mut self.clubs {
-                for _ in 0..3 {
-                    let (card, recycled) = club
-                        .draw_response(ResponseSource::Lineup, &mut random)
-                        .expect("the first extra inning has three available players");
-                    club.hand.push(card);
-                    if recycled > 0 {
-                        self.recycle_random = Some(random.state());
-                    }
-                }
-            }
-            self.phase = Phase::ExtraInning { sealed: [None; 2] };
+            self.start_extra_pair(private_seed);
         } else {
             self.finish_game_one(runs);
         }
     }
 
-    pub(super) fn finish_extra_pair(&mut self) {
-        let runs = self
-            .opening
-            .as_ref()
-            .unwrap()
-            .view()
-            .diamonds
-            .map(|diamond| diamond.score);
-        self.finish_game_one(runs);
+    fn start_extra_pair(&mut self, private_seed: u64) {
+        let mut random = recycle_stream(self.recycle_random, private_seed);
+        let before = random.state();
+        for (seat, club) in SEATS.into_iter().zip(&mut self.clubs) {
+            if club.hand.is_empty() {
+                club.draw_extra_hand(seat, &mut random, &mut self.events);
+            }
+        }
+        if random.state() != before {
+            self.recycle_random = Some(random.state());
+        }
+        self.phase = Phase::ExtraInning { sealed: [None; 2] };
+    }
+
+    pub(super) fn finish_extra_pair(&mut self, private_seed: u64) {
+        let field = self.opening.as_mut().expect("extra innings have a field");
+        let runs = field.runs();
+        if runs[0] == runs[1] {
+            field.clear_extra_pair();
+            self.start_extra_pair(private_seed);
+        } else {
+            self.finish_game_one(runs);
+        }
     }
 
     fn finish_game_one(&mut self, runs: [u16; 2]) {
-        self.winner = match runs[0].cmp(&runs[1]) {
-            std::cmp::Ordering::Greater => Some(SEATS[0]),
-            std::cmp::Ordering::Less => Some(SEATS[1]),
-            std::cmp::Ordering::Equal => None,
-        };
-        if let Some(winner) = self.winner {
-            self.events.push(Event::GameFinished { winner, runs });
-        }
+        debug_assert_ne!(runs[0], runs[1]);
+        let winner = SEATS[usize::from(runs[1] > runs[0])];
+        self.winner = Some(winner);
+        self.revenue = SEATS.map(|seat| {
+            // The play history includes contributors that have since left In Play.
+            let mut seen = std::collections::BTreeSet::new();
+            let contributors: Vec<_> = self
+                .events
+                .iter()
+                .filter_map(|event| match *event {
+                    Event::CardPlayed {
+                        seat: played_by,
+                        card,
+                    } if played_by == seat => Some(card),
+                    Event::ExtraPairRevealed { cards } => Some(cards[seat.index()]),
+                    _ => None,
+                })
+                .filter(|card| seen.insert(card.instance))
+                .collect();
+            Revenue::earned(seat, &contributors)
+        });
+        self.events.push(Event::GameFinished { winner, runs });
         self.phase = Phase::GameOneEnded;
     }
 
@@ -140,7 +157,7 @@ impl Position {
         let field = self.opening.as_mut().expect("extra innings have a field");
         field.reveal_extra_pair(cards, &mut self.events);
         if field.manager().is_none() {
-            self.finish_extra_pair();
+            self.finish_extra_pair(private_seed);
         }
         Ok(())
     }
@@ -212,6 +229,33 @@ impl Position {
 }
 
 impl Club {
+    fn draw_extra_hand(&mut self, seat: Seat, random: &mut SeededRandom, events: &mut Vec<Event>) {
+        for drawn in 0..EXTRA_HAND_SIZE {
+            if self.lineup.is_empty() && self.dugout.is_empty() {
+                self.lineup = self.in_play.split_off(REGULATION_CARDS);
+                random.shuffle(&mut self.lineup);
+                events.push(Event::ExtraLineupRecycled {
+                    seat,
+                    from: ExtraRecycleSource::PlayedExtraCards,
+                    count: self.lineup.len(),
+                    drawn,
+                });
+            }
+            let (card, recycled) = self
+                .draw_response(ResponseSource::Lineup, random)
+                .expect("an extra-inning draw has a Lineup or a recyclable player");
+            if recycled > 0 {
+                events.push(Event::ExtraLineupRecycled {
+                    seat,
+                    from: ExtraRecycleSource::Dugout,
+                    count: recycled,
+                    drawn,
+                });
+            }
+            self.hand.push(card);
+        }
+    }
+
     pub(super) fn play_decision(&self, allow_ph: bool) -> Decision {
         let hand: Vec<_> = self.hand.iter().copied().map(Player::public).collect();
         let sources = self.response_sources();

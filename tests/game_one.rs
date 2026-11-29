@@ -1,6 +1,6 @@
 use baseball_highlights_unfolded::{
-    Action, Card, Decision, Event, Game, GameOneEnd, Hit, HitBox, Observation, PinchHitSource,
-    Refusal, RunnerRemoval, RunnerSpeed, Seat,
+    Action, Card, Decision, Event, ExtraRecycleSource, Game, GameOneEnd, Hit, HitBox, Observation,
+    PinchHitSource, Refusal, RunnerRemoval, RunnerSpeed, Seat,
 };
 use serde_json::Value;
 use std::{collections::BTreeSet, fs, path::Path};
@@ -483,7 +483,10 @@ fn regulation_preserves_glove_boxes_walk_order_and_home_threats() {
     assert_eq!(result.standing.unwrap().wins, [1, 0]);
     assert!(result.field.as_ref().unwrap().threatened.is_empty());
     assert_eq!(result.rosters, finished.rosters);
-    assert_eq!(result.revenue, finished.revenue);
+    assert_eq!(
+        result.revenue.each_ref().map(|revenue| revenue.total),
+        [9, 8]
+    );
     assert_eq!(result.acting_manager, None);
     assert_eq!(result.order_chooser, None);
     let recorded = fs::read(&path).unwrap();
@@ -604,7 +607,16 @@ fn known_visitor_save_reopens_at_its_glove_choice_and_never_enters_in_play() {
     assert_eq!(result.rosters[0].in_play, visitor.rosters[0].in_play);
     assert_eq!(result.rosters[0].dugout[0].card, save_card);
     assert_eq!(result.rosters[0].active, 15);
-    assert_eq!(result.revenue, visitor.revenue);
+    assert_eq!(
+        result.revenue.each_ref().map(|revenue| revenue.total),
+        [7, 7]
+    );
+    assert!(
+        result.revenue[0]
+            .contributions
+            .iter()
+            .all(|entry| entry.card != save_card)
+    );
     assert!(result.field.as_ref().unwrap().threatened.is_empty());
     assert!(result.events.iter().any(|event| matches!(event, Event::GloveCancelled { threat, chosen: true, .. } if threat.target == targets[1].target)));
 }
@@ -1147,13 +1159,18 @@ fn first_extra_pair_discloses_nothing_until_both_commit_and_reopens() {
         .unwrap();
         let result = game.observe(SF);
         let field = result.field.as_ref().unwrap();
-        assert_eq!(field.extra_pair, Some([opposing, revealed]));
+        if label != "blind" {
+            assert_eq!(field.extra_pair, Some([opposing, revealed]));
+        }
         assert_eq!(
             result.rosters.each_ref().map(|roster| roster.hand_count),
             [2, 2]
         );
         assert_complete_inventory(&saved_position(&fork));
         let events = &result.events[sf.events.len()..];
+        assert!(events.contains(&Event::ExtraPairRevealed {
+            cards: [opposing, revealed],
+        }));
         if label == "hand" {
             assert_eq!(scores(&result), [5, 6]);
             assert_eq!(
@@ -1202,7 +1219,8 @@ fn first_extra_pair_discloses_nothing_until_both_commit_and_reopens() {
         if label == "blind" {
             assert_eq!(revealed.identity.serial(), 55);
             assert_eq!(scores(&result), [5, 5]);
-            assert_eq!(result.game_one_end, Some(GameOneEnd::Tied));
+            assert_eq!(result.game_one_end, None);
+            assert_eq!(result.extra_commitments, Some([false; 2]));
         }
         if label == "on-deck" {
             assert!(
@@ -1244,7 +1262,9 @@ fn visitor_can_commit_first_and_the_pair_can_stay_tied_after_both_actions() {
         .unwrap();
     let after = game.observe(SF);
     assert_eq!(scores(&after), [2, 2]);
-    assert_eq!(after.game_one_end, Some(GameOneEnd::Tied));
+    assert_eq!(after.game_one_end, None);
+    assert_eq!(after.extra_commitments, Some([false; 2]));
+    assert!(after.field.as_ref().unwrap().extra_pair.is_none());
     assert_eq!(after.standing.unwrap().wins, [0, 0]);
     assert_eq!(
         after.rosters.each_ref().map(|roster| roster.hand_count),
@@ -1261,4 +1281,172 @@ fn visitor_can_commit_first_and_the_pair_can_stay_tied_after_both_actions() {
          Event::FastballCancelled { seat: NY },
          Event::GloveCancelled { seat: SF, threat, chosen: false }]
         if *cards == [sf, ny] && threat.target.card == ny));
+}
+
+fn extra_play(game: &mut Game, seat: Seat, serial: u8, source: Option<PinchHitSource>) {
+    let view = game.observe(seat);
+    let card = held_card(&view, seat, serial);
+    let action = match source {
+        Some(source) => Action::PinchHit { card, source },
+        None => Action::PlayCard { card },
+    };
+    game.submit(view.submission(action)).unwrap();
+}
+
+#[test]
+fn long_tie_recycles_each_clubs_supply_and_credits_physical_contributors_once() {
+    use ExtraRecycleSource::{Dugout, PlayedExtraCards};
+    use PinchHitSource::{Lineup, OnDeck};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long-tie.json");
+    let branch = dir.path().join("resumed.json");
+    let (mut game, _) = tied_regulation(&path, false);
+    game.submit(game.observe(SF).submission(Action::DeclineVisitorSave))
+        .unwrap();
+
+    let play_pair = |game: &mut Game, (sf, sf_ph), (ny, ny_ph)| {
+        extra_play(game, SF, sf, sf_ph);
+        extra_play(game, NY, ny, ny_ph);
+    };
+    play_pair(&mut game, (15, None), (59, Some(Lineup)));
+    game.submit(game.observe(NY).submission(Action::RemoveRunners {
+        bases: [false, true, false],
+    }))
+    .unwrap();
+    for (sf, ny) in [(9, 57), (13, 51), (8, 55)] {
+        play_pair(&mut game, (sf, None), (ny, None));
+    }
+    play_pair(&mut game, (14, Some(Lineup)), (49, None));
+    let before = game.observe(SF);
+    assert_eq!(
+        before.rosters.each_ref().map(|club| club.hand_count),
+        [1, 1]
+    );
+    assert_eq!(before.rosters.each_ref().map(|club| club.lineup), [1, 2]);
+    play_pair(&mut game, (1, None), (58, Some(Lineup)));
+
+    let sf = game.observe(SF);
+    let ny = game.observe(NY);
+    // The two Gloves cancel the only threats before the refill. All four runners stay.
+    assert_eq!(scores(&sf), [7, 7]);
+    assert_eq!(
+        sf.field.as_ref().unwrap().diamonds,
+        before.field.unwrap().diamonds
+    );
+    let recycle = |seat, from, count, drawn| Event::ExtraLineupRecycled {
+        seat,
+        from,
+        count,
+        drawn,
+    };
+    assert!(sf.events.ends_with(&[
+        recycle(SF, Dugout, 1, 1),
+        recycle(SF, PlayedExtraCards, 6, 2),
+        recycle(NY, Dugout, 2, 1),
+    ]));
+    let hand_serials = |view: &Observation, index: usize| {
+        view.rosters[index]
+            .hand
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|card| card.identity.serial())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hand_serials(&sf, 0), [6, 14, 12]);
+    assert_eq!(hand_serials(&ny, 1), [60, 59, 58]);
+    assert!(sf.rosters[1].hand.is_none() && ny.rosters[0].hand.is_none());
+    assert_eq!(
+        sf.rosters.each_ref().map(|club| club.in_play.len()),
+        [6, 12]
+    );
+    assert_complete_inventory(&saved_position(&path));
+
+    extra_play(&mut game, SF, 6, Some(OnDeck));
+    let waiting = game.observe(NY);
+    let mut expected = ny;
+    expected.revision += 1;
+    expected.extra_commitments = Some([true, false]);
+    expected.acting_manager = Some(NY);
+    assert_eq!(waiting, expected);
+    fs::copy(&path, &branch).unwrap();
+    let mut resumed = Game::open_game_one(&branch, None).unwrap();
+    assert_eq!(resumed.observe(NY), waiting);
+
+    for session in [&mut game, &mut resumed] {
+        extra_play(session, NY, 59, None);
+        play_pair(session, (12, None), (58, None));
+        play_pair(session, (14, None), (60, None));
+        let view = session.observe(NY);
+        assert_eq!(
+            view.events.last(),
+            Some(&recycle(NY, PlayedExtraCards, 9, 0))
+        );
+        assert_eq!(
+            view.rosters.each_ref().map(|club| club.in_play.len()),
+            [9, 6]
+        );
+        assert_eq!(hand_serials(&view, 1), [49, 57, 46]);
+        for (sf, ny) in [(13, 49), (9, 57), (8, 46)] {
+            play_pair(session, (sf, None), (ny, None));
+        }
+        let view = session.observe(SF);
+        assert_eq!(view.events.last(), Some(&recycle(SF, Dugout, 1, 2)));
+        assert_eq!(hand_serials(&view, 0), [1, 15, 6]);
+        play_pair(session, (1, None), (60, None));
+        play_pair(session, (15, None), (58, None));
+    }
+
+    assert_eq!(fs::read(&path).unwrap(), fs::read(&branch).unwrap());
+    assert_complete_inventory(&saved_position(&path));
+    let result = game.observe(SF);
+    assert_eq!(result, resumed.observe(SF));
+    // At 13–13, ST-015's two singles bring in three SF runners and ST-058's double brings in one for NY.
+    assert_eq!(scores(&result), [16, 14]);
+    assert_eq!(
+        result.game_one_end,
+        Some(GameOneEnd::Decided { winner: SF })
+    );
+    assert_eq!(result.standing.unwrap().wins, [1, 0]);
+    assert_eq!(
+        result.revenue.each_ref().map(|revenue| revenue.total),
+        [18, 19]
+    );
+    assert_eq!(
+        result
+            .revenue
+            .each_ref()
+            .map(|revenue| revenue.contributions.len()),
+        [14, 15]
+    );
+    assert_eq!(
+        result.rosters.each_ref().map(|club| club.in_play.len()),
+        [14, 11]
+    );
+    for (club, revenue) in result.rosters.iter().zip(&result.revenue) {
+        let credited: BTreeSet<_> = revenue
+            .contributions
+            .iter()
+            .map(|entry| entry.card.instance)
+            .collect();
+        assert_eq!(credited.len(), revenue.contributions.len());
+        assert!(
+            club.in_play
+                .iter()
+                .all(|player| credited.contains(&player.card.instance))
+        );
+    }
+    let ny_recycled = result.revenue[1]
+        .contributions
+        .iter()
+        .filter(|entry| {
+            !result.rosters[1]
+                .in_play
+                .iter()
+                .any(|player| player.card == entry.card)
+        })
+        .map(|entry| entry.card.identity.serial())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(ny_recycled, BTreeSet::from([51, 55, 56, 59]));
 }
