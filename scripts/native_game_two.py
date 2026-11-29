@@ -15,7 +15,8 @@ import tempfile
 from PIL import ImageChops
 
 from native_buy_round import (
-    build, capture_when, check_display, click, close, launch, launch_args, position, require, wait_for, xdotool,
+    build, capture_when, check_display, click, close, launch, launch_args, position, report_wait,
+    require, wait_for, xdotool,
 )
 
 
@@ -74,7 +75,8 @@ def manager(executable, save, assets, evidence, transcript, seat, *, args=(), ga
             return receive(packet, status)
 
         try:
-            receive(None, "ready")
+            with report_wait(f"{seat} manager seat readiness. See {log}"):
+                receive(None, "ready")
             yield request
             request("quit", "bye")
             require(process.wait(timeout=5) == 0, f"{seat} manager seat failed at exit. See {log}")

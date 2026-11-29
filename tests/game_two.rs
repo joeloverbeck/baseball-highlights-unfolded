@@ -4,10 +4,12 @@ mod reviewed_game_two;
 use baseball_highlights_unfolded::{Action, Card, Decision, Event, Game, Hit, Refusal, Seat};
 use reviewed_game_two::{card as reviewed_card, hands as reviewed_hands};
 use std::{fs, path::Path};
+use unfolded_assets::verify_bytes;
 use unfolded_record_replacement::save;
 
 const SF: Seat = Seat::SanFrancisco;
 const NY: Seat = Seat::NewYork;
+const STARTING_POSITION: &[u8] = include_bytes!("fixtures/expert-game-two-start.json");
 
 fn submit(game: &mut Game, seat: Seat, action: Action) {
     game.submit(game.observe(seat).submission(action)).unwrap();
@@ -45,10 +47,34 @@ fn saved_lineups(path: &Path) -> [Vec<Card>; 2] {
 }
 
 #[test]
+fn game_two_fixture_matches_documented_checksum() {
+    const SPEC: &str = include_str!("../docs/specs/two-expert-games.md");
+    const ROW: &str = "| [Current scratch save](../../tests/fixtures/expert-game-two-start.json) |";
+    let mut checksum_cells = SPEC.lines().filter_map(|line| line.strip_prefix(ROW));
+    let cell = checksum_cells
+        .next()
+        .expect("missing current scratch save row");
+    assert!(
+        checksum_cells.next().is_none(),
+        "duplicate current scratch save row"
+    );
+    let cell = cell.split('|').next().unwrap().trim();
+    let checksum = cell
+        .strip_prefix('`')
+        .and_then(|value| value.strip_suffix('`'))
+        .expect("the documented SHA-256 must be in backticks");
+
+    assert!(
+        verify_bytes(STARTING_POSITION, STARTING_POSITION.len() as u64, checksum).is_ok(),
+        "Record the current SHA-256 for tests/fixtures/expert-game-two-start.json in docs/specs/two-expert-games.md"
+    );
+}
+
+#[test]
 fn game_two_draws_the_actual_lineups_after_both_purchases() {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("series.json");
-    fs::write(&path, include_bytes!("fixtures/expert-game-two-start.json")).unwrap();
+    fs::write(&path, STARTING_POSITION).unwrap();
     let mut game = Game::open(&path).unwrap();
     let expected_hands = reviewed_hands();
     // The four bottom cards retain their stored order from the issue #8 fixture.

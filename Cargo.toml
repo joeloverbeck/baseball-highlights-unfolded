@@ -27,7 +27,12 @@ bevy = { version = "=0.20.0", optional = true, default-features = false, feature
 ] }
 
 [dev-dependencies]
+csv = "1.4.0"
 tempfile = "3"
+
+[[test]]
+name = "original_cards"
+path = "tests/original_cards.rs"
 
 [[bin]]
 name = "baseball-highlights-unfolded"
