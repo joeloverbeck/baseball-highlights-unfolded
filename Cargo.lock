@@ -504,6 +504,7 @@ dependencies = [
  "unfolded-random",
  "unfolded-record-replacement",
  "unfolded-tabletop",
+ "x11rb",
 ]
 
 [[package]]

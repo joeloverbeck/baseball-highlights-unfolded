@@ -22,7 +22,7 @@ Before changing a native decision layout, open the selected frame and any accomp
 
 Call the Skill tool with "tdd" where possible, at pre-agreed seams.
 
-Run typechecking regularly, single test files regularly, and the full test suite once at the end. For desktop control changes, use the README smoke command as soon as the path works. Before exact review, list the affected decisions and the window sizes required by the approved spec, including the default and minimum supported sizes. Complete those native checks and include the most demanding rendered position in the review brief.
+Run typechecking regularly, single test files regularly, and the full test suite once at the end. For desktop changes, choose the native route before running the smoke. Start with the affected decision, the most demanding window sizes, and one neighboring decision the change could disturb. Expand to the broader matrix when the change reaches those behaviors or the approved spec calls for it. Use [native wait timings](../../../README.md#repository-checks) to localize a stall. Before exact review, complete the affected routes at the sizes in the approved spec, including default and minimum, and include the most demanding rendered position in the review brief.
 
 When changing system registration or resources shared by desktop and headless seats, run the [headless tabletop tests](../../../README.md#repository-checks) before the native smoke.
 
@@ -33,3 +33,5 @@ For changes to seeded series setup or save replay, run `cargo test --locked --no
 Once done, call the Skill tool with "code-review" to review the work.
 
 Commit your work to the branch selected at activation.
+
+When handing off a visual decision, include a copyable command for the exact tested executable and its assets and scratch save. State the shortest route from launch to the decision, naming the visible controls, the expected result, and any window size needed to judge it.

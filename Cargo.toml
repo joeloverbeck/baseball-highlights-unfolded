@@ -30,6 +30,7 @@ bevy = { version = "=0.20.0", optional = true, default-features = false, feature
 csv = "1.4.0"
 skrifa = "0.44.0"
 tempfile = "3"
+x11rb = "0.13.2"
 
 [[test]]
 name = "original_cards"
@@ -39,6 +40,10 @@ path = "tests/original_cards.rs"
 name = "baseball-highlights-unfolded"
 path = "src/main.rs"
 required-features = ["tabletop"]
+
+[[example]]
+name = "native-stadium-camera"
+path = "scripts/native_stadium_camera.rs"
 
 [profile.dev]
 debug = 0
