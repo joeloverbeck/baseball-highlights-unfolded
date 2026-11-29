@@ -1,4 +1,4 @@
-//! The selected card and its two possible substitutes, beside the live field.
+//! The Dugout rail for pinch hitting and the Visitor Save.
 
 use super::{DIVIDER, Layout, PANEL, index, opening};
 use crate::tabletop::{
@@ -34,15 +34,35 @@ pub(in crate::tabletop) fn options(
 }
 
 pub(super) fn face(view: &Observation, ui: &Interface, target: Target) -> Option<Player> {
-    let (outgoing, _) = options(view, ui.pinch_card?)?;
     let Source::PinchHitFace(role, card) = target.source else {
         return None;
     };
     let player = match role {
-        PinchFace::Outgoing => outgoing,
-        PinchFace::OnDeck => Player::describe(view.rosters[index(view.seat)].on_deck?)?,
+        PinchFace::Outgoing => options(view, ui.pinch_card?)?.0,
+        PinchFace::OnDeck => {
+            options(view, ui.pinch_card?)?;
+            Player::describe(view.rosters[index(view.seat)].on_deck?)?
+        }
+        PinchFace::SaveOnDeck if matches!(view.decision, Some(Decision::VisitorSave { .. })) => {
+            Player::describe(view.rosters[index(view.seat)].on_deck?)?
+        }
+        PinchFace::SaveOnDeck => return None,
     };
     (ui.selection.is_none() && target.matches(view) && player.card == card).then_some(player)
+}
+
+enum Face {
+    Player(Player, PinchFace),
+    Back,
+    Text(&'static str),
+}
+
+fn lineup_face(available: bool) -> Face {
+    if available {
+        Face::Back
+    } else {
+        Face::Text("No player to draw")
+    }
 }
 
 pub(in crate::tabletop) fn reading(
@@ -68,27 +88,21 @@ pub(super) fn draw(
     };
     let roster = &view.rosters[index(view.seat)];
     let on_deck = roster.on_deck.and_then(Player::describe);
-    let s = layout.scale;
-    let (left, top, stride, width, face_width, face_height, action_offset, type_scale) =
-        if layout.opening {
-            (339., 108., 242., 232., 174., 242., 303., 1.)
-        } else {
-            (1130., 345., 251., 242., 220., 306., 369., 1.4)
-        };
-    let action_height = 43. * type_scale;
     let card = outgoing.card;
     let submit = |action| Input::Submit(view.submission(action));
     let columns = [
         (
             "From your hand",
-            Some((outgoing, PinchFace::Outgoing)),
+            Face::Player(outgoing, PinchFace::Outgoing),
             "play-normally",
             "Play normally",
             Some(submit(Action::PlayCard { card })),
         ),
         (
             "On Deck",
-            on_deck.map(|player| (player, PinchFace::OnDeck)),
+            on_deck.map_or(Face::Text("No player On Deck"), |player| {
+                Face::Player(player, PinchFace::OnDeck)
+            }),
             "pinch-hit-on-deck",
             "Use On Deck",
             options.on_deck.then(|| {
@@ -100,7 +114,7 @@ pub(super) fn draw(
         ),
         (
             "Unseen Lineup",
-            None,
+            lineup_face(options.lineup),
             "pinch-hit-lineup",
             "Draw from Lineup",
             options.lineup.then(|| {
@@ -111,7 +125,87 @@ pub(super) fn draw(
             }),
         ),
     ];
-    for (slot, (heading, player, key, action_label, action)) in columns.into_iter().enumerate() {
+    let consequence = if roster.lineup == 0 && options.lineup {
+        "Recycle the Dugout, draw, then discard the selected player."
+    } else {
+        "A substitution sends the selected player to the Dugout."
+    };
+    draw_rail(root, layout, view, prints, columns, consequence, true);
+}
+
+pub(super) fn draw_save(
+    root: &mut ChildSpawnerCommands,
+    layout: Layout,
+    view: &Observation,
+    prints: &Prints,
+    options: PinchHitOptions,
+) {
+    let on_deck = view.rosters[index(view.seat)]
+        .on_deck
+        .and_then(Player::describe);
+    let submit = |action| Input::Submit(view.submission(action));
+    let columns = [
+        (
+            "On Deck",
+            on_deck.map_or(Face::Text("No player On Deck"), |player| {
+                Face::Player(player, PinchFace::SaveOnDeck)
+            }),
+            "visitor-save-on-deck",
+            "Use On Deck",
+            options.on_deck.then(|| {
+                submit(Action::PlayVisitorSave {
+                    source: PinchHitSource::OnDeck,
+                })
+            }),
+        ),
+        (
+            "Unseen Lineup",
+            lineup_face(options.lineup),
+            "visitor-save-lineup",
+            "Draw from Lineup",
+            options.lineup.then(|| {
+                submit(Action::PlayVisitorSave {
+                    source: PinchHitSource::Lineup,
+                })
+            }),
+        ),
+        (
+            "Decline",
+            Face::Text("Let Home’s remaining hits resolve."),
+            "decline-visitor-save",
+            "Decline Save",
+            Some(submit(Action::DeclineVisitorSave)),
+        ),
+    ];
+    draw_rail(
+        root,
+        layout,
+        view,
+        prints,
+        columns,
+        "A Save card goes to the Dugout and earns $0.",
+        false,
+    );
+}
+
+fn draw_rail(
+    root: &mut ChildSpawnerCommands,
+    layout: Layout,
+    view: &Observation,
+    prints: &Prints,
+    columns: [(&str, Face, &str, &str, Option<Input>); 3],
+    consequence: &str,
+    back_to_hand: bool,
+) {
+    let s = layout.scale;
+    let (left, top, stride, width, face_width, face_height, action_offset, type_scale) =
+        if layout.opening {
+            (339., 108., 242., 232., 174., 242., 303., 1.)
+        } else {
+            (1130., 345., 251., 242., 220., 306., 369., 1.4)
+        };
+    let action_height = 43. * type_scale;
+    for (slot, (heading, display, key, action_label, action)) in columns.into_iter().enumerate() {
         let x = left + slot as f32 * stride;
         let face = layout.rect(
             x + (width - face_width) / 2.,
@@ -133,10 +227,11 @@ pub(super) fn draw(
             Pickable::IGNORE,
         ))
         .with_children(|header| text(header, heading, 16. * type_scale * s, CREAM));
-        if let Some((player, role)) = player {
+        if let Face::Player(player, role) = display {
             let key = match role {
                 PinchFace::Outgoing => "inspect-pinch-outgoing",
                 PinchFace::OnDeck => "inspect-pinch-on-deck",
+                PinchFace::SaveOnDeck => "inspect-save-on-deck",
             };
             super::hand::draw_face(
                 root,
@@ -149,24 +244,15 @@ pub(super) fn draw(
                 format!("Inspect {} ({heading})", player.name),
                 false,
             );
-        } else if slot == 2 && options.lineup {
+        } else if matches!(display, Face::Back) {
             root.spawn((super::position(face), Pickable::IGNORE))
                 .with_children(|back| {
                     picture(back, prints.back.clone(), face.width(), face.height());
                 });
-        } else {
+        } else if let Face::Text(message) = display {
             root.spawn((super::position(face), Pickable::IGNORE))
                 .with_children(|empty| {
-                    text(
-                        empty,
-                        if slot == 1 {
-                            "No player On Deck"
-                        } else {
-                            "No player to draw"
-                        },
-                        15. * type_scale * s,
-                        FIELD_LABEL,
-                    );
+                    text(empty, message, 15. * type_scale * s, FIELD_LABEL);
                 });
         }
         opening::button(
@@ -180,11 +266,6 @@ pub(super) fn draw(
             type_scale * s,
         );
     }
-    let consequence = if roster.lineup == 0 && options.lineup {
-        "Recycle the Dugout, draw, then discard the selected player."
-    } else {
-        "A substitution sends the selected player to the Dugout."
-    };
     root.spawn((
         layout.place(
             left,
@@ -195,17 +276,19 @@ pub(super) fn draw(
         Pickable::IGNORE,
     ))
     .with_children(|label| text(label, consequence, 15. * type_scale * s, FIELD_LABEL));
-    let back_y = if layout.opening { 661. } else { 973. };
-    opening::button(
-        root,
-        view,
-        10,
-        Name::Component("close-pinch-hit".into()),
-        "Back to hand",
-        Some(Input::ClosePinchHit),
-        layout.place(left + 2. * stride + 6., back_y, width - 12., action_height),
-        type_scale * s,
-    );
+    if back_to_hand {
+        let back_y = if layout.opening { 661. } else { 973. };
+        opening::button(
+            root,
+            view,
+            10,
+            Name::Component("close-pinch-hit".into()),
+            "Back to hand",
+            Some(Input::ClosePinchHit),
+            layout.place(left + 2. * stride + 6., back_y, width - 12., action_height),
+            type_scale * s,
+        );
+    }
 }
 
 pub(super) fn disclose(

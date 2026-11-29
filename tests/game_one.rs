@@ -1,6 +1,6 @@
 use baseball_highlights_unfolded::{
-    Action, Card, Decision, Event, Game, Hit, HitBox, Observation, Refusal, RunnerRemoval,
-    RunnerSpeed, Seat,
+    Action, Card, Decision, Event, Game, GameOneEnd, Hit, HitBox, Observation, PinchHitSource,
+    Refusal, RunnerRemoval, RunnerSpeed, Seat,
 };
 use serde_json::Value;
 use std::{collections::BTreeSet, fs, path::Path};
@@ -445,7 +445,7 @@ fn regulation_preserves_glove_boxes_walk_order_and_home_threats() {
     assert_eq!(field.threatened.len(), 1);
     assert_eq!(field.threatened[0].target.card, sixth);
     assert_eq!(field.threatened[0].hit, Hit::Triple);
-    assert_eq!(finished.acting_manager, None);
+    assert_eq!(finished.acting_manager, Some(SF));
     assert_eq!(finished.decision, None);
     assert_eq!(finished.standing.unwrap().wins, [0, 0]);
     assert!(
@@ -455,13 +455,278 @@ fn regulation_preserves_glove_boxes_walk_order_and_home_threats() {
             .all(|club| club.hand_count == 0 && club.in_play.len() == 6)
     );
     assert_eq!(
-        game.submit(finished.submission(Action::PlayCard { card: sixth })),
+        game.submit(
+            game.observe(SF)
+                .submission(Action::PlayCard { card: sixth })
+        ),
         Err(Refusal::WrongDecision)
     );
     assert_eq!(
         Game::open_game_one(&path, None).unwrap().observe(NY),
         finished
     );
+
+    let visitor = game.observe(SF);
+    assert!(matches!(
+        visitor.decision,
+        Some(Decision::VisitorSave { .. })
+    ));
+    let before = fs::read(&path).unwrap();
+    let mut reopened = Game::open_game_one(&path, None).unwrap();
+    assert_eq!(reopened.observe(SF), visitor);
+    let decline = visitor.submission(Action::DeclineVisitorSave);
+    reopened.submit(decline.clone()).unwrap();
+    let result = reopened.observe(NY);
+    assert_eq!(scores(&result), [5, 4]); // The triple scores NY's runners from second and third.
+    assert_eq!(result.standing.unwrap().wins, [1, 0]);
+    assert!(result.field.as_ref().unwrap().threatened.is_empty());
+    assert_eq!(result.rosters, finished.rosters);
+    assert_eq!(result.revenue, finished.revenue);
+    assert_eq!(result.acting_manager, None);
+    assert_eq!(result.order_chooser, None);
+    let recorded = fs::read(&path).unwrap();
+    assert_ne!(recorded, before);
+    let mut reopened = Game::open_game_one(&path, None).unwrap();
+    assert_eq!(reopened.observe(NY), result);
+    assert_eq!(reopened.submit(decline), Err(Refusal::StaleDecision));
+    assert_eq!(
+        reopened.submit(reopened.observe(SF).submission(Action::DeclineVisitorSave)),
+        Err(Refusal::WrongDecision)
+    );
+    assert_eq!(fs::read(&path).unwrap(), recorded);
+
+    let blind_path = dir.path().join("blind-save.json");
+    fs::write(&blind_path, &before).unwrap();
+    let mut blind = Game::open_game_one(&blind_path, None).unwrap();
+    assert_eq!(
+        blind.submit(visitor.submission(Action::PlayVisitorSave {
+            source: PinchHitSource::OnDeck,
+        })),
+        Err(Refusal::VisitorSaveUnavailable)
+    );
+    assert_eq!(fs::read(&blind_path).unwrap(), before);
+    blind
+        .submit(visitor.submission(Action::PlayVisitorSave {
+            source: PinchHitSource::Lineup,
+        }))
+        .unwrap();
+    let saved = blind.observe(NY);
+    assert_eq!(scores(&saved), [5, 2]); // ST-001's Glove cancels the only hit.
+    assert_eq!(saved.game_one_end, Some(GameOneEnd::Decided { winner: SF }));
+    assert_eq!(saved.rosters[0].dugout[0].card.identity.serial(), 1);
+    assert_eq!(saved.rosters[0].lineup, visitor.rosters[0].lineup - 1);
+    assert_eq!(saved.rosters[0].in_play, visitor.rosters[0].in_play);
+    assert!(saved.field.as_ref().unwrap().threatened.is_empty());
+}
+
+#[test]
+fn known_visitor_save_reopens_at_its_glove_choice_and_never_enters_in_play() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("save-glove.json");
+    let mut game = Game::open_game_one(&path, Some(0)).unwrap();
+    let reserve = |game: &mut Game, seat, index: usize, serial| {
+        let view = game.observe(seat);
+        let card = view.rosters[index]
+            .hand
+            .as_ref()
+            .unwrap()
+            .iter()
+            .copied()
+            .find(|card| card.identity.serial() == serial)
+            .unwrap();
+        game.submit(view.submission(Action::SetOnDeck { card }))
+            .unwrap();
+        card
+    };
+    let save_card = reserve(&mut game, SF, 0, 13);
+    reserve(&mut game, NY, 1, 60);
+    for (sf, ny) in [(2, 58), (9, 46), (15, 51), (3, 52), (14, 53), (1, 54)] {
+        play_card(&mut game, SF, sf);
+        play_card(&mut game, NY, ny);
+        if ny == 46 {
+            let view = game.observe(NY);
+            let Some(Decision::Glove { targets }) = &view.decision else {
+                panic!("NY's Glove has two boxes")
+            };
+            game.submit(view.submission(Action::CancelHit {
+                target: targets[1].target,
+            }))
+            .unwrap();
+        }
+    }
+    let visitor = game.observe(SF);
+    let home = game.observe(NY);
+    assert_eq!(visitor.rosters[0].on_deck, Some(save_card));
+    assert_eq!(home.rosters[0].on_deck, None);
+    assert_eq!(home.decision, None);
+    let action = Action::PlayVisitorSave {
+        source: PinchHitSource::OnDeck,
+    };
+    let before = fs::read(&path).unwrap();
+    assert_eq!(
+        game.submit(home.submission(action)),
+        Err(Refusal::WrongSeat)
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    game.submit(visitor.submission(action)).unwrap();
+
+    let pending = game.observe(SF);
+    let Some(Decision::Glove { targets }) = &pending.decision else {
+        panic!("Save Glove must choose a box")
+    };
+    assert_eq!(
+        targets
+            .iter()
+            .map(|target| target.target.number)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(pending.rosters[0].active, 15);
+    assert!(pending.rosters[0].dugout.is_empty());
+    assert_eq!(pending.rosters[0].on_deck_count, 0);
+    assert_eq!(
+        pending.field.as_ref().unwrap().play.unwrap().defender.card,
+        save_card
+    );
+    assert_eq!(game.observe(NY).decision, None);
+    assert_eq!(game.observe(NY).field, pending.field);
+    let mut reopened = Game::open_game_one(&path, None).unwrap();
+    assert_eq!(reopened.observe(SF), pending);
+    reopened
+        .submit(pending.submission(Action::CancelHit {
+            target: targets[1].target,
+        }))
+        .unwrap();
+    let result = reopened.observe(SF);
+    assert_eq!(scores(&result), [5, 3]);
+    assert_eq!(result.rosters[0].in_play, visitor.rosters[0].in_play);
+    assert_eq!(result.rosters[0].dugout[0].card, save_card);
+    assert_eq!(result.rosters[0].active, 15);
+    assert_eq!(result.revenue, visitor.revenue);
+    assert!(result.field.as_ref().unwrap().threatened.is_empty());
+    assert!(result.events.iter().any(|event| matches!(event, Event::GloveCancelled { threat, chosen: true, .. } if threat.target == targets[1].target)));
+}
+
+#[test]
+fn offensive_save_can_cycle_with_no_threats_and_carries_both_tied_diamonds_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("save-tie.json");
+    let mut game = Game::open_game_one(&path, Some(61)).unwrap();
+    let visitor = game.observe(SF);
+    let reserved = visitor.rosters[0]
+        .hand
+        .as_ref()
+        .unwrap()
+        .iter()
+        .copied()
+        .find(|card| card.identity.serial() == 11)
+        .unwrap();
+    game.submit(visitor.submission(Action::SetOnDeck { card: reserved }))
+        .unwrap();
+    game.submit(game.observe(NY).submission(Action::KeepSix))
+        .unwrap();
+    for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 50)] {
+        for (seat, serial) in [(SF, sf), (NY, ny)] {
+            play_card(&mut game, seat, serial);
+            let view = game.observe(seat);
+            let action = match &view.decision {
+                Some(Decision::Glove { targets }) => Action::CancelHit {
+                    target: targets[0].target,
+                },
+                Some(Decision::RemoveRunners { .. }) => Action::RemoveRunners { bases: [false; 3] },
+                _ => continue,
+            };
+            game.submit(view.submission(action)).unwrap();
+        }
+    }
+    let visitor = game.observe(SF);
+    let field = visitor.field.as_ref().unwrap();
+    assert_eq!(scores(&visitor), [2, 2]);
+    assert!(field.threatened.is_empty());
+    assert_eq!(
+        field.diamonds.map(|diamond| diamond
+            .bases
+            .map(|base| base.map(|runner| runner.card.identity.serial()))),
+        [[None, Some(7), Some(10)], [Some(48), Some(54), Some(54)]]
+    );
+    let source = Action::PlayVisitorSave {
+        source: PinchHitSource::OnDeck,
+    };
+    game.submit(visitor.submission(source)).unwrap();
+    let result = game.observe(SF);
+    assert_eq!(result.game_one_end, Some(GameOneEnd::Tied));
+    assert_eq!(result.standing.unwrap().wins, [0, 0]);
+    assert_eq!(result.field.as_ref().unwrap().diamonds, field.diamonds);
+    assert_eq!(result.rosters[0].dugout[0].card, reserved);
+    assert_eq!(result.rosters[0].in_play, visitor.rosters[0].in_play);
+    assert!(
+        matches!(&result.events[visitor.events.len()..], [Event::VisitorSavePlayed { card, .. }] if *card == reserved)
+    );
+    assert_eq!(
+        Game::open_game_one(&path, None).unwrap().observe(SF),
+        result
+    );
+}
+
+#[test]
+fn visitor_save_pick_off_removes_only_an_eligible_runner_before_the_triple() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("save-pick-off.json");
+    let mut game = Game::open_game_one(&path, Some(0)).unwrap();
+    let visitor = game.observe(SF);
+    let reserved = visitor.rosters[0].hand.as_ref().unwrap()[2];
+    assert_eq!(reserved.identity.serial(), 2);
+    game.submit(visitor.submission(Action::SetOnDeck { card: reserved }))
+        .unwrap();
+    game.submit(game.observe(NY).submission(Action::KeepSix))
+        .unwrap();
+    for (sf, ny) in [(1, 58), (9, 46), (15, 51), (3, 52), (14, 53), (13, 60)] {
+        play_card(&mut game, SF, sf);
+        play_card(&mut game, NY, ny);
+        let view = game.observe(NY);
+        if let Some(Decision::Glove { targets }) = &view.decision {
+            game.submit(view.submission(Action::CancelHit {
+                target: targets[1].target,
+            }))
+            .unwrap();
+        }
+    }
+    let visitor = game.observe(SF);
+    game.submit(visitor.submission(Action::PlayVisitorSave {
+        source: PinchHitSource::OnDeck,
+    }))
+    .unwrap();
+    let pending = game.observe(SF);
+    assert_eq!(
+        pending.decision,
+        Some(Decision::RemoveRunners {
+            effect: RunnerRemoval::PickOff { count: 1 },
+            eligible: [false, true, true],
+        })
+    );
+    let before = fs::read(&path).unwrap();
+    let mut reopened = Game::open_game_one(&path, None).unwrap();
+    assert_eq!(reopened.observe(SF), pending);
+    for bases in [[true, false, false], [false, true, true]] {
+        assert_eq!(
+            reopened.submit(pending.submission(Action::RemoveRunners { bases })),
+            Err(Refusal::InvalidRunners)
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    reopened
+        .submit(pending.submission(Action::RemoveRunners {
+            bases: [false, false, true],
+        }))
+        .unwrap();
+    let final_view = reopened.observe(NY);
+    assert_eq!(final_view.rosters[0].dugout[0].card, reserved);
+    assert_eq!(final_view.rosters[0].in_play, visitor.rosters[0].in_play);
+    assert!(matches!(&final_view.events[pending.events.len()..], [
+        Event::RunnersChosen { removed: [None, None, Some(_)], .. },
+        Event::HitResolved { threat, runs: 1, .. },
+        Event::GameFinished { .. },
+    ] if threat.hit == Hit::Triple));
 }
 
 #[test]
@@ -770,8 +1035,11 @@ fn homes_sixth_play_finishes_its_glove_before_the_visitor_save() {
         }))
         .unwrap();
     let finished = reopened.observe(SF);
-    assert_eq!(finished.acting_manager, None);
-    assert_eq!(finished.decision, None);
+    assert_eq!(finished.acting_manager, Some(SF));
+    assert!(matches!(
+        finished.decision,
+        Some(Decision::VisitorSave { .. })
+    ));
     let field = finished.field.unwrap();
     assert!(!field.glove_pending);
     assert_eq!(field.batting, NY);

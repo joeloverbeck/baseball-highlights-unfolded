@@ -1,6 +1,8 @@
 use super::{Prints, Session, between_games, card_focus, field, market, market_transfer, revenue};
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
-use baseball_highlights_unfolded::{Event, Observation, Player, Refusal, Seat, Submission};
+use baseball_highlights_unfolded::{
+    Decision, Event, Observation, Player, Refusal, Seat, Submission,
+};
 use bevy::{
     a11y::{AccessibilityNode, ActionRequest},
     input_focus::{FocusCause, InputFocus},
@@ -31,6 +33,7 @@ pub(super) enum Selection {
 pub struct Interface {
     pub(super) selection: Option<Selection>,
     pub(super) runner_bases: [bool; 3],
+    pub(super) glove_target: Option<card_focus::Target>,
     pub(super) opening_card: Option<card_focus::Target>,
     pub(super) pinch_card: Option<card_focus::Target>,
     pub(super) error: Option<String>,
@@ -38,7 +41,11 @@ pub struct Interface {
 
 impl Interface {
     pub(super) fn inspect(&mut self, selection: Selection) {
-        self.selection = Some(selection);
+        if let Selection::Glove(target) = selection {
+            self.glove_target = Some(target);
+        } else {
+            self.selection = Some(selection);
+        }
         self.error = None;
     }
 
@@ -57,6 +64,7 @@ impl Interface {
                     )
             }),
             runner_bases: [false; 3],
+            glove_target: None,
             opening_card,
             pinch_card: None,
             error: None,
@@ -558,7 +566,13 @@ impl seat::Game for AgentTable {
         let market_inspection = market::reading(&view, interaction.visible());
         let hand_inspection = field::hand::reading(&view, interaction.visible());
         let glove_inspection = field::glove::reading(&view, interaction.visible());
-        let pinch_hit_inspection = field::pinch_hit::reading(&view, ui, interaction.visible());
+        let rail_inspection = field::pinch_hit::reading(&view, ui, interaction.visible());
+        let (pinch_hit_inspection, visitor_save_inspection) =
+            if matches!(view.decision, Some(Decision::VisitorSave { .. })) {
+                (None, rail_inspection)
+            } else {
+                (rail_inspection, None)
+            };
         let on_deck_inspection = field::opening::on_deck_inspection(&view, selection);
         let focus = interaction.focus();
         let cards_in_motion = world.resource::<market_transfer::Playback>().moving();
@@ -598,6 +612,7 @@ impl seat::Game for AgentTable {
                 "stadium": stadium, "hand_inspection": hand_inspection,
                 "glove_inspection": glove_inspection,
                 "pinch_hit_inspection": pinch_hit_inspection,
+                "visitor_save_inspection": visitor_save_inspection,
                 "round_history": round_history,
                 "refresh_error": refresh_error,
                 "dugout_inspection": dugout_inspection,

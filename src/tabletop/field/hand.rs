@@ -282,7 +282,7 @@ pub(in crate::tabletop) fn present(
     let opening = board.is_some_and(|(_, layout)| layout.opening);
     let visible = interaction.visible().filter(|target| match target.source {
         Source::Hand(..) => ui.selection.is_none() && ui.pinch_card.is_none(),
-        Source::PinchHitFace(..) => ui.selection.is_none() && ui.pinch_card.is_some(),
+        Source::PinchHitFace(..) => ui.selection.is_none(),
         Source::Offer(..) => opening && ui.selection == Some(controls::Selection::BuyRow),
         _ => false,
     });

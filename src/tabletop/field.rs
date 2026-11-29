@@ -7,12 +7,14 @@ pub(super) mod runner_targets;
 use super::{
     Prints,
     controls::{
-        Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Interface, Selection, col, picture, row, text,
+        Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Interface, PAPER, Selection, col, picture, row,
+        text,
     },
     shuffle,
 };
 use baseball_highlights_unfolded::{
-    Card, Decision, Diamond, Event, FieldView, Observation, Player, Seat,
+    Card, Decision, Diamond, Event, FieldView, GameOneEnd, Observation, PinchHitSource, Player,
+    Seat,
 };
 use bevy::{a11y::AccessibilityNode, picking::prelude::Pickable, prelude::*};
 
@@ -46,6 +48,7 @@ impl Layout {
 
     pub(super) fn for_view(size: Vec2, view: &Observation, ui: &Interface) -> Self {
         let reading = (ui.pinch_card.is_some()
+            || view.game_one_end.is_some()
             || view
                 .field
                 .as_ref()
@@ -199,6 +202,21 @@ fn field_event(event: Event) -> Option<String> {
                 "{} sent {} to the Dugout and pinch hit from {source}.",
                 seat.abbreviation(),
                 Player::describe(outgoing)?.name
+            ))
+        }
+        Event::VisitorSaveDeclined { seat } => {
+            Some(format!("{} declined the Save.", seat.abbreviation()))
+        }
+        Event::VisitorSavePlayed { seat, card, source } => {
+            let player = Player::describe(card)?;
+            let from = match source {
+                PinchHitSource::OnDeck => "On Deck",
+                PinchHitSource::Lineup => "the Lineup",
+            };
+            Some(format!(
+                "{} used {} from {from} for the Save.",
+                seat.abbreviation(),
+                player.name
             ))
         }
         Event::ImmediateHit {
@@ -417,8 +435,15 @@ pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
                 club_name(game.acting)
             )
         }
-    } else if visitor_save_pending(view) {
-        "Visitor Save pending".into()
+    } else if let Some(end) = view.game_one_end {
+        match end {
+            GameOneEnd::VisitorSave if view.acting_manager == Some(view.seat) => {
+                "Visitor Save".into()
+            }
+            GameOneEnd::VisitorSave => "Waiting for the Visitor Save".into(),
+            GameOneEnd::Tied => "Tied after regulation".into(),
+            GameOneEnd::Decided { .. } => "Game one final".into(),
+        }
     } else if view.acting_manager.is_none() {
         match view.standing {
             Some(_) => "Game 2 opening complete".into(),
@@ -445,8 +470,51 @@ pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
     }
 }
 
-fn visitor_save_pending(view: &Observation) -> bool {
-    view.acting_manager.is_none() && view.standing.is_some_and(|standing| standing.game == 1)
+fn final_scorebook(
+    root: &mut ChildSpawnerCommands,
+    layout: Layout,
+    view: &Observation,
+    game: &FieldView,
+    end: GameOneEnd,
+) {
+    let s = layout.scale;
+    let standings = view.standing.expect("game one has a series standing");
+    for (index, seat) in [Seat::SanFrancisco, Seat::NewYork].into_iter().enumerate() {
+        let score = game.diamonds[index].score;
+        let wins = standings.wins[index];
+        root.spawn((
+            Node {
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                padding: UiRect::horizontal(px(22. * s)),
+                ..layout.place(1130., 352. + index as f32 * 89., 744., 77.)
+            },
+            BackgroundColor(PAPER),
+            Pickable::IGNORE,
+        ))
+        .with_children(|row| {
+            text(row, club_name(seat), 28. * s, INK);
+            text(
+                row,
+                format!("{score} {}", if score == 1 { "run" } else { "runs" }),
+                28. * s,
+                INK,
+            );
+            text(
+                row,
+                format!("{wins} series {}", if wins == 1 { "win" } else { "wins" }),
+                24. * s,
+                INK,
+            );
+        });
+    }
+    let outcome = match end {
+        GameOneEnd::Tied => "Both teams keep their runners for extra innings.".into(),
+        GameOneEnd::Decided { winner } => format!("{} wins game one.", club_name(winner)),
+        GameOneEnd::VisitorSave => unreachable!("the Scorebook requires settled runs"),
+    };
+    root.spawn((layout.place(1130., 535., 744., 45.), Pickable::IGNORE))
+        .with_children(|row| text(row, outcome, 24. * s, CREAM));
 }
 
 fn adjacent(
@@ -492,6 +560,8 @@ fn adjacent(
                         "choose runners"
                     } else if game.glove_pending {
                         "choose a Glove target"
+                    } else if view.game_one_end == Some(GameOneEnd::VisitorSave) {
+                        "choose the Save"
                     } else {
                         "play"
                     },
@@ -513,12 +583,19 @@ fn adjacent(
         if ui.pinch_card.is_some()
             || game.glove_pending
             || game.runner_choice.is_some()
-            || visitor_save_pending(view)
+            || view.game_one_end == Some(GameOneEnd::VisitorSave)
         {
             if draw.is_none()
                 && let Some(threat) = threat_summary(game)
             {
                 text(heading, threat, 22. * s, FIELD_LABEL);
+            } else if draw.is_none() && view.game_one_end == Some(GameOneEnd::VisitorSave) {
+                text(
+                    heading,
+                    "Home has no threatened hits.",
+                    22. * s,
+                    FIELD_LABEL,
+                );
             }
         } else if matches!(view.decision, Some(Decision::PlayCard { .. })) {
             if let Some(line) = recent.last() {
@@ -528,6 +605,8 @@ fn adjacent(
     });
     if let Some(effect) = game.runner_choice {
         runner_targets::draw(root, layout, view, game, effect, prints, ui);
+    } else if view.game_one_end.is_some() {
+        opening::nav(root, layout, view);
     }
     match &view.decision {
         Some(Decision::PlayCard { hand, .. }) => {
@@ -539,16 +618,29 @@ fn adjacent(
             }
         }
         Some(Decision::Glove { targets }) => {
-            glove::draw_outcomes(root, layout, view, game, targets, ui.selection);
+            glove::draw_outcomes(root, layout, view, game, targets, ui.glove_target);
+        }
+        Some(Decision::VisitorSave { sources }) => {
+            pinch_hit::draw_save(root, layout, view, prints, *sources);
         }
         _ => {}
     }
+    if let Some(end @ (GameOneEnd::Tied | GameOneEnd::Decided { .. })) = view.game_one_end {
+        final_scorebook(root, layout, view, game, end);
+    }
     if game.runner_choice.is_none()
         && !matches!(view.decision, Some(Decision::PlayCard { .. }))
+        && !matches!(view.decision, Some(Decision::VisitorSave { .. }))
         && !recent.is_empty()
     {
         let top = if matches!(view.decision, Some(Decision::Glove { .. })) {
             738.
+        } else if view.game_one_end.is_some() {
+            if view.game_one_end == Some(GameOneEnd::VisitorSave) {
+                350.
+            } else {
+                603.
+            }
         } else if game.glove_pending {
             325.
         } else {

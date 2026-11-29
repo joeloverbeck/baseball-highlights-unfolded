@@ -120,6 +120,15 @@ pub(crate) enum Immediate {
     None,
 }
 
+impl Immediate {
+    pub(crate) fn defensive(self) -> Self {
+        match self {
+            Self::Glove | Self::Walk | Self::Fastball | Self::RemoveRunners(_) => self,
+            Self::Clutch(_) | Self::QuickEye(_) | Self::None => Self::None,
+        }
+    }
+}
+
 impl Player {
     // Printed facts for the SF and NY starters and original Free Agents.
     pub(crate) fn public(card: Card) -> Self {

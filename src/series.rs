@@ -12,6 +12,7 @@ use unfolded_random::SeededRandom;
 use unfolded_record_replacement::{lock_path, previous_path, save};
 
 mod game_one;
+use game_one::recycle_stream;
 
 pub(crate) const SF_IN_PLAY: [u8; 6] = [2, 4, 5, 8, 11, 14];
 pub(crate) const NY_IN_PLAY: [u8; 6] = [50, 56, 57, 58, 59, 60];
@@ -66,6 +67,8 @@ pub enum Action {
     StartGame,
     PlayCard { card: Card },
     PinchHit { card: Card, source: PinchHitSource },
+    DeclineVisitorSave,
+    PlayVisitorSave { source: PinchHitSource },
     CancelHit { target: HitBox },
     RemoveRunners { bases: [bool; 3] },
 }
@@ -102,6 +105,7 @@ pub enum Refusal {
     Ineligible,
     CardNotInHand,
     PinchHitUnavailable,
+    VisitorSaveUnavailable,
     HitChanged,
     InvalidRunners,
     Save(String),
@@ -119,6 +123,7 @@ impl fmt::Display for Refusal {
             Self::Ineligible => "Choose an eligible player from the buyer’s In Play cards.",
             Self::CardNotInHand => "Choose a card from this manager’s hand.",
             Self::PinchHitUnavailable => "Choose a PH-marked player and an available source.",
+            Self::VisitorSaveUnavailable => "Choose an available Visitor Save source.",
             Self::HitChanged => "That hit box is unavailable on the opposing play.",
             Self::InvalidRunners => "Choose eligible opposing bases within the printed limit.",
             Self::Save(error) => return write!(formatter, "Series save: {error}"),
@@ -170,6 +175,19 @@ pub enum Event {
         source: PinchHitSource,
         recycled: usize,
     },
+    VisitorSaveDeclined {
+        seat: Seat,
+    },
+    VisitorSavePlayed {
+        seat: Seat,
+        card: Card,
+        source: PinchHitSource,
+    },
+    GameFinished {
+        winner: Seat,
+        /// Final SF and NY runs, in that order.
+        runs: [u16; 2],
+    },
     FastballCancelled {
         seat: Seat,
     },
@@ -220,6 +238,9 @@ pub enum Decision {
         hand: Vec<Player>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pinch_hit: Option<PinchHitOptions>,
+    },
+    VisitorSave {
+        sources: PinchHitOptions,
     },
     RemoveRunners {
         effect: RunnerRemoval,
@@ -306,6 +327,8 @@ pub struct Observation {
     /// Pending opening decisions in SF, NY order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opening_setup: Option<[bool; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_one_end: Option<GameOneEnd>,
     pub events: Vec<Event>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub standing: Option<Standing>,
@@ -313,6 +336,14 @@ pub struct Observation {
     pub next_game: Option<NextGame>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<FieldView>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum GameOneEnd {
+    VisitorSave,
+    Tied,
+    Decided { winner: Seat },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -384,6 +415,7 @@ impl Club {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 enum Phase {
     GameOne { pending: [bool; 2] },
+    GameOneEnded,
     Order,
     Shopping,
     Demotion,
@@ -603,6 +635,9 @@ impl Position {
 
     fn order_chooser(&self) -> Option<Seat> {
         use std::cmp::Ordering;
+        if self.phase == Phase::GameOneEnded {
+            return None;
+        }
         let winner = self.winner?;
         Some(match self.revenue[0].total.cmp(&self.revenue[1].total) {
             Ordering::Less => Seat::SanFrancisco,
@@ -612,6 +647,9 @@ impl Position {
     }
 
     fn acting_manager(&self, market_review: bool) -> Option<Seat> {
+        if self.phase == Phase::GameOneEnded {
+            return None;
+        }
         if let Phase::GameOne { pending } = self.phase {
             match pending {
                 [true, true] => return None,
@@ -627,9 +665,7 @@ impl Position {
             return field.manager().or_else(|| {
                 let acting = field.acting();
                 let can_play = if matches!(self.phase, Phase::GameOne { .. }) {
-                    // Home's sixth play leaves the Visitor with an empty hand.
-                    // Its new threats stay on the field for the Visitor Save.
-                    !self.clubs[acting.index()].hand.is_empty()
+                    self.visitor_save_pending() || !self.clubs[acting.index()].hand.is_empty()
                 } else {
                     self.opening_plays() < REVIEWED_OPENING_PLAYS
                 };
@@ -640,7 +676,7 @@ impl Position {
             Phase::Order => self.order_chooser(),
             Phase::Shopping | Phase::Demotion => self.buyer,
             Phase::Complete => (!market_review).then_some(FIRST_HOME),
-            Phase::GameOne { .. } => unreachable!("game one handled above"),
+            Phase::GameOne { .. } | Phase::GameOneEnded => unreachable!("game one handled above"),
         }
     }
 
@@ -665,7 +701,16 @@ impl Position {
             Phase::GameOne { pending } if pending.contains(&true) => Some(pending),
             _ => None,
         };
-        let game_one = matches!(self.phase, Phase::GameOne { .. });
+        let game_one = matches!(self.phase, Phase::GameOne { .. } | Phase::GameOneEnded);
+        let game_one_end = if self.phase == Phase::GameOneEnded {
+            Some(
+                self.winner
+                    .map_or(GameOneEnd::Tied, |winner| GameOneEnd::Decided { winner }),
+            )
+        } else {
+            self.visitor_save_pending()
+                .then_some(GameOneEnd::VisitorSave)
+        };
         let decision = if let Some(pending) = opening_setup {
             pending[seat.index()].then(|| Decision::ArrangeOpening {
                 hand: self.clubs[seat.index()]
@@ -682,13 +727,19 @@ impl Position {
                 field.decision(seat)
             } else if acting_manager == Some(seat) {
                 let club = &self.clubs[seat.index()];
-                let hand: Vec<_> = club.hand.iter().copied().map(Player::public).collect();
-                let sources = club.pinch_hit_options();
-                let pinch_hit = (game_one
-                    && hand.iter().any(|player| player.pinch_hitter)
-                    && (sources.on_deck || sources.lineup))
-                    .then_some(sources);
-                Some(Decision::PlayCard { hand, pinch_hit })
+                if game_one_end == Some(GameOneEnd::VisitorSave) {
+                    Some(Decision::VisitorSave {
+                        sources: club.pinch_hit_options(),
+                    })
+                } else {
+                    let hand: Vec<_> = club.hand.iter().copied().map(Player::public).collect();
+                    let sources = club.pinch_hit_options();
+                    let pinch_hit = (game_one
+                        && hand.iter().any(|player| player.pinch_hitter)
+                        && (sources.on_deck || sources.lineup))
+                        .then_some(sources);
+                    Some(Decision::PlayCard { hand, pinch_hit })
+                }
             } else {
                 None
             }
@@ -706,7 +757,9 @@ impl Position {
                     eligible: self.clubs[seat.index()].in_play.clone(),
                 }),
                 Phase::Complete => Some(Decision::StartGame),
-                Phase::GameOne { .. } => unreachable!("game one handled above"),
+                Phase::GameOne { .. } | Phase::GameOneEnded => {
+                    unreachable!("game one handled above")
+                }
             }
         } else {
             None
@@ -726,9 +779,18 @@ impl Position {
             balance: buyer_balance.unwrap_or(0),
             offers,
             free_agent_deck: self.free_agent_deck.len(),
-            rosters: SEATS.map(|team| self.clubs[team.index()].observe(team, seat)),
+            rosters: SEATS.map(|team| {
+                let mut roster = self.clubs[team.index()].observe(team, seat);
+                if self.opening.as_ref().is_some_and(|field| {
+                    field.acting() == team && field.visitor_save_card().is_some()
+                }) {
+                    roster.active += 1;
+                }
+                roster
+            }),
             decision,
             opening_setup,
+            game_one_end,
             events: self.events.clone(),
             standing: self.field_review.is_none().then(|| Standing {
                 game: if self.opening.is_some() && !game_one {
@@ -789,6 +851,9 @@ impl Position {
                 _ => Err(Refusal::WrongDecision),
             };
         }
+        if self.visitor_save_pending() {
+            return self.apply_visitor_save(seat, action, private_seed);
+        }
         if let Some(field) = &mut self.opening {
             return match action {
                 Action::CancelHit { target } => field.cancel_hit(target, &mut self.events),
@@ -806,11 +871,7 @@ impl Position {
                         if !matches!(self.phase, Phase::GameOne { .. }) {
                             return Err(Refusal::WrongDecision);
                         }
-                        // Recycles use a private stream independent of the initial deal.
-                        let mut random = SeededRandom::new(
-                            self.recycle_random
-                                .unwrap_or(private_seed ^ 0x2d42_4769_1f64_a3eb),
-                        );
+                        let mut random = recycle_stream(self.recycle_random, private_seed);
                         let (incoming, recycled) = club.pinch_hit(index, source, &mut random)?;
                         if recycled > 0 {
                             self.recycle_random = Some(random.state());

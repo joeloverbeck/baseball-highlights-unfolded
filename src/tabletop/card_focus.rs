@@ -21,6 +21,7 @@ const DWELL: Duration = Duration::from_millis(250);
 pub(super) enum PinchFace {
     Outgoing,
     OnDeck,
+    SaveOnDeck,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,8 +193,7 @@ pub(super) fn interact(
     let opening = board
         .as_ref()
         .is_ok_and(|field| field.is_some_and(|layout| layout.opening));
-    let active =
-        board.is_ok() && (opening || matches!(ui.selection, None | Some(Selection::Glove(_))));
+    let active = board.is_ok() && (opening || ui.selection.is_none());
     let revision = session.game.revision();
     let shown_revision = active.then_some(revision);
     if interaction.revision != shown_revision {

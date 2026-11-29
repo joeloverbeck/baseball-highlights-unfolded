@@ -10,7 +10,7 @@ import tempfile
 
 from native_buy_round import build, capture_when, check_display, click, close, launch, position, require, wait_for, xdotool
 from native_game_two import activate as trace_click, file_digest, manager, observe, play
-from native_glove import capture_review, choice_point, no_choices, pawn_at, selection_is
+from native_glove import PAPER as SCOREBOOK_PAPER, capture_review, choice_point, design_point, no_choices, pawn_at, selection_is
 from native_market import client_bounds, move
 from native_stadium import BOARD, action_span, check_park, faces_visible, geometry
 
@@ -25,6 +25,7 @@ PANEL = (23, 50, 56)
 BACKGROUND = (16, 38, 43)
 PRICE = (40, 67, 71)
 POINTED = (167, 214, 201)
+SAVE_CHOICES = {"visitor-save-on-deck", "visitor-save-lineup", "decline-visitor-save"}
 
 
 @dataclass(frozen=True)
@@ -296,7 +297,7 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
         close(game, window)
 
 
-def regulation_managers(executable, assets, root, initial):
+def regulation_managers(executable, assets, root, initial, *, reserve=False):
     save = root / "managers.json"
     save.write_bytes(initial)
     trace = []
@@ -314,19 +315,27 @@ def regulation_managers(executable, assets, root, initial):
             return trace_click(requests[seat], seat, trace, save, kind, name)
 
         requests = {seat: open_seat(seat, root) for seat in seats}
-        for request in requests.values():
-            activate(request, "choice", "keep-six")
+        reserved = {}
+        for seat, serial in zip(seats, (13, 60)):
+            request = requests[seat]
+            if reserve:
+                identity = f"ST-{serial:03d}"
+                activate(request, "component", f"inspect-{identity}")
+                view = activate(request, "choice", f"set-on-deck-{identity}")["observation"]
+                reserved[seat] = view["rosters"][seats.index(seat)]["on_deck"]
+            else:
+                activate(request, "choice", "keep-six")
         opener = save.read_bytes()
         visitor = observe(requests["sf"])
         identity = "ST-002"
         activate(requests["sf"], "component", f"inspect-{identity}")
-        read_piles(requests["sf"], save, visitor["observation"])
+        read_piles(requests["sf"], save, visitor["observation"], reserved.get("sf"))
         require(f"play-{identity}" in names(observe(requests["sf"]), "choice"),
                 "Returning from the opening desk must retain the Visitor's selected player")
 
-        # Seed 0, both keep six. See tests/game_one.rs for the printed-rule expectations.
-        sf = (2, 9, 15, 3, 14, 13)
-        ny = (58, 46, 51, 52, 53, 60)
+        # See tests/game_one.rs for the printed-rule expectations on both seed-0 routes.
+        sf = (2, 9, 15, 3, 14, 1 if reserve else 13)
+        ny = (58, 46, 51, 52, 53, 54 if reserve else 60)
         for round_cards in zip(sf, ny):
             for seat, serial in zip(seats, round_cards):
                 identity = f"ST-{serial:03d}"
@@ -358,15 +367,17 @@ def regulation_managers(executable, assets, root, initial):
                         require(save.read_bytes() == before, "A Glove preview changed the live save")
                     choose(seat, "choice", "commit-glove-target")
 
-        for request in requests.values():
+        for seat, request in requests.items():
             final = observe(request)
             view = final["observation"]
-            require(view["acting_manager"] is None and view["decision"] is None
+            choices = SAVE_CHOICES if reserve else SAVE_CHOICES - {"visitor-save-on-deck"}
+            require(view["acting_manager"] == "san_francisco"
+                    and names(final, "choice") == (choices if seat == "sf" else set())
                     and all(r["hand_count"] == 0 and len(r["in_play"]) == 6 for r in view["rosters"])
                     and [diamond["score"] for diamond in view["field"]["diamonds"]] == [5, 2]
-                    and [hit["hit"] for hit in view["field"]["threatened"]] == ["triple"]
-                    and final["table"]["stadium"]["prompt"] == "Visitor Save pending",
-                    "Both managers must stop at Home's unspent triple, SF 5 / NY 2")
+                    and [hit["hit"] for hit in view["field"]["threatened"]] == (["single"] * 2 if reserve else ["triple"])
+                    and view["game_one_end"]["status"] == "visitor_save",
+                    "Regulation must end with only the Visitor eligible to answer Home's hits")
 
     (root / "regulation-controls.json").write_text(json.dumps([vars(item) for item in trace], indent=2) + "\n")
     return opener, trace, save.read_bytes()
@@ -454,6 +465,94 @@ def regulation_desktop(executable, assets, root, size, replay):
         require(save.read_bytes() == expected, "Desktop regulation replay differs from both manager seats")
 
 
+def visitor_save_managers(executable, assets, root, pending, source, runs):
+    root.mkdir()
+    save = root / "managers.json"
+    save.write_bytes(pending)
+    with ExitStack() as exits:
+        transcript = exits.enter_context((root / "seats.jsonl").open("w"))
+        sf, ny = (exits.enter_context(manager(executable, save, assets, root, transcript, seat,
+                                              game_one=True)) for seat in ("sf", "ny"))
+        visitor, home = (observe(request)["observation"] for request in (sf, ny))
+        reserved = visitor["rosters"][0].get("on_deck")
+        require("on_deck" not in home["rosters"][0] and home["decision"] is None,
+                "Home may not see Visitor's reserved face or choose a Save")
+        blind = "ST-010" if reserved else "ST-001"
+        require(all(f'"identity": "{blind}"' not in json.dumps(observe(request)) for request in (sf, ny)),
+                "The top Lineup identity leaked before the Save")
+        read_piles(sf, save, visitor, reserved)
+        read_piles(ny, save, home, home["rosters"][1].get("on_deck"))
+        if reserved:
+            reading = activate(sf, "component", "inspect-save-on-deck")
+            require(reading["table"]["visitor_save_inspection"]["card"] == reserved
+                    and save.read_bytes() == pending, "Inspect the exact On Deck player without committing")
+        current = activate(sf, "choice", source)
+        glove = None
+        if reserved:
+            glove = save.read_bytes()
+            activate(sf, "component", "glove-hit-box-2")
+            read_piles(sf, save, current["observation"])
+            require("commit-glove-target" in names(observe(sf), "choice") and save.read_bytes() == glove,
+                    "The Glove selection and pending Save must survive inspections")
+            require(not names(observe(ny), "choice"), "Home cannot choose the Save's target")
+            current = activate(sf, "choice", "commit-glove-target")
+        final = current["observation"]
+        require([diamond["score"] for diamond in final["field"]["diamonds"]] == runs
+                and final["standing"]["wins"] == [1, 0] and not final["field"]["threatened"]
+                and current["table"]["stadium"]["prompt"] == "Game one final"
+                and observe(ny)["observation"]["field"] == final["field"],
+                "Both seats must see a settled result with exactly one win")
+        committed = save.read_bytes()
+        with manager(executable, save, assets, root, transcript, "sf", game_one=True) as reopened:
+            require(observe(reopened)["observation"] == final and save.read_bytes() == committed,
+                    "Reopening must keep the final result and save bytes")
+    return glove, committed
+
+
+def visitor_save_desktop(executable, assets, root, size, pending, source, expected):
+    root.mkdir()
+    save = root / "desktop.json"
+    save.write_bytes(pending)
+    at = partial(design_point, size)
+    bounds = (0, 0, *size)
+
+    def open_seat(seat, label):
+        return launch(executable, save, assets, root / f"{label}.log", seat, title=TITLE,
+                      origin=(0, 0), game_one=True, startup_timeout=STARTUP_TIMEOUT)
+
+    def resize(window):
+        xdotool("windowsize", "--sync", window, *size)
+        wait_for(lambda: client_bounds(window) == bounds, f"actual {size} Save client")
+
+    def capture(label, ready):
+        capture_review(bounds, root / f"{label}.png", ready)
+
+    glove, final = expected
+    with open_seat("sf", "visitor") as (_, window, _):
+        resize(window)
+        back_sample = (*at(1452, 427), *at(1552, 597))
+        capture("sources", lambda image: image.crop(back_sample).getcolors(50) is None)
+        if glove is not None:
+            move(window, at(1250, 525))
+            capture("on-deck-help", lambda image: image.getpixel(at(1700, 843)) == PAPER)
+        source_x = {"visitor-save-on-deck": 1251, "visitor-save-lineup": 1502, "decline-visitor-save": 1753}[source]
+        click(window, at(source_x, 743))
+        next_save = glove if glove is not None else final
+        wait_for(lambda: save.read_bytes() == next_save, source)
+        if glove is not None:
+            capture("glove-pending", lambda image: selection_is(image, None))
+            click(window, choice_point(size, 2))
+            capture("glove-selected", lambda image: selection_is(image, 2))
+            require(save.read_bytes() == glove, "Selecting a Save target changed the save")
+            click(window, choice_point(size, 2, commit=True))
+            wait_for(lambda: save.read_bytes() == final, "Use Glove")
+        capture("visitor-final", lambda image: image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER)
+    with open_seat("ny", "home-reopened") as (_, window, _):
+        resize(window)
+        capture("home-final", lambda image: image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER)
+        require(save.read_bytes() == final, "Reopening the result changed the save")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path)
@@ -483,6 +582,19 @@ def main():
     replay = regulation_managers(executable, args.assets, regulation, traces[0].initial)
     for size in SIZES:
         regulation_desktop(executable, args.assets, regulation / f"{size[0]}x{size[1]}", size, replay)
+    known = root / "regulation-with-reserves"
+    known.mkdir()
+    _, _, with_reserve = regulation_managers(executable, args.assets, known, traces[0].initial, reserve=True)
+    for suffix, pending, source, runs in (
+        ("decline", replay[2], "decline-visitor-save", [5, 4]),
+        ("lineup", replay[2], "visitor-save-lineup", [5, 2]),
+        ("on-deck", with_reserve, "visitor-save-on-deck", [5, 3]),
+    ):
+        save_review = root / suffix
+        expected = visitor_save_managers(executable, args.assets, save_review, pending, source, runs)
+        for size in SIZES[:2]:
+            visitor_save_desktop(executable, args.assets, save_review / f"{size[0]}x{size[1]}",
+                                 size, pending, source, expected)
     for size, seed, visitor in zip(SIZES, (0, 2, 2), (0, 1, 1)):
         replay_desktop(executable, args.assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, traces[seed])
     require(file_digest(executable) == executable_digest and file_digest(manifest) == manifest_digest,
