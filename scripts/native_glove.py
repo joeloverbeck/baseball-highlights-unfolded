@@ -85,6 +85,22 @@ def selection_is(image, selected, *, action_y=648):
     return True
 
 
+def check_save_projections(image):
+    # Neither preview has a confirmation button in this frame. Find the bottom
+    # of each paper card at its inner left edge and look for projection ink below it.
+    for box, offset in ((1, 0), (2, 392)):
+        edge_x, top = design_point(image.size, 1130 + offset, 365)
+        _, limit = design_point(image.size, 0, 745)
+        bottom = max((y for y in range(top, limit)
+                      if image.getpixel((edge_x, y)) == PAPER), default=top - 1)
+        require(bottom >= top, f"Missing Glove projection card for box {box}")
+        left, right = (design_point(image.size, x + offset, 0)[0] for x in (1137, 1490))
+        below = image.crop((left, bottom + 2, right, limit))
+        # The projection uses dark warm ink against the cool blue-green board.
+        require(not any(blue < green < red < 65 for red, green, blue in iter_unpack("BBB", below.tobytes())),
+                f"Glove projection text spills below box {box}")
+
+
 def no_choices(image):
     return all(image.getpixel(design_point(image.size, x, 366)) != PAPER for x in (1140, 1532))
 

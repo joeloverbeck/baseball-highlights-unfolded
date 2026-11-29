@@ -74,7 +74,9 @@ Before handing off a two-seat playtest, run the exact launcher command from outs
 
 Run `scripts/native-buy-round` on Ubuntu with Xvfb, xauth, xdotool, Pillow with X11 capture support, and the audited owner-local card collection. It uses the normal desktop binary on an isolated display to exercise primary and secondary clicks, both signings and refills, close and resume, and the face-down piles and Dugouts. It prints the adapter and the temporary directory containing captures, logs, and the scratch save. Use `--assets DIRECTORY` for another copy of the collection or set `WGPU_ADAPTER_NAME` to select an available Vulkan adapter.
 
-Run `scripts/native-buy-round --game-one` for both seeded Home assignments, private setup, read-only inspections and regulation through Home’s sixth play. The script first captures a rendered seed-0 opening and checks that its window closes cleanly. The seed-0 regulation replay closes and reopens NY’s pending Glove on two identical single boxes, then continues to SF 5 / NY 2 with NY’s triple waiting at home. The script compares both manager seats with ordinary desktop clicks at 1080 × 720, 1280 × 800 and 3840 × 2160.
+Run `scripts/native-buy-round --game-one` for both seeded Home assignments, private setup, read-only inspections, regulation and the Visitor Save. It captures a rendered seed-0 opening, reopens NY’s pending Glove, and reaches the actual Save decision. It compares both manager seats with desktop clicks at 1080 × 720, 1280 × 800 and 3840 × 2160 for declining, drawing blind, using an On Deck Glove, and cycling a card in a 2–2 tie. The Glove check detects projection text spilling below the hit boxes.
+
+For a single Visitor Save route, run `scripts/native-buy-round --game-one --save-case on-deck --size 1080x720`. The available cases are `decline`, `lineup`, `on-deck`, and `tie`. The run saves completed manager evidence before opening the desktop. After an interruption, add `--replay-from EVIDENCE --executable PATH`, using the evidence directory printed by the previous run and the same executable and collection. After rebuilding, run the case without `--replay-from` to regenerate the expected manager save.
 
 Run `scripts/native-buy-round --pinch-hit` to compare all three PH choices through the two manager seats. It exercises the SF On Deck substitution and NY blind Lineup substitution at 1080 × 720, 1280 × 800 and 3840 × 2160, and checks each desktop save against the manager-seat result. The rules tests cover the empty-Lineup recycle and the six plays from Bases Loaded v5 RB 10–11.
 
@@ -97,8 +99,6 @@ Run `scripts/native-buy-round --game-two` for the full Foxx and Maris replay fro
 Run `scripts/native-buy-round --start-game` to inspect both public Dugouts from both seats and start game two. It verifies the modified opening hands and exercises the ordinary X11 window at 1080 × 720 and 3840 × 2160.
 
 Run `scripts/native-stadium` to replay the Visitor opener through both manager seats and the ordinary X11 app at 1080 × 720 and 3840 × 2160. The route checks the exact physical card, private hands, keyboard inspection, slow pointer travel across all six card gaps and the anchored stadium. It compares the base regions before and during hand help. It saves captures, the measured geometry, the manager transcript and the executable digest in the printed evidence directory.
-
-Run `scripts/native-buy-round --game-one` for the actual Expert deal and regulation. Its Visitor Save checks cover declining, a blind draw, a known On Deck Glove, and cycling a card in a 2–2 tie. It compares both manager seats and the minimum, default and maximized X11 clients, with saved positions and native captures in the evidence directory.
 
 Run `scripts/native-glove` with the same prerequisites to exercise both Glove commitments from the game-two and practice positions at both client sizes. It checks preview switching, the NY observer and reopening and recovering the pending SF choice.
 
