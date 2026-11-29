@@ -10,6 +10,8 @@ If the user passes a ticket reference, fetch it from the issue tracker and state
 
 Choose the commit destination at activation. Use a topic branch for authorized PR work and follow the [issue tracker workflow](../../../docs/agents/issue-tracker.md). For local work, identify the intended branch and confirm authority for any direct commit to the default branch before editing.
 
+For work that changes unfolded-tabletop, use the [shared compatibility instructions](https://github.com/joeloverbeck/unfolded-tabletop/blob/main/docs/agents/consumers.md#compatibility-checks) at activation to select the consumer checks, preflight their inputs and plan how to record and resume verification.
+
 For visual work, start with filenames, diff stats, and targeted excerpts. Reserve tool output for the captures needed to verify the affected behavior.
 
 Before editing a native decision transition, record the choices and inspections available to each affected seat at the fixed point. Replay that position on the candidate before the full smoke. When returning from a read-only inspection, verify the pending decision, any selected card, and the save bytes match their state before inspection.
