@@ -592,7 +592,7 @@ impl seat::Game for AgentTable {
         let observation = serde_json::to_value(&view).expect("public observation serializes");
         let stadium = view.field.as_ref().zip(viewport).and_then(|(game, size)| {
             let layout = field::Layout::for_view(size, &view, ui);
-            if layout.opening && selection == Some(Selection::BuyRow) {
+            if !layout.shows_stadium(ui) {
                 return None;
             }
             let rect = layout.stadium();
@@ -724,10 +724,10 @@ impl seat::Game for AgentTable {
     }
 
     fn admission(&self, world: &World) -> Admission {
-        if world.contains_resource::<Prints>() {
-            Admission::Admitted
-        } else {
-            Admission::Checking
+        match world.get_resource::<super::harbor::Park>() {
+            Some(super::harbor::Park::Ready(_)) => Admission::Admitted,
+            Some(super::harbor::Park::Failed(error)) => Admission::Refused(error.clone()),
+            _ => Admission::Checking,
         }
     }
 }

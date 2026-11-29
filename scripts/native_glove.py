@@ -65,7 +65,7 @@ def capture_review(table, path, ready):
     def frame_ready(image):
         # The resized client can show both faces before painting the lower board.
         lower_board = image.getpixel(design_point(image.size, 18, 1030))
-        return lower_board == BOARD and faces_visible(image) and ready(image)
+        return lower_board == BOARD and faces_visible(image) and stadium_rendered(image) and ready(image)
 
     return capture_when(table, path, frame_ready)
 
@@ -106,10 +106,9 @@ def no_choices(image):
 
 
 def stadium_rendered(image):
-    # The lower diamond paint and the bottom edge render after the UI during an X11 resize.
-    lower_paint = image.getpixel(design_point(image.size, 423, 590))
-    _, green, blue = image.getpixel(design_point(image.size, 803, 757.4))
-    return min(lower_paint) > 75 and blue > 35 and abs(green - blue) <= 4
+    from native_stadium import harbor_rendered
+
+    return harbor_rendered(image, design_rect(image.size, 39, 155, 1073, 758))
 
 
 def blue_pawn(image, point):
@@ -119,9 +118,10 @@ def blue_pawn(image, point):
 
 
 def pawn_at(image, base):
-    # The independently authored studio background locates first and second.
-    x, y = ((680., 589.46), (556., 494.12))[base - 1]
-    return blue_pawn(image, design_point(image.size, x, y))
+    from native_stadium import BASE_POINTS
+
+    x, y = BASE_POINTS[base - 1]
+    return blue_pawn(image, design_point(image.size, x, y - 2.2))
 
 
 def control(reply, kind, name):

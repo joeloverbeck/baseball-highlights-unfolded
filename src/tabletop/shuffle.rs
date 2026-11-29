@@ -438,7 +438,7 @@ pub(super) fn draw(
             .spawn((
                 Name::new("Face-down deck packet"),
                 *stack,
-                stack.motion.pose(sequence.elapsed),
+                field_pose(stack.motion, sequence.elapsed),
                 Visibility::Inherited,
                 Pickable::IGNORE,
             ))
@@ -459,10 +459,17 @@ pub(super) fn draw(
     }
 }
 
+fn field_pose(motion: Motion, elapsed: f32) -> Transform {
+    // Set the deal on the grass in front of the center-field wall.
+    Transform::from_xyz(0., 0., -58.)
+        .with_scale(Vec3::splat(9.))
+        .mul_transform(motion.pose(elapsed))
+}
+
 pub(super) fn animate(playback: Res<Playback>, mut stacks: Query<(&Stack, &mut Transform)>) {
     if let Some(sequence) = &playback.sequence {
         for (stack, mut pose) in &mut stacks {
-            pose.set_if_neq(stack.motion.pose(sequence.elapsed));
+            pose.set_if_neq(field_pose(stack.motion, sequence.elapsed));
         }
     }
 }
