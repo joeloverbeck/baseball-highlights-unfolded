@@ -90,6 +90,8 @@ Run `scripts/native-buy-round --game-one --long-extra-inning recycle` to select 
 
 Game-one runs retain the executable and collection manifest in the printed evidence directory. A focused case writes its manager checkpoint before opening the desktop. To resume, repeat the case with `--replay-from EVIDENCE` and the same collection. Older evidence directories can supply their original binary with `--executable PATH`. Run without `--replay-from` to record fresh manager evidence for a changed build.
 
+Run `scripts/native-buy-round --game-one --earned-buy-round --size 1080x720` for the seed-53 regulation result, two signings from slot five, the last eligible demotion after each signing, and both managers finishing. Repeat the command with `--replay-from EVIDENCE` to resume that size after its last verified choice. Use another size to replay the same manager choices from the final Scorebook. Each attempt writes a fresh evidence directory with its own scratch save.
+
 Run `scripts/native-buy-round --pinch-hit` to compare all three PH choices through the two manager seats. It exercises the SF On Deck substitution and NY blind Lineup substitution at 1080 × 720, 1280 × 800 and 3840 × 2160, and checks each desktop save against the manager-seat result. The rules tests cover the empty-Lineup recycle and the six plays from Bases Loaded v5 RB 10–11.
 
 Run `scripts/native-buy-round --pinch-hit --replay-from EVIDENCE --executable PATH` to repeat only NY’s 1080 × 720 rail from a full PH run’s evidence directory. Use the executable and card collection from that run. The check returns to the selected hand card, verifies that the On Deck face owns the hover help, and compares the blind draw with the recorded manager save.

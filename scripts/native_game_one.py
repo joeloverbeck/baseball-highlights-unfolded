@@ -975,6 +975,177 @@ def play_game_one(executable, assets, root):
         replay_desktop(executable, assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, traces[seed])
 
 
+def earned_buy_managers(executable, assets, root):
+    root.mkdir()
+    save = root / "managers.json"
+    choices = []
+    with ExitStack() as exits:
+        transcript = exits.enter_context((root / "seats.jsonl").open("w"))
+        requests = {
+            seat: exits.enter_context(manager(executable, save, assets, root, transcript, seat,
+                                             game_one=True, args=("--seed", "53") if seat == "sf" else ()))
+            for seat in ("sf", "ny")
+        }
+
+        def choose(seat, kind, name):
+            return activate(requests[seat], kind, name)["observation"]
+
+        def commit(seat, name, **evidence):
+            view = choose(seat, "choice", name)
+            choices.append(dict(seat=seat, name=name, save_digest=file_digest(save), **evidence))
+            return view
+
+        for seat in requests:
+            choose(seat, "choice", "keep-six")
+        for pair in ((59, 1), (53, 4), (49, 3), (52, 12), (58, 5), (55, 14)):
+            for seat, serial in zip(("ny", "sf"), pair):
+                view = play(partial(choose, seat), f"ST-{serial:03d}")
+                if (view["decision"] or {}).get("decision") == "glove":
+                    choose(seat, "component", "glove-hit-box-1")
+                    choose(seat, "choice", "commit-glove-target")
+        final = choose("ny", "choice", "decline-visitor-save")
+        require(final["final_runs"] == [4, 3] and final["standing"]["wins"] == [1, 0],
+                "Seed 53 must reach the genuine 4–3 regulation result")
+        start = save.read_bytes()
+        order = commit("sf", "open-buy-round")
+        require(order["balances"] == [7, 8], "The regulation clubs must earn $7 and $8")
+        commit("sf", "buy-first-ny")
+        for identity, refill, demotion, count in (
+            ("FA-114", "FA-065", "ST-055", 6),
+            ("FA-065", "FA-103", "ST-058", 5),
+        ):
+            offer = choose("ny", "component", "inspect-slot-5")["offers"][4]
+            card = offer["player"]["card"]
+            require(card["identity"] == identity and offer["cost"] == 4,
+                    f"Slot five must offer {identity} for $4")
+            pending = commit("ny", f"sign-5-{card['instance']}")
+            require(pending["offers"][4]["player"]["card"]["identity"] == refill,
+                    f"The same slot must refill with {refill}")
+            eligible = pending["decision"]["eligible"]
+            require(len(eligible) == count and eligible[-1]["identity"] == demotion,
+                    f"The last of {count} eligible players must be {demotion}")
+            choose("ny", "component", f"inspect-{demotion}")
+            commit("ny", f"demote-{demotion}-{eligible[-1]['instance']}", eligible=eligible)
+        commit("ny", "pass")
+        done = commit("sf", "pass")
+        require(done["balances"] == [0, 0]
+                and [club["active"] for club in done["rosters"]] == [15, 15]
+                and done["next_game"]["home"] == "new_york",
+                "Buying must end with NY hosting next, both balances expired and both active rosters at fifteen")
+    (root / "choices.json").write_text(json.dumps(choices, indent=2) + "\n")
+    write_save_checkpoint(root, start, None)
+
+
+def earned_buy_return_point(source, choices):
+    if source is None:
+        return 0, None
+    checkpoints = [(int(path.stem.removeprefix("after-")), path)
+                   for path in source.glob("after-*.json")]
+    if not checkpoints:
+        return 0, None
+    step, checkpoint = max(checkpoints)
+    require(1 <= step <= len(choices)
+            and file_digest(checkpoint) == choices[step - 1]["save_digest"],
+            f"Desktop checkpoint {checkpoint} does not match the manager choice at step {step}")
+    return step, checkpoint
+
+
+def record_earned_step(root, step, save):
+    checkpoint = root / f"after-{step:02}.json"
+    temporary = checkpoint.with_suffix(".tmp")
+    temporary.write_bytes(save.read_bytes())
+    temporary.replace(checkpoint)
+
+
+def earned_buy_desktop(executable, assets, root, size, manager_root, previous):
+    from PIL import ImageChops
+    from native_market import GOLD, PAPER as HELP_PAPER, annotation, card_boxes
+    from native_purchase_order import order_ready, point
+    from native_signing import center, demotion_action, demotion_faces, finish_buttons, secondary_offer_faces
+
+    choices = json.loads((manager_root / "choices.json").read_text())
+    start, _, final = read_save_checkpoint(manager_root)
+    require(choices and choices[-1]["save_digest"] == file_digest(manager_root / "managers.json"),
+            "The manager trace must reach the completed Buy Round")
+    completed, checkpoint = earned_buy_return_point(previous, choices)
+    root.mkdir()
+    save = root / "desktop.json"
+    save.write_bytes(start if checkpoint is None else checkpoint.read_bytes())
+    if completed:
+        record_earned_step(root, completed, save)
+        print(f"Resuming {size[0]}x{size[1]} after verified step {completed}", flush=True)
+    scale = min(size[0] / 1080, size[1] / 720)
+    at = partial(design_point, size)
+
+    with ExitStack() as exits:
+        current = None
+        for step, entry in enumerate(choices[completed:], completed + 1):
+            seat, name = entry["seat"], entry["name"]
+            eligible = entry.get("eligible", [])
+            # Reopen NY at the first pending demotion before making its choice.
+            if current != seat or len(eligible) == 6:
+                if current is not None:
+                    close(game, window)
+                session = root / f"{step:02}-{seat}"
+                session.mkdir()
+                game, window, bounds = open_extra_window(exits, executable, assets, session, save, size, seat)
+                current = seat
+            move(window, (8, 10))
+
+            def capture(label, ready):
+                return capture_when(bounds, root / f"{step:02}-{label}.png", ready)
+
+            before = file_digest(save)
+            if name == "open-buy-round":
+                capture("final-scorebook", lambda image: image.getpixel(at(1142, 835)) == SCOREBOOK_PAPER)
+                target = at(1550, 925)
+            elif name == "buy-first-ny":
+                capture("itemized-revenue", lambda image: order_ready(image, chooser=True))
+                target = point(size, 0.92, 0.80)
+            elif name.startswith("sign-"):
+                market = capture("buy-row", card_boxes)
+                offers = card_boxes(market)
+                if position(save)["balances"][1] == 4:
+                    pricey = offers[2]
+                    move(window, center(pricey))
+                    capture("unaffordable", lambda image: annotation(image, pricey, scale, HELP_PAPER)
+                            and not annotation(image, pricey, scale, GOLD, action=True))
+                face = offers[int(name.split("-")[1]) - 1]
+                move(window, center(face))
+                ready = capture("affordable-signing",
+                                lambda image: annotation(image, face, scale, GOLD, action=True))
+                target = annotation(ready, face, scale, GOLD, action=True)
+            elif name.startswith("demote-"):
+                count = len(eligible)
+                rest = capture(f"{count}-eligible-and-six-offers",
+                               lambda image: demotion_faces(image, count) and secondary_offer_faces(image))
+                face = demotion_faces(rest, count)[-1]
+                offers = secondary_offer_faces(rest)
+                move(window, center(face))
+                help_frame = capture("last-eligible-highlighted",
+                                     lambda image: demotion_faces(image, count)
+                                     and demotion_action(image, face, scale))
+                require(all(ImageChops.difference(rest.crop(box), help_frame.crop(box)).getbbox() is None
+                            for box in offers), "Reading the demotion must leave all six market faces visible")
+                target = demotion_action(help_frame, face, scale)
+            else:
+                require(name == "pass", f"Unexpected earned Buy Round choice {name}")
+                ready = capture("finish-buying", lambda image: len(finish_buttons(image, scale)) == 2)
+                target = finish_buttons(ready, scale)[0]
+            require(file_digest(save) == before, f"Preparing {name} changed the committed save")
+            click(window, target)
+            wait_for(lambda: file_digest(save) == entry["save_digest"], f"{seat.upper()} commits {name}")
+            if step < len(choices):
+                record_earned_step(root, step, save)
+        if current is not None:
+            capture("completed-buy-round",
+                    lambda image: image.getpixel(point(size, 0.04, 0.26)) == (36, 60, 64))
+            close(game, window)
+    require(save.read_bytes() == final, "The completed desktop Buy Round must match the manager save")
+    if completed < len(choices):
+        record_earned_step(root, len(choices), save)
+
+
 def main():
     sizes = {f"{width}x{height}": (width, height) for width, height in SIZES}
     parser = argparse.ArgumentParser(description=__doc__)
@@ -985,11 +1156,14 @@ def main():
     focused.add_argument("--extra-inning", action="store_true", help="Exercise the first extra pair")
     focused.add_argument("--long-extra-inning", choices=LATE_EXTRA_CASES,
                          help="Replay the 7–7 refill, a later blind pinch hit, or the 16–14 finish")
+    focused.add_argument("--earned-buy-round", action="store_true",
+                         help="Replay and resume the seed-53 regulation Buy Round")
     parser.add_argument("--size", choices=sizes, help="Client size for a focused case (default 1080x720)")
     parser.add_argument("--replay-from", type=Path, metavar="EVIDENCE",
                         help="Resume desktop verification from completed manager evidence")
     args = parser.parse_args()
-    case = (f"long-extra-{args.long_extra_inning}" if args.long_extra_inning
+    case = ("earned-buy-round" if args.earned_buy_round
+            else f"long-extra-{args.long_extra_inning}" if args.long_extra_inning
             else "extra-inning" if args.extra_inning else args.save_case)
     if not case and (args.size or args.replay_from):
         parser.error("--size and --replay-from require a focused game-one case")
@@ -1020,7 +1194,18 @@ def main():
         require(recorded == digests,
                 "Replay evidence requires the recorded executable and asset manifest. "
                 "Run the case without --replay-from to record fresh manager evidence.")
-    if args.long_extra_inning:
+    if args.earned_buy_round:
+        checkpoint = root / case
+        width, height = size
+        client = f"{width}x{height}"
+        previous = None
+        if args.replay_from:
+            restore_save_checkpoint(args.replay_from / case, checkpoint, with_choices=True)
+            previous = args.replay_from / client
+        else:
+            earned_buy_managers(executable, assets, checkpoint)
+        earned_buy_desktop(executable, assets, root / client, size, checkpoint, previous)
+    elif args.long_extra_inning:
         checkpoint = root / case
         if args.replay_from:
             restore_save_checkpoint(args.replay_from / case, checkpoint,
@@ -1056,7 +1241,8 @@ def main():
     require((file_digest(executable), file_digest(manifest)) == digests,
             "The executable and collection manifest must stay fixed throughout the replay")
     if case:
-        label = (f"Long extra inning {args.long_extra_inning}" if args.long_extra_inning
+        label = ("Earned Buy Round" if args.earned_buy_round
+                 else f"Long extra inning {args.long_extra_inning}" if args.long_extra_inning
                  else "Extra inning" if args.extra_inning else f"Visitor Save {case}")
         print(f"{label} matched the manager save at {size[0]}x{size[1]}.")
     else:
