@@ -1,5 +1,5 @@
 //! Public In Play faces and the Glove decision beside the live stadium.
-use super::{BACKGROUND, BASES, DIVIDER, HELP_TOP, Layout, PANEL, index, runners};
+use super::{BACKGROUND, BASES, DIVIDER, HELP_TOP, Layout, PANEL, extra, hand, index, runners};
 use crate::tabletop::{
     Prints, Session,
     card_focus::{self, Interaction, Part, Region, Source, Target},
@@ -8,8 +8,8 @@ use crate::tabletop::{
     shuffle::PendingDraw,
 };
 use baseball_highlights_unfolded::{
-    Action, Card, Event, FieldView, GameOneEnd, GlovePreview, Observation, Player, RunnerAdvance,
-    Seat,
+    Action, Card, Event, FieldView, GameOneEnd, GlovePreview, Hit, Observation, Player,
+    RunnerAdvance, Seat,
 };
 use bevy::{picking::prelude::Pickable, prelude::*};
 use serde_json::{Value, json};
@@ -92,6 +92,185 @@ pub(in crate::tabletop) fn reading(view: &Observation, target: Option<Target>) -
     }))
 }
 
+fn face_key(
+    view: &Observation,
+    game: &FieldView,
+    slot: usize,
+    team: Seat,
+    reveal: bool,
+) -> &'static str {
+    if game.play.is_some() && (!reveal || view.game_one_end.is_none()) {
+        FACE_KEYS[face_role(game, slot, team)]
+    } else if view.game_one_end.is_some() || view.extra_commitments.is_some() {
+        ["inspect-sf-in-play", "inspect-ny-in-play"][index(team)]
+    } else {
+        "inspect-field-opener"
+    }
+}
+
+fn previous_result(events: &[Event], card: Card) -> String {
+    let Some(reveal) = events
+        .iter()
+        .rposition(|event| matches!(event, Event::ExtraPairRevealed { .. }))
+    else {
+        return String::new();
+    };
+    let mut hits = 0;
+    let mut walks = 0;
+    let mut runs = 0;
+    let mut last_result = None;
+    let mut cancelled = None;
+    for &event in &events[reveal + 1..] {
+        let resolved = match event {
+            Event::ImmediateHit {
+                card: hitter,
+                hit,
+                runs: scored,
+                ..
+            } if hitter == card => Some((hit, scored)),
+            Event::HitResolved {
+                threat,
+                runs: scored,
+                ..
+            } if threat.target.card == card => Some((threat.hit, scored)),
+            Event::GloveCancelled { threat, .. } if threat.target.card == card => {
+                cancelled = Some(threat.hit.label());
+                None
+            }
+            _ => None,
+        };
+        if let Some((hit, scored)) = resolved {
+            if hit == Hit::Walk {
+                walks += 1;
+            } else {
+                hits += 1;
+            }
+            runs += scored;
+            last_result = Some(hit.label());
+        }
+    }
+    let scoring = match runs {
+        0 => "no runs".into(),
+        1 => "1 run".into(),
+        runs => format!("{runs} runs"),
+    };
+    match (hits, walks, last_result, cancelled) {
+        (1, 0, Some(result), _) | (0, 1, Some(result), _) => format!("{result}, {scoring}"),
+        (0, 0, _, Some(hit)) => format!("{hit} cancelled"),
+        (0, 0, _, _) => "No surviving threats".into(),
+        (_, 0, _, _) => format!("{hits} hits, {scoring}"),
+        (0, _, _, _) => format!("{walks} walks, {scoring}"),
+        _ => {
+            let hit_word = if hits == 1 { "hit" } else { "hits" };
+            let walk_word = if walks == 1 { "walk" } else { "walks" };
+            format!("{hits} {hit_word}, {walks} {walk_word}, {scoring}")
+        }
+    }
+}
+
+fn draw_previous_pair(
+    root: &mut ChildSpawnerCommands,
+    desk: &extra::Desk,
+    view: &Observation,
+    game: &FieldView,
+    prints: &Prints,
+    draw: Option<&PendingDraw>,
+) {
+    let (layout, top, width) = desk.previous_pair();
+    let s = layout.scale;
+    let reveal = revealed_pair(view, game).is_some();
+    root.spawn((
+        Node {
+            border_radius: BorderRadius::all(px(7. * s)),
+            ..layout.place(18., top, width, 153.)
+        },
+        BackgroundColor(PANEL),
+        Pickable::IGNORE,
+    ));
+    root.spawn((
+        layout.place(30., top + 8., width - 24., 19.),
+        Pickable::IGNORE,
+    ))
+    .with_children(|title| {
+        text(
+            title,
+            if reveal { "Previous pair" } else { "In Play" },
+            15. * s,
+            GOLD,
+        )
+    });
+    root.spawn((
+        layout.place(30., top + 30., width - 24., 1.),
+        BackgroundColor(DIVIDER),
+        Pickable::IGNORE,
+    ));
+    let visible = draw.map_or(game, |draw| &draw.field);
+    let public_events = &view.events[..draw.map_or(view.events.len(), |draw| draw.history_len)];
+    for (slot, (team, player)) in matchup(view, game).into_iter().enumerate() {
+        let side = index(team);
+        let row = top + 36. + side as f32 * 55.;
+        let drawing =
+            draw.is_some_and(|draw| player.is_some_and(|player| player.card == draw.card));
+        let player = player.filter(|_| !drawing);
+        let role = if team == game.home { "Home" } else { "Visitor" };
+        if let Some(player) = player {
+            hand::draw_face(
+                root,
+                s,
+                layout.rect(30., row, 34., 47.),
+                player,
+                prints,
+                Target::new(view, Source::GloveFace(slot as u8, player.card)),
+                Name::Component(face_key(view, game, slot, team, reveal).into()),
+                format!("Inspect {}, {} {role}", player.name, team.abbreviation()),
+                false,
+            );
+        }
+        root.spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                ..layout.place(75., row + 2., width - 69., 50.)
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|caption| {
+            let name = player.map_or(
+                if drawing {
+                    "Drawing from Lineup"
+                } else {
+                    "No player yet"
+                },
+                |p| p.name,
+            );
+            text(
+                caption,
+                format!("{} {role} / {name}", team.abbreviation()),
+                13. * s,
+                CREAM,
+            );
+            if reveal && let Some(player) = player {
+                text(
+                    caption,
+                    previous_result(public_events, player.card),
+                    12. * s,
+                    FIELD_LABEL,
+                );
+            }
+            let bases: Vec<_> = visible.diamonds[side]
+                .bases
+                .iter()
+                .enumerate()
+                .filter_map(|(base, runner)| {
+                    runner.map(|runner| format!("{}B {}", base + 1, runner.speed.label()))
+                })
+                .collect();
+            if !bases.is_empty() {
+                text(caption, bases.join(" / "), 11. * s, FIELD_LABEL);
+            }
+        });
+    }
+}
+
 pub(super) fn draw_faces(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
@@ -100,6 +279,17 @@ pub(super) fn draw_faces(
     prints: &Prints,
     draw: Option<&PendingDraw>,
 ) {
+    if layout.extra {
+        draw_previous_pair(
+            root,
+            &extra::Desk::new(layout.size),
+            view,
+            game,
+            prints,
+            draw,
+        );
+        return;
+    }
     let s = layout.scale;
     let joint_reveal = revealed_pair(view, game).is_some();
     root.spawn((
@@ -159,13 +349,7 @@ pub(super) fn draw_faces(
                 target: Target::new(view, Source::GloveFace(slot as u8, player.card)),
                 part: Part::Face,
             };
-            let key = if game.play.is_some() && (!joint_reveal || view.game_one_end.is_none()) {
-                FACE_KEYS[face_role(game, slot, team)]
-            } else if view.game_one_end.is_some() || view.extra_commitments.is_some() {
-                ["inspect-sf-in-play", "inspect-ny-in-play"][side]
-            } else {
-                "inspect-field-opener"
-            };
+            let key = face_key(view, game, slot, team, joint_reveal);
             let face = controls::button(
                 root,
                 Name::Component(key.into()),
@@ -496,7 +680,11 @@ pub(in crate::tabletop) fn present(
                     Pickable::IGNORE,
                 ))
                 .with_children(|layer| {
-                    disclose(layer, *layout, target, slot, team, player, &prints)
+                    if layout.extra {
+                        extra::disclose(layer, *layout, player, &prints);
+                    } else {
+                        disclose(layer, *layout, target, slot, team, player, &prints);
+                    }
                 });
             });
         }
@@ -517,5 +705,51 @@ pub(in crate::tabletop) fn present(
                 .map_unchanged(|outline| &mut outline.color)
                 .set_if_neq(color);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use baseball_highlights_unfolded::{HitBox, Runner, RunnerSpeed, Threat};
+
+    #[test]
+    fn previous_pair_reports_walks_separately_from_hits() {
+        let batter = Card {
+            identity: "ST-015".parse().unwrap(),
+            instance: 77,
+        };
+        let defender = Card {
+            identity: "ST-051".parse().unwrap(),
+            instance: 111,
+        };
+        let reveal = Event::ExtraPairRevealed {
+            cards: [batter, defender],
+        };
+        let resolved = |number, hit, runs| Event::HitResolved {
+            seat: Seat::SanFrancisco,
+            threat: Threat {
+                target: HitBox {
+                    card: batter,
+                    number,
+                },
+                hit,
+                batter: Runner {
+                    card: batter,
+                    speed: RunnerSpeed::Average,
+                },
+            },
+            runs,
+        };
+        let walk = resolved(1, Hit::Walk, 0);
+        assert_eq!(previous_result(&[reveal, walk], batter), "Walk, no runs");
+        assert_eq!(
+            previous_result(&[reveal, walk, resolved(2, Hit::Walk, 1)], batter),
+            "2 walks, 1 run"
+        );
+        assert_eq!(
+            previous_result(&[reveal, walk, resolved(2, Hit::Single, 1)], batter),
+            "1 hit, 1 walk, 1 run"
+        );
     }
 }

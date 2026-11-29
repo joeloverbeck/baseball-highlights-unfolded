@@ -1353,7 +1353,7 @@ fn held_card(view: &Observation, seat: Seat, serial: u8) -> Card {
 fn first_extra_pair_discloses_nothing_until_both_commit_and_reopens() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("extras.json");
-    let (mut game, _) = tied_regulation(&path, true);
+    let (mut game, sf_on_deck) = tied_regulation(&path, true);
     game.submit(game.observe(SF).submission(Action::DeclineVisitorSave))
         .unwrap();
     let position = fs::read(&path).unwrap();
@@ -1496,6 +1496,36 @@ fn first_extra_pair_discloses_nothing_until_both_commit_and_reopens() {
             }))
             .unwrap();
             assert_eq!(scores(&game.observe(NY)), [3, 2]);
+            let ended = fs::read(&fork).unwrap();
+            for (name, destination, zone) in [
+                ("lineup", OnDeckDestination::Lineup, "lineup"),
+                ("dugout", OnDeckDestination::Dugout, "dugout"),
+            ] {
+                let cleanup = dir.path().join(format!("place-{name}.json"));
+                fs::write(&cleanup, &ended).unwrap();
+                let mut game = Game::open_game_one(&cleanup, None).unwrap();
+                let sf = game.observe(SF);
+                let ny = game.observe(NY);
+                assert_eq!(
+                    sf.decision,
+                    Some(Decision::PlaceOnDeck { card: sf_on_deck })
+                );
+                assert_eq!(ny.decision, None);
+                assert_eq!(ny.rosters[0].on_deck, None);
+                game.submit(sf.submission(Action::PlaceOnDeck { destination }))
+                    .unwrap();
+                let ready = game.observe(SF);
+                assert_eq!(scores(&ready), [3, 2]);
+                assert_eq!(ready.decision, Some(Decision::OpenBuyRound));
+                let club = &saved_position(&cleanup)["clubs"][0];
+                assert_eq!(cards(&club[zone]).last(), Some(&sf_on_deck));
+                assert!(
+                    !ready.revenue[0]
+                        .contributions
+                        .iter()
+                        .any(|c| c.card == sf_on_deck)
+                );
+            }
         }
     }
 }
@@ -1550,7 +1580,7 @@ fn extra_play(game: &mut Game, seat: Seat, serial: u8, source: Option<PinchHitSo
 }
 
 #[test]
-fn long_tie_recycles_each_clubs_supply_and_credits_physical_contributors_once() {
+fn long_tie_recycles_each_clubs_supply_and_finishes_its_earned_buy_round() {
     use ExtraRecycleSource::{Dugout, PlayedExtraCards};
     use PinchHitSource::{Lineup, OnDeck};
 
@@ -1705,4 +1735,107 @@ fn long_tie_recycles_each_clubs_supply_and_credits_physical_contributors_once() 
         .map(|entry| entry.card.identity.serial())
         .collect::<BTreeSet<_>>();
     assert_eq!(ny_recycled, BTreeSet::from([51, 55, 56, 59]));
+
+    game.submit(result.submission(Action::OpenBuyRound))
+        .unwrap();
+    let order = game.observe(SF);
+    assert_eq!(order.final_runs, Some([16, 14]));
+    assert!(order.field.is_none());
+    assert_eq!(order.order_chooser, Some(SF));
+    assert_eq!(order.balances, [18, 19]);
+    for (roster, serial) in order.rosters.iter().zip([6, 56]) {
+        assert_eq!(roster.hand_count, 0);
+        assert_eq!(roster.dugout.len(), 1);
+        assert_eq!(roster.dugout[0].card.identity.serial(), serial);
+    }
+    game.submit(order.submission(Action::ChooseOrder { first: SF }))
+        .unwrap();
+
+    for (seat, price, signing, refill, last, count, unspent) in
+        [(SF, 6, 104, 96, 15, 14, 12), (NY, 4, 96, 115, 58, 11, 15)]
+    {
+        let shopping = game.observe(seat);
+        let offer = &shopping.offers[4];
+        assert_eq!(offer.player.card.identity.serial(), signing);
+        assert_eq!(offer.cost, price);
+        game.submit(shopping.submission(Action::Sign {
+            slot: 5,
+            card: offer.player.card,
+        }))
+        .unwrap();
+        let pending = game.observe(seat);
+        assert_eq!(pending.offers[4].player.card.identity.serial(), refill);
+        let Some(Decision::Demote { eligible }) = &pending.decision else {
+            panic!("each signing requires one demotion");
+        };
+        assert_eq!(eligible.len(), count);
+        let card = *eligible.last().unwrap();
+        assert_eq!(card.identity.serial(), last);
+        let pending_bytes = fs::read(&path).unwrap();
+        game = Game::open_game_one(&path, None).unwrap();
+        assert_eq!(game.observe(seat), pending);
+        game.submit(pending.submission(Action::Demote { card }))
+            .unwrap();
+        let after_demotion = fs::read(&path).unwrap();
+
+        let recovery = dir
+            .path()
+            .join(format!("{}-recovery.json", seat.abbreviation()));
+        let mut recovered = Game::recover_game_one(&path, &recovery).unwrap();
+        assert_eq!(fs::read(&recovery).unwrap(), pending_bytes);
+        assert_eq!(recovered.observe(seat), pending);
+        recovered
+            .submit(pending.submission(Action::Demote { card }))
+            .unwrap();
+        assert_eq!(fs::read(&recovery).unwrap(), after_demotion);
+        assert_eq!(fs::read(&path).unwrap(), after_demotion);
+        game.submit(game.observe(seat).submission(Action::Pass))
+            .unwrap();
+        assert_eq!(
+            game.observe(seat).events.last(),
+            Some(&Event::Passed { seat, unspent })
+        );
+    }
+
+    let final_bytes = fs::read(&path).unwrap();
+    let completed = Game::open_game_one(&path, None).unwrap();
+    for seat in [SF, NY] {
+        let view = completed.observe(seat);
+        assert_eq!(view.final_runs, Some([16, 14]));
+        assert_eq!(view.balances, [0, 0]);
+        assert_eq!(view.rosters.each_ref().map(|club| club.active), [15, 15]);
+        let next = view.next_game.unwrap();
+        assert_eq!(next.standing.game, 2);
+        assert_eq!(next.standing.home, SF);
+        assert_eq!(next.first_player, NY);
+        assert_eq!(next.standing.wins, [1, 0]);
+    }
+    let stored = saved_position(&path);
+    for (index, lineup, dugout, demoted) in [
+        (
+            0,
+            vec![104],
+            vec![6, 5, 3, 2, 10, 7, 4, 11, 12, 14, 13, 9, 8, 1],
+            15,
+        ),
+        (
+            1,
+            vec![55, 51, 59, 96],
+            vec![56, 52, 47, 53, 54, 48, 50, 49, 57, 46, 60],
+            58,
+        ),
+    ] {
+        let club = &stored["clubs"][index];
+        let serials = |zone| {
+            cards(&club[zone])
+                .iter()
+                .map(|card| card.identity.serial())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(serials("lineup"), lineup);
+        assert_eq!(serials("dugout"), dugout);
+        assert_eq!(serials("minor_leagues"), [demoted]);
+        assert!(serials("in_play").is_empty());
+    }
+    assert_eq!(fs::read(&path).unwrap(), final_bytes);
 }
