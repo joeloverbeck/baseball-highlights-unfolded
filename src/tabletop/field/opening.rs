@@ -661,22 +661,24 @@ pub(super) fn disclose(
 ) {
     let rows = if player.pinch_hitter { 2 } else { 1 };
     let scale = 0.9 * layout.scale;
-    let (node, fitted) = match target.source {
-        Source::Hand(index, _) => (position(layout.hand_help(index, rows)), None),
+    let frame = |node| {
+        (
+            card_help::frame(node, scale),
+            BackgroundColor(controls::CREAM),
+            BorderColor::all(card_help::BORDER),
+            Pickable::IGNORE,
+        )
+    };
+    match target.source {
+        Source::Hand(index, _) => {
+            root.spawn(frame(position(layout.hand_help(index, rows))))
+                .with_children(|help| card_help::draw(help, prints, player, scale));
+        }
         Source::Offer(slot, _) => {
             let (node, minimum) = layout.buy_row_help(slot, rows);
-            (node, Some(minimum))
+            root.spawn(frame(node))
+                .with_children(|help| card_help::draw_fitted(help, prints, player, scale, minimum));
         }
-        _ => return,
-    };
-    root.spawn((
-        card_help::frame(node, scale),
-        BackgroundColor(controls::CREAM),
-        BorderColor::all(card_help::BORDER),
-        Pickable::IGNORE,
-    ))
-    .with_children(|help| match fitted {
-        Some(minimum) => card_help::draw_fitted(help, prints, player, scale, minimum),
-        None => card_help::draw(help, prints, player, scale),
-    });
+        _ => {}
+    }
 }

@@ -67,6 +67,13 @@ const PAPER: [Color; 2] = [Color::srgb_u8(248, 238, 217), Color::srgb_u8(237, 22
 const SYMBOL_WELL: [Color; 2] = [Color::srgb_u8(235, 219, 183), Color::srgb_u8(223, 200, 154)];
 pub(super) const BORDER: Color = Color::srgb_u8(148, 121, 76);
 const RULE: Color = Color::srgb_u8(185, 158, 108);
+const FRAME_BORDER: f32 = 2.;
+const ROW_PADDING: f32 = 2.;
+
+/// The rule above each row after the first, before `scale`.
+fn rule_width(index: usize) -> f32 {
+    index as f32
+}
 
 pub(super) fn height(player: Player, scale: f32) -> f32 {
     if player.pinch_hitter {
@@ -149,16 +156,13 @@ pub(super) fn draw_fitted(
 ) {
     // Each row starts from its padding and its rule, and the rest is shared.
     let count = symbols(player).count();
-    let fixed = |index: usize| (2. * ROW_PADDING + index as f32) * scale;
+    let fixed = |index: usize| (2. * ROW_PADDING + rule_width(index)) * scale;
     let fixed_total = (0..count).map(fixed).sum::<f32>();
     let share = (minimum - 2. * FRAME_BORDER * scale - fixed_total) / count as f32;
     rows(parent, prints, player, scale, |index| {
         (Val::Auto, px(fixed(index) + share))
     });
 }
-
-const FRAME_BORDER: f32 = 2.;
-const ROW_PADDING: f32 = 2.;
 
 fn rows(
     parent: &mut ChildSpawnerCommands,
@@ -178,7 +182,7 @@ fn rows(
                     align_items: AlignItems::Center,
                     padding: UiRect::axes(px(8. * scale), px(ROW_PADDING * scale)),
                     column_gap: px(8. * scale),
-                    border: UiRect::top(px(index as f32 * scale)),
+                    border: UiRect::top(px(rule_width(index) * scale)),
                     ..default()
                 },
                 BackgroundColor(PAPER[index]),

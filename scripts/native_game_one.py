@@ -247,6 +247,10 @@ class OpeningDesk:
         extra = self.span - 1080
         return self._at(x + extra + min(extra, 1), y)
 
+    def buy_help_rail(self):
+        """The window box of the Buy Row rail between the deck panel and the readings."""
+        return (*self.buy_rail(818, BUY_HELP_SPAN[0]), *self.buy_rail(1062, BUY_HELP_SPAN[1]))
+
     def pinch_rail(self, x, y):
         """A point on the pinch-hit rail beside the park.
 
@@ -270,7 +274,7 @@ class OpeningDesk:
 
 
 # The alternating paper of the symbol-help rows in src/tabletop/card_help.rs.
-HELP_PAPER = ((248, 238, 217), (237, 220, 186))
+HELP_ROW_PAPERS = ((248, 238, 217), (237, 220, 186))
 # The Buy Row rail between the Free Agent Deck panel and the club readings.
 BUY_HELP_SPAN = (132, 477)
 
@@ -286,7 +290,7 @@ def buy_help_rows(image, desk):
     rows = []
     for y in range(start, end):
         paper = image.getpixel((x, y))
-        if paper not in HELP_PAPER:
+        if paper not in HELP_ROW_PAPERS:
             continue
         if rows and rows[-1][0] == paper and rows[-1][2] == y:
             rows[-1][2] = y + 1
@@ -300,7 +304,7 @@ def settled_buy_help(bounds, path, desk, shown):
 
     A single grab can catch the help while its frame is still being drawn.
     """
-    rail = (*desk.buy_rail(818, BUY_HELP_SPAN[0]), *desk.buy_rail(1062, BUY_HELP_SPAN[1]))
+    rail = desk.buy_help_rail()
     previous = None
 
     def ready(image):
@@ -323,8 +327,12 @@ def check_buy_help_fits(image, desk, slot, player):
     name = player["name"]
     rows = buy_help_rows(image, desk)
     count = 2 if player["pinch_hitter"] else 1
-    require([paper for paper, _, _ in rows] == list(HELP_PAPER[:count]),
+    require([paper for paper, _, _ in rows] == list(HELP_ROW_PAPERS[:count]),
             f"{name}'s help needs {count} alternating symbol rows, found {rows}")
+    _, start = desk.buy_rail(0, BUY_HELP_SPAN[0])
+    _, end = desk.buy_rail(0, BUY_HELP_SPAN[1])
+    require(start < rows[0][1] and rows[-1][2] < end,
+            f"{name}'s help must stay between the Free Agent Deck and the readings")
     tolerance = 3 * desk.scale + 1
     if slot <= 3:
         _, edge = desk.buy_rail(0, 151)
@@ -443,21 +451,25 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
         # Every offer's symbol help fits its rows (#98). The pointer first leaves
         # the faces so a capture cannot read the previous offer's help.
         away = point(795, 240)
-        rail = (*desk.buy_rail(818, BUY_HELP_SPAN[0]), *desk.buy_rail(1062, BUY_HELP_SPAN[1]))
+        rail = desk.buy_help_rail()
+
+        def clear_buy_help():
+            move(window, away)
+            settled_buy_help(bounds, root / "buy-help-cleared.png", desk, lambda rows: not rows)
+
         helps = {}
         for offer in expected.offers:
             slot, player = offer["slot"], offer["player"]
-            move(window, away)
-            settled_buy_help(bounds, root / "buy-help-cleared.png", desk, lambda rows: not rows)
+            clear_buy_help()
             move(window, point(155 + 258 * ((slot - 1) % 3), 230 if slot <= 3 else 501))
             count = 2 if player["pinch_hitter"] else 1
             shown = settled_buy_help(bounds, root / f"buy-help-slot-{slot}.png", desk,
                                      lambda rows, count=count: len(rows) == count)
             check_buy_help_fits(shown, desk, slot, player)
             helps[slot] = shown.crop(rail)
-        # Keyboard focus reaches the same help.
-        move(window, away)
-        settled_buy_help(bounds, root / "buy-help-cleared.png", desk, lambda rows: not rows)
+        # Keyboard focus reaches the same help. With nothing focused, the Buy
+        # Row's first Tab stops are its offers in slot order.
+        clear_buy_help()
         last = expected.offers[-1]
         for _ in range(last["slot"]):
             xdotool("key", "--clearmodifiers", "Tab", "sleep", "0.14")
