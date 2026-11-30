@@ -38,11 +38,31 @@ PRICE = (40, 67, 71)
 HEADER = (12, 32, 36)
 POINTED = (167, 214, 201)
 SAVE_CHOICES = {"visitor-save-on-deck", "visitor-save-lineup", "decline-visitor-save"}
+# The prompt both seats see once the Visitor Save settles.
+GAME_FINAL = "Game one final"
+EXTRA_INNING = "Commit an extra-inning card"
+
+
+@dataclass(frozen=True)
+class SaveCase:
+    source: str
+    runs: tuple
+    outcome: str
+
+
+# Every stage reads a case's expected outcome here: the manager seats, the desktop and the
+# checkpoint replay. A tie opens the extra-inning pair (#50; docs/foundation/rules.md, RB 7–9).
 SAVE_CASES = {
-    "decline": ("decline-visitor-save", [5, 4]),
-    "lineup": ("visitor-save-lineup", [5, 2]),
-    "on-deck": ("visitor-save-on-deck", [5, 3]),
-    "tie": ("visitor-save-on-deck", [2, 2]),
+    "decline": SaveCase("decline-visitor-save", (5, 4), GAME_FINAL),
+    "lineup": SaveCase("visitor-save-lineup", (5, 2), GAME_FINAL),
+    "on-deck": SaveCase("visitor-save-on-deck", (5, 3), GAME_FINAL),
+    "tie": SaveCase("visitor-save-on-deck", (2, 2), EXTRA_INNING),
+}
+# Each seat's seed-61 extra-inning hand after the tied Save, and whether selecting the card
+# offers Pinch hit. Both clubs keep a Lineup, so only the printed PH marker decides.
+TIE_HANDS = {
+    "sf": {"ST-009": False, "ST-015": False, "ST-013": False},
+    "ny": {"ST-051": True, "ST-059": True, "ST-057": False},
 }
 LATE_EXTRA_CASES = ("recycle", "pinch-hit", "finish")
 FINISH_PAIRS = ((12, 58), (14, 60), (13, 49), (9, 57), (8, 46), (1, 60), (15, 58))
@@ -757,7 +777,7 @@ def tied_regulation(executable, assets, root, *, home_reserves=False):
     return save.read_bytes()
 
 
-def visitor_save_managers(executable, assets, root, pending, source, runs):
+def visitor_save_managers(executable, assets, root, pending, case):
     root.mkdir()
     save = root / "managers.json"
     save.write_bytes(pending)
@@ -778,7 +798,7 @@ def visitor_save_managers(executable, assets, root, pending, source, runs):
             reading = activate(sf, "component", "inspect-save-on-deck")
             require(reading["table"]["visitor_save_inspection"]["card"] == reserved
                     and save.read_bytes() == pending, "Inspect the exact On Deck player without committing")
-        current = activate(sf, "choice", source)
+        current = activate(sf, "choice", case.source)
         glove = None
         if current["observation"]["field"]["glove_pending"]:
             glove = save.read_bytes()
@@ -789,19 +809,24 @@ def visitor_save_managers(executable, assets, root, pending, source, runs):
             require(not names(observe(ny), "choice"), "Home cannot choose the Save's target")
             current = activate(sf, "choice", "commit-glove-target")
         final = current["observation"]
-        tied = runs[0] == runs[1]
-        require([diamond["score"] for diamond in final["field"]["diamonds"]] == runs
-                and final["standing"]["wins"] == ([0, 0] if tied else [1, 0])
+        extra = case.outcome == EXTRA_INNING
+        home_reply = observe(ny)
+        require([diamond["score"] for diamond in final["field"]["diamonds"]] == list(case.runs)
+                and final["standing"]["wins"] == ([0, 0] if extra else [1, 0])
                 and not final["field"]["threatened"]
-                and current["table"]["stadium"]["prompt"] == ("Commit an extra-inning card" if tied else "Game one final")
-                and observe(ny)["observation"]["field"] == final["field"],
-                "Both seats must see the expected runs and wins")
-        if tied:
+                and all(reply["table"]["stadium"]["prompt"] == case.outcome for reply in (current, home_reply))
+                and home_reply["observation"]["field"] == final["field"],
+                "Both seats must see the expected runs, wins and outcome")
+        if extra:
             field = visitor["field"]
             require(not field["threatened"] and all(any(diamond["bases"]) for diamond in field["diamonds"])
                     and final["field"]["diamonds"] == field["diamonds"]
                     and final["rosters"][0]["dugout"][-1]["card"] == reserved,
                     "The cycle-only Save must move the card and preserve both tied diamonds")
+            for seat, reply in (("sf", current), ("ny", home_reply)):
+                hand = {entry["card"]["identity"]: entry["pinch_hitter"]
+                        for entry in reply["observation"]["decision"]["hand"]}
+                require(hand == TIE_HANDS[seat], f"{seat.upper()} must hold its expected extra-inning hand")
         committed = save.read_bytes()
         with manager(executable, save, assets, root, transcript, "sf", game_one=True) as reopened:
             require(observe(reopened)["observation"] == final and save.read_bytes() == committed,
@@ -809,7 +834,7 @@ def visitor_save_managers(executable, assets, root, pending, source, runs):
     return glove, committed
 
 
-def visitor_save_desktop(executable, assets, root, size, pending, source, expected, tied):
+def visitor_save_desktop(executable, assets, root, size, pending, case, expected):
     root.mkdir()
     save = root / "desktop.json"
     save.write_bytes(pending)
@@ -827,15 +852,23 @@ def visitor_save_desktop(executable, assets, root, size, pending, source, expect
     def capture(label, ready):
         return capture_review(bounds, root / f"{label}.png", ready)
 
-    def capture_result(seat):
-        # A tie opens the extra-inning desk instead of the final Scorebook. That desk
-        # lacks the regulation features capture_review waits for.
-        if tied:
-            capture_when(bounds, root / f"{seat}-extra-commitment.png", extra_commitment_opened)
-        else:
-            capture(f"{seat}-final", lambda image: image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER)
+    def capture_result(label, seat, window):
+        if case.outcome == GAME_FINAL:
+            capture(f"{label}-final", lambda image: image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER)
+            return
+        require(case.outcome == EXTRA_INNING, f"No desktop check for the outcome {case.outcome!r}")
+        # The extra-inning desk lacks the regulation features capture_review waits for.
+        capture_when(bounds, root / f"{label}-extra-commitment.png", EXTRA_COMMITMENT_OPENED)
+        for identity, pinch in TIE_HANDS[seat].items():
+            image = select_extra(save, seat, int(identity[3:]), window, size,
+                                 lambda name, ready: capture_when(
+                                     bounds, root / f"{label}-{identity}-{name}.png", ready))
+            require(extra_pinch_color(image) == (PANEL if pinch else DISABLED),
+                    f"Pinch hit must be {'available' if pinch else 'disabled'} with {identity} selected")
+        require(save.read_bytes() == final, f"{label} selections changed the extra-inning save")
 
     glove, final = expected
+    source = case.source
     with open_seat("sf", "visitor") as (_, window, _):
         resize(window)
         back_sample = (*at(1452, 427), *at(1552, 597))
@@ -855,10 +888,10 @@ def visitor_save_desktop(executable, assets, root, size, pending, source, expect
             require(save.read_bytes() == glove, "Selecting a Save target changed the save")
             click(window, at(1702, 720))
             wait_for(lambda: save.read_bytes() == final, "Use Glove")
-        capture_result("visitor")
+        capture_result("visitor", "sf", window)
     with open_seat("ny", "home-reopened") as (_, window, _):
         resize(window)
-        capture_result("home")
+        capture_result("home", "ny", window)
         require(save.read_bytes() == final, "Reopening the result changed the save")
 
 
@@ -872,12 +905,11 @@ def write_save_checkpoint(root, pending, glove):
 
 
 def run_save_case(executable, assets, root, case, pending, sizes):
-    source, runs = SAVE_CASES[case]
-    expected = visitor_save_managers(executable, assets, root, pending, source, runs)
+    expected = visitor_save_managers(executable, assets, root, pending, SAVE_CASES[case])
     write_save_checkpoint(root, pending, expected[0])
     for width, height in sizes:
         visitor_save_desktop(executable, assets, root / f"{width}x{height}",
-                             (width, height), pending, source, expected, case == "tie")
+                             (width, height), pending, SAVE_CASES[case], expected)
 
 
 def read_save_checkpoint(root, *, needs_glove=False):
@@ -911,10 +943,9 @@ def replay_save_case(executable, assets, root, evidence, case, size):
     pending, glove, committed = restore_save_checkpoint(
         evidence / case, root, needs_glove=case == "on-deck",
     )
-    source, _ = SAVE_CASES[case]
     width, height = size
     visitor_save_desktop(executable, assets, root / f"{width}x{height}",
-                         size, pending, source, (glove, committed), case == "tie")
+                         size, pending, SAVE_CASES[case], (glove, committed))
 
 
 def extra_inning_managers(executable, assets, root):
@@ -1174,12 +1205,35 @@ def extra_pinch_color(image):
     return image.getpixel(at(width - 410, 666))
 
 
-def extra_commitment_opened(image):
-    """The unselected extra-inning desk: a painted hand and both commitment controls disabled."""
-    x, y = extra_face_point(image.size, 0)
-    face = (x - 20, y - 20, x + 20, y + 20)
-    return (extra_ticket_ready(image) and extra_pinch_color(image) == DISABLED
-            and image.crop(face).getcolors(50) is None)
+def extra_prompt_is(image, prompt):
+    """Whether the extra-inning heading starts at its margin and spans the prompt's width.
+
+    Each heading character advances 16 desk units, so a prompt one character longer or
+    shorter misses the tolerance at every client size.
+    """
+    width, field_width, at = extra_desk(image.size)
+    scale = min(image.size[0] / 1080, image.size[1] / 720)
+    heading = image.crop((*at(field_width + 56, 92), *at(width - 22, 116)))
+    ink = heading.convert("L").point(lambda value: 255 if value > 200 else 0).getbbox()
+    return (ink is not None and ink[0] / scale < 6
+            and abs((ink[2] - ink[0]) / scale - 16 * len(prompt)) < 3)
+
+
+def extra_hand_painted(image):
+    def painted(slot):
+        x, y = extra_face_point(image.size, slot)
+        return image.crop((x - 20, y - 20, x + 20, y + 20)).getcolors(50) is None
+
+    return all(painted(slot) for slot in range(3))
+
+
+# The unselected commitment desk, named so a timeout reports the missing part.
+EXTRA_COMMITMENT_OPENED = {
+    "commitment prompt": lambda image: extra_prompt_is(image, EXTRA_INNING),
+    "three painted hand faces": extra_hand_painted,
+    "Commit from hand disabled": extra_ticket_ready,
+    "Pinch hit disabled": lambda image: extra_pinch_color(image) == DISABLED,
+}
 
 
 def extra_face_point(size, slot):
@@ -1197,8 +1251,9 @@ def select_extra(save, seat, serial, window, size, capture):
     hand = position(save)["clubs"][index]["hand"]
     slot = next(i for i, card in enumerate(hand) if card["identity"] == f"ST-{serial:03d}")
     click(window, extra_face_point(size, slot))
-    capture("selected", lambda image: extra_commit_color(image) == GOLD)
+    image = capture("selected", lambda image: extra_commit_color(image) == GOLD)
     require(save.read_bytes() == before, f"Selecting ST-{serial:03d} changed the save")
+    return image
 
 
 def check_previous_pair_help(save, window, bounds, size, root):
