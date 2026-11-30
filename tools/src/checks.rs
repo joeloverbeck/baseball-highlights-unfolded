@@ -163,6 +163,61 @@ pub const REGISTRY: &[FrameCheck] = {
             python: "native_stadium.check_park",
             parts: stadium::PARK,
         },
+        FrameCheck {
+            name: "stadium.first_focused",
+            python: "native_stadium.review_window: outline(frame(), first, s, FOCUS)",
+            parts: stadium::FIRST_FOCUSED,
+        },
+        FrameCheck {
+            name: "stadium.first_disclosed",
+            python: "native_stadium.review_window: outline(frame(), first, s, GOLD)",
+            parts: stadium::FIRST_DISCLOSED,
+        },
+        FrameCheck {
+            name: "stadium.first_play_focused",
+            python: "native_stadium.review_window: action_span(frame(), first, s, FOCUS)",
+            parts: stadium::FIRST_PLAY_FOCUSED,
+        },
+        FrameCheck {
+            name: "stadium.dismissed",
+            python: "native_stadium.review_window: Escape keeps the face focused without Play",
+            parts: stadium::DISMISSED,
+        },
+        FrameCheck {
+            name: "stadium.second_opened",
+            python: "native_stadium.review_window: Tab reopening on a different face",
+            parts: stadium::SECOND_OPENED,
+        },
+        FrameCheck {
+            name: "stadium.hovered_1",
+            python: "native_stadium.review_window: Play, 32 and 14 units under face 1",
+            parts: stadium::HOVERED[0],
+        },
+        FrameCheck {
+            name: "stadium.hovered_2",
+            python: "native_stadium.review_window: Play, 32 and 14 units under face 2",
+            parts: stadium::HOVERED[1],
+        },
+        FrameCheck {
+            name: "stadium.hovered_3",
+            python: "native_stadium.review_window: Play, 32 and 14 units under face 3",
+            parts: stadium::HOVERED[2],
+        },
+        FrameCheck {
+            name: "stadium.hovered_4",
+            python: "native_stadium.review_window: Play, 32 and 14 units under face 4",
+            parts: stadium::HOVERED[3],
+        },
+        FrameCheck {
+            name: "stadium.hovered_5",
+            python: "native_stadium.review_window: Play, 32 and 14 units under face 5",
+            parts: stadium::HOVERED[4],
+        },
+        FrameCheck {
+            name: "stadium.hovered_6",
+            python: "native_stadium.review_window: Play, 32 and 14 units under face 6",
+            parts: stadium::HOVERED[5],
+        },
     ]
 };
 pub fn find(name: &str) -> Option<&'static FrameCheck> {

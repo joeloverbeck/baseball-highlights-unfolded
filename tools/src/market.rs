@@ -257,20 +257,9 @@ fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
     let initial = sf.observe()?;
     let before = fs::read(&save)?;
     let revision = seat::revision(&initial)?;
-    let key = |sf: &mut ManagerSeat, key: &str| {
-        sf.request(
-            &Request::Key {
-                key: key.to_owned(),
-                revision,
-                focused: None,
-            },
-            Status::Pressed,
-        )
-    };
-
     offer_row(&initial)?;
 
-    let first = key(&mut sf, "Tab")?;
+    let first = sf.key(revision, "Tab")?;
     ensure!(
         text(&first, "/table/focus/component") == "inspect-slot-1",
         "Tab must focus the first face"
@@ -288,7 +277,7 @@ fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
         "An unaffordable offer must have no signing action"
     );
 
-    let dismissed = key(&mut sf, "Escape")?;
+    let dismissed = sf.key(revision, "Escape")?;
     ensure!(
         dismissed["table"]["market_inspection"].is_null()
             && text(&dismissed, "/table/focus/component") == "inspect-slot-1",
@@ -298,22 +287,22 @@ fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
         sf.observe()?["table"]["market_inspection"].is_null(),
         "The same focused target reopened without a change"
     );
-    let second = key(&mut sf, "Tab")?;
+    let second = sf.key(revision, "Tab")?;
     ensure!(
         text(&second, "/table/focus/component") == "inspect-slot-2",
         "The next face should open again after Escape"
     );
-    let help_shown = key(&mut sf, "Tab")?;
+    let help_shown = sf.key(revision, "Tab")?;
     ensure!(
         text(&help_shown, "/table/focus/component") == "offer-help-2",
         "The disclosure must be reachable from the face"
     );
-    let sign_shown = key(&mut sf, "Tab")?;
+    let sign_shown = sf.key(revision, "Tab")?;
     ensure!(
         text(&sign_shown, "/table/focus/choice").starts_with("sign-2-"),
         "Tab must continue from the disclosure to the explicit Sign action"
     );
-    let back = key(&mut sf, "Shift+Tab")?;
+    let back = sf.key(revision, "Shift+Tab")?;
     ensure!(
         text(&back, "/table/focus/component") == "offer-help-2",
         "Reverse Tab must return from Sign to the same disclosure"

@@ -9,14 +9,14 @@
 //! is that route's independent reading of the selected 1920 × 1080 match study;
 //! nothing comes from the game's layout code.
 use crate::{
-    buy_round::{self, FIXTURE, MODE, Run, quit_all},
+    buy_round::{self, FIXTURE, HANDS, Hand, MODE, Run, purchase, quit_all},
     checks::{Bounds, GOLD, Part, crop_resize, design_rect, first_failure, more_colours_than},
     checks::{pixel, round, same_within},
     desktop::{self, Geometry},
     market::{FOCUS, FRAME, FaceBox, row_runs},
-    seat::{self, ManagerSeat, Target, Transcript, named},
+    seat::{self, Target, Transcript, array, at, is_none, named, position},
     source::{Executable, evidence_directory},
-    start_game::{HANDS, Hand, array, card_keys, purchase},
+    start_game::card_keys,
     wait::{TIMEOUT, wait_checked, wait_for},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -29,14 +29,14 @@ use std::{
     time::Duration,
 };
 use unfolded_dev_tools::{digest, process::pause};
-use unfolded_seat_protocol::{Request, Status};
 
 const LAUNCHER: &str = "scripts/native-stadium";
 pub const SIZES: [(u32, u32); 3] = [(1080, 720), (1280, 800), (3840, 2160)];
 /// The board around the park.
 pub const BOARD: [u8; 3] = [21, 40, 47];
-/// Base centres at Home, first, second, third and home, in the 1920 × 1080 field
-/// composition. The native camera projects the four base anchors from the measured park.
+/// The centres of first, second and third base and home plate in the 1920 × 1080
+/// field composition, Python's "Centers at Home". The native camera projects the four
+/// base anchors from the measured park.
 pub const BASE_POINTS: [(&str, (f64, f64)); 4] = [
     ("first", (651.0, 550.0)),
     ("second", (556.0, 482.0)),
@@ -122,8 +122,23 @@ pub fn harbor_rendered(image: &RgbImage, park: Bounds) -> bool {
     more_colours_than(&crop_resize(image, park, (32, 16)), (0, 0), (32, 16), 16)
 }
 
-/// `check_park`'s samples: two pixels outside each edge's middle, then two inside.
-fn park_samples(image: &RgbImage, (left, top, right, bottom): Bounds) -> [[Option<[u8; 3]>; 4]; 2] {
+/// [`harbor_rendered`] for the park of `image`'s [`layout`].
+pub fn harbor(image: &RgbImage) -> bool {
+    harbor_rendered(image, layout(image.dimensions()).park)
+}
+
+/// The route's `static` box: the upper half of the park, two pixels inside its edges,
+/// which must not change across the play.
+pub fn anchored_area((left, top, right, bottom): Bounds) -> Bounds {
+    (left + 2, top + 2, right - 2, (top + bottom) / 2)
+}
+
+/// `check_park`'s pixels outside the park, then inside it.
+type Samples = [[Option<[u8; 3]>; 4]; 2];
+
+/// `check_park`'s samples: two pixels outside each edge's middle, then two inside. A
+/// sample off the frame is `None`, neither board nor art; Python's `getpixel` raised.
+fn park_samples(image: &RgbImage, (left, top, right, bottom): Bounds) -> Samples {
     let (left, top, right, bottom): (i64, i64, i64, i64) =
         (left.into(), top.into(), right.into(), bottom.into());
     let (middle_x, middle_y) = ((left + right) / 2, (top + bottom) / 2);
@@ -144,25 +159,32 @@ fn park_samples(image: &RgbImage, (left, top, right, bottom): Bounds) -> [[Optio
     ]
 }
 
+fn board_outside([outside, _]: Samples) -> bool {
+    outside.iter().all(|&pixel| pixel == Some(BOARD))
+}
+
+fn art_inside([_, inside]: Samples) -> bool {
+    inside
+        .iter()
+        .all(|pixel| pixel.is_some_and(|pixel| pixel != BOARD))
+}
+
 /// Python's `check_park`: the board surrounds the park's design bounds, the art fills
-/// them, and the art is rendered.
+/// them, and the art is rendered. It fails where [`PARK`] does.
 pub fn check_park(image: &RgbImage, park: Bounds) -> Result<()> {
-    let [outside, inside] = park_samples(image, park);
-    let tuple = |samples: [Option<[u8; 3]>; 4]| -> Result<String> {
-        let colours = samples
+    let samples = park_samples(image, park);
+    let tuple = |samples: [Option<[u8; 3]>; 4]| {
+        let colours: Vec<_> = samples
             .iter()
-            .map(|sample| {
-                let [red, green, blue] = sample.context("The park's samples leave the frame")?;
-                Ok(format!("({red}, {green}, {blue})"))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(format!("({})", colours.join(", ")))
+            .map(|sample| sample.map_or("None".into(), |[r, g, b]| format!("({r}, {g}, {b})")))
+            .collect();
+        format!("({})", colours.join(", "))
     };
-    let (expected, actual) = (tuple(outside)?, tuple(inside)?);
     ensure!(
-        outside.iter().all(|&pixel| pixel == Some(BOARD))
-            && inside.iter().all(|&pixel| pixel != Some(BOARD)),
-        "The rendered stadium must fill the 1034 × 603 design bounds, sampled {expected} / {actual}"
+        board_outside(samples) && art_inside(samples),
+        "The rendered stadium must fill the 1034 × 603 design bounds, sampled {} / {}",
+        tuple(samples[0]),
+        tuple(samples[1])
     );
     ensure!(
         harbor_rendered(image, park),
@@ -184,12 +206,13 @@ pub fn check_visible_bases(
         let px = round(f64::from(park.0) + (x - 39.0) * scale);
         let py = round(f64::from(park.1) + (y - 155.0) * scale);
         let margin = round(12.0 * scale);
-        let area = (px - margin, py - margin, px + margin, py + margin);
-        let area: Bounds = (
-            area.0.try_into()?,
-            area.1.try_into()?,
-            area.2.try_into()?,
-            area.3.try_into()?,
+        // Pillow pads both crops alike where the area leaves the frame.
+        let inside = |value: i64| u32::try_from(value.max(0)).unwrap_or(u32::MAX);
+        let area = (
+            inside(px - margin),
+            inside(py - margin),
+            inside(px + margin),
+            inside(py + margin),
         );
         if !same_within(rest, help, area) {
             help.save(failure)?;
@@ -204,9 +227,7 @@ pub fn check_visible_bases(
 
 /// The route's `rendered` closure: the park has art and all six faces are framed.
 pub const RENDERED: &[Part] = &[
-    ("harbor", |image| {
-        harbor_rendered(image, layout(image.dimensions()).park)
-    }),
+    ("harbor", harbor),
     ("six faces", |image| {
         let layout = layout(image.dimensions());
         faces_visible(image, &layout.faces, layout.scale)
@@ -222,18 +243,88 @@ pub const WAITING: &[Part] = &[("faces hidden", |image| {
 /// Python's `check_park` as a frame check.
 pub const PARK: &[Part] = &[
     ("board outside", |image| {
-        park_samples(image, layout(image.dimensions()).park)[0]
-            .iter()
-            .all(|&pixel| pixel == Some(BOARD))
+        board_outside(park_samples(image, layout(image.dimensions()).park))
     }),
     ("art inside", |image| {
-        park_samples(image, layout(image.dimensions()).park)[1]
-            .iter()
-            .all(|&pixel| pixel.is_some_and(|pixel| pixel != BOARD))
+        art_inside(park_samples(image, layout(image.dimensions()).park))
     }),
-    ("harbor", |image| {
-        harbor_rendered(image, layout(image.dimensions()).park)
-    }),
+    ("harbor", harbor),
+];
+
+/// Python's Play height: within two pixels of 32 design units.
+pub fn play_height((top, bottom): (i64, i64), scale: f64) -> bool {
+    ((bottom - top) as f64 - 32.0 * scale).abs() <= 2.0
+}
+
+/// Python's `visible_y[-1]` where it is 14 design units, within two pixels, above
+/// Play at `action_top`: the outline beneath the face.
+pub fn clearance(image: &RgbImage, face: FaceBox, scale: f64, action_top: i64) -> Option<i64> {
+    outline_below(image, face, action_top)
+        .filter(|&visible| ((action_top - visible - 1) as f64 - 14.0 * scale).abs() <= 2.0)
+}
+
+/// Face `FACE` of `image`'s [`layout`], 1 to 6, and the layout's scale.
+fn face<const FACE: usize>(image: &RgbImage) -> (FaceBox, f64) {
+    let layout = layout(image.dimensions());
+    (layout.faces[FACE - 1], layout.scale)
+}
+
+fn focused<const FACE: usize>(image: &RgbImage) -> bool {
+    let (face, scale) = face::<FACE>(image);
+    outline(image, face, scale, FOCUS)
+}
+
+fn play<const FACE: usize>(image: &RgbImage) -> bool {
+    let (face, scale) = face::<FACE>(image);
+    action_span(image, face, scale, GOLD).is_some()
+}
+
+/// Face `$face` hovered: Play beneath it, 32 units tall, 14 units below its outline.
+macro_rules! hovered {
+    ($face:literal) => {
+        &[
+            ("Play", play::<$face>),
+            ("32 units", |image| {
+                let (face, scale) = face::<$face>(image);
+                action_span(image, face, scale, GOLD).is_some_and(|span| play_height(span, scale))
+            }),
+            ("14 units", |image| {
+                let (face, scale) = face::<$face>(image);
+                action_span(image, face, scale, GOLD)
+                    .and_then(|(top, _)| clearance(image, face, scale, top))
+                    .is_some()
+            }),
+        ]
+    };
+}
+
+/// The route's first keyboard wait: Tab focuses the first face.
+pub const FIRST_FOCUSED: &[Part] = &[("focus outline", focused::<1>)];
+/// The second: Tab moves from the first face to its disclosure.
+pub const FIRST_DISCLOSED: &[Part] = &[("gold outline", |image| {
+    let (face, scale) = face::<1>(image);
+    outline(image, face, scale, GOLD)
+})];
+/// The third: Tab reaches the first face's Play.
+pub const FIRST_PLAY_FOCUSED: &[Part] = &[("focused Play", |image| {
+    let (face, scale) = face::<1>(image);
+    action_span(image, face, scale, FOCUS).is_some()
+})];
+/// After Escape: the first face focused without Play. The route reads two frames.
+pub const DISMISSED: &[Part] = &[
+    ("focus outline", focused::<1>),
+    ("Play closed", |image| !play::<1>(image)),
+];
+/// Tab reopening on the second face: focused, with Play. The route reads two frames.
+pub const SECOND_OPENED: &[Part] = &[("focus outline", focused::<2>), ("Play", play::<2>)];
+/// `HOVERED[n - 1]`: the pointer on face `n`, as the route reads it after its Play wait.
+pub const HOVERED: [&[Part]; 6] = [
+    hovered!(1),
+    hovered!(2),
+    hovered!(3),
+    hovered!(4),
+    hovered!(5),
+    hovered!(6),
 ];
 
 #[derive(clap::Args)]
@@ -286,29 +377,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The value at `pointer`, which Python indexed without a default: missing, it fails.
-fn at<'a>(reply: &'a Value, pointer: &str) -> Result<&'a Value> {
-    reply
-        .pointer(pointer)
-        .with_context(|| format!("The seat reported no {pointer}"))
-}
-
-/// Python's `value is None` for a member it indexed.
-fn is_none(reply: &Value, pointer: &str) -> Result<bool> {
-    Ok(at(reply, pointer)?.is_null())
-}
-
-/// A control's `position`, its first two numbers.
-fn position(control: &Value) -> Result<(f64, f64)> {
-    let axis = |index: usize| {
-        control["position"]
-            .get(index)
-            .and_then(Value::as_f64)
-            .with_context(|| format!("A control has no position: {control}"))
-    };
-    Ok((axis(0)?, axis(1)?))
-}
-
 /// The symbol marks the hand inspection in `reply` discloses.
 fn marks(reply: &Value) -> Result<Vec<&str>> {
     array(&reply["table"]["hand_inspection"]["symbols"], "symbols")?
@@ -319,31 +387,6 @@ fn marks(reply: &Value) -> Result<Vec<&str>> {
                 .with_context(|| format!("A symbol has no mark: {symbol}"))
         })
         .collect()
-}
-
-fn key(seat: &mut ManagerSeat, revision: u64, key: &str) -> Result<Value> {
-    seat.request(
-        &Request::Key {
-            key: key.to_owned(),
-            revision,
-            focused: None,
-        },
-        Status::Pressed,
-    )
-}
-
-/// Python's `refuse`: activating `choice` at `revision` must fail, for `reason`.
-pub fn refuse(seat: &mut ManagerSeat, revision: u64, choice: &str, reason: &str) -> Result<()> {
-    match seat.press(revision, Target::Choice(choice)) {
-        Ok(_) => bail!("{choice} took effect when it should have been refused"),
-        Err(error) => {
-            ensure!(
-                error.to_string().contains(reason),
-                "{choice} failed for the wrong reason: {error}"
-            );
-            Ok(())
-        }
-    }
 }
 
 /// Python's `hand_faces`: the position of each card's face control, which must be on
@@ -505,7 +548,7 @@ fn review_managers(run: &Run) -> Result<()> {
 
     let revision = seat::revision(&opening)?;
     let before = fs::read(&save)?;
-    let first = key(&mut sf, revision, "Tab")?;
+    let first = sf.key(revision, "Tab")?;
     ensure!(
         first["table"]["focus"]["component"] == "inspect-FA-065",
         "Tab must focus the first opening face"
@@ -514,29 +557,29 @@ fn review_managers(run: &Run) -> Result<()> {
         marks(&first)? == ["S", "PH"],
         "Frankie Foxx must disclose only his printed Slow and PH symbols"
     );
-    let help_focus = key(&mut sf, revision, "Tab")?;
+    let help_focus = sf.key(revision, "Tab")?;
     ensure!(
         help_focus["table"]["focus"]["component"] == "hand-help-FA-065",
         "Tab must reach the disclosure directly from its source face"
     );
-    let action_focus = key(&mut sf, revision, "Tab")?;
+    let action_focus = sf.key(revision, "Tab")?;
     ensure!(
         action_focus["table"]["focus"]["choice"] == "play-FA-065",
         "Tab must reach the explicit Play control"
     );
-    let reversed_focus = key(&mut sf, revision, "Shift+Tab")?;
+    let reversed_focus = sf.key(revision, "Shift+Tab")?;
     ensure!(
         reversed_focus["table"]["focus"]["component"] == "hand-help-FA-065",
         "Reverse Tab must return to the same disclosure from Play"
     );
-    let dismissed = key(&mut sf, revision, "Escape")?;
+    let dismissed = sf.key(revision, "Escape")?;
     ensure!(
         dismissed["table"]["focus"]["component"] == "inspect-FA-065"
             && is_none(&dismissed, "/table/hand_inspection")?
             && is_none(&sf.observe()?, "/table/hand_inspection")?,
         "Escape must retain the focused face and suppress its disclosure"
     );
-    let next_face = key(&mut sf, revision, "Tab")?;
+    let next_face = sf.key(revision, "Tab")?;
     ensure!(
         next_face["table"]["focus"]["component"] == "inspect-ST-013" && marks(&next_face)? == ["A"],
         "Focus on a different face must rearm help with that player's symbols"
@@ -546,18 +589,9 @@ fn review_managers(run: &Run) -> Result<()> {
             == json!({"identity": "ST-013", "instance": 98}),
         "The inspection must bind the full card, including its physical instance"
     );
-    refuse(
-        &mut sf,
-        revision,
-        "play-FA-065",
-        "named control is unavailable",
-    )?;
-    refuse(
-        &mut ny,
-        revision,
-        "play-ST-013",
-        "named control is unavailable",
-    )?;
+    let unavailable = |error: &str| error.contains("named control is unavailable");
+    sf.refuse(revision, Target::Choice("play-FA-065"), unavailable)?;
+    ny.refuse(revision, Target::Choice("play-ST-013"), unavailable)?;
     ensure!(
         fs::read(&save)? == before
             && at(&next_face, "/observation")? == at(&opening, "/observation")?,
@@ -574,7 +608,9 @@ fn review_managers(run: &Run) -> Result<()> {
     let response = ny.observe()?;
     let waiting = again.observe()?;
     check_public_threat(&opening, &response, &waiting)?;
-    refuse(&mut again, revision, "play-ST-013", "Outdated")?;
+    again.refuse(revision, Target::Choice("play-ST-013"), |error| {
+        error.contains("Outdated")
+    })?;
     ensure!(
         fs::read(&save)? == committed,
         "A stale play must leave the committed position intact"
@@ -623,11 +659,6 @@ pub fn geometry_json(size: (u32, u32), park: Bounds, hand: &[Reach]) -> String {
     )
 }
 
-/// `Ok` when `found`, else the part that did not hold.
-fn part(found: bool, name: &'static str) -> Result<(), &'static str> {
-    if found { Ok(()) } else { Err(name) }
-}
-
 fn review_window(
     run: &Run,
     evidence: &Path,
@@ -659,42 +690,33 @@ fn review_window(
     desktop.move_pointer((w - 5, h - 5))?;
     // As in Python, each reading grabs its own frame.
     let play_under = |face| -> Result<_> { Ok(action_span(&frame()?, face, s, GOLD)) };
+    let until = |description: &str, parts| {
+        wait_checked(description, TIMEOUT, || {
+            Ok(first_failure(parts, &frame()?).map_or(Ok(()), Err))
+        })
+    };
 
-    let rest = wait_checked(
-        &format!("all six rendered faces in the {width} × {height} client"),
-        TIMEOUT,
-        || {
-            let image = frame()?;
-            Ok(match first_failure(RENDERED, &image) {
-                Some(failed) => Err(failed),
-                None => Ok(image),
-            })
-        },
-    )?;
+    let rest = desktop.capture_when(size, &evidence.join("at-rest.png"), RENDERED, None)?;
     check_park(&rest, park)?;
-    rest.save(evidence.join("at-rest.png"))?;
 
     let first = faces[0];
     desktop.key(&["Tab"])?;
-    wait_checked("Tab focusing the first face", TIMEOUT, || {
-        Ok(part(outline(&frame()?, first, s, FOCUS), "focus outline"))
-    })?;
+    until("Tab focusing the first face", FIRST_FOCUSED)?;
     desktop.key(&["Tab"])?;
-    wait_checked("Tab moving from face to the disclosure", TIMEOUT, || {
-        Ok(part(outline(&frame()?, first, s, GOLD), "gold outline"))
-    })?;
+    until("Tab moving from face to the disclosure", FIRST_DISCLOSED)?;
     desktop.key(&["Tab"])?;
-    wait_checked("Tab reaching Play", TIMEOUT, || {
-        Ok(action_span(&frame()?, first, s, FOCUS).ok_or("focused Play"))
-    })?;
+    until("Tab reaching Play", FIRST_PLAY_FOCUSED)?;
     desktop.key(&["shift+Tab"])?;
     wait_checked("reverse Tab returning to the disclosure", TIMEOUT, || {
         let span = action_span(&frame()?, first, s, FOCUS);
-        Ok(part(span.is_none(), "focused Play closed"))
+        Ok(span.is_none().then_some(()).ok_or("focused Play closed"))
     })?;
     desktop.key(&["Escape"])?;
     wait_checked("Escape closing the disclosure", TIMEOUT, || {
-        Ok(part(play_under(first)?.is_none(), "Play closed"))
+        Ok(play_under(first)?
+            .is_none()
+            .then_some(())
+            .ok_or("Play closed"))
     })?;
     wait(0.55)?;
     ensure!(
@@ -720,16 +742,13 @@ fn review_window(
             || Ok(play_under(face)?.ok_or("Play")),
         )?;
         ensure!(
-            ((action_bottom - action_top) as f64 - 32.0 * s).abs() <= 2.0,
+            play_height((action_top, action_bottom), s),
             "The displayed Play control on face {number} must be 32 design units"
         );
         let highlight = frame()?;
         let failure = evidence.join(format!("face-{number}-help.png"));
         check_visible_bases(&rest, &highlight, park, s, &failure)?;
-        let visible = outline_below(&highlight, face, action_top);
-        let Some(visible) =
-            visible.filter(|&visible| ((action_top - visible - 1) as f64 - 14.0 * s).abs() <= 2.0)
-        else {
+        let Some(visible) = clearance(&highlight, face, s, action_top) else {
             bail!("Face {number} must have 14 visible design units between outline and Play");
         };
         let gap = (visible + action_top) / 2;
@@ -803,19 +822,11 @@ fn review_window(
         fs::read(&save)? == committed,
         "The native and seat plays selected different cards"
     );
-    let waiting = wait_checked("the public view after the Visitor commits", TIMEOUT, || {
-        let image = frame()?;
-        Ok(match first_failure(WAITING, &image) {
-            Some(failed) => Err(failed),
-            None => Ok(image),
-        })
-    })?;
-    waiting.save(evidence.join("visitor-played.png"))?;
+    let waiting =
+        desktop.capture_when(size, &evidence.join("visitor-played.png"), WAITING, None)?;
     check_park(&waiting, park)?;
-    let (left, top, right, bottom) = park;
-    let fixed = (left + 2, top + 2, right - 2, (top + bottom) / 2);
     ensure!(
-        same_within(&rest, &waiting, fixed),
+        same_within(&rest, &waiting, anchored_area(park)),
         "The stadium background changed position across the play"
     );
     fs::write(

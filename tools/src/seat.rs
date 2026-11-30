@@ -85,6 +85,45 @@ pub fn controls(reply: &Value) -> impl Iterator<Item = &Value> {
     reply["table"]["controls"].as_array().into_iter().flatten()
 }
 
+/// The array `value` must be, which Python indexed without a default: `what` names
+/// it when it is not one.
+pub fn array<'a>(value: &'a Value, what: &str) -> Result<&'a [Value]> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .with_context(|| format!("The seat reported no {what} array"))
+}
+
+/// The value at `pointer`, which Python indexed without a default: missing, it fails.
+pub fn at<'a>(reply: &'a Value, pointer: &str) -> Result<&'a Value> {
+    reply
+        .pointer(pointer)
+        .with_context(|| format!("The seat reported no {pointer}"))
+}
+
+/// Python's `value is None` for a member it indexed.
+pub fn is_none(reply: &Value, pointer: &str) -> Result<bool> {
+    Ok(at(reply, pointer)?.is_null())
+}
+
+/// A control's `position`, its first two numbers.
+pub fn position(control: &Value) -> Result<(f64, f64)> {
+    let axis = |index: usize| {
+        control["position"]
+            .get(index)
+            .and_then(Value::as_f64)
+            .with_context(|| format!("A control has no position: {control}"))
+    };
+    Ok((axis(0)?, axis(1)?))
+}
+
+/// A value as Python's f-string writes it: a string without its quotes.
+pub fn plain(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
+}
+
 /// The revision a seat's reply was observed at.
 pub fn revision(reply: &Value) -> Result<u64> {
     reply["revision"]
@@ -135,6 +174,19 @@ pub fn named<'a>(reply: &'a Value, target: Target<'_>) -> Option<&'a Value> {
     controls(reply)
         .find(|control| control[target.member()] == target.name() && control["on_screen"] == true)
 }
+
+/// A seat's reply that was not the status asked for: Python's `RuntimeError` from
+/// `receive`, whose text a refusal's reason is read from.
+#[derive(Debug)]
+struct Refusal(String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
 
 /// One manager-seat process and its session. Not the rules library's `Seat`, the
 /// team a manager plays.
@@ -219,13 +271,14 @@ impl ManagerSeat {
         self.transcript.record(&self.name, request, &line)?;
         let received = reply["status"].as_str().unwrap_or("nothing");
         if reply["ok"] != true || received != status.name() {
-            bail!(
+            return Err(Refusal(format!(
                 "{} manager seat expected {status}, received {received}. {} See {} and {}",
                 self.name,
                 reply["error"].as_str().unwrap_or(""),
                 self.log.display(),
                 self.transcript.path().display()
-            );
+            ))
+            .into());
         }
         Ok(reply)
     }
@@ -278,6 +331,37 @@ impl ManagerSeat {
     /// [`activate`](Self::activate)'s reachability check.
     pub fn press(&mut self, revision: u64, target: Target<'_>) -> Result<Value> {
         self.request(&target.request(revision), Status::Activated)
+    }
+
+    /// Press `key` at `revision` and require `pressed`.
+    pub fn key(&mut self, revision: u64, key: &str) -> Result<Value> {
+        let key = Request::Key {
+            key: key.to_owned(),
+            revision,
+            focused: None,
+        };
+        self.request(&key, Status::Pressed)
+    }
+
+    /// Python's `native_stadium.refuse` and `native_glove.refused`: pressing `target`
+    /// at `revision` must be refused, and `reason` must accept the refusal's text, the
+    /// text of Python's `RuntimeError`. Any other failure is returned as it is.
+    pub fn refuse(
+        &mut self,
+        revision: u64,
+        target: Target<'_>,
+        reason: impl FnOnce(&str) -> bool,
+    ) -> Result<()> {
+        let name = target.name();
+        let error = match self.press(revision, target) {
+            Ok(_) => bail!("{name} took effect when it should have been refused"),
+            Err(error) => error,
+        };
+        let Some(Refusal(text)) = error.downcast_ref() else {
+            return Err(error);
+        };
+        ensure!(reason(text), "{name} failed for the wrong reason: {text}");
+        Ok(())
     }
 
     /// Observe the settled, current position: settle first if the seat is still moving.

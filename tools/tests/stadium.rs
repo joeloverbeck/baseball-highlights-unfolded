@@ -5,18 +5,17 @@
 mod common;
 
 use baseball_tools::{
+    buy_round::HANDS,
     checks::GOLD,
     market::{FOCUS, FRAME},
-    seat::{ManagerSeat, Transcript},
     stadium::{self, Layout},
-    start_game::HANDS,
 };
 use common::{built, grade};
 use image::{Rgb, RgbImage};
 use serde_json::{Value, json};
-use std::{path::Path, process::Command};
+use std::path::Path;
 
-const BOARD: Rgb<u8> = Rgb([21, 40, 47]);
+const BOARD: Rgb<u8> = Rgb(stadium::BOARD);
 /// Python's `geometry((1080, 720))`: the park, then the six faces.
 const PARK: (u32, u32, u32, u32) = (22, 143, 604, 483);
 const FACES: [(i64, i64, i64, i64); 6] = [
@@ -224,25 +223,30 @@ fn the_park_fills_its_design_bounds_on_the_board() {
     );
 }
 
-/// Face one hovered: its gold outline 2 pixels above its top edge, and Play painted
-/// from 17 design units below it, 32 tall.
+/// Face one hovered: its outline in `colour` 2 pixels above and below it, and Play
+/// in `colour` from 17 design units below it, 32 tall.
 fn hovered(colour: [u8; 3]) -> RgbImage {
     let mut image = at_rest();
-    let (left, top, right, bottom) = FACES[0];
-    for x in left - 6..right + 6 {
-        for y in top - 3..top - 1 {
-            image.put_pixel(x as u32, y as u32, Rgb(colour));
-        }
-        for y in bottom..bottom + 2 {
-            image.put_pixel(x as u32, y as u32, Rgb(colour));
-        }
-    }
-    for x in left..right {
-        for y in bottom + 10..bottom + 28 {
-            image.put_pixel(x as u32, y as u32, Rgb(colour));
-        }
-    }
+    paint(&mut image, 0, colour, Some((colour, 18)));
     image
+}
+
+/// Face `index` outlined in `outline` 2 pixels above and below it, and Play `(colour,
+/// height)` beneath it, 10 pixels down, when given.
+fn paint(image: &mut RgbImage, index: usize, outline: [u8; 3], play: Option<([u8; 3], i64)>) {
+    let (left, top, right, bottom) = FACES[index];
+    for x in left - 6..right + 6 {
+        for y in (top - 3..top - 1).chain(bottom..bottom + 2) {
+            image.put_pixel(x as u32, y as u32, Rgb(outline));
+        }
+    }
+    if let Some((colour, height)) = play {
+        for x in left..right {
+            for y in bottom + 10..bottom + 10 + height {
+                image.put_pixel(x as u32, y as u32, Rgb(colour));
+            }
+        }
+    }
 }
 
 #[test]
@@ -573,48 +577,187 @@ fn a_viewport_unpacks_into_exactly_four_numbers() {
     );
 }
 
-const READY: &str = r#"printf '%s\n' '{"ok":true,"status":"ready"}'"#;
-
-/// A seat that answers one activation with `reply`, then says goodbye.
-fn answering(reply: &str, scratch: &Path) -> ManagerSeat {
-    let mut command = Command::new("sh");
-    command.args([
-        "-c",
-        &format!(
-            "{READY}\nread line; printf '%s\\n' '{reply}'\n\
-             read line; printf '%s\\n' '{{\"ok\":true,\"status\":\"bye\"}}'"
-        ),
-    ]);
-    let transcript = Transcript::create(&scratch.join("manager-transcript.jsonl")).unwrap();
-    ManagerSeat::open(command, "sf", &scratch.join("sf-agent.log"), &transcript).unwrap()
+#[test]
+fn the_anchored_area_is_the_upper_half_of_the_park_inside_its_edges() {
+    // Python's `static` for the 1080 × 720 park (22, 143, 604, 483).
+    assert_eq!(stadium::anchored_area(PARK), (24, 145, 602, 313));
 }
 
 #[test]
-fn a_refusal_must_come_and_must_name_its_reason() {
-    let scratch = tempfile::tempdir().unwrap();
-    let refusal = r#"{"ok":false,"status":"refused","error":"Outdated revision 3."}"#;
-
-    let mut seat = answering(refusal, scratch.path());
-    stadium::refuse(&mut seat, 3, "play-ST-013", "Outdated").unwrap();
-    seat.quit().unwrap();
-
-    let mut seat = answering(refusal, scratch.path());
-    let error = stadium::refuse(&mut seat, 3, "play-FA-065", "named control is unavailable")
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.starts_with(
-            "play-FA-065 failed for the wrong reason: sf manager seat expected activated, \
-             received refused. Outdated revision 3. See "
-        ),
-        "{error}"
-    );
-
-    let mut seat = answering(r#"{"ok":true,"status":"activated"}"#, scratch.path());
+fn a_park_sample_off_the_frame_fails_the_route_and_the_check_alike() {
+    // At 30 × 20 the park starts at x = 1, so its left board sample is x = -1.
+    let image = RgbImage::from_pixel(30, 20, BOARD);
+    let park = stadium::layout((30, 20)).park;
+    assert_eq!(park, (1, 4, 17, 13));
     assert_eq!(
-        stadium::refuse(&mut seat, 3, "play-ST-013", "Outdated")
-            .unwrap_err()
-            .to_string(),
-        "play-ST-013 took effect when it should have been refused"
+        stadium::check_park(&image, park).unwrap_err().to_string(),
+        "The rendered stadium must fill the 1034 × 603 design bounds, sampled \
+         (None, (21, 40, 47), (21, 40, 47), (21, 40, 47)) / \
+         ((21, 40, 47), (21, 40, 47), (21, 40, 47), (21, 40, 47))"
+    );
+    let scratch = evidence(&[("small.png", image)]);
+    let small = format!("{}/small.png", scratch.path().display());
+    let (status, stdout, _) = grade(&["stadium.park", "--reject", &small]);
+    assert_eq!(
+        stdout,
+        format!(
+            "ok       reject {small} (failed: board outside)\nFrame check holds for stadium.park.\n"
+        )
+    );
+    assert_eq!(status, 0);
+}
+
+#[test]
+fn keyboard_travel_is_graded_where_the_route_waits_for_it() {
+    let rest = at_rest();
+    // Tab: the first face focused, its help open with Play beneath it.
+    let mut focused = rest.clone();
+    paint(&mut focused, 0, FOCUS, Some((GOLD, 18)));
+    // Tab: the disclosure, gold; Tab: Play focused under it.
+    let disclosed = hovered(GOLD);
+    let mut play_focused = rest.clone();
+    paint(&mut play_focused, 0, GOLD, Some((FOCUS, 18)));
+    // Escape: the face keeps focus and Play closes.
+    let mut dismissed = rest.clone();
+    paint(&mut dismissed, 0, FOCUS, None);
+    // Tab: the second face focused, its Play open; and before Play opens.
+    let mut second = rest.clone();
+    paint(&mut second, 1, FOCUS, Some((GOLD, 18)));
+    let mut closed = rest.clone();
+    paint(&mut closed, 1, FOCUS, None);
+    let scratch = evidence(&[
+        ("rest.png", rest),
+        ("focused.png", focused),
+        ("disclosed.png", disclosed),
+        ("play-focused.png", play_focused),
+        ("dismissed.png", dismissed),
+        ("second.png", second),
+        ("closed.png", closed),
+    ]);
+    let root = scratch.path();
+    let first_focused = "stadium.first_focused";
+    holds(
+        root,
+        first_focused,
+        "focused.png",
+        "disclosed.png",
+        "focus outline",
+    );
+    holds(
+        root,
+        first_focused,
+        "dismissed.png",
+        "second.png",
+        "focus outline",
+    );
+    let first_disclosed = "stadium.first_disclosed";
+    holds(
+        root,
+        first_disclosed,
+        "disclosed.png",
+        "focused.png",
+        "gold outline",
+    );
+    holds(
+        root,
+        first_disclosed,
+        "play-focused.png",
+        "rest.png",
+        "gold outline",
+    );
+    let play_focused = "stadium.first_play_focused";
+    holds(
+        root,
+        play_focused,
+        "play-focused.png",
+        "disclosed.png",
+        "focused Play",
+    );
+    holds(
+        root,
+        "stadium.dismissed",
+        "dismissed.png",
+        "focused.png",
+        "Play closed",
+    );
+    holds(
+        root,
+        "stadium.dismissed",
+        "dismissed.png",
+        "rest.png",
+        "focus outline",
+    );
+    holds(
+        root,
+        "stadium.second_opened",
+        "second.png",
+        "focused.png",
+        "focus outline",
+    );
+    holds(
+        root,
+        "stadium.second_opened",
+        "second.png",
+        "closed.png",
+        "Play",
+    );
+}
+
+#[test]
+fn a_hovered_face_has_play_32_units_tall_14_units_below_its_outline() {
+    // At 1080 × 720, 32 units are 18 pixels and 14 units 7.875: Play from row 385,
+    // the outline's last row 376.
+    let hovered_face = hovered(GOLD);
+    let layout = stadium::layout((1080, 720));
+    assert!(stadium::play_height((385, 403), layout.scale));
+    assert!(stadium::play_height((385, 405), layout.scale));
+    assert!(!stadium::play_height((385, 406), layout.scale));
+    assert_eq!(
+        stadium::clearance(&hovered_face, layout.faces[0], layout.scale, 385),
+        Some(376)
+    );
+    // Play 21 pixels tall is 3 too many.
+    let mut tall = at_rest();
+    paint(&mut tall, 0, GOLD, Some((GOLD, 21)));
+    // Without the outline beneath the face, nothing is visible above Play.
+    let mut open = at_rest();
+    paint(&mut open, 0, GOLD, Some((GOLD, 18)));
+    let (left, _, right, bottom) = FACES[0];
+    for x in left - 6..right + 6 {
+        for y in bottom..bottom + 2 {
+            open.put_pixel(x as u32, y as u32, *at_rest().get_pixel(x as u32, y as u32));
+        }
+    }
+    let mut second = at_rest();
+    paint(&mut second, 1, GOLD, Some((GOLD, 18)));
+    let scratch = evidence(&[
+        ("hovered.png", hovered_face),
+        ("rest.png", at_rest()),
+        ("tall.png", tall),
+        ("open.png", open),
+        ("second.png", second),
+    ]);
+    let root = scratch.path();
+    holds(root, "stadium.hovered_1", "hovered.png", "rest.png", "Play");
+    holds(
+        root,
+        "stadium.hovered_1",
+        "hovered.png",
+        "tall.png",
+        "32 units",
+    );
+    holds(
+        root,
+        "stadium.hovered_1",
+        "hovered.png",
+        "open.png",
+        "14 units",
+    );
+    holds(
+        root,
+        "stadium.hovered_2",
+        "second.png",
+        "hovered.png",
+        "Play",
     );
 }

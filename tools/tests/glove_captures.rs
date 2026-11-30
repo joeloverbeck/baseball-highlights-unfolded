@@ -9,8 +9,9 @@
 //! With `BASEBALL_GLOVE_OTHER=DIR` it also compares each capture with the capture of
 //! the same name in that other run.
 use baseball_tools::{
-    checks::same_within,
-    glove::{LIVE, PARK, STADIUM, Study, pawn_at, study},
+    checks::{Bounds, same_within},
+    glove::{LIVE, PARK, pawn_at, study},
+    stadium,
 };
 use image::RgbImage;
 use std::{env, path::Path};
@@ -26,7 +27,13 @@ const CAPTURES: [&str; 9] = [
     "sf-resolved.png",
     "ny-resolved.png",
 ];
-const BOXES: [(&str, Study); 3] = [("live", LIVE), ("park", PARK), ("stadium", STADIUM)];
+/// A comparison's box at a client size.
+type Boxed = fn((u32, u32)) -> Bounds;
+const BOXES: [(&str, Boxed); 3] = [
+    ("live", |size| study(size, LIVE)),
+    ("park", |size| study(size, PARK)),
+    ("stadium", |size| stadium::layout(size).park),
+];
 
 fn python(value: bool) -> &'static str {
     if value { "True" } else { "False" }
@@ -60,7 +67,7 @@ fn retained_captures_print_the_routes_comparisons() {
         for (index, (a, first)) in captures.iter().enumerate() {
             for (b, second) in &captures[index + 1..] {
                 for (label, box_) in BOXES {
-                    let same = same_within(first, second, study(first.dimensions(), box_));
+                    let same = same_within(first, second, box_(first.dimensions()));
                     println!("{label} {name}/{a} {name}/{b} {}", python(same));
                 }
             }
@@ -71,7 +78,7 @@ fn retained_captures_print_the_routes_comparisons() {
                 continue;
             };
             for (label, box_) in BOXES {
-                let same = same_within(image, &theirs, study(image.dimensions(), box_));
+                let same = same_within(image, &theirs, box_(image.dimensions()));
                 println!("{label} {name}/{capture} other {}", python(same));
             }
         }

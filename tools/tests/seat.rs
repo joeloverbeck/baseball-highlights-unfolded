@@ -195,3 +195,99 @@ sleep 30"#
     assert_eq!(error.to_string(), "sf cannot reach choice pass");
     assert_eq!(lines(&path).len(), 2, "activate pressed the second control");
 }
+
+/// A seat that answers one request with `reply`, then says goodbye.
+fn answering(reply: &str, scratch: &Path) -> ManagerSeat {
+    let script = format!(
+        "{READY}\nread line; printf '%s\\n' '{reply}'\n\
+         read line; printf '%s\\n' '{{\"ok\":true,\"status\":\"bye\"}}'"
+    );
+    let transcript = Transcript::create(&scratch.join("manager-transcript.jsonl")).unwrap();
+    ManagerSeat::open(
+        scripted(&script),
+        "sf",
+        &scratch.join("sf-agent.log"),
+        &transcript,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_refusal_must_come_and_must_give_the_expected_reason() {
+    let scratch = tempfile::tempdir().unwrap();
+    let refusal = r#"{"ok":false,"status":"refused","error":"Outdated revision 3."}"#;
+    let outdated = |error: &str| error.contains("Outdated");
+    let play = Target::Choice("play-ST-013");
+
+    let mut seat = answering(refusal, scratch.path());
+    seat.refuse(3, play, outdated).unwrap();
+    seat.quit().unwrap();
+
+    // Python's `native_glove.refused` read the same text, casefolded.
+    let mut seat = answering(refusal, scratch.path());
+    seat.refuse(3, play, |error| error.to_lowercase().contains("revision"))
+        .unwrap();
+    seat.quit().unwrap();
+
+    let mut seat = answering(refusal, scratch.path());
+    let error = seat
+        .refuse(3, Target::Choice("play-FA-065"), |error| {
+            error.contains("named control is unavailable")
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with(
+            "play-FA-065 failed for the wrong reason: sf manager seat expected activated, \
+             received refused. Outdated revision 3. See "
+        ),
+        "{error}"
+    );
+
+    let mut seat = answering(r#"{"ok":true,"status":"activated"}"#, scratch.path());
+    assert_eq!(
+        seat.refuse(3, play, outdated).unwrap_err().to_string(),
+        "play-ST-013 took effect when it should have been refused"
+    );
+}
+
+#[test]
+fn only_a_seat_refusal_counts_as_a_refusal() {
+    let scratch = tempfile::tempdir().unwrap();
+    let transcript = Transcript::create(&scratch.path().join("t.jsonl")).unwrap();
+    let log = scratch.path().join("sf-agent.log");
+    // The seat stops before answering: its log, not a reason, explains the failure.
+    let script = format!("{READY}\nread line");
+    let mut seat = ManagerSeat::open(scripted(&script), "sf", &log, &transcript).unwrap();
+
+    let error = seat
+        .refuse(3, Target::Choice("play-ST-013"), |_| true)
+        .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!("sf manager seat stopped responding. See {}", log.display())
+    );
+}
+
+#[test]
+fn a_key_is_pressed_at_a_revision() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("manager-transcript.jsonl");
+    let mut seat = answering(
+        r#"{"ok":true,"status":"pressed","revision":3}"#,
+        scratch.path(),
+    );
+
+    let reply = seat.key(3, "Shift+Tab").unwrap();
+    seat.quit().unwrap();
+
+    assert_eq!(reply["revision"], 3);
+    assert!(
+        lines(&path)[1].contains(
+            r#""request": {"op": "key", "key": "Shift+Tab", "revision": 3}, "response": {"ok": true, "status": "pressed""#
+        ),
+        "{:?}",
+        lines(&path)
+    );
+}
