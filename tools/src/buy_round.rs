@@ -59,11 +59,38 @@ pub fn fixture() -> PathBuf {
     root().join(FIXTURE)
 }
 
-/// The position a save holds, its `payload.position`.
-pub fn position(save: &Path) -> Result<Value> {
+/// The record a save holds, its `payload`: Python's `native_buy_round.record`.
+pub fn payload(save: &Path) -> Result<Value> {
     let mut record: Value = serde_json::from_slice(&fs::read(save)?)
         .with_context(|| format!("Cannot read the save {}", save.display()))?;
-    Ok(record["payload"]["position"].take())
+    Ok(record["payload"].take())
+}
+
+/// The position a save holds, its `payload.position`.
+pub fn position(save: &Path) -> Result<Value> {
+    Ok(payload(save)?["position"].take())
+}
+
+/// `value` at `pointer`, failing when it is missing, as Python's `KeyError` and
+/// `IndexError` did.
+pub fn at<'a>(value: &'a Value, pointer: &str) -> Result<&'a Value> {
+    value
+        .pointer(pointer)
+        .with_context(|| format!("The seat or save reported no {pointer}"))
+}
+
+/// The list at `pointer`.
+pub fn list<'a>(value: &'a Value, pointer: &str) -> Result<&'a Vec<Value>> {
+    at(value, pointer)?
+        .as_array()
+        .with_context(|| format!("The seat or save reported no list at {pointer}"))
+}
+
+/// The last item of the list at `pointer`, Python's `[-1]`.
+pub fn last<'a>(value: &'a Value, pointer: &str) -> Result<&'a Value> {
+    list(value, pointer)?
+        .last()
+        .with_context(|| format!("The seat or save reported an empty {pointer}"))
 }
 
 /// Wait until `save` holds a position other than `from`, and return it: Python's
@@ -136,13 +163,21 @@ impl Run<'_> {
         log: &Path,
         seat: &str,
     ) -> Result<Desktop> {
-        Desktop::launch(
-            Launch::new(self.executable, save, log, title)
-                .mode(mode)
-                .seat(seat)
-                .assets(self.assets)
-                .origin((0, 0)),
-        )
+        Desktop::launch(self.game(mode, title, save, log).seat(seat).origin((0, 0)))
+    }
+
+    /// The launch of [`launch_in`](Self::launch_in) before its seat and window move:
+    /// Python's `launch` with no `seat` or `origin`, which the default route uses.
+    pub fn game<'a>(
+        &'a self,
+        mode: &'a [&'a str],
+        title: &'a str,
+        save: &'a Path,
+        log: &'a Path,
+    ) -> Launch<'a> {
+        Launch::new(self.executable, save, log, title)
+            .mode(mode)
+            .assets(self.assets)
     }
 
     /// Open a manager seat on `save` for each of `teams`, in order, with their

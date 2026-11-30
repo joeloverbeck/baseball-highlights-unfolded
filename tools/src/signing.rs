@@ -9,10 +9,12 @@
 //! help, the face-down piles and the $2 expiry. The colours, bands, pile midpoints
 //! and thresholds are that route's; nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, MODE, Run, SIZES, TITLE, Team, new_position, position, quit_all},
+    buy_round::{
+        self, MODE, Run, SIZES, TITLE, Team, at, last, list, new_position, position, quit_all,
+    },
     checks::{Bounds, GOLD, Part, round, same_within, scale},
     desktop::Desktop,
-    market::{FOCUS, FRAME, FaceBox, PAPER, annotation, card_boxes, row_runs},
+    market::{Band, FOCUS, FRAME, FaceBox, PAPER, annotation, card_boxes, row_runs},
     pillow::{python_sum, resize_bilinear},
     seat::{self, ManagerSeat, Target, Transcript, exact, truthy},
     wait::{TIMEOUT, wait_checked, wait_for},
@@ -69,22 +71,6 @@ pub fn secondary_offer_faces(image: &RgbImage) -> Option<Vec<FaceBox>> {
 /// Python's `secondary_offers`: the replenished market is visible.
 pub fn secondary_offers(image: &RgbImage) -> bool {
     secondary_offer_faces(image).is_some()
-}
-
-/// Python's `demotion_action`: where to press the first run of `colour`, at least
-/// half the face wide and within its columns, 12 to 51 pixels below it at 1080 × 720.
-pub fn demotion_action(
-    image: &RgbImage,
-    face: FaceBox,
-    scale: f64,
-    colour: [u8; 3],
-) -> Option<(i64, i64)> {
-    let minimum = (face.right - face.left) / 2;
-    (face.bottom + round(12.0 * scale)..face.bottom + round(51.0 * scale)).find_map(|y| {
-        let &(start, end) =
-            row_runs(image, y, colour, minimum, Some((face.left, face.right))).first()?;
-        Some(((start + end) / 2, y + round(8.0 * scale)))
-    })
 }
 
 /// Python's `finish_buttons`: where to press each button on the Finish buying row,
@@ -281,27 +267,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
         "Signing, exact demotion, transfer and recovery checks passed through both interfaces."
     );
     Ok(ExitCode::SUCCESS)
-}
-
-/// `value` at `pointer`, failing when it is missing, as Python's `KeyError` and
-/// `IndexError` did.
-fn at<'a>(value: &'a Value, pointer: &str) -> Result<&'a Value> {
-    value
-        .pointer(pointer)
-        .with_context(|| format!("The seat or save reported no {pointer}"))
-}
-
-fn list<'a>(value: &'a Value, pointer: &str) -> Result<&'a Vec<Value>> {
-    at(value, pointer)?
-        .as_array()
-        .with_context(|| format!("The seat or save reported no list at {pointer}"))
-}
-
-/// The last item of the list at `pointer`, Python's `[-1]`.
-fn last<'a>(value: &'a Value, pointer: &str) -> Result<&'a Value> {
-    list(value, pointer)?
-        .last()
-        .with_context(|| format!("The seat or save reported an empty {pointer}"))
 }
 
 fn number(value: &Value, pointer: &str) -> Result<f64> {
@@ -521,7 +486,7 @@ fn check_demotion_scorecard(
     desktop.move_pointer(face.center())?;
     let path = evidence.join("sf-recovered-scorecard.png");
     let help_frame = desktop.capture_until(size, &path, |image| {
-        demotion_action(image, face, scale, GOLD)
+        annotation(image, face, scale, GOLD, Band::DEMOTION)
             .is_none()
             .then_some("action")
     })?;
@@ -785,14 +750,14 @@ fn review_window(
         desktop.move_pointer(face.center())?;
     }
     let action = wait_for(&format!("{name} autograph Sign action"), TIMEOUT, || {
-        Ok(annotation(&frame()?, face, scale, GOLD, true))
+        Ok(annotation(&frame()?, face, scale, GOLD, Band::ACTION))
     })?;
     frame()?.save(evidence.join(format!("{name}-sign-offer.png")))?;
     let before = position(save)?;
     if keyboard {
         desktop.key(&["--delay", "140", "Tab", "Tab"])?;
         wait_for("Sign keyboard focus", TIMEOUT, || {
-            Ok(annotation(&frame()?, face, scale, FOCUS, true))
+            Ok(annotation(&frame()?, face, scale, FOCUS, Band::ACTION))
         })?;
         desktop.key(&["Return", "Return"])?;
     } else {
@@ -839,13 +804,13 @@ fn review_window(
     if keyboard {
         desktop.key(&["--delay", "140", "Tab", "Tab", "Tab"])?;
         wait_for("demotion keyboard focus", TIMEOUT, || {
-            Ok(demotion_action(&frame()?, face, scale, FOCUS))
+            Ok(annotation(&frame()?, face, scale, FOCUS, Band::DEMOTION))
         })?;
         desktop.key(&["Return", "Return"])?;
     } else {
         desktop.move_pointer(face.center())?;
         let action = wait_for("nearby Send to Minors", TIMEOUT, || {
-            Ok(demotion_action(&frame()?, face, scale, GOLD))
+            Ok(annotation(&frame()?, face, scale, GOLD, Band::DEMOTION))
         })?;
         frame()?.save(evidence.join(format!("{name}-send-to-minors.png")))?;
         desktop.press_directly(action)?;

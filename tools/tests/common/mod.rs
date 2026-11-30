@@ -65,3 +65,28 @@ pub fn grade(args: &[&str]) -> (i32, String, String) {
         String::from_utf8(stderr).unwrap(),
     )
 }
+
+/// The ordinary 1280 × 800 client the default Buy Round route captures, filled with
+/// a board colour that no check reads.
+pub fn window() -> image::RgbImage {
+    image::RgbImage::from_pixel(1280, 800, image::Rgb([12, 32, 36]))
+}
+
+/// Paint row `y` of `image` with `colour` across the columns `xs`.
+pub fn paint(image: &mut image::RgbImage, y: u32, xs: std::ops::Range<u32>, colour: [u8; 3]) {
+    for x in xs {
+        image.put_pixel(x, y, image::Rgb(colour));
+    }
+}
+
+/// A reading's point as Python prints it, `(x, y)` or `None`.
+pub fn point(found: Option<(i64, i64)>) -> String {
+    found.map_or("None".to_owned(), |(x, y)| format!("({x}, {y})"))
+}
+
+/// `baseball-tools frame-check check --accept accept --reject reject`: its exit
+/// status and output.
+pub fn verdicts(check: &str, accept: &str, reject: &str) -> (i32, String) {
+    let (status, stdout, _) = grade(&[check, "--accept", accept, "--reject", reject]);
+    (status, stdout)
+}

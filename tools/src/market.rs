@@ -121,23 +121,50 @@ pub fn card_boxes(image: &RgbImage) -> Option<Vec<FaceBox>> {
     )
 }
 
-/// Python's `annotation`: the point to rest on in the first run of `colour` beneath
-/// `card`. Help is a run as wide as the face, anywhere across the frame, 27 to 56
-/// pixels below it at 1080 × 720; an action is a run at least half the face wide,
-/// within its columns, 51 to 90 below it.
+/// Where a route reads a run beneath a face: the rows below the face, at
+/// 1080 × 720, that it searches, and whether the run is help, as wide as the face
+/// anywhere across the frame, or an action, at least half the face wide within its
+/// columns.
+#[derive(Clone, Copy, Debug)]
+pub struct Band {
+    rows: (f64, f64),
+    help: bool,
+}
+
+impl Band {
+    /// Python's `annotation(…, action=False)`: help, 27 to 56 pixels below the face.
+    pub const HELP: Self = Self {
+        rows: (27.0, 56.0),
+        help: true,
+    };
+    /// `annotation(…, action=True)`: the Sign action, 51 to 90 below the face.
+    pub const ACTION: Self = Self {
+        rows: (51.0, 90.0),
+        help: false,
+    };
+    /// `native_signing.demotion_action`: Send to Minors, 12 to 51 below the face.
+    pub const DEMOTION: Self = Self {
+        rows: (12.0, 51.0),
+        help: false,
+    };
+}
+
+/// Python's `annotation` and `native_signing.demotion_action`: the point to rest on
+/// in the first run of `colour` in `band` beneath `card`, 8 rows below the run at
+/// 1080 × 720.
 pub fn annotation(
     image: &RgbImage,
     card: FaceBox,
     scale: f64,
     colour: [u8; 3],
-    action: bool,
+    band: Band,
 ) -> Option<(i64, i64)> {
-    let (start, end) = if action { (51.0, 90.0) } else { (27.0, 56.0) };
+    let (start, end) = band.rows;
     let width = card.right - card.left;
-    let (range, minimum) = if action {
-        (Some((card.left, card.right)), width / 2)
-    } else {
+    let (range, minimum) = if band.help {
         (None, width)
+    } else {
+        (Some((card.left, card.right)), width / 2)
     };
     (card.bottom + round(start * scale)..card.bottom + round(end * scale)).find_map(|y| {
         let &(x1, x2) = row_runs(image, y, colour, minimum, range).first()?;
@@ -375,8 +402,9 @@ fn review_window(run: &Run, evidence: &Path, save: &Path, size: (u32, u32)) -> R
     let outline = |card: FaceBox, colour| -> Result<bool> {
         Ok(pixel(&frame()?, card.top_center()) == Some(colour))
     };
-    let help_at = |card| -> Result<_> { Ok(annotation(&frame()?, card, scale, PAPER, false)) };
-    let sign_at = |card| -> Result<_> { Ok(annotation(&frame()?, card, scale, GOLD, true)) };
+    let help_at = |card| -> Result<_> { Ok(annotation(&frame()?, card, scale, PAPER, Band::HELP)) };
+    let sign_at =
+        |card| -> Result<_> { Ok(annotation(&frame()?, card, scale, GOLD, Band::ACTION)) };
 
     // Each face leads down across a non-committing gap to its own help and action.
     for (index, &card) in boxes.iter().enumerate() {
@@ -459,13 +487,13 @@ fn review_window(run: &Run, evidence: &Path, save: &Path, size: (u32, u32)) -> R
     })?;
     desktop.key(&["Tab", "Tab"])?;
     wait_for("Tab focus on the actual Sign action", TIMEOUT, || {
-        Ok(annotation(&frame()?, second, scale, FOCUS, true))
+        Ok(annotation(&frame()?, second, scale, FOCUS, Band::ACTION))
     })?;
     desktop.key(&["shift+Tab"])?;
     wait_for(
         "reverse Tab focus on the same offer's help",
         TIMEOUT,
-        || Ok(annotation(&frame()?, second, scale, FOCUS, false)),
+        || Ok(annotation(&frame()?, second, scale, FOCUS, Band::HELP)),
     )?;
     desktop.key(&["Escape"])?;
     wait_checked("Escape returning to the source face", TIMEOUT, || {

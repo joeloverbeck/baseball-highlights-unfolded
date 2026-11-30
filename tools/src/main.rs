@@ -1,9 +1,10 @@
-//! The native smoke harness behind `scripts/native-buy-round --order`, `--market`,
-//! `--signing` and `--start-game`, `scripts/native-stadium --camera`,
+//! The native smoke harness behind `scripts/native-buy-round` with no flag, `--order`,
+//! `--market`, `--signing` and `--start-game`, `scripts/native-stadium --camera`,
 //! `scripts/native-glove`, `scripts/native-capture`, `scripts/play-two-seats` and
 //! `scripts/frame-check`.
 use baseball_tools::{
-    camera, capture, frame_check, glove, market, order, play_two_seats, signing, start_game,
+    camera, capture, default_round, frame_check, glove, market, order, play_two_seats, signing,
+    start_game,
 };
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -18,6 +19,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Route {
+    /// Verify the reviewed Buy Round in the ordinary Ubuntu window.
+    BuyRound(default_round::Args),
     /// Check public purchase-order information and the only available actions.
     Order(order::Args),
     /// Verify Press Box offer reading through the manager seat and X11.
@@ -45,6 +48,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let result = match cli.command {
+        Route::BuyRound(args) => default_round::run(args),
         Route::Order(args) => order::run(args),
         Route::Market(args) => market::run(args),
         Route::Signing(args) => signing::run(args),
