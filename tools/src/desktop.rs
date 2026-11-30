@@ -329,6 +329,19 @@ impl Desktop {
         )
     }
 
+    /// Resize the client with `xdotool windowsize --sync`, without waiting for xdotool
+    /// to report the new size.
+    pub fn resize_sync(&self, (width, height): (u32, u32)) -> Result<()> {
+        xdotool(&[
+            "windowsize",
+            "--sync",
+            &self.window.to_string(),
+            &width.to_string(),
+            &height.to_string(),
+        ])?;
+        Ok(())
+    }
+
     /// Resize the client to `size`, then wait, as `description`, until xdotool reports
     /// that size and, when `origin` is given, that position: Python's wait on
     /// `client_bounds(window)`. A timeout names the part that last failed.
@@ -338,13 +351,7 @@ impl Desktop {
         origin: Option<(i32, i32)>,
         description: &str,
     ) -> Result<()> {
-        xdotool(&[
-            "windowsize",
-            "--sync",
-            &self.window.to_string(),
-            &width.to_string(),
-            &height.to_string(),
-        ])?;
+        self.resize_sync((width, height))?;
         wait::wait_checked(description, TIMEOUT, || {
             let geometry = self.geometry()?;
             Ok(if geometry.size != (width, height) {

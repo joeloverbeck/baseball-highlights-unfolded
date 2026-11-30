@@ -2,6 +2,7 @@
 //! reading and seat handling they share: Python's `native_game_two.FIXTURE` and
 //! `manager`, and `native_buy_round.position`.
 use crate::{
+    desktop::{Desktop, Launch},
     seat::{self, ManagerSeat, Transcript},
     source::root,
 };
@@ -37,6 +38,17 @@ pub struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Launch the window for `seat` on `save` at the display's origin, its log in `log`.
+    pub fn launch(&self, save: &Path, log: &Path, seat: &str) -> Result<Desktop> {
+        Desktop::launch(
+            Launch::new(self.executable, save, log, TITLE)
+                .mode(MODE)
+                .seat(seat)
+                .assets(self.assets)
+                .origin((0, 0)),
+        )
+    }
+
     /// Open a manager seat on `save` for each of `teams`, in order, with their
     /// exchanges in the run's `manager-transcript.jsonl` and each seat's standard
     /// error in `<team>-agent.log`.

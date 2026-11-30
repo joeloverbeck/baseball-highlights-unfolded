@@ -101,7 +101,7 @@ pub enum Target<'a> {
 
 impl<'a> Target<'a> {
     /// The control member that names this target: `component` or `choice`.
-    pub fn member(self) -> &'static str {
+    fn member(self) -> &'static str {
         match self {
             Self::Component(_) => "component",
             Self::Choice(_) => "choice",
@@ -109,26 +109,23 @@ impl<'a> Target<'a> {
     }
 
     /// The name the control lists under [`member`](Self::member).
-    pub fn name(self) -> &'a str {
+    fn name(self) -> &'a str {
         match self {
             Self::Component(name) | Self::Choice(name) => name,
         }
     }
 
     /// The `activate` request that presses this target at `revision`.
-    pub fn request(self, revision: u64) -> Request {
+    fn request(self, revision: u64) -> Request {
         let name = Some(self.name().to_owned());
-        match self {
-            Self::Component(_) => Request::Activate {
-                revision,
-                component: name,
-                choice: None,
-            },
-            Self::Choice(_) => Request::Activate {
-                revision,
-                component: None,
-                choice: name,
-            },
+        let (component, choice) = match self.member() {
+            "component" => (name, None),
+            _ => (None, name),
+        };
+        Request::Activate {
+            revision,
+            component,
+            choice,
         }
     }
 }
@@ -263,8 +260,11 @@ impl ManagerSeat {
     /// position, and return the observation that follows.
     pub fn activate(&mut self, target: Target<'_>) -> Result<Value> {
         let before = self.observe()?;
+        // The first control with that name, which must be on screen; unlike `named`,
+        // a later on-screen control of the same name does not make it reachable.
+        let control = controls(&before).find(|control| control[target.member()] == target.name());
         ensure!(
-            named(&before, target).is_some(),
+            control.is_some_and(|control| truthy(&control["on_screen"])),
             "{} cannot reach {} {}",
             self.name,
             target.member(),

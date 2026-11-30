@@ -172,3 +172,26 @@ fn activate_refuses_a_control_that_is_off_screen_or_missing_without_pressing_it(
         .collect();
     assert_eq!(requests, [true, true]);
 }
+
+#[test]
+fn activate_refuses_when_the_first_control_of_that_name_is_off_screen() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("manager-transcript.jsonl");
+    let transcript = Transcript::create(&path).unwrap();
+    // Python's `activate` takes the first control named `pass`, then requires it on
+    // screen; a later on-screen `pass` does not make it reachable.
+    let observed = r#"{"ok":true,"status":"observed","revision":4,"settled":true,"table":{"controls":[{"component":null,"choice":"pass","on_screen":false},{"component":null,"choice":"pass","on_screen":true}]}}"#;
+    let script = format!(
+        r#"{READY}
+read line; printf '%s\n' '{observed}'
+read line; printf '%s\n' '{{"ok":true,"status":"activated","observation":{{}}}}'
+sleep 30"#
+    );
+    let log = scratch.path().join("sf-agent.log");
+    let mut seat = ManagerSeat::open(scripted(&script), "sf", &log, &transcript).unwrap();
+
+    let error = seat.activate(Target::Choice("pass")).unwrap_err();
+
+    assert_eq!(error.to_string(), "sf cannot reach choice pass");
+    assert_eq!(lines(&path).len(), 2, "activate pressed the second control");
+}

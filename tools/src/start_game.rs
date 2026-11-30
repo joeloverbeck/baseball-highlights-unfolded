@@ -6,9 +6,9 @@
 //! fixture's remaining public Dugout cards and drawn hands, a read-only Dugout
 //! inspection, Start Game 2 offered only to SF, and one committed game start.
 use crate::{
-    buy_round::{self, FIXTURE, MODE, Run, TITLE, position, quit_all},
+    buy_round::{self, FIXTURE, Run, position, quit_all},
     checks::{Part, pixel, point},
-    desktop::{self, Desktop, Geometry, Launch},
+    desktop::{self, Geometry},
     seat::{ManagerSeat, Target, named, revision, truthy},
     source::{Executable, evidence_directory},
     wait::{TIMEOUT, wait_for},
@@ -261,8 +261,9 @@ fn exercise_seats(run: &Run) -> Result<String> {
             .count();
         ensure!(starts == 1, "Expected one committed game start");
     }
+    let started = digest(&save)?;
     quit_all(seats)?;
-    digest(&save)
+    Ok(started)
 }
 
 /// Python's `inspect_seat`: the upcoming game, SF's sole start action, and each
@@ -352,14 +353,9 @@ fn exercise_native(run: &Run, size: (u32, u32), expected: &str) -> Result<()> {
     let at = |x, y| point(size, x, y);
     for team in ["ny", "sf"] {
         let log = evidence.join(format!("{label}-{team}.log"));
-        let desktop = Desktop::launch(
-            Launch::new(run.executable, &save, &log, TITLE)
-                .mode(MODE)
-                .seat(team)
-                .assets(run.assets)
-                .origin((0, 0)),
-        )?;
-        desktop.resize(size)?;
+        let desktop = run.launch(&save, &log, team)?;
+        // Python read the geometry once, right after the synchronous resize.
+        desktop.resize_sync(size)?;
         let Geometry {
             report, size: got, ..
         } = desktop.geometry()?;

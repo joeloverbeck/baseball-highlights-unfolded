@@ -6,9 +6,9 @@
 //! fixture's public revenue ledger, the chooser's two actions, an unchanged save while
 //! the page is hovered and clicked, and the saved first buyer.
 use crate::{
-    buy_round::{self, MODE, Run, TITLE, position, quit_all},
+    buy_round::{self, Run, position, quit_all},
     checks::{GOLD, Part, more_colours_than, pixel, point},
-    desktop::{self, Desktop, Launch},
+    desktop,
     seat::{self, Target, controls},
     source::{Executable, evidence_directory},
     wait::{TIMEOUT, wait_for},
@@ -254,13 +254,7 @@ fn exercise_native(run: &Run, first: First, size: (u32, u32)) -> Result<()> {
     let before = fixture()?;
     fs::write(&save, &before)?;
     let log = evidence.join("native.log");
-    let desktop = Desktop::launch(
-        Launch::new(run.executable, &save, &log, TITLE)
-            .mode(MODE)
-            .seat("sf")
-            .assets(run.assets)
-            .origin((0, 0)),
-    )?;
+    let desktop = run.launch(&save, &log, "sf")?;
     desktop.resize(size)?;
     let at = |x, y| point(size, x, y);
     let initial = desktop.capture_when(size, &evidence.join("order.png"), CHOOSER_READY, None)?;
