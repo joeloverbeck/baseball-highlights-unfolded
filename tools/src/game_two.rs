@@ -27,15 +27,23 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use image::RgbImage;
 use serde_json::{Value, json};
+use std::time::Duration;
 use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
 };
-use unfolded_dev_tools::digest;
+use unfolded_dev_tools::{digest, process::pause};
 
 const LAUNCHER: &str = "scripts/native-buy-round --game-two";
+
+/// How long the route rests between the frame that shows a control and the input
+/// on it. Python spent about this long reading the frame in Pillow and saving it
+/// before each input. Pressing sooner can land on a board the game is about to
+/// rebuild after the previous change, and a rebuilt board ignores a press until the
+/// pointer moves (#119). Python's own route lost such a press too, once in five runs.
+const PACE: Duration = Duration::from_millis(350);
 pub const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 
 /// The matchup panel's colour at 4 % across and 26 % down.
@@ -600,6 +608,7 @@ impl Window<'_> {
             ny.raise()?;
             let order = self.capture(ny, "ny-revenue.png", OBSERVER_READY)?;
             let before = digest(self.save)?;
+            pause(PACE)?;
             ny.click(point(size, 0.32, 0.27), 1)?;
             let passive = self.capture(ny, "ny-revenue-offer.png", OBSERVER_READY)?;
             ensure!(
@@ -633,6 +642,7 @@ impl Window<'_> {
             if entry.name == "start-game-two" && self.small() {
                 let observer = Self::find(&windows, "ny").context("the observer's window")?;
                 self.capture(observer, "ny-dugout-matchup.png", MATCHUP_SHOWN)?;
+                pause(PACE)?;
                 observer.click(point(size, 0.19, 0.72), 1)?;
                 self.capture(observer, "ny-dugout-before-start.png", DUGOUTS)?;
                 ensure!(
@@ -641,6 +651,7 @@ impl Window<'_> {
                 );
                 desktop.raise()?;
             }
+            pause(PACE)?;
             if entry.name.starts_with("glove-hit-box-") || entry.name == "commit-glove-target" {
                 desktop.click(target, 1)?;
             } else {
