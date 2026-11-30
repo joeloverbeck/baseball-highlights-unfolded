@@ -209,8 +209,20 @@ pub struct Desktop {
 
 impl Desktop {
     pub fn launch(launch: Launch<'_>) -> Result<Self> {
-        let (connection, _) = RustConnection::connect(None)
-            .context("Could not connect to the isolated X11 display")?;
+        // Xvfb resets when its last client leaves, as when the previous window closed;
+        // a connection made during the reset is dropped, so try again until it holds.
+        // Connecting before the game starts keeps the server up for the game.
+        let mut refused = None;
+        let connection = wait_for("the isolated X11 display", TIMEOUT, || {
+            Ok(RustConnection::connect(None)
+                .map_err(|error| refused = Some(error))
+                .ok()
+                .map(|(connection, _)| connection))
+        })
+        .map_err(|error| match refused.take() {
+            Some(cause) => anyhow!("Could not connect to the isolated X11 display: {cause}"),
+            None => error,
+        })?;
         let mut command = Command::new(launch.executable);
         command.arg("--save").arg(launch.save).args(launch.mode);
         if let Some(seat) = launch.seat {
@@ -352,6 +364,17 @@ impl Desktop {
         wait::capture_when(path, parts, before, TIMEOUT, || self.frame(size))
     }
 
+    /// Capture the client until `check` finds no failing part; see
+    /// [`wait::capture_until`].
+    pub fn capture_until(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        check: impl FnMut(&RgbImage) -> Option<&'static str>,
+    ) -> Result<RgbImage> {
+        wait::capture_until(path, None, TIMEOUT, || self.frame(size), check)
+    }
+
     /// Click at client pixel `(x, y)`. A new board ignores the pointer until it moves,
     /// so arrive from beside the target.
     pub fn click(&self, (x, y): (i64, i64), button: u8) -> Result<()> {
@@ -397,6 +420,23 @@ impl Desktop {
             &window,
             &x.to_string(),
             &y.to_string(),
+        ])
+        .map(drop)
+    }
+
+    /// Python's `native_signing.press`: move to client pixel `(x, y)`, then press and
+    /// release the primary button there.
+    pub fn press(&self, point: (i64, i64)) -> Result<()> {
+        self.move_pointer(point)?;
+        xdotool(&[
+            "sleep",
+            "0.12",
+            "mousedown",
+            "1",
+            "sleep",
+            "0.09",
+            "mouseup",
+            "1",
         ])
         .map(drop)
     }
