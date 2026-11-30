@@ -1,7 +1,7 @@
 //! The manager-seat client over a child's standard input and output, against scripted
 //! seats. The transcript lines are what Python's `json.dumps` wrote for the same
 //! replies in `scripts/native_game_two.py`'s `manager`.
-use baseball_tools::seat::{Seat, Transcript};
+use baseball_tools::seat::{ManagerSeat, Transcript};
 use std::{fs, path::Path, process::Command};
 use unfolded_seat_protocol::{Request, Status};
 
@@ -34,7 +34,7 @@ read line; printf '%s\n' '{{"ok":true,"status":"bye"}}'"#
     );
     let log = scratch.path().join("sf-agent.log");
 
-    let mut seat = Seat::open(scripted(&script), "sf", &log, &transcript).unwrap();
+    let mut seat = ManagerSeat::open(scripted(&script), "sf", &log, &transcript).unwrap();
     let reply = seat
         .request(&Request::Observe {}, Status::Observed)
         .unwrap();
@@ -76,7 +76,7 @@ read line; printf '%s\n' '{{"ok":false,"status":"refused","error":"Outdated revi
 sleep 30"#
     );
     let log = scratch.path().join("ny-agent.log");
-    let mut seat = Seat::open(scripted(&script), "ny", &log, &transcript).unwrap();
+    let mut seat = ManagerSeat::open(scripted(&script), "ny", &log, &transcript).unwrap();
 
     let error = seat
         .request(
@@ -106,7 +106,7 @@ fn a_seat_that_stops_answering_names_its_log() {
     let transcript = Transcript::create(&scratch.path().join("t.jsonl")).unwrap();
     let log = scratch.path().join("sf-agent.log");
     let script = format!("{READY}\necho 'seat broke' >&2");
-    let mut seat = Seat::open(scripted(&script), "sf", &log, &transcript).unwrap();
+    let mut seat = ManagerSeat::open(scripted(&script), "sf", &log, &transcript).unwrap();
 
     let error = seat
         .request(&Request::Observe {}, Status::Observed)
@@ -128,7 +128,7 @@ fn a_seat_that_exits_uncleanly_after_quit_fails() {
         r#"{READY}
 read line; printf '%s\n' '{{"ok":true,"status":"bye"}}'; exit 3"#
     );
-    let seat = Seat::open(scripted(&script), "sf", &log, &transcript).unwrap();
+    let seat = ManagerSeat::open(scripted(&script), "sf", &log, &transcript).unwrap();
 
     let error = seat.quit().unwrap_err();
 

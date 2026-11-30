@@ -33,6 +33,7 @@ fn refuse(message: &str) -> Result<ExitCode> {
 }
 
 /// `~` and `~/…` name the home directory, as Python's `expanduser` reads them.
+/// `~user/…` is left as written.
 fn expand(pattern: &str) -> String {
     match (pattern.strip_prefix('~'), std::env::var("HOME")) {
         (Some(rest), Ok(home)) if rest.is_empty() || rest.starts_with('/') => home + rest,
@@ -64,13 +65,15 @@ pub fn run(args: Args) -> Result<ExitCode> {
     if args.accept.is_empty() && args.reject.is_empty() {
         return refuse("give at least one --accept or --reject glob");
     }
+    // Python's grader fails to import an unknown check: exit status 1, not a usage error.
     let Some(check) = checks::find(&args.check) else {
         let known: Vec<_> = checks::REGISTRY.iter().map(|check| check.name).collect();
-        return refuse(&format!(
+        eprintln!(
             "Unknown frame check {}; the known checks are {}",
             args.check,
             known.join(", ")
-        ));
+        );
+        return Ok(ExitCode::FAILURE);
     };
     let mut wrong = 0;
     for (expected, patterns) in [("accept", &args.accept), ("reject", &args.reject)] {

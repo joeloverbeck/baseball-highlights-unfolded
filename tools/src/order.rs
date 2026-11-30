@@ -8,7 +8,7 @@
 use crate::{
     checks::{Part, more_colours_than, pixel, point},
     desktop::{self, Desktop, Launch},
-    seat::{self, Seat, Transcript},
+    seat::{self, ManagerSeat, Transcript},
     source::{Executable, root},
     wait::{TIMEOUT, wait_for},
 };
@@ -98,7 +98,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     if !args.seats_only {
         desktop::check_display(LAUNCHER, (3840, 2160))?;
     }
-    let executable = Executable::select(args.executable.as_deref())?;
+    let executable = Executable::select(args.executable.as_deref(), None)?;
     let evidence = tempfile::Builder::new()
         .prefix("baseball-purchase-order.")
         .rand_bytes(8)
@@ -106,12 +106,17 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .keep();
     println!("Evidence {}", evidence.display());
     executable.record(&evidence)?;
-    for (first, size) in [("sf", (1080, 720)), ("ny", (3840, 2160))] {
-        let run = evidence.join(first);
-        fs::create_dir(&run)?;
-        exercise_seats(&executable.path, args.assets.as_deref(), &run, first)?;
+    for (first, size) in [(First::Sf, (1080, 720)), (First::Ny, (3840, 2160))] {
+        let run = Run {
+            executable: &executable.path,
+            assets: args.assets.as_deref(),
+            evidence: evidence.join(first.label()),
+            first,
+        };
+        fs::create_dir(&run.evidence)?;
+        run.exercise_seats()?;
         if !args.seats_only {
-            exercise_native(&executable.path, args.assets.as_deref(), &run, size, first)?;
+            run.exercise_native(size)?;
         }
     }
     println!("Both manager seats accounted for all 12 contributions and saw either first buyer.");
@@ -123,12 +128,46 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn buyer(first: &str) -> &'static str {
-    if first == "sf" {
-        "san_francisco"
-    } else {
-        "new_york"
+/// The manager the chooser names first buyer in one run.
+#[derive(Clone, Copy)]
+enum First {
+    Sf,
+    Ny,
+}
+
+impl First {
+    /// The run's evidence directory and the choice's suffix.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sf => "sf",
+            Self::Ny => "ny",
+        }
     }
+
+    /// How the observation and the save name the first buyer.
+    fn buyer(self) -> &'static str {
+        match self {
+            Self::Sf => "san_francisco",
+            Self::Ny => "new_york",
+        }
+    }
+
+    /// The chooser's button for this first buyer, as fractions of the client.
+    fn button(self) -> (f64, f64) {
+        match self {
+            Self::Sf => (0.76, 0.80),
+            Self::Ny => (0.92, 0.80),
+        }
+    }
+}
+
+/// One run of the route: a first buyer chosen through both seats and, unless
+/// `--seats-only`, through the window.
+struct Run<'a> {
+    executable: &'a Path,
+    assets: Option<&'a Path>,
+    evidence: PathBuf,
+    first: First,
 }
 
 fn fixture() -> Result<Vec<u8>> {
@@ -136,186 +175,171 @@ fn fixture() -> Result<Vec<u8>> {
     fs::read(&path).with_context(|| format!("Cannot read {}", path.display()))
 }
 
-fn exercise_seats(
-    executable: &Path,
-    assets: Option<&Path>,
-    evidence: &Path,
-    first: &str,
-) -> Result<()> {
-    let save = evidence.join("series.json");
-    let start = fixture()?;
-    fs::write(&save, &start)?;
-    let transcript = Transcript::create(&evidence.join("manager-transcript.jsonl"))?;
-    let mut seats = Vec::new();
-    for name in ["sf", "ny"] {
-        let command = seat::command(executable, &save, name, MODE, assets);
-        let log = evidence.join(format!("{name}-agent.log"));
-        seats.push(Seat::open(command, name, &log, &transcript)?);
-    }
-    for (index, seat) in seats.iter_mut().enumerate() {
-        let initial = seat.observe()?;
-        let view = &initial["observation"];
-        ensure!(
-            view["acting_manager"] == "san_francisco",
-            "SF earned the order choice"
-        );
-        let decision = if index == 0 {
-            json!({"decision": "choose_order"})
-        } else {
-            Value::Null
-        };
-        ensure!(
-            view["decision"] == decision,
-            "Only the chooser may change the order"
-        );
-        let controls = initial["table"]["controls"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let choices: BTreeSet<_> = controls
-            .iter()
-            .filter_map(|control| control["choice"].as_str())
-            .filter(|choice| choice.starts_with("buy-first-"))
-            .collect();
-        let expected: BTreeSet<_> = if index == 0 {
-            ["buy-first-sf", "buy-first-ny"].into()
-        } else {
-            BTreeSet::new()
-        };
-        ensure!(
-            choices == expected,
-            "The chooser must see both actions, and the observer sees neither"
-        );
-        let revenues = view["revenue"].as_array().cloned().unwrap_or_default();
-        let rosters = view["rosters"].as_array().cloned().unwrap_or_default();
-        for (((abbreviation, total, ledger), revenue), roster) in
-            CONTRIBUTORS.iter().zip(&revenues).zip(&rosters)
-        {
+impl Run<'_> {
+    fn exercise_seats(&self) -> Result<()> {
+        let (executable, assets, evidence) = (self.executable, self.assets, &self.evidence);
+        let save = evidence.join("series.json");
+        let start = fixture()?;
+        fs::write(&save, &start)?;
+        let transcript = Transcript::create(&evidence.join("manager-transcript.jsonl"))?;
+        let mut seats = Vec::new();
+        for name in ["sf", "ny"] {
+            let command = seat::command(executable, &save, name, MODE, assets);
+            let log = evidence.join(format!("{name}-agent.log"));
+            seats.push(ManagerSeat::open(command, name, &log, &transcript)?);
+        }
+        for (index, seat) in seats.iter_mut().enumerate() {
+            let initial = seat.observe()?;
+            let view = &initial["observation"];
             ensure!(
-                revenue["total"] == *total,
-                "Wrong earned total for {abbreviation}"
+                view["acting_manager"] == "san_francisco",
+                "SF earned the order choice"
             );
-            let contributions = revenue["contributions"]
+            let decision = if index == 0 {
+                json!({"decision": "choose_order"})
+            } else {
+                Value::Null
+            };
+            ensure!(
+                view["decision"] == decision,
+                "Only the chooser may change the order"
+            );
+            let controls = initial["table"]["controls"]
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
-            let in_play = roster["in_play"].as_array().cloned().unwrap_or_default();
+            let choices: BTreeSet<_> = controls
+                .iter()
+                .filter_map(|control| control["choice"].as_str())
+                .filter(|choice| choice.starts_with("buy-first-"))
+                .collect();
+            let expected: BTreeSet<_> = if index == 0 {
+                ["buy-first-sf", "buy-first-ny"].into()
+            } else {
+                BTreeSet::new()
+            };
             ensure!(
-                contributions.len() == ledger.len() && in_play.len() == ledger.len(),
-                "Expected all six contributions for {abbreviation}"
+                choices == expected,
+                "The chooser must see both actions, and the observer sees neither"
             );
-            for ((&(name, amount), contribution), player) in
-                ledger.iter().zip(&contributions).zip(&in_play)
+            let revenues = view["revenue"].as_array().cloned().unwrap_or_default();
+            let rosters = view["rosters"].as_array().cloned().unwrap_or_default();
+            for (((abbreviation, total, ledger), revenue), roster) in
+                CONTRIBUTORS.iter().zip(&revenues).zip(&rosters)
             {
                 ensure!(
-                    player["name"] == name
-                        && *contribution == json!({"card": player["card"], "amount": amount}),
-                    "Incorrect public contribution for {name}"
+                    revenue["total"] == *total,
+                    "Wrong earned total for {abbreviation}"
                 );
+                let contributions = revenue["contributions"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let in_play = roster["in_play"].as_array().cloned().unwrap_or_default();
+                ensure!(
+                    contributions.len() == ledger.len() && in_play.len() == ledger.len(),
+                    "Expected all six contributions for {abbreviation}"
+                );
+                for ((&(name, amount), contribution), player) in
+                    ledger.iter().zip(&contributions).zip(&in_play)
+                {
+                    ensure!(
+                        player["name"] == name
+                            && *contribution == json!({"card": player["card"], "amount": amount}),
+                        "Incorrect public contribution for {name}"
+                    );
+                }
             }
+            ensure!(
+                controls
+                    .iter()
+                    .all(|control| control["component"].is_null()),
+                "Order information should not advertise inspection actions"
+            );
+            ensure!(
+                fs::read(&save)? == start,
+                "Observing earnings changed the save"
+            );
         }
-        ensure!(
-            controls
-                .iter()
-                .all(|control| control["component"].is_null()),
-            "Order information should not advertise inspection actions"
-        );
-        ensure!(
-            fs::read(&save)? == start,
-            "Observing earnings changed the save"
-        );
+        let revision = seats[0].observe()?["revision"]
+            .as_u64()
+            .context("The chooser's observation has no revision")?;
+        seats[0].request(
+            &Request::Activate {
+                revision,
+                component: None,
+                choice: Some(format!("buy-first-{}", self.first.label())),
+            },
+            Status::Activated,
+        )?;
+        let buyer = self.first.buyer();
+        for seat in &mut seats {
+            let reply = seat.observe()?;
+            let view = &reply["observation"];
+            ensure!(
+                view["first_buyer"] == buyer && view["buyer"] == buyer,
+                "Both seats must see the selected first buyer"
+            );
+            let last = view["events"].as_array().and_then(|events| events.last());
+            ensure!(
+                last == Some(
+                    &json!({"event": "order_chosen", "chooser": "san_francisco", "first": buyer})
+                ),
+                "Both seats must see who chose the first buyer"
+            );
+        }
+        // The Python harness left its seats in reverse order of opening.
+        while let Some(seat) = seats.pop() {
+            seat.quit()?;
+        }
+        Ok(())
     }
-    let revision = seats[0].observe()?["revision"]
-        .as_u64()
-        .context("The chooser's observation has no revision")?;
-    seats[0].request(
-        &Request::Activate {
-            revision,
-            component: None,
-            choice: Some(format!("buy-first-{first}")),
-        },
-        Status::Activated,
-    )?;
-    let buyer = buyer(first);
-    for seat in &mut seats {
-        let reply = seat.observe()?;
-        let view = &reply["observation"];
-        ensure!(
-            view["first_buyer"] == buyer && view["buyer"] == buyer,
-            "Both seats must see the selected first buyer"
-        );
-        let last = view["events"].as_array().and_then(|events| events.last());
-        ensure!(
-            last == Some(
-                &json!({"event": "order_chosen", "chooser": "san_francisco", "first": buyer})
-            ),
-            "Both seats must see who chose the first buyer"
-        );
+
+    fn exercise_native(&self, size: (u32, u32)) -> Result<()> {
+        let evidence = &self.evidence;
+        let save = evidence.join("native.json");
+        let before = fixture()?;
+        fs::write(&save, &before)?;
+        let log = evidence.join("native.log");
+        let desktop = Desktop::launch(
+            Launch::new(self.executable, &save, &log, TITLE)
+                .mode(MODE)
+                .seat("sf")
+                .assets(self.assets)
+                .origin((0, 0)),
+        )?;
+        desktop.resize(size)?;
+        let at = |x, y| point(size, x, y);
+        let initial =
+            desktop.capture_when(size, &evidence.join("order.png"), CHOOSER_READY, None)?;
+        for (index, (x, y)) in [(0.30, 0.30), (0.14, 0.605), (0.14, 0.657)]
+            .into_iter()
+            .enumerate()
+        {
+            desktop.click(at(x, y), 1)?;
+            let path = evidence.join(format!("passive-{}.png", index + 1));
+            let passive = desktop.capture_when(size, &path, CHOOSER_READY, None)?;
+            ensure!(
+                passive == initial,
+                "Hover or click changed the read-only buy-order page"
+            );
+            ensure!(
+                fs::read(&save)? == before,
+                "Clicking order information changed the save"
+            );
+        }
+        let (x, y) = self.first.button();
+        desktop.click(at(x, y), 1)?;
+        let buyer = self.first.buyer();
+        wait_for("the selected order to be saved", TIMEOUT, || {
+            Ok((first_buyer(&save)? == buyer).then_some(()))
+        })?;
+        Ok(())
     }
-    // The Python harness left its seats in reverse order of opening.
-    while let Some(seat) = seats.pop() {
-        seat.quit()?;
-    }
-    Ok(())
 }
 
 fn first_buyer(save: &Path) -> Result<Value> {
     let record: Value = serde_json::from_slice(&fs::read(save)?)
         .with_context(|| format!("Cannot read the save {}", save.display()))?;
     Ok(record["payload"]["position"]["first_buyer"].clone())
-}
-
-fn exercise_native(
-    executable: &Path,
-    assets: Option<&Path>,
-    evidence: &Path,
-    size: (u32, u32),
-    first: &str,
-) -> Result<()> {
-    let save = evidence.join("native.json");
-    let before = fixture()?;
-    fs::write(&save, &before)?;
-    let desktop = Desktop::launch(Launch {
-        executable,
-        save: &save,
-        mode: MODE,
-        seat: Some("sf"),
-        assets,
-        log: &evidence.join("native.log"),
-        title: TITLE,
-        origin: Some((0, 0)),
-        startup: TIMEOUT,
-    })?;
-    desktop.resize(size)?;
-    let at = |x, y| point(size, x, y);
-    let initial = desktop.capture_when(size, &evidence.join("order.png"), CHOOSER_READY, None)?;
-    for (index, (x, y)) in [(0.30, 0.30), (0.14, 0.605), (0.14, 0.657)]
-        .into_iter()
-        .enumerate()
-    {
-        desktop.click(at(x, y), 1)?;
-        let path = evidence.join(format!("passive-{}.png", index + 1));
-        let passive = desktop.capture_when(size, &path, CHOOSER_READY, None)?;
-        ensure!(
-            passive == initial,
-            "Hover or click changed the read-only buy-order page"
-        );
-        ensure!(
-            fs::read(&save)? == before,
-            "Clicking order information changed the save"
-        );
-    }
-    desktop.click(
-        if first == "sf" {
-            at(0.76, 0.80)
-        } else {
-            at(0.92, 0.80)
-        },
-        1,
-    )?;
-    let buyer = buyer(first);
-    wait_for("the selected order to be saved", TIMEOUT, || {
-        Ok((first_buyer(&save)? == buyer).then_some(()))
-    })?;
-    Ok(())
 }

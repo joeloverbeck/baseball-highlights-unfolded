@@ -200,8 +200,10 @@ fn grading_needs_a_glob_and_a_known_check() {
         "{stderr}"
     );
 
-    let (status, _, stderr) = grade(&["native_purchase_order.order_ready", "--accept", "x"]);
-    assert_eq!(status, 2);
+    // Python's grader fails to import an unknown check and exits 1, not argparse's 2.
+    let (status, stdout, stderr) = grade(&["native_purchase_order.order_ready", "--accept", "x"]);
+    assert_eq!(status, 1);
+    assert!(stdout.is_empty(), "{stdout}");
     assert!(
         stderr.contains("Unknown frame check native_purchase_order.order_ready")
             && stderr.contains("order.chooser_ready"),

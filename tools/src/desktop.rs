@@ -120,19 +120,68 @@ pub fn vulkan_adapter(log: &Path) -> Result<String> {
     Ok(name.to_owned())
 }
 
-/// How a route launches the desktop game.
+/// How a route launches the desktop game: Python's `launch()` and its defaults. The
+/// default Buy Round route launches with no seat and no window move, so both stay
+/// optional.
 pub struct Launch<'a> {
-    pub executable: &'a Path,
-    pub save: &'a Path,
+    executable: &'a Path,
+    save: &'a Path,
+    log: &'a Path,
+    title: &'a str,
+    mode: &'a [&'a str],
+    seat: Option<&'a str>,
+    assets: Option<&'a Path>,
+    origin: Option<(i32, i32)>,
+    startup: Duration,
+}
+
+impl<'a> Launch<'a> {
+    /// `executable --save save`, its output in `log`, found by the exact window
+    /// `title` (an xdotool name pattern without its anchors) within Python's 12 s.
+    pub fn new(executable: &'a Path, save: &'a Path, log: &'a Path, title: &'a str) -> Self {
+        Self {
+            executable,
+            save,
+            log,
+            title,
+            mode: &[],
+            seat: None,
+            assets: None,
+            origin: None,
+            startup: TIMEOUT,
+        }
+    }
+
     /// The launch mode, such as `--review-buy-round`.
-    pub mode: &'a [&'a str],
-    pub seat: Option<&'a str>,
-    pub assets: Option<&'a Path>,
-    pub log: &'a Path,
-    /// The exact window title, an xdotool name pattern without its anchors.
-    pub title: &'a str,
-    pub origin: Option<(i32, i32)>,
-    pub startup: Duration,
+    pub fn mode(self, mode: &'a [&'a str]) -> Self {
+        Self { mode, ..self }
+    }
+
+    /// The manager the window plays for, `--seat`.
+    pub fn seat(self, seat: &'a str) -> Self {
+        Self {
+            seat: Some(seat),
+            ..self
+        }
+    }
+
+    /// The owner-local art collection, `--assets`, when one is given.
+    pub fn assets(self, assets: Option<&'a Path>) -> Self {
+        Self { assets, ..self }
+    }
+
+    /// Move the window here and require it to be there.
+    pub fn origin(self, origin: (i32, i32)) -> Self {
+        Self {
+            origin: Some(origin),
+            ..self
+        }
+    }
+
+    /// How long the window may take to appear.
+    pub fn startup(self, startup: Duration) -> Self {
+        Self { startup, ..self }
+    }
 }
 
 /// A running desktop game and its verified window. Dropping it ends the game's

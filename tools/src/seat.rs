@@ -80,7 +80,9 @@ pub fn command(
     command
 }
 
-pub struct Seat {
+/// One manager-seat process and its session. Not the rules library's `Seat`, the
+/// team a manager plays.
+pub struct ManagerSeat {
     name: String,
     log: PathBuf,
     transcript: Transcript,
@@ -89,7 +91,7 @@ pub struct Seat {
     process: OwnedChild,
 }
 
-impl Seat {
+impl ManagerSeat {
     /// Start `command` as seat `name`, its standard error in `log`, and wait for `ready`.
     pub fn open(
         mut command: Command,
@@ -130,22 +132,23 @@ impl Seat {
         Ok(seat)
     }
 
+    fn stopped(&self) -> anyhow::Error {
+        anyhow!(
+            "{} manager seat stopped responding. See {}",
+            self.name,
+            self.log.display()
+        )
+    }
+
     fn receive(&mut self, request: Option<&str>, status: Status) -> Result<Value> {
-        let stopped = || {
-            anyhow!(
-                "{} manager seat stopped responding. See {}",
-                self.name,
-                self.log.display()
-            )
-        };
         let deadline = Instant::now() + ANSWER;
         let line = loop {
             check_interrupt()?;
             match self.answers.recv_timeout(Duration::from_millis(50)) {
-                Ok(line) => break line.map_err(|_| stopped())?,
-                Err(RecvTimeoutError::Disconnected) => return Err(stopped()),
+                Ok(line) => break line.map_err(|_| self.stopped())?,
+                Err(RecvTimeoutError::Disconnected) => return Err(self.stopped()),
                 Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
-                    return Err(stopped());
+                    return Err(self.stopped());
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -176,13 +179,7 @@ impl Seat {
         let line = request.to_string();
         writeln!(self.input, "{line}")
             .and_then(|()| self.input.flush())
-            .map_err(|_| {
-                anyhow!(
-                    "{} manager seat stopped responding. See {}",
-                    self.name,
-                    self.log.display()
-                )
-            })?;
+            .map_err(|_| self.stopped())?;
         self.receive(Some(&line), status)
     }
 

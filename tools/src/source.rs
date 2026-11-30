@@ -43,10 +43,15 @@ pub struct Executable {
     pub origin: String,
 }
 
+/// The name a run gives the copy of the game it launches.
+pub const RETAINED: &str = "baseball-highlights-unfolded";
+
 impl Executable {
-    /// `--executable PATH` as given, or a fresh build of this checkout. The commit is
-    /// read before the build so that an edit during the build shows as uncommitted.
-    pub fn select(supplied: Option<&Path>) -> Result<Self> {
+    /// `--executable PATH` as given; otherwise the executable an earlier run retained
+    /// in `replay_from`, if it is there; otherwise a fresh build of this checkout. The
+    /// commit is read before the build so that an edit during the build shows as
+    /// uncommitted.
+    pub fn select(supplied: Option<&Path>, replay_from: Option<&Path>) -> Result<Self> {
         if let Some(path) = supplied {
             let path = path
                 .canonicalize()
@@ -54,6 +59,15 @@ impl Executable {
             return Ok(Self {
                 origin: format!("supplied executable {}", path.display()),
                 path,
+            });
+        }
+        if let Some(earlier) = replay_from
+            && earlier.join(RETAINED).is_file()
+        {
+            let earlier = earlier.canonicalize()?;
+            return Ok(Self {
+                path: earlier.join(RETAINED),
+                origin: format!("executable retained in {}", earlier.display()),
             });
         }
         let edited = !git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty();
@@ -77,6 +91,20 @@ impl Executable {
         fs::write(evidence.join("source.txt"), format!("{}\n", self.origin))?;
         println!("Built from {}", self.origin);
         Ok(())
+    }
+
+    /// Copy the executable, with its mode, into the evidence root, where a later run's
+    /// `replay_from` finds it, and return that copy to launch. Cargo may replace its
+    /// output during a run, so each run owns the bytes it launches.
+    pub fn retain(&self, evidence: &Path) -> Result<Self> {
+        let path = evidence.join(RETAINED);
+        fs::copy(&self.path, &path).with_context(|| {
+            format!("Cannot copy {} to {}", self.path.display(), path.display())
+        })?;
+        Ok(Self {
+            path,
+            origin: self.origin.clone(),
+        })
     }
 }
 

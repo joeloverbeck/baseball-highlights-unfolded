@@ -1,30 +1,28 @@
 //! `scripts/native-stadium --camera`: focused X11 replay of the Harbor Arcade framing
 //! accepted in #80. It sets up its two positions with the rules library and finds the
 //! park in each frame by its clear sky, never from the game's layout code.
-use crate::{desktop::xdotool, source, wait};
+use crate::{
+    desktop::{Desktop, Launch, xdotool},
+    source, wait,
+};
 use anyhow::{Result, anyhow, bail};
 use baseball_highlights_unfolded::{Action, Decision, Game, Seat};
 use image::{Rgb, RgbImage, imageops};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
+    process::ExitCode,
     time::Duration,
 };
 use tempfile::Builder;
-use unfolded_dev_tools::{
-    digest,
-    process::{Completion, OwnedChild, pause},
-    window_capture,
-};
+use unfolded_dev_tools::{digest, process::pause};
 use x11rb::{
-    connection::Connection,
-    protocol::xproto::{ConnectionExt, ImageOrder},
-    rust_connection::RustConnection,
+    connection::Connection, protocol::xproto::ImageOrder, rust_connection::RustConnection,
 };
 
-const COMPACT: (u16, u16) = (1080, 720);
-const WIDE: (u16, u16) = (3756, 2074);
+const TITLE: &str = "Baseball Highlights / Expert Game 1";
+const COMPACT: (u32, u32) = (1080, 720);
+const WIDE: (u32, u32) = (3756, 2074);
 const SKY: [u8; 3] = [42, 74, 83];
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -49,41 +47,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
 
 fn wait_for<T>(description: &str, probe: impl FnMut() -> Result<Option<T>>) -> Result<T> {
     wait::wait_for(description, TIMEOUT, probe)
-}
-
-struct Desktop(OwnedChild);
-
-impl Desktop {
-    fn open(binary: &Path, assets: Option<&Path>, save: &Path, log: &Path) -> Result<(Self, u32)> {
-        let mut command = Command::new(binary);
-        command.args(["--seat", "sf", "--save"]).arg(save);
-        if let Some(assets) = assets {
-            command.arg("--assets").arg(assets);
-        }
-        let stdout = fs::File::create(log)?;
-        command
-            .env_remove("WAYLAND_DISPLAY")
-            .stdout(Stdio::from(stdout.try_clone()?))
-            .stderr(Stdio::from(stdout));
-        let mut desktop = Self(OwnedChild::spawn(&mut command)?);
-        let pid = desktop.0.id().to_string();
-        let window: u32 = wait_for(&format!("game window. See {}", log.display()), || {
-            if let Completion::Exited(status) = desktop.0.wait(Duration::ZERO)? {
-                bail!("Game exited with {status}. See {}", log.display());
-            }
-            let result = Command::new("xdotool")
-                .args(["search", "--onlyvisible", "--all", "--pid", &pid])
-                .args(["--name", "^Baseball Highlights / Expert Game 1$"])
-                .output()?;
-            if result.status.success() {
-                Ok(Some(String::from_utf8(result.stdout)?.trim().parse()?))
-            } else {
-                Ok(None)
-            }
-        })?;
-        xdotool(&["windowfocus", "--sync", &window.to_string()])?;
-        Ok((desktop, window))
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -172,18 +135,14 @@ fn outline(frame: &RgbImage) -> Option<Bounds> {
 }
 
 struct View<'a> {
-    display: &'a RustConnection,
-    window: u32,
-    size: (u16, u16),
+    desktop: &'a Desktop,
+    size: (u32, u32),
     evidence: &'a Path,
 }
 
 impl View<'_> {
     fn frame(&self) -> Result<RgbImage> {
-        let (width, height) = self.size;
-        let frame = window_capture::capture(self.display, self.window, width, height)?;
-        RgbImage::from_raw(u32::from(width), u32::from(height), frame.into_rgb())
-            .ok_or_else(|| anyhow!("Incomplete X11 window capture"))
+        self.desktop.frame(self.size)
     }
 
     fn capture(&self, name: &str, park: Bounds) -> Result<Bounds> {
@@ -247,19 +206,8 @@ fn closest(keys: &[&str]) -> Result<()> {
 }
 
 fn check_view(view: &View<'_>) -> Result<()> {
-    let (width, height) = view.size;
-    let window = view.window.to_string();
-    xdotool(&[
-        "windowsize",
-        "--sync",
-        &window,
-        &width.to_string(),
-        &height.to_string(),
-    ])?;
-    let geometry = view.display.get_geometry(view.window)?.reply()?;
-    if (geometry.width, geometry.height) != view.size {
-        bail!("Expected a {width} × {height} X11 client");
-    }
+    let window = view.desktop.window.to_string();
+    view.desktop.resize(view.size)?;
     home()?;
     // A resize can expose a partly drawn frame, so accept the viewport only
     // when two consecutive frames agree on it.
@@ -358,8 +306,8 @@ fn review(binary: &Path, assets: Option<&Path>) -> Result<()> {
     let screen = &config.roots[screen];
     if config.image_byte_order != ImageOrder::LSB_FIRST
         || screen.root_depth != 24
-        || screen.width_in_pixels < WIDE.0
-        || screen.height_in_pixels < WIDE.1
+        || u32::from(screen.width_in_pixels) < WIDE.0
+        || u32::from(screen.height_in_pixels) < WIDE.1
     {
         bail!("Run through scripts/native-stadium --camera for the isolated Xvfb display");
     }
@@ -396,18 +344,18 @@ fn review(binary: &Path, assets: Option<&Path>) -> Result<()> {
         ("regulation", regulation, &[COMPACT, WIDE][..]),
     ] {
         let before = fs::read(&save)?;
-        let (_desktop, window) = Desktop::open(
-            binary,
-            assets,
-            &save,
-            &evidence.join(format!("{label}.log")),
+        let log = evidence.join(format!("{label}.log"));
+        let desktop = Desktop::launch(
+            Launch::new(binary, &save, &log, TITLE)
+                .seat("sf")
+                .assets(assets)
+                .startup(TIMEOUT),
         )?;
         for &size in sizes {
             let directory = evidence.join(format!("{label}-{}x{}", size.0, size.1));
             fs::create_dir(&directory)?;
             check_view(&View {
-                display: &display,
-                window,
+                desktop: &desktop,
                 size,
                 evidence: &directory,
             })?;
