@@ -144,6 +144,11 @@ pub const REGISTRY: &[FrameCheck] = {
             parts: glove::RESOLVED[1],
         },
         FrameCheck {
+            name: "capture.rendered",
+            python: "native_capture.rendered",
+            parts: crate::capture::RENDERED,
+        },
+        FrameCheck {
             name: "signing.secondary_offers",
             python: "native_signing.secondary_offers (and secondary_offer_faces)",
             parts: crate::signing::SECONDARY_OFFERS,
