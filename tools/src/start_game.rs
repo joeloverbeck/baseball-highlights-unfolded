@@ -6,32 +6,27 @@
 //! fixture's remaining public Dugout cards and drawn hands, a read-only Dugout
 //! inspection, Start Game 2 offered only to SF, and one committed game start.
 use crate::{
+    buy_round::{self, FIXTURE, MODE, Run, TITLE, position, quit_all},
     checks::{Part, pixel, point},
-    desktop::{self, Desktop, Launch, xdotool},
-    seat::{self, ManagerSeat, Target, Transcript, truthy},
-    source::{Executable, root},
+    desktop::{self, Desktop, Geometry, Launch},
+    seat::{ManagerSeat, Target, named, revision, truthy},
+    source::{Executable, evidence_directory},
     wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, ensure};
 use image::RgbImage;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeSet,
-    fs,
-    path::{Path, PathBuf},
-    process::ExitCode,
-};
+use std::{collections::BTreeSet, fs, path::Path, path::PathBuf, process::ExitCode};
 use unfolded_dev_tools::digest;
-use unfolded_seat_protocol::{Request, Status};
 
 const LAUNCHER: &str = "scripts/native-buy-round --start-game";
-const FIXTURE: &str = "tests/fixtures/expert-game-two-start.json";
-const MODE: &[&str] = &["--review-buy-round"];
-const TITLE: &str = "Baseball Highlights / Expert Buy Round";
 const TEAMS: [&str; 2] = ["sf", "ny"];
 const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 
+/// A public Dugout's five cards, by identity and instance.
 type Cards = [(&'static str, u64); 5];
+/// A drawn hand's six cards, by identity and instance.
+type Hand = [(&'static str, u64); 6];
 
 /// Physical cards in the issue #8 fixture after the recorded demotions and signings.
 const DUGOUTS: [Cards; 2] = [
@@ -50,7 +45,7 @@ const DUGOUTS: [Cards; 2] = [
         ("ST-060", 81),
     ],
 ];
-const HANDS: [[(&str, u64); 6]; 2] = [
+const HANDS: [Hand; 2] = [
     [
         ("FA-065", 28),
         ("ST-013", 98),
@@ -74,8 +69,9 @@ fn club_panel(image: &RgbImage) -> bool {
     pixel(image, point(image.dimensions(), 0.04, 0.26)) == Some([36, 60, 64])
 }
 
-/// Python's `gold`: Start Game 2 lit at (0.43, 0.68).
-fn gold(image: &RgbImage) -> bool {
+/// Python's `gold`: Start Game 2 lit at (0.43, 0.68), a threshold rather than the
+/// exact [`GOLD`](crate::checks::GOLD).
+fn start_lit(image: &RgbImage) -> bool {
     pixel(image, point(image.dimensions(), 0.43, 0.68))
         .is_some_and(|[red, green, blue]| red > 200 && green > 150 && blue < 150)
 }
@@ -89,11 +85,11 @@ fn five_faces(image: &RgbImage) -> bool {
 }
 
 /// SF's matchup: `club_panel(image) and gold(image) == True`.
-pub const MATCHUP_SF: &[Part] = &[("club panel", club_panel), ("gold start", gold)];
+pub const MATCHUP_SF: &[Part] = &[("club panel", club_panel), ("gold start", start_lit)];
 /// NY's matchup: `club_panel(image) and gold(image) == False`.
 pub const MATCHUP_NY: &[Part] = &[
     ("club panel", club_panel),
-    ("no gold start", |image| !gold(image)),
+    ("no gold start", |image| !start_lit(image)),
 ];
 /// Python's `dugout_faces`, its one condition split into named parts.
 pub const DUGOUT_FACES: &[Part] = &[
@@ -123,11 +119,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         desktop::check_display(LAUNCHER, (3840, 2160))?;
     }
     let executable = Executable::select(args.executable.as_deref(), None)?;
-    let evidence = tempfile::Builder::new()
-        .prefix("baseball-game-start.")
-        .rand_bytes(8)
-        .tempdir()?
-        .keep();
+    let evidence = evidence_directory("baseball-game-start.")?;
     println!("Evidence {}", evidence.display());
     executable.record(&evidence)?;
     let path = &executable.path;
@@ -137,16 +129,20 @@ pub fn run(args: Args) -> Result<ExitCode> {
     )?;
     fs::write(
         evidence.join("fixture.sha256"),
-        format!("{}  {FIXTURE}\n", digest(&root().join(FIXTURE))?),
+        format!("{}  {FIXTURE}\n", digest(&buy_round::fixture())?),
     )?;
-    let assets = args.assets.as_deref();
-    let started = exercise_seats(path, assets, &evidence)?;
+    let run = Run {
+        executable: path,
+        assets: args.assets.as_deref(),
+        evidence,
+    };
+    let started = exercise_seats(&run)?;
     println!(
         "Both manager seats inspected both public Dugouts. SF started once with the expected private hands."
     );
     if !args.seats_only {
         for size in SIZES {
-            exercise_native(path, assets, &evidence, size, &started)?;
+            exercise_native(&run, size, &started)?;
         }
         println!(
             "Native X11 Dugout inspection and Game 2 start passed at 1080 × 720 and 3840 × 2160."
@@ -155,36 +151,31 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn array(value: &Value) -> &[Value] {
-    value.as_array().map_or(&[], Vec::as_slice)
+/// The array `value` must be, which Python indexed without a default: `what` names
+/// it when it is not one.
+fn array<'a>(value: &'a Value, what: &str) -> Result<&'a [Value]> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .with_context(|| format!("The seat reported no {what} array"))
 }
 
-/// Python's `card_keys`: each card's identity and instance, in order.
-fn card_keys<'a>(cards: impl IntoIterator<Item = &'a Value>) -> Vec<(String, u64)> {
+/// Python's `card_keys`: each card's identity and instance, in order. A card without
+/// them fails, as Python's `KeyError` did.
+pub fn card_keys<'a>(cards: impl IntoIterator<Item = &'a Value>) -> Result<Vec<(&'a str, u64)>> {
     cards
         .into_iter()
         .map(|card| {
-            (
-                card["identity"].as_str().unwrap_or_default().to_owned(),
-                card["instance"].as_u64().unwrap_or(u64::MAX),
-            )
+            Ok((
+                card["identity"]
+                    .as_str()
+                    .with_context(|| format!("A card has no identity: {card}"))?,
+                card["instance"]
+                    .as_u64()
+                    .with_context(|| format!("A card has no instance: {card}"))?,
+            ))
         })
         .collect()
-}
-
-fn same_cards(keys: &[(String, u64)], expected: &[(&str, u64)]) -> bool {
-    keys.len() == expected.len()
-        && keys
-            .iter()
-            .zip(expected)
-            .all(|((identity, instance), (want, number))| identity == want && instance == number)
-}
-
-/// Python's `named`: the on-screen control whose `kind` is `name`.
-fn named<'a>(reply: &'a Value, kind: &str, name: &str) -> Option<&'a Value> {
-    array(&reply["table"]["controls"])
-        .iter()
-        .find(|control| control[kind] == name && control["on_screen"] == true)
 }
 
 /// Python's `native_game_two.purchase`: sign `identity` from slot five, which must
@@ -203,13 +194,14 @@ fn purchase(
     );
     let signing = format!("sign-5-{}", card["instance"]);
     let signed = seat.activate(Target::Choice(&signing))?;
-    let last = array(&signed["events"]).last();
+    let last = array(&signed["events"], "events")?
+        .last()
+        .context("The seat reported no events after the signing")?;
     ensure!(
-        last.is_some_and(|event| event["card"] == card)
-            && signed["offers"][4]["player"]["card"]["identity"] == replacement,
+        last["card"] == card && signed["offers"][4]["player"]["card"]["identity"] == replacement,
         "Expected to sign {identity} and reveal {replacement}"
     );
-    let demoted = array(&signed["decision"]["eligible"])
+    let demoted = array(&signed["decision"]["eligible"], "eligible demotion")?
         .iter()
         .find(|card| card["identity"] == demotion)
         .with_context(|| format!("{demotion} is missing from the eligible demotions"))?;
@@ -220,17 +212,14 @@ fn purchase(
     Ok(())
 }
 
-fn exercise_seats(executable: &Path, assets: Option<&Path>, evidence: &Path) -> Result<String> {
+/// Complete the Buy Round, inspect both Dugouts from both seats and start Game 2 as
+/// SF; return the started save's digest.
+fn exercise_seats(run: &Run) -> Result<String> {
+    let evidence = &run.evidence;
     let save = evidence.join("series.json");
-    let fixture = root().join(FIXTURE);
+    let fixture = buy_round::fixture();
     fs::copy(&fixture, &save).with_context(|| format!("Cannot read {}", fixture.display()))?;
-    let transcript = Transcript::create(&evidence.join("manager-transcript.jsonl"))?;
-    let mut seats = Vec::new();
-    for name in TEAMS {
-        let command = seat::command(executable, &save, name, MODE, assets);
-        let log = evidence.join(format!("{name}-agent.log"));
-        seats.push(ManagerSeat::open(command, name, &log, &transcript)?);
-    }
+    let mut seats = run.open_seats(&save, &TEAMS)?;
     seats[0].activate(Target::Choice("buy-first-sf"))?;
     purchase(&mut seats[0], "FA-065", "ST-004", "FA-067")?;
     purchase(&mut seats[1], "FA-067", "ST-056", "FA-068")?;
@@ -250,9 +239,9 @@ fn exercise_seats(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
             view["acting_manager"] == "san_francisco",
             "SF must play first"
         );
-        let hand = card_keys(array(&view["rosters"][index]["hand"]));
+        let hand = card_keys(array(&view["rosters"][index]["hand"], "hand")?)?;
         ensure!(
-            same_cards(&hand, &HANDS[index]),
+            hand == HANDS[index],
             "{} did not draw the exact modified opening hand",
             TEAMS[index]
         );
@@ -263,19 +252,16 @@ fn exercise_seats(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
             "The opponent's hand was disclosed"
         );
         ensure!(
-            named(&reply, "choice", "start-game-two").is_none(),
+            named(&reply, Target::Choice("start-game-two")).is_none(),
             "Game 2 can be started again"
         );
-        let starts = array(&view["events"])
+        let starts = array(&view["events"], "events")?
             .iter()
             .filter(|event| event["event"] == "game_started")
             .count();
         ensure!(starts == 1, "Expected one committed game start");
     }
-    // The Python harness left its seats in reverse order of opening.
-    while let Some(seat) = seats.pop() {
-        seat.quit()?;
-    }
+    quit_all(seats)?;
     digest(&save)
 }
 
@@ -284,9 +270,7 @@ fn exercise_seats(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
 fn inspect_seat(seat: &mut ManagerSeat, index: usize, save: &Path) -> Result<()> {
     let before = seat.observe()?;
     let view = &before["observation"];
-    let revision = before["revision"]
-        .as_u64()
-        .context("The seat's observation has no revision")?;
+    let revision = revision(&before)?;
     let unchanged = digest(save)?;
     ensure!(
         view["next_game"]
@@ -297,7 +281,7 @@ fn inspect_seat(seat: &mut ManagerSeat, index: usize, save: &Path) -> Result<()>
         view["acting_manager"] == "san_francisco",
         "SF is entitled to start Game 2"
     );
-    let start = named(&before, "choice", "start-game-two");
+    let start = named(&before, Target::Choice("start-game-two"));
     ensure!(
         if index == 0 {
             start.is_some_and(|start| start["label"] == "Start Game 2")
@@ -306,15 +290,10 @@ fn inspect_seat(seat: &mut ManagerSeat, index: usize, save: &Path) -> Result<()>
         },
         "The sole start action must be labeled Start Game 2 and available only to SF"
     );
-    let mut choose = |name: &str| -> Result<Value> {
-        seat.request(
-            &Request::Activate {
-                revision,
-                component: Some(name.to_owned()),
-                choice: None,
-            },
-            Status::Activated,
-        )?;
+    // Python sent these at the first observation's revision, without `activate`'s
+    // reachability check: each must leave the decision and the save unchanged.
+    let mut inspect = |name: &str| -> Result<Value> {
+        seat.press(revision, Target::Component(name))?;
         let read = seat.observe()?;
         ensure!(
             read["observation"] == *view
@@ -324,28 +303,29 @@ fn inspect_seat(seat: &mut ManagerSeat, index: usize, save: &Path) -> Result<()>
         );
         Ok(read)
     };
-    for ((team, roster), cards) in TEAMS.iter().zip(array(&view["rosters"])).zip(&DUGOUTS) {
+    let rosters = array(&view["rosters"], "rosters")?;
+    for ((team, roster), cards) in TEAMS.iter().zip(rosters).zip(&DUGOUTS) {
         ensure!(
             roster["lineup"] == 10 && roster["active"] == 15 && roster["minor_leagues"] == 1,
             "{team} must have ten in Lineup, five in Dugout and one outside its active roster"
         );
         ensure!(!truthy(&roster["hand"]), "A hand appeared before the draw");
         let dugout = card_keys(
-            array(&roster["dugout"])
+            array(&roster["dugout"], "Dugout")?
                 .iter()
                 .map(|player| &player["card"]),
-        );
+        )?;
         ensure!(
-            same_cards(&dugout, cards),
+            dugout == cards,
             "{team} Dugout did not contain the exact five remaining public cards"
         );
-        let opened = choose(&format!("open-dugout-{team}"))?;
+        let opened = inspect(&format!("open-dugout-{team}"))?;
         ensure!(
             opened["table"]["dugout_inspection"]
                 == json!({"seat": roster["seat"], "players": roster["dugout"]}),
             "Opening {team} did not show the correct public faces in order"
         );
-        let components: BTreeSet<_> = array(&opened["table"]["controls"])
+        let components: BTreeSet<_> = array(&opened["table"]["controls"], "controls")?
             .iter()
             .map(|control| control["component"].as_str())
             .collect();
@@ -354,20 +334,17 @@ fn inspect_seat(seat: &mut ManagerSeat, index: usize, save: &Path) -> Result<()>
             "The {team} Dugout should offer only the close control"
         );
         ensure!(
-            choose("close-dugout")?["table"]["dugout_inspection"].is_null(),
+            inspect("close-dugout")?["table"]["dugout_inspection"].is_null(),
             "{team} Dugout stayed open"
         );
     }
     Ok(())
 }
 
-fn exercise_native(
-    executable: &Path,
-    assets: Option<&Path>,
-    evidence: &Path,
-    size: (u32, u32),
-    expected: &str,
-) -> Result<()> {
+/// Repeat the inspection and the start through the NY and SF windows at `size`; SF's
+/// start must save `expected`, the digest the seats started.
+fn exercise_native(run: &Run, size: (u32, u32), expected: &str) -> Result<()> {
+    let evidence = &run.evidence;
     let label = format!("{}x{}", size.0, size.1);
     let save = evidence.join(format!("native-{label}.json"));
     fs::copy(evidence.join("completed-buy-round.json"), &save)?;
@@ -376,28 +353,21 @@ fn exercise_native(
     for team in ["ny", "sf"] {
         let log = evidence.join(format!("{label}-{team}.log"));
         let desktop = Desktop::launch(
-            Launch::new(executable, &save, &log, TITLE)
+            Launch::new(run.executable, &save, &log, TITLE)
                 .mode(MODE)
                 .seat(team)
-                .assets(assets)
+                .assets(run.assets)
                 .origin((0, 0)),
         )?;
         desktop.resize(size)?;
-        let reported = xdotool(&["getwindowgeometry", "--shell", &desktop.window.to_string()])?;
+        let Geometry {
+            report, size: got, ..
+        } = desktop.geometry()?;
         fs::write(
             evidence.join(format!("{label}-{team}-geometry.txt")),
-            format!("{reported}\n"),
+            format!("{report}\n"),
         )?;
-        let field = |key: &str| {
-            reported
-                .lines()
-                .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-                .and_then(|value| value.parse::<u32>().ok())
-        };
-        ensure!(
-            (field("WIDTH"), field("HEIGHT")) == (Some(size.0), Some(size.1)),
-            "Client did not acquire {size:?} bounds"
-        );
+        ensure!(got == size, "Client did not acquire {size:?} bounds");
         let capture = |name: &str, parts: &[Part]| {
             let path = evidence.join(format!("{label}-{team}-{name}.png"));
             desktop.capture_when(size, &path, parts, None)
@@ -437,17 +407,11 @@ fn exercise_native(
                 "Starting twice changed the committed save"
             );
             ensure!(
-                !opening(&save)?.is_null(),
+                !position(&save)?["opening"].is_null(),
                 "The native window didn't enter Game 2"
             );
         }
         desktop.close()?;
     }
     Ok(())
-}
-
-fn opening(save: &Path) -> Result<Value> {
-    let record: Value = serde_json::from_slice(&fs::read(save)?)
-        .with_context(|| format!("Cannot read the save {}", save.display()))?;
-    Ok(record["payload"]["position"]["opening"].clone())
 }

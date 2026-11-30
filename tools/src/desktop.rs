@@ -59,18 +59,40 @@ fn run(command: &mut Command, timeout: Duration) -> Result<Output> {
     Ok(child.wait_with_output()?)
 }
 
-/// `(x, y, width, height)` of `window`, as `xdotool getwindowgeometry --shell` reports it.
-fn geometry(window: &str) -> Result<(i32, i32, i32, i32)> {
-    let geometry = xdotool(&["getwindowgeometry", "--shell", window])?;
-    let field = |key: &str| -> Result<i32> {
-        geometry
-            .lines()
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-            .context("xdotool did not report the window geometry")?
-            .parse()
-            .context("xdotool reported an invalid window geometry")
-    };
-    Ok((field("X")?, field("Y")?, field("WIDTH")?, field("HEIGHT")?))
+/// A window's geometry as `xdotool getwindowgeometry --shell` reports it.
+pub struct Geometry {
+    /// The report, trimmed.
+    pub report: String,
+    /// `(X, Y)`.
+    pub origin: (i32, i32),
+    /// `(WIDTH, HEIGHT)`.
+    pub size: (u32, u32),
+}
+
+impl Geometry {
+    fn read(window: &str) -> Result<Self> {
+        let report = xdotool(&["getwindowgeometry", "--shell", window])?;
+        let field = |key: &str| {
+            report
+                .lines()
+                .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+                .context("xdotool did not report the window geometry")
+        };
+        let invalid = || format!("xdotool reported an invalid window geometry: {report}");
+        let origin = (
+            field("X")?.parse().with_context(invalid)?,
+            field("Y")?.parse().with_context(invalid)?,
+        );
+        let size = (
+            field("WIDTH")?.parse().with_context(invalid)?,
+            field("HEIGHT")?.parse().with_context(invalid)?,
+        );
+        Ok(Self {
+            report,
+            origin,
+            size,
+        })
+    }
 }
 
 /// Refuse to run without the isolated display, or on one smaller than `minimum`.
@@ -271,24 +293,31 @@ impl Desktop {
             ])?;
         }
         xdotool(&["windowraise", &window, "windowfocus", "--sync", &window])?;
-        let (x, y, width, height) = geometry(&window)?;
-        ensure!(
-            (width, height) == (GAME_SIZE.0 as i32, GAME_SIZE.1 as i32),
-            "Expected the default 1280x800 window, found {width}x{height}"
-        );
-        if let Some(origin) = launch.origin {
-            ensure!(
-                (x, y) == origin,
-                "Expected window {window} at {origin:?}, found {:?}. See {log}",
-                (x, y)
-            );
-        }
-        Ok(Self {
+        let desktop = Self {
             connection,
             window: window.parse().context("xdotool named an invalid window")?,
             log: launch.log.to_owned(),
             game,
-        })
+        };
+        let Geometry { origin, size, .. } = desktop.geometry()?;
+        ensure!(
+            size == GAME_SIZE,
+            "Expected the default 1280x800 window, found {}x{}",
+            size.0,
+            size.1
+        );
+        if let Some(expected) = launch.origin {
+            ensure!(
+                origin == expected,
+                "Expected window {window} at {expected:?}, found {origin:?}. See {log}"
+            );
+        }
+        Ok(desktop)
+    }
+
+    /// The window's geometry as xdotool reports it now.
+    pub fn geometry(&self) -> Result<Geometry> {
+        Geometry::read(&self.window.to_string())
     }
 
     /// Resize the client and wait until it reports the new size.
@@ -309,20 +338,18 @@ impl Desktop {
         origin: Option<(i32, i32)>,
         description: &str,
     ) -> Result<()> {
-        let window = self.window.to_string();
         xdotool(&[
             "windowsize",
             "--sync",
-            &window,
+            &self.window.to_string(),
             &width.to_string(),
             &height.to_string(),
         ])?;
-        let size = (i32::try_from(width)?, i32::try_from(height)?);
         wait::wait_checked(description, TIMEOUT, || {
-            let (x, y, width, height) = geometry(&window)?;
-            Ok(if (width, height) != size {
+            let geometry = self.geometry()?;
+            Ok(if geometry.size != (width, height) {
                 Err("size")
-            } else if origin.is_some_and(|origin| (x, y) != origin) {
+            } else if origin.is_some_and(|origin| geometry.origin != origin) {
                 Err("position")
             } else {
                 Ok(())

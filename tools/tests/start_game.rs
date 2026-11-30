@@ -3,10 +3,14 @@
 //! at the points `scripts/native_game_start.py`'s closures sample:
 //! `club_panel` (36, 60, 64) at (43, 187), `gold` at (464, 490) and `dugout_faces`
 //! at x 145, 342, 540, 738 and 935 on y 324.
-use image::{Rgb, RgbImage};
-use std::{fs, path::Path, process::Command};
+mod common;
 
-const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+use baseball_tools::start_game::card_keys;
+use common::{built, grade};
+use image::{Rgb, RgbImage};
+use serde_json::json;
+use std::path::Path;
+
 const BACKGROUND: Rgb<u8> = Rgb([12, 32, 36]);
 const FACES: [u32; 5] = [145, 342, 540, 738, 935];
 
@@ -32,24 +36,8 @@ fn dugout() -> RgbImage {
     image
 }
 
-fn grade(check: &str, accept: &str, reject: &str) -> (i32, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
-        .args(["frame-check", check, "--accept", accept, "--reject", reject])
-        .output()
-        .unwrap();
-    (
-        output.status.code().unwrap(),
-        String::from_utf8(output.stdout).unwrap(),
-    )
-}
-
 fn evidence(frames: &[(&str, RgbImage)]) -> tempfile::TempDir {
-    let scratch = tempfile::tempdir().unwrap();
-    fs::write(
-        scratch.path().join("source.txt"),
-        format!("commit {COMMIT}\n"),
-    )
-    .unwrap();
+    let scratch = built();
     for (name, frame) in frames {
         frame.save(scratch.path().join(name)).unwrap();
     }
@@ -58,11 +46,13 @@ fn evidence(frames: &[(&str, RgbImage)]) -> tempfile::TempDir {
 
 fn holds(root: &Path, check: &str, accept: &str, reject: &str, failed: &str) {
     let base = root.display();
-    let (status, stdout) = grade(
+    let (status, stdout, _) = grade(&[
         check,
+        "--accept",
         &format!("{base}/{accept}"),
+        "--reject",
         &format!("{base}/{reject}"),
-    );
+    ]);
     assert_eq!(
         stdout,
         format!(
@@ -137,5 +127,28 @@ fn the_club_panel_shows_while_waiting_and_leaves_once_game_two_starts() {
         "started.png",
         "waiting.png",
         "club panel hidden",
+    );
+}
+
+#[test]
+fn a_card_without_its_identity_or_instance_fails_instead_of_matching_nothing() {
+    let cards = [
+        json!({"identity": "ST-002", "instance": 43}),
+        json!({"identity": "ST-005"}),
+    ];
+    assert_eq!(
+        card_keys(&cards[..1]).unwrap(),
+        [("ST-002", 43)],
+        "A whole card reads as its identity and instance"
+    );
+    assert_eq!(
+        card_keys(&cards).unwrap_err().to_string(),
+        r#"A card has no instance: {"identity":"ST-005"}"#
+    );
+    assert_eq!(
+        card_keys(&[json!({"instance": 7})])
+            .unwrap_err()
+            .to_string(),
+        r#"A card has no identity: {"instance":7}"#
     );
 }
