@@ -3,6 +3,8 @@
 //! frame: a patterned background, six frame-coloured faces framed on rows 100 and
 //! 300 and again on rows 400 and 520, a gold run on row 330 under the first face and
 //! two Finish-paper runs on row 76.
+mod common;
+
 use baseball_tools::{
     checks::GOLD,
     market::{FOCUS, FRAME, FaceBox, card_boxes},
@@ -11,6 +13,7 @@ use baseball_tools::{
         resize_bilinear, secondary_offer_faces,
     },
 };
+use common::{built, grade};
 use image::{Rgb, RgbImage};
 
 fn base(x: u32, y: u32) -> Rgb<u8> {
@@ -124,23 +127,16 @@ fn piles_showing_the_deck_back_pass() {
     check_face_down(&image, (1080, 720), "sf").unwrap();
 }
 
-fn grade(check: &str, accept: &str, reject: &str) -> String {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
-        .args(["frame-check", check, "--accept", accept, "--reject", reject])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(0), "{check}");
-    String::from_utf8(output.stdout).unwrap()
+/// `frame-check check --accept accept --reject reject`, which must hold.
+fn graded(check: &str, accept: &str, reject: &str) -> String {
+    let (status, stdout, _) = grade(&[check, "--accept", accept, "--reject", reject]);
+    assert_eq!(status, 0, "{check}");
+    stdout
 }
 
 #[test]
 fn frame_check_grades_the_pending_demotion_and_its_buttons() {
-    let scratch = tempfile::tempdir().unwrap();
-    std::fs::write(
-        scratch.path().join("source.txt"),
-        "commit 0123456789abcdef0123456789abcdef01234567\n",
-    )
-    .unwrap();
+    let scratch = built();
     let base = scratch.path().display();
     frame(520).save(scratch.path().join("pending.png")).unwrap();
     frame(480).save(scratch.path().join("close.png")).unwrap();
@@ -154,7 +150,7 @@ fn frame_check_grades_the_pending_demotion_and_its_buttons() {
         .unwrap();
 
     assert_eq!(
-        grade(
+        graded(
             "signing.pending_demotion",
             &format!("{base}/pending.png"),
             &format!("{base}/[ct]*.png")
@@ -167,7 +163,7 @@ fn frame_check_grades_the_pending_demotion_and_its_buttons() {
         )
     );
     assert_eq!(
-        grade(
+        graded(
             "signing.secondary_offers",
             &format!("{base}/topless.png"),
             &format!("{base}/close.png")
@@ -179,7 +175,7 @@ fn frame_check_grades_the_pending_demotion_and_its_buttons() {
         )
     );
     assert_eq!(
-        grade(
+        graded(
             "signing.finish_buttons",
             &format!("{base}/pending.png"),
             &format!("{base}/one-button.png")

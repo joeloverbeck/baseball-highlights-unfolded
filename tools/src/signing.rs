@@ -9,9 +9,9 @@
 //! help, the face-down piles and the $2 expiry. The colours, bands, pile midpoints
 //! and thresholds are that route's; nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, FIXTURE, MODE, TITLE, position},
+    buy_round::{self, FIXTURE, MODE, Run, position, quit_all},
     checks::{GOLD, Part, round},
-    desktop::{self, Desktop, Launch},
+    desktop::{self, Desktop},
     market::{FOCUS, FRAME, FaceBox, PAPER, SIZES, annotation, card_boxes, row_runs},
     seat::{self, ManagerSeat, Target, Transcript, truthy},
     source::{Executable, evidence_directory},
@@ -324,11 +324,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let executable = Executable::select(args.executable.as_deref(), None)?;
     executable.record(&evidence)?;
     let built = digest(&executable.path)?;
-    let assets = args.assets.as_deref();
-    let route = Route {
+    let route = Route(Run {
         executable: &executable.path,
-        assets,
-    };
+        assets: args.assets.as_deref(),
+        evidence: evidence.clone(),
+    });
     route.review_managers(&evidence)?;
     for size in SIZES {
         let (width, height) = size;
@@ -655,14 +655,12 @@ fn check_demotion_scorecard(
     Ok(())
 }
 
-/// The game and collection a run launches.
-struct Route<'a> {
-    executable: &'a Path,
-    assets: Option<&'a Path>,
-}
+/// The route's steps on one run's game and collection.
+struct Route<'a>(Run<'a>);
 
 impl Route<'_> {
-    /// A manager seat for `seat` on `save`, its log in `directory`.
+    /// A manager seat for `seat` on `save`, its log in `directory`. The route's seats
+    /// share one transcript across directories, so they are not [`Run::open_seats`].
     fn seat(
         &self,
         seat: &str,
@@ -671,21 +669,10 @@ impl Route<'_> {
         transcript: &Transcript,
     ) -> Result<ManagerSeat> {
         ManagerSeat::open(
-            seat::command(self.executable, save, seat, MODE, self.assets),
+            seat::command(self.0.executable, save, seat, MODE, self.0.assets),
             seat,
             &directory.join(format!("{seat}-agent.log")),
             transcript,
-        )
-    }
-
-    /// The desktop window for `seat` at the origin, with `mode`'s launch arguments.
-    fn window(&self, save: &Path, log: &Path, seat: &str, mode: &[&str]) -> Result<Desktop> {
-        Desktop::launch(
-            Launch::new(self.executable, save, log, TITLE)
-                .mode(mode)
-                .seat(seat)
-                .assets(self.assets)
-                .origin((0, 0)),
         )
     }
 
@@ -900,9 +887,7 @@ impl Route<'_> {
             choose_demotion(&mut reopened, "sf", &save, card, false, true)?;
             reopened.quit()?;
         }
-        // Python's ExitStack closed the seats in reverse: NY, then SF.
-        ny.quit()?;
-        sf.quit()
+        quit_all(vec![sf, ny])
     }
 
     /// Python's `review_window`: sign slot five's offer and demote one exact player
@@ -925,12 +910,9 @@ impl Route<'_> {
         } else {
             ("FA-067", "FA-068")
         };
-        let desktop = self.window(
-            save,
-            &evidence.join(format!("{seat}-desktop.log")),
-            seat,
-            MODE,
-        )?;
+        let desktop = self
+            .0
+            .launch(save, &evidence.join(format!("{seat}-desktop.log")), seat)?;
         desktop.resize_to(
             size,
             Some((0, 0)),
@@ -1078,13 +1060,13 @@ impl Route<'_> {
         let recovery = evidence.join(format!("{seat}-recovered.json"));
         let source = save.to_str().context("The save's path is not text")?;
         let mode = [MODE[0], "--recover-from", source];
-        let desktop = self.window(
+        let desktop = self.0.launch_with(
             &recovery,
             &evidence.join(format!("{seat}-recovery.log")),
             seat,
             &mode,
         )?;
-        desktop.set_size(size)?;
+        desktop.resize_sync(size)?;
         let rest = desktop.capture_when(
             size,
             &evidence.join(format!("{seat}-recovery.png")),
@@ -1107,8 +1089,8 @@ impl Route<'_> {
         if seat == "ny" {
             return Ok(());
         }
-        let desktop = self.window(save, &evidence.join("sf-pass.log"), seat, MODE)?;
-        desktop.set_size(size)?;
+        let desktop = self.0.launch(save, &evidence.join("sf-pass.log"), seat)?;
+        desktop.resize_sync(size)?;
         let buttons = wait_for("restored Finish buying", TIMEOUT, || {
             let buttons = finish_buttons(&desktop.frame(size)?, scale);
             Ok((buttons.len() == 2).then_some(buttons))

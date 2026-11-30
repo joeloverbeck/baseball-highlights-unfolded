@@ -12,6 +12,16 @@ done
 script=scripts/native_buy_round.py
 screen=1440x900x24
 deadline=10m
+
+# Run Rust harness route $1 on an isolated "$2"-sized X11 screen; the rest are its flags.
+rust() {
+    route=$1
+    size=$2
+    shift 2
+    exec timeout "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 ${size}x24 -dpi 96" \
+        cargo run --locked --quiet -p baseball-tools -- "$route" "$@"
+}
+
 if [ "${1-}" = --game-two ]; then
     shift
     script=scripts/native_game_two.py
@@ -37,26 +47,23 @@ elif [ "${1-}" = --game-one ]; then
 elif [ "${1-}" = --signing ]; then
     shift
     # The Rust harness (#121) replaces scripts/native_signing.py's route here.
-    exec timeout "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 3840x2160x24 -dpi 96" \
-        cargo run --locked --quiet -p baseball-tools -- signing "$@"
+    rust signing 3840x2160 "$@"
 elif [ "${1-}" = --market ]; then
     shift
     # The Rust harness (#120) replaces scripts/native_market.py's route here.
-    exec timeout "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 3840x2160x24 -dpi 96" \
-        cargo run --locked --quiet -p baseball-tools -- market "$@"
+    rust market 3840x2160 "$@"
 elif [ "${1-}" = --full-market ]; then
     shift
     script=scripts/native_full_market.py
     screen=3840x2160x24
 elif [ "${1-}" = --start-game ]; then
     shift
-    script=scripts/native_game_start.py
-    screen=3840x2160x24
+    # The Rust harness (#124) replaces scripts/native_game_start.py here.
+    rust start-game 3840x2160 "$@"
 elif [ "${1-}" = --order ]; then
     shift
     # The Rust harness (#117) replaces scripts/native_purchase_order.py here.
-    exec timeout "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 4096x2304x24 -dpi 96" \
-        cargo run --locked --quiet -p baseball-tools -- order "$@"
+    rust order 4096x2304 "$@"
 fi
 
 exec timeout "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 $screen -dpi 96" \
