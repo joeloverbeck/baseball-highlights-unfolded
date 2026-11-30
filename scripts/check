@@ -12,6 +12,34 @@ step() {
     "$@"
 }
 
+# Python awaiting Rust replacements (docs/foundation/engineering.md, "Implementation
+# languages"). Remove a line when its replacement lands; never add one.
+python_remaining='scripts/build_game.py
+scripts/frame_check.py
+scripts/native_buy_round.py
+scripts/native_capture.py
+scripts/native_full_market.py
+scripts/native_game_one.py
+scripts/native_game_start.py
+scripts/native_game_two.py
+scripts/native_glove.py
+scripts/native_market.py
+scripts/native_names.py
+scripts/native_pinch_hit.py
+scripts/native_purchase_order.py
+scripts/native_runner_targets.py
+scripts/native_signing.py
+scripts/native_stadium.py'
+
+no_new_python() {
+    added=$(git ls-files '*.py' | grep -vxF "$python_remaining" || true)
+    if [ -n "$added" ]; then
+        printf 'New Python files; write them in Rust or Bash instead:\n%s\n' "$added" >&2
+        return 1
+    fi
+}
+
+step "Refuse new Python files" no_new_python
 step "Compile the Python checks" python3 -B -c '
 import sys
 for path in sys.argv[1:]:
