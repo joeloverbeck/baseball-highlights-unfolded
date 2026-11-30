@@ -16,11 +16,38 @@ pub struct FrameCheck {
     pub parts: &'static [Part],
 }
 
-pub const REGISTRY: &[FrameCheck] = &[FrameCheck {
-    name: "order.chooser_ready",
-    python: "native_purchase_order.order_ready(image, chooser=True)",
-    parts: crate::order::CHOOSER_READY,
-}];
+pub const REGISTRY: &[FrameCheck] = &[
+    FrameCheck {
+        name: "order.chooser_ready",
+        python: "native_purchase_order.order_ready(image, chooser=True)",
+        parts: crate::order::CHOOSER_READY,
+    },
+    FrameCheck {
+        name: "start_game.matchup_sf",
+        python: "native_game_start.exercise_native's matchup closure for team sf",
+        parts: crate::start_game::MATCHUP_SF,
+    },
+    FrameCheck {
+        name: "start_game.matchup_ny",
+        python: "native_game_start.exercise_native's matchup closure for team ny",
+        parts: crate::start_game::MATCHUP_NY,
+    },
+    FrameCheck {
+        name: "start_game.dugout_faces",
+        python: "native_game_start.exercise_native's closure dugout_faces",
+        parts: crate::start_game::DUGOUT_FACES,
+    },
+    FrameCheck {
+        name: "start_game.club_panel",
+        python: "native_game_start.exercise_native's closure club_panel",
+        parts: crate::start_game::CLUB_PANEL,
+    },
+    FrameCheck {
+        name: "start_game.started",
+        python: "native_game_start.exercise_native's started closure (not club_panel)",
+        parts: crate::start_game::STARTED,
+    },
+];
 
 pub fn find(name: &str) -> Option<&'static FrameCheck> {
     REGISTRY.iter().find(|check| check.name == name)

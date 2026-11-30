@@ -12,6 +12,7 @@ pub mod frame_check;
 pub mod order;
 pub mod seat;
 pub mod source;
+pub mod start_game;
 pub mod wait;
 
 pub use anyhow::{Context, Result, bail, ensure};

@@ -21,6 +21,29 @@ fn order_takes_only_the_python_routes_flags() {
 }
 
 #[test]
+fn start_game_takes_only_the_python_routes_flags() {
+    assert!(refuse(&["start-game", "--size", "1080x720"]).contains("unexpected argument '--size'"));
+    assert!(refuse(&["start-game", "--assets"]).contains("a value is required for '--assets"));
+    assert!(
+        refuse(&["start-game", "--seats-only", "extra"]).contains("unexpected argument 'extra'")
+    );
+}
+
+#[test]
+fn without_a_display_the_start_game_route_says_how_to_launch() {
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args(["start-game", "--executable", "/bin/true"])
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Launch through scripts/native-buy-round --start-game to start the isolated display.\n"
+    );
+}
+
+#[test]
 fn the_camera_takes_a_binary_and_a_collection() {
     assert!(
         refuse(&["camera", "--executable", "x"]).contains("unexpected argument '--executable'")
