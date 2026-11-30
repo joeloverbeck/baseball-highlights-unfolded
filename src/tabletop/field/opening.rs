@@ -104,10 +104,15 @@ fn header(
     prints: &Prints,
 ) {
     let s = layout.scale;
+    let layout = layout.chrome();
+    // Spread the score and series groups across a wider header.
+    let spread = layout.span() / 1080. - 1.;
+    let runs_x = 288. * spread;
+    let series_x = 639. * spread;
     root.spawn((
         Node {
             border: UiRect::bottom(px(s)),
-            ..layout.place(0., 0., 1080., 54.)
+            ..layout.place(0., 0., layout.span(), 54.)
         },
         BackgroundColor(HEADER),
         BorderColor::all(Color::srgb_u8(141, 115, 82)),
@@ -122,7 +127,7 @@ fn header(
     );
     label(
         root,
-        layout.place(288., 7., 140., 15.),
+        layout.place(288. + runs_x, 7., 140., 15.),
         "RUNS",
         11. * s,
         LABEL,
@@ -131,17 +136,18 @@ fn header(
         let runs = field.diamonds[index(team)].score;
         label(
             root,
-            layout.place(x, 22., 84., 24.),
+            layout.place(x + runs_x, 22., 84., 24.),
             format!("{}  {runs}", team.abbreviation()),
             19. * s,
             PALE,
         );
     }
-    let home_x = if field.home == Seat::SanFrancisco {
-        351.
-    } else {
-        460.
-    };
+    let home_x = runs_x
+        + if field.home == Seat::SanFrancisco {
+            351.
+        } else {
+            460.
+        };
     root.spawn((layout.place(home_x, 20., 18., 18.), Pickable::IGNORE))
         .with_children(|pennant| picture(pennant, prints.pennant.clone(), 18. * s, 18. * s));
     label(
@@ -154,14 +160,14 @@ fn header(
     if let Some(standing) = view.standing {
         label(
             root,
-            layout.place(639., 7., 151., 15.),
+            layout.place(639. + series_x, 7., 151., 15.),
             "SERIES WINS",
             11. * s,
             LABEL,
         );
         label(
             root,
-            layout.place(639., 24., 151., 21.),
+            layout.place(639. + series_x, 24., 151., 21.),
             format!("SF {}   NY {}", standing.wins[0], standing.wins[1]),
             14. * s,
             PALE,
@@ -169,14 +175,14 @@ fn header(
     }
     label(
         root,
-        layout.place(895., 7., 165., 15.),
+        layout.place(layout.trailing(895.), 7., 165., 15.),
         "VIEWING",
         11. * s,
         LABEL,
     );
     label(
         root,
-        layout.place(895., 23., 165., 23.),
+        layout.place(layout.trailing(895.), 23., 165., 23.),
         club_name(view.seat),
         16. * s,
         PALE,
@@ -244,12 +250,17 @@ fn table_readings(
     market: bool,
 ) {
     let s = layout.scale;
-    let x = if market { DESK_RAIL } else { 18. };
-    let y = if market { 477. } else { 464. };
-    let width = if market { 244. } else { 294. };
-    panel(root, layout.place(x, y, width, 153.), s);
+    let readings = if market {
+        layout.rect(DESK_RAIL, 477., 244., 153.)
+    } else {
+        layout.readings()
+    };
+    panel(root, position(readings), s);
     root.spawn((
-        layout.place(x + 11., y + 13., width - 22., 43.),
+        position(Rect::from_corners(
+            readings.min + Vec2::new(11., 13.) * s,
+            Vec2::new(readings.max.x - 11. * s, readings.min.y + 56. * s),
+        )),
         Pickable::IGNORE,
     ))
     .with_children(|root| {
@@ -276,9 +287,18 @@ fn table_readings(
 pub(super) fn nav(root: &mut ChildSpawnerCommands, layout: Layout, view: &Observation) {
     nav_at(root, view, |i| {
         if layout.opening {
-            let x = 29. + (i % 2) as f32 * 138.;
-            let y = 528. + (i / 2) as f32 * 37.;
-            (layout.place(x, y, 130., 31.), layout.scale)
+            let s = layout.scale;
+            let readings = layout.readings();
+            let width = (readings.width() / s - 34.) / 2.;
+            let min = readings.min
+                + Vec2::new(
+                    11. + (i % 2) as f32 * (width + 8.),
+                    64. + (i / 2) as f32 * 37.,
+                ) * s;
+            (
+                position(Rect::from_corners(min, min + Vec2::new(width, 31.) * s)),
+                s,
+            )
         } else {
             (
                 layout.place(1128. + i as f32 * 189., 283., 180., 46.),
@@ -363,12 +383,10 @@ fn draw_cards(
         );
         for (i, &card) in hand.iter().enumerate() {
             let player = Player::describe(card).expect("opening player");
-            let x = left + (i % 3) as f32 * stride;
-            let y = if i < 3 { first } else { second };
             hand::draw_face(
                 root,
                 layout.scale,
-                layout.rect(x, y, width, height).inflate(2. * layout.scale),
+                layout.hand_face(i).inflate(2. * layout.scale),
                 player,
                 prints,
                 Target::new(view, Source::Hand(i as u8, card)),
@@ -419,8 +437,12 @@ pub(super) fn draw(
         None if ui.pinch_card.is_some() => "Pinch hit".to_owned(),
         _ => prompt(view, field),
     };
-    let x = if market { 24. } else { 339. };
-    label(root, layout.place(x, 63., 710., 35.), title, 24. * s, PALE);
+    let (x, width) = if market {
+        (24., 710.)
+    } else {
+        (layout.content_x(), layout.content_width())
+    };
+    label(root, layout.place(x, 63., width, 35.), title, 24. * s, PALE);
     if market {
         panel(root, layout.place(DESK_RAIL, 70., 244., 62.), s);
         label(
@@ -440,7 +462,7 @@ pub(super) fn draw(
     } else {
         label(
             root,
-            layout.place(19., 80., 292., 25.),
+            layout.place(19., 80., layout.park_column() + 2., 25.),
             crate::tabletop::harbor::NAME,
             16. * s,
             PALE,
@@ -454,7 +476,7 @@ pub(super) fn draw(
             Pickable::IGNORE,
         ));
         root.spawn((
-            layout.place(322., 66., 1., 564.),
+            layout.place(layout.divider_x(), 66., 1., 564.),
             BackgroundColor(EDGE),
             Pickable::IGNORE,
         ));
@@ -463,7 +485,7 @@ pub(super) fn draw(
     root.spawn((
         Node {
             border: UiRect::top(px(s)),
-            ..layout.place(0., 647., 1080., 73.)
+            ..layout.chrome().place(0., 647., layout.span(), 73.)
         },
         BorderColor::all(EDGE),
         BackgroundColor(HEADER),
@@ -475,31 +497,42 @@ pub(super) fn draw(
             if dugout.is_empty() {
                 label(
                     root,
-                    layout.place(339., 110., 690., 48.),
+                    layout.place(layout.content_x(), 110., layout.content_width(), 48.),
                     "No players in the Dugout yet.",
                     16. * s,
                     LABEL,
                 );
             }
             for (i, player) in dugout.iter().enumerate() {
-                let x = 355. + (i % 3) as f32 * 233.;
-                let y = if i < 3 { 109. } else { 377. };
-                root.spawn((layout.place(x, y, 174., 242.), Pickable::IGNORE))
-                    .with_children(|face| {
-                        picture(face, prints.front(player.card.identity), 174. * s, 242. * s)
+                let face = layout.hand_face(i);
+                root.spawn((position(face), Pickable::IGNORE))
+                    .with_children(|picture_node| {
+                        picture(
+                            picture_node,
+                            prints.front(player.card.identity),
+                            face.width(),
+                            face.height(),
+                        )
                     });
             }
         }
         Some(Selection::OnDeck) => {
             if let Some(player) = on_deck_inspection(view, ui.selection) {
-                root.spawn((layout.place(339., 109., 260., 361.), Pickable::IGNORE))
-                    .with_children(|face| {
-                        picture(face, prints.front(player.card.identity), 260. * s, 361. * s)
+                let f = layout.face_scale();
+                let face = layout.rect(layout.content_x(), 109., 260. * f, 361. * f);
+                root.spawn((position(face), Pickable::IGNORE))
+                    .with_children(|picture_node| {
+                        picture(
+                            picture_node,
+                            prints.front(player.card.identity),
+                            face.width(),
+                            face.height(),
+                        )
                     });
             } else {
                 label(
                     root,
-                    layout.place(339., 110., 690., 48.),
+                    layout.place(layout.content_x(), 110., layout.content_width(), 48.),
                     "No player On Deck.",
                     16. * s,
                     LABEL,
@@ -537,7 +570,9 @@ pub(super) fn draw(
                 "Back to hand"
             },
             Some(Input::Close),
-            layout.place(879., 661., 184., 42.),
+            layout
+                .chrome()
+                .place(layout.trailing(879.), 661., 184., 42.),
             s,
         );
     } else {
@@ -567,7 +602,9 @@ pub(super) fn draw(
                 ),
                 label,
                 action.map(|action| Input::Submit(view.submission(action))),
-                layout.place(700., 661., 167., 42.),
+                layout
+                    .chrome()
+                    .place(layout.trailing(700.), 661., 167., 42.),
                 s,
             );
         }
@@ -579,7 +616,9 @@ pub(super) fn draw(
                 Name::Component("pinch-hit-options".into()),
                 super::pinch_hit::LABEL,
                 Some(Input::OpenPinchHit(target)),
-                layout.place(879., 661., 184., 42.),
+                layout
+                    .chrome()
+                    .place(layout.trailing(879.), 661., 184., 42.),
                 s,
             );
         }
@@ -591,7 +630,9 @@ pub(super) fn draw(
                 Name::Choice("keep-six".into()),
                 "Keep six",
                 Some(Input::Submit(view.submission(Action::KeepSix))),
-                layout.place(879., 661., 184., 42.),
+                layout
+                    .chrome()
+                    .place(layout.trailing(879.), 661., 184., 42.),
                 s,
             );
         }
@@ -599,7 +640,7 @@ pub(super) fn draw(
     if let Some(error) = &ui.error {
         label(
             root,
-            layout.place(19., 664., 660., 48.),
+            layout.chrome().place(19., 664., layout.trailing(660.), 48.),
             error.as_str(),
             15. * s,
             SELECTED,
@@ -614,28 +655,20 @@ pub(super) fn disclose(
     player: Player,
     prints: &Prints,
 ) {
-    let rows = if player.pinch_hitter { 2. } else { 1. };
-    let (x, y, width, height) = match target.source {
-        Source::Hand(index, _) => {
-            let height = 60. * rows;
-            (
-                18.,
-                if index < 3 { 295. } else { 421. - height },
-                294.,
-                height,
-            )
-        }
-        Source::Offer(slot, _) => (
+    let rows = if player.pinch_hitter { 2 } else { 1 };
+    let rect = match target.source {
+        Source::Hand(index, _) => layout.hand_help(index, rows),
+        Source::Offer(slot, _) => layout.rect(
             DESK_RAIL,
             if slot <= 3 { 151. } else { 333. },
             244.,
-            68. * rows,
+            68. * f32::from(rows),
         ),
         _ => return,
     };
     let scale = 0.9 * layout.scale;
     root.spawn((
-        card_help::frame(layout.place(x, y, width, height), scale),
+        card_help::frame(position(rect), scale),
         BackgroundColor(controls::CREAM),
         BorderColor::all(card_help::BORDER),
         Pickable::IGNORE,

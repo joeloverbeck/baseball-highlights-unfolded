@@ -34,14 +34,85 @@ pub(super) struct Layout {
     scale: f32,
     pub(super) opening: bool,
     extra: bool,
+    buy_row: bool,
+    desk: Desk,
+}
+
+/// The opening desk's horizontal plan in opening design units (#92, selected D).
+/// Spare width goes to the park column. Once the client is wide enough, the
+/// symbol help and club readings pair beneath the park so it can grow taller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Desk {
+    /// Design width spanned by the header and footer.
+    span: f32,
+    column: f32,
+    park_height: f32,
+    face: f32,
+    gap: f32,
+    paired: bool,
+}
+
+const PARK_ASPECT: f32 = 290. / 168.;
+const HAND_HELP_WIDTH: f32 = 294.;
+const READINGS_HEIGHT: f32 = 153.;
+const PAIRED_READINGS_WIDTH: f32 = 280.;
+const PAIRED_COLUMN: f32 = HAND_HELP_WIDTH + 10. + PAIRED_READINGS_WIDTH;
+/// Pairing may shrink the faces by at most this fraction.
+const SMALLEST_PAIRED_FACE: f32 = 0.95;
+
+impl Desk {
+    fn new(span: f32) -> Self {
+        // Left margin, gap to the faces, right margin as the footer, paired column.
+        let face = (span - 19. - 40. - 18. - PAIRED_COLUMN) / 640.;
+        if face >= SMALLEST_PAIRED_FACE {
+            let face = face.min(1.);
+            let column = span - 19. - 40. - 18. - 640. * face;
+            // The paired row sits below the park and above the 630 content edge.
+            let room = 630. - 108. - READINGS_HEIGHT - 14.;
+            return Self {
+                span,
+                column,
+                park_height: (column / PARK_ASPECT).min(room),
+                face,
+                gap: 40.,
+                paired: true,
+            };
+        }
+        let column = 290. + (span - OPENING_DESIGN.x);
+        Self {
+            span,
+            column,
+            // Leave the approved help reserve and the readings panel below.
+            park_height: (column / PARK_ASPECT).min(199.),
+            face: 1.,
+            gap: 46.,
+            paired: false,
+        }
+    }
+
+    fn cards_x(self) -> f32 {
+        19. + self.column + self.gap
+    }
+
+    fn park_bottom(self) -> f32 {
+        108. + self.park_height
+    }
 }
 
 impl Layout {
     pub(super) fn new(size: Vec2, opening: bool) -> Self {
         let design = if opening { OPENING_DESIGN } else { DESIGN };
+        let fitted = Self::fit(size, design);
+        if !opening {
+            return fitted;
+        }
+        // The opening desk spans the client and gives spare width to the park.
+        let span = (size.x / fitted.scale).max(OPENING_DESIGN.x);
         Self {
             opening,
-            ..Self::fit(size, design)
+            origin: Vec2::new(0., fitted.origin.y),
+            desk: Desk::new(span),
+            ..fitted
         }
     }
 
@@ -55,6 +126,8 @@ impl Layout {
             scale,
             opening: false,
             extra: false,
+            buy_row: false,
+            desk: Desk::new(OPENING_DESIGN.x),
         }
     }
 
@@ -71,17 +144,60 @@ impl Layout {
                 Some(Selection::BuyRow | Selection::OnDeck | Selection::Dugout(_))
             );
         let opening = opening::on_opening_screen(view) || reading;
-        Self {
+        let layout = Self {
             extra: !opening && view.extra_commitments.is_some(),
             ..Self::new(size, opening)
+        };
+        if opening && ui.selection == Some(Selection::BuyRow) {
+            layout.buy_row()
+        } else {
+            layout
         }
     }
 
     pub(super) fn resized(self, size: Vec2) -> Self {
-        Self {
+        let layout = Self {
             extra: self.extra,
             ..Self::new(size, self.opening)
+        };
+        if self.buy_row {
+            layout.buy_row()
+        } else {
+            layout
         }
+    }
+
+    /// The read-only Buy Row keeps its approved Full desk centred on the
+    /// 1080-unit canvas; the header and footer still span the client.
+    pub(super) fn buy_row(self) -> Self {
+        Self {
+            buy_row: true,
+            origin: (self.size - OPENING_DESIGN * self.scale) / 2.,
+            ..self
+        }
+    }
+
+    /// The same layout anchored at the client's left edge, for the header and footer.
+    pub(super) fn chrome(self) -> Self {
+        Self {
+            origin: Vec2::new(0., self.origin.y),
+            ..self
+        }
+    }
+
+    /// Design width spanned by the header and footer.
+    pub(super) fn span(self) -> f32 {
+        if self.opening {
+            self.desk.span
+        } else {
+            self.design.x
+        }
+    }
+
+    /// Moves an x position on the 1080-unit opening canvas to keep its distance
+    /// from the right edge of the header or footer.
+    pub(super) fn trailing(self, x: f32) -> f32 {
+        x + self.span() - OPENING_DESIGN.x
     }
 
     pub(super) fn shows_stadium(self, ui: &Interface) -> bool {
@@ -92,9 +208,92 @@ impl Layout {
         if self.extra {
             extra::Desk::new(self.size).stadium()
         } else if self.opening {
-            self.rect(19., 108., 290., 168.)
+            self.rect(19., 108., self.desk.column, self.desk.park_height)
         } else {
             self.rect(39., 155., 1034., 603.)
+        }
+    }
+
+    /// Left edge of the opening content beside the park column: titles,
+    /// inspected faces and the pinch-hit rail.
+    pub(super) fn content_x(self) -> f32 {
+        self.desk.cards_x() - 16.
+    }
+
+    /// Width from the content edge to the right margin.
+    pub(super) fn content_width(self) -> f32 {
+        self.span() - 18. - self.content_x()
+    }
+
+    pub(super) fn park_column(self) -> f32 {
+        self.desk.column
+    }
+
+    /// Hand faces are full size unless pairing needed up to 5% of their width.
+    pub(super) fn face_scale(self) -> f32 {
+        self.desk.face
+    }
+
+    pub(super) fn divider_x(self) -> f32 {
+        19. + self.desk.column + if self.desk.paired { 20. } else { 13. }
+    }
+
+    /// The pinch-hit rail's left edge and the scale that fits its three
+    /// 242-unit columns into the content beside a widened park.
+    pub(super) fn rail(self) -> (f32, f32) {
+        (
+            self.content_x(),
+            (self.content_width() / (3. * 242. - 10.)).min(1.),
+        )
+    }
+
+    /// Card-motion status in the park column, clear of the symbol help.
+    pub(super) fn shuffle_status(self) -> Rect {
+        let desk = self.desk;
+        if desk.paired {
+            self.rect(19., desk.park_bottom() + 136., HAND_HELP_WIDTH, 33.)
+        } else {
+            self.rect(19., desk.park_bottom() + 151., desk.column, 33.)
+        }
+    }
+
+    /// A face in the opening hand's three-by-two grid, in window pixels.
+    pub(super) fn hand_face(self, index: usize) -> Rect {
+        let desk = self.desk;
+        self.rect(
+            desk.cards_x() + (index % 3) as f32 * 233. * desk.face,
+            109. + (index / 3) as f32 * 268. * desk.face,
+            174. * desk.face,
+            242. * desk.face,
+        )
+    }
+
+    /// Symbol help for the hand card at `index`, with one row per symbol.
+    pub(super) fn hand_help(self, index: u8, rows: u8) -> Rect {
+        let desk = self.desk;
+        let height = 60. * f32::from(rows);
+        let y = if desk.paired {
+            desk.park_bottom() + 14.
+        } else if index < 3 {
+            desk.park_bottom() + 19.
+        } else {
+            desk.park_bottom() + 145. - height
+        };
+        self.rect(18., y, HAND_HELP_WIDTH, height)
+    }
+
+    /// The club readings panel holding the hand counts and inspections.
+    pub(super) fn readings(self) -> Rect {
+        let desk = self.desk;
+        if desk.paired {
+            self.rect(
+                19. + desk.column - PAIRED_READINGS_WIDTH,
+                desk.park_bottom() + 14.,
+                PAIRED_READINGS_WIDTH,
+                READINGS_HEIGHT,
+            )
+        } else {
+            self.rect(18., 464., desk.column + 4., READINGS_HEIGHT)
         }
     }
 
@@ -932,8 +1131,8 @@ fn shuffle_status(root: &mut ChildSpawnerCommands, layout: Layout, title: &str) 
         extra::Desk::new(layout.size).shuffle_controls()
     } else if layout.opening {
         (
-            layout.place(19., 427., 290., 33.),
-            layout.place(19., 661., 171., 42.),
+            position(layout.shuffle_status()),
+            layout.chrome().place(19., 661., 171., 42.),
             13. * s,
         )
     } else {
@@ -990,5 +1189,128 @@ fn surround_stadium(root: &mut ChildSpawnerCommands, layout: Layout, color: Colo
         (Vec2::new(0., park.max.y), layout.size),
     ] {
         area(root, min, max, color);
+    }
+}
+
+#[cfg(test)]
+mod opening_desk_tests {
+    use super::Layout;
+    use bevy::prelude::{Rect, Vec2};
+
+    /// Rectangles in window pixels, compared to within a pixel.
+    fn assert_near(actual: Rect, x: f32, y: f32, width: f32, height: f32) {
+        let expected = Rect::new(x, y, x + width, y + height);
+        assert!(
+            (actual.min - expected.min).abs().max_element() <= 1.
+                && (actual.max - expected.max).abs().max_element() <= 1.,
+            "expected {expected:?}, found {actual:?}"
+        );
+    }
+
+    #[test]
+    fn the_minimum_opening_desk_keeps_the_approved_composition() {
+        let desk = Layout::new(Vec2::new(1080., 720.), true);
+        assert_near(desk.stadium(), 19., 108., 290., 168.);
+        assert_near(desk.hand_face(0), 355., 109., 174., 242.);
+        assert_near(desk.hand_face(5), 821., 377., 174., 242.);
+        assert_near(desk.hand_help(2, 2), 18., 295., 294., 120.);
+        assert_near(desk.hand_help(4, 1), 18., 361., 294., 60.);
+        assert_near(desk.readings(), 18., 464., 294., 153.);
+    }
+
+    #[test]
+    fn the_owners_maximized_desk_pairs_help_and_readings_below_a_taller_park() {
+        // 3756 x 2074: 1303.92 design units wide at 2.8806 px per unit, so the
+        // full-size grid fits beside a 586.92-unit park column.
+        let desk = Layout::new(Vec2::new(3756., 2074.), true);
+        assert_near(desk.stadium(), 54.73, 311.10, 1690.66, 979.42);
+        assert_near(desk.hand_face(0), 1860.6, 313.98, 501.22, 697.09);
+        assert_near(desk.hand_face(5), 3202.97, 1085.97, 501.22, 697.09);
+        assert_near(desk.hand_help(2, 2), 51.85, 1330.84, 846.88, 345.67);
+        assert_near(desk.hand_help(4, 1), 51.85, 1330.84, 846.88, 172.83);
+        assert_near(desk.readings(), 938.83, 1330.84, 806.56, 440.73);
+    }
+
+    #[test]
+    fn pairing_starts_at_1_76_to_1_and_never_shrinks_faces_more_than_five_percent() {
+        // 1269 design units: the paired column fits beside faces at 95%.
+        let paired = Layout::new(Vec2::new(2538., 1440.), true);
+        assert_near(paired.hand_face(0), 1286., 218., 330.6, 459.8);
+        assert_eq!(paired.hand_help(0, 1).min.y, paired.readings().min.y);
+        // One unit narrower keeps full-size faces and stacks help above readings.
+        let stacked = Layout::new(Vec2::new(2536., 1440.), true);
+        assert_near(stacked.hand_face(0), 1086., 218., 348., 484.);
+        assert_near(stacked.stadium(), 38., 216., 956., 398.);
+        assert_near(stacked.readings(), 36., 928., 964., 306.);
+        // 16:9 at 3840 x 2160: 1280 units leaves faces at 96.7%.
+        let wide = Layout::new(Vec2::new(3840., 2160.), true);
+        assert_near(wide.hand_face(0), 1929., 327., 504.9, 702.2);
+    }
+
+    #[test]
+    fn park_help_readings_and_faces_stay_apart_inside_the_window() {
+        for size in [
+            (1080., 720.),
+            (1080., 900.),
+            (1280., 800.),
+            (1920., 1200.),
+            (3756., 2074.),
+            (3840., 2160.),
+            (3440., 1440.),
+            (5120., 1440.),
+        ] {
+            let desk = Layout::new(Vec2::from(size), true);
+            let window = Rect::new(0., 0., size.0, size.1);
+            let mut parts = vec![
+                ("park", desk.stadium()),
+                ("top-row help", desk.hand_help(0, 2)),
+                ("bottom-row help", desk.hand_help(3, 2)),
+                ("readings", desk.readings()),
+            ];
+            parts.extend((0..6).map(|i| ("face", desk.hand_face(i).inflate(4. * desk.scale))));
+            for (i, (name, rect)) in parts.iter().enumerate() {
+                assert_eq!(window.union(*rect), window, "{name} leaves {size:?}");
+                for (other, next) in &parts[i + 1..] {
+                    let both_help = name.ends_with("help") && other.ends_with("help");
+                    assert!(
+                        both_help || rect.intersect(*next).is_empty(),
+                        "{name} overlaps {other} at {size:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_buy_row_keeps_its_centred_desk_under_a_full_width_header_and_footer() {
+        let size = Vec2::new(3756., 2074.);
+        let row = Layout::new(size, true).buy_row();
+        // The approved Full desk stays on the 1080-unit canvas, centred.
+        assert_near(
+            row.rect(58., 97., 195., 270.),
+            489.57,
+            279.41,
+            561.71,
+            777.75,
+        );
+        // Header and footer bars span the client; trailing actions keep the right edge.
+        let chrome = row.chrome();
+        assert_near(
+            chrome.rect(0., 647., row.span(), 73.),
+            0.,
+            1863.72,
+            3756.,
+            210.28,
+        );
+        let back = chrome.rect(row.trailing(879.), 661., 184., 42.);
+        assert_near(back, 3177.0, 1904.05, 530.02, 120.98);
+        // Resizing keeps the Buy Row composition.
+        assert_near(
+            row.resized(size).rect(58., 97., 195., 270.),
+            489.57,
+            279.41,
+            561.71,
+            777.75,
+        );
     }
 }
