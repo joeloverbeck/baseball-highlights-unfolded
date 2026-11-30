@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use unfolded_dev_tools::{
-    process::{Completion, OwnedChild, check_interrupt, pause},
+    process::{Completion, OwnedChild, check_interrupt, interrupted, pause},
     window_capture,
 };
 use x11rb::{
@@ -281,6 +281,29 @@ impl<'a> Launch<'a> {
     }
 }
 
+/// Connect to `display`, or to `$DISPLAY`, retrying for up to [`TIMEOUT`]. Xvfb
+/// resets when its last client leaves, as when the previous window closed. During
+/// the reset it refuses a connection, or drops one it has just accepted, so a
+/// connection counts only once the server has answered a first request on it. An
+/// interrupt ends the retry as the interrupt.
+pub fn connect(display: Option<&str>) -> Result<RustConnection> {
+    let attempt = || -> Result<RustConnection> {
+        let (connection, _) = RustConnection::connect(display)?;
+        connection.get_input_focus()?.reply()?;
+        Ok(connection)
+    };
+    let mut refused = None;
+    wait_for("the isolated X11 display", TIMEOUT, || {
+        Ok(attempt().map_err(|error| refused = Some(error)).ok())
+    })
+    .map_err(|error| match refused.take() {
+        Some(cause) if !interrupted() => {
+            anyhow!("Could not connect to the isolated X11 display: {cause:#}")
+        }
+        _ => error,
+    })
+}
+
 /// A running desktop game and its verified window. Dropping it ends the game's
 /// process group.
 pub struct Desktop {
@@ -292,8 +315,8 @@ pub struct Desktop {
 
 impl Desktop {
     pub fn launch(launch: Launch<'_>) -> Result<Self> {
-        let (connection, _) = RustConnection::connect(None)
-            .context("Could not connect to the isolated X11 display")?;
+        // Connecting before the game starts keeps the server up for the game.
+        let connection = connect(None)?;
         let (game, window) = launch.open()?;
         let log = launch.log.display();
         println!(
@@ -310,13 +333,13 @@ impl Desktop {
                 &y.to_string(),
             ])?;
         }
-        xdotool(&["windowraise", &window, "windowfocus", "--sync", &window])?;
         let desktop = Self {
             connection,
             window: window.parse().context("xdotool named an invalid window")?,
             log: launch.log.to_owned(),
             game,
         };
+        desktop.raise()?;
         let Geometry { origin, size, .. } = desktop.geometry()?;
         ensure!(
             size == GAME_SIZE,
@@ -380,6 +403,21 @@ impl Desktop {
                 Ok(())
             })
         })
+    }
+
+    /// Raise and focus the window, as every launch does.
+    fn raise(&self) -> Result<()> {
+        let window = self.window.to_string();
+        xdotool(&["windowraise", &window, "windowfocus", "--sync", &window]).map(drop)
+    }
+
+    /// Raise and focus the window, and rest the pointer in its top-left corner:
+    /// Python's `native_glove.focus`. A launch only raises and focuses, as Python's
+    /// `launch` did, so the pointer stays where it was.
+    pub fn focus(&self) -> Result<()> {
+        self.raise()?;
+        let window = self.window.to_string();
+        xdotool(&["mousemove", "--window", &window, "5", "4"]).map(drop)
     }
 
     /// The client's pixels from its origin, `width × height`.

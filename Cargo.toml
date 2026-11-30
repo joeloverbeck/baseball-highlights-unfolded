@@ -55,9 +55,11 @@ test = true
 debug = 0
 
 # The native smoke harness and its shared capture crate are optimised in dev builds
-# so that it grabs frames as fast as Pillow did and a settled capture lands where
-# Python's did (#126): a debug grab of a 3840 x 2160 client takes about 0.46 s, an
-# optimised one about 0.1 s. The game links neither crate. See README, "Repository checks".
+# (README, "Repository checks"). The smokes grade every 3840 x 2160 frame they wait
+# for, including Pillow's bicubic shrink of the park, which alone took about 0.7 s a
+# frame unoptimised (#123). And a settled capture must land where Python's did, which
+# needs frame grabs as fast as Pillow's: a debug grab of a 3840 x 2160 client takes
+# about 0.46 s, an optimised one about 0.1 s (#126). The game links neither crate.
 [profile.dev.package.baseball-tools]
 opt-level = 3
 
