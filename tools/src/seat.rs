@@ -100,13 +100,40 @@ pub enum Target<'a> {
 }
 
 impl<'a> Target<'a> {
-    /// The control member that names this target, and the name.
-    fn member(self) -> (&'static str, &'a str) {
+    /// The control member that names this target: `component` or `choice`.
+    fn member(self) -> &'static str {
         match self {
-            Self::Component(name) => ("component", name),
-            Self::Choice(name) => ("choice", name),
+            Self::Component(_) => "component",
+            Self::Choice(_) => "choice",
         }
     }
+
+    /// The name the control lists under [`member`](Self::member).
+    fn name(self) -> &'a str {
+        match self {
+            Self::Component(name) | Self::Choice(name) => name,
+        }
+    }
+
+    /// The `activate` request that presses this target at `revision`.
+    fn request(self, revision: u64) -> Request {
+        let name = Some(self.name().to_owned());
+        let (component, choice) = match self.member() {
+            "component" => (name, None),
+            _ => (None, name),
+        };
+        Request::Activate {
+            revision,
+            component,
+            choice,
+        }
+    }
+}
+
+/// Python's `named`: the first control `reply` lists on screen for `target`.
+pub fn named<'a>(reply: &'a Value, target: Target<'_>) -> Option<&'a Value> {
+    controls(reply)
+        .find(|control| control[target.member()] == target.name() && control["on_screen"] == true)
 }
 
 /// One manager-seat process and its session. Not the rules library's `Seat`, the
@@ -233,11 +260,16 @@ impl ManagerSeat {
     /// position, and return the observation that follows.
     pub fn activate(&mut self, target: Target<'_>) -> Result<Value> {
         let before = self.observe()?;
-        let (member, name) = target.member();
-        let reachable = controls(&before)
-            .find(|control| control[member] == name)
-            .is_some_and(|control| control["on_screen"] == true);
-        ensure!(reachable, "{} cannot reach {member} {name}", self.name);
+        // The first control with that name, which must be on screen; unlike `named`,
+        // a later on-screen control of the same name does not make it reachable.
+        let control = controls(&before).find(|control| control[target.member()] == target.name());
+        ensure!(
+            control.is_some_and(|control| truthy(&control["on_screen"])),
+            "{} cannot reach {} {}",
+            self.name,
+            target.member(),
+            target.name()
+        );
         let after = self.press(revision(&before)?, target)?;
         Ok(after["observation"].clone())
     }
@@ -245,16 +277,7 @@ impl ManagerSeat {
     /// Send `activate` for `target` at `revision` and require `activated`, without
     /// [`activate`](Self::activate)'s reachability check.
     pub fn press(&mut self, revision: u64, target: Target<'_>) -> Result<Value> {
-        let (member, name) = target.member();
-        let named = |wanted| (member == wanted).then(|| name.to_owned());
-        self.request(
-            &Request::Activate {
-                revision,
-                component: named("component"),
-                choice: named("choice"),
-            },
-            Status::Activated,
-        )
+        self.request(&target.request(revision), Status::Activated)
     }
 
     /// Observe the settled, current position: settle first if the seat is still moving.

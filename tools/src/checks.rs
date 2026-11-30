@@ -27,6 +27,31 @@ pub const REGISTRY: &[FrameCheck] = &[
         parts: crate::order::CHOOSER_READY,
     },
     FrameCheck {
+        name: "start_game.matchup_sf",
+        python: "native_game_start.exercise_native's matchup closure for team sf",
+        parts: crate::start_game::MATCHUP_SF,
+    },
+    FrameCheck {
+        name: "start_game.matchup_ny",
+        python: "native_game_start.exercise_native's matchup closure for team ny",
+        parts: crate::start_game::MATCHUP_NY,
+    },
+    FrameCheck {
+        name: "start_game.dugout_faces",
+        python: "native_game_start.exercise_native's closure dugout_faces",
+        parts: crate::start_game::DUGOUT_FACES,
+    },
+    FrameCheck {
+        name: "start_game.club_panel",
+        python: "native_game_start.exercise_native's closure club_panel",
+        parts: crate::start_game::CLUB_PANEL,
+    },
+    FrameCheck {
+        name: "start_game.started",
+        python: "native_game_start.exercise_native's started closure (not club_panel)",
+        parts: crate::start_game::STARTED,
+    },
+    FrameCheck {
         name: "market.card_boxes",
         python: "native_market.card_boxes",
         parts: crate::market::CARD_BOXES,
