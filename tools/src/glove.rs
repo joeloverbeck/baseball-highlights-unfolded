@@ -670,8 +670,12 @@ impl Branch<'_> {
             result["observation"] == last,
             "Reopen lost the committed field"
         );
-        let revision = seat::revision(&result)?;
-        reopened.refuse(revision, Target::Choice(COMMIT), refused_for("unavailable"))?;
+        let reopened_at = seat::revision(&result)?;
+        reopened.refuse(
+            reopened_at,
+            Target::Choice(COMMIT),
+            refused_for("unavailable"),
+        )?;
         ensure!(
             fs::read(&save)? == committed_bytes,
             "Repeated activation changed the save"
