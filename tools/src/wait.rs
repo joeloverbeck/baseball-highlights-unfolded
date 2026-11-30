@@ -66,10 +66,16 @@ pub fn wait_checked<T>(
 ///
 /// After an input, pass `before`, a frame grabbed just before it. The parts must fail
 /// on that frame, or a stale frame could pass them without showing the input.
+///
+/// With `settled`, Python's `settled=True`, a frame passes only when it is identical
+/// to the frame grabbed before it, so a frame still being drawn cannot. The first grab
+/// then never passes, and a frame that differs from the one before it fails as
+/// `settled` before its parts are checked.
 pub fn capture_when(
     path: &Path,
     parts: &[Part],
     before: Option<&RgbImage>,
+    settled: bool,
     timeout: Duration,
     mut grab: impl FnMut() -> Result<RgbImage>,
 ) -> Result<RgbImage> {
@@ -79,13 +85,17 @@ pub fn capture_when(
             path.display()
         );
     }
-    let mut latest = None;
+    let mut latest: Option<RgbImage> = None;
     let description = format!("the expected frame. See {}", path.display());
     let result = wait_checked(&description, timeout, || {
         let frame = grab()?;
-        let found = match first_failure(parts, &frame) {
-            Some(part) => Err(part),
-            None => Ok(frame.clone()),
+        let found = if settled && latest.as_ref() != Some(&frame) {
+            Err("settled")
+        } else {
+            match first_failure(parts, &frame) {
+                Some(part) => Err(part),
+                None => Ok(frame.clone()),
+            }
         };
         latest = Some(frame);
         Ok(found)

@@ -52,7 +52,7 @@ Each new decision rotates the active save into its `.previous` record. If the ex
 
 ## Follow the signings into game two
 
-Use the recorded starting position to repeat the same deals in two Ubuntu windows. With Python 3 and `xdotool` installed, run this from the checkout.
+Use the recorded starting position to repeat the same deals in two Ubuntu windows. With `xdotool` installed, run this from the checkout.
 
 ```sh
 scripts/play-two-seats
@@ -74,7 +74,9 @@ Close and reopen the same save to resume. Add `--seat ny` in a second window to 
 
 ## Repository checks
 
-Run `scripts/check` for the checks CI runs. It refuses new Python files, compiles the remaining Python scripts, checks formatting, then tests the game rules, saves, original-card ledger and game-two fixture checksum. It then typechecks the Ubuntu app and runs the headless Scorebook input and extra-inning playback tests. Last, it tests the native smoke harness in `tools/` without a display, cards or a GPU. Cargo builds that harness optimised (`opt-level = 3`) even in the dev profile, because the smokes grade every 3840 × 2160 frame they wait for. It finishes by naming the commit it checked and whether that commit had uncommitted edits.
+Run `scripts/check` for the checks CI runs. It refuses new Python files, compiles the remaining Python scripts, checks formatting, then tests the game rules, saves, original-card ledger and game-two fixture checksum. It then typechecks the Ubuntu app and runs the headless Scorebook input and extra-inning playback tests. Last, it tests the native smoke harness in `tools/` without a display, cards or a GPU. It finishes by naming the commit it checked and whether that commit had uncommitted edits.
+
+Every wrapper that runs the native smoke harness in `tools/` (`scripts/native-buy-round --order`, `--market` and `--start-game`, `scripts/native-stadium --camera`, `scripts/native-glove`, `scripts/native-capture`, `scripts/play-two-seats` and `scripts/frame-check`) launches it the same way, through `scripts/harness.sh`. It builds `baseball-tools`, then runs the binary at the path Cargo reports, never under `cargo run`: Cargo's `LD_LIBRARY_PATH` would reach the game and delay its first frame, which changes what a settled capture shows. The build finishes before the wrapper's `timeout` starts, so each route's deadline measures only the run. Cargo builds the harness and its capture crate optimised (`opt-level = 3`) even in the dev profile: the smokes grade every 3840 × 2160 frame they wait for, and their frame grabs must keep pace with the Python harness's for a settled capture to land where Python's did.
 
 Before handing off a two-seat playtest, run the exact launcher command from outside the checkout. Verify the reported executable, two distinct seat windows, and a shared save seeded from the recorded starting position.
 

@@ -143,6 +143,11 @@ pub const REGISTRY: &[FrameCheck] = {
             python: "native_glove.capture_review(…, resolved, box 2)",
             parts: glove::RESOLVED[1],
         },
+        FrameCheck {
+            name: "capture.rendered",
+            python: "native_capture.rendered",
+            parts: crate::capture::RENDERED,
+        },
     ]
 };
 pub fn find(name: &str) -> Option<&'static FrameCheck> {
