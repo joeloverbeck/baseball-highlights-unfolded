@@ -21,8 +21,6 @@ const PALE: Color = Color::srgb_u8(255, 244, 221);
 const LABEL: Color = Color::srgb_u8(185, 208, 204);
 const DISABLED: Color = Color::srgb_u8(38, 58, 61);
 const PRICE: Color = Color::srgb_u8(40, 67, 71);
-const PRICE_WIDTH: f32 = 32.;
-const DESK_RAIL: f32 = 818.;
 
 pub(in crate::tabletop) fn on_opening_screen(view: &Observation) -> bool {
     view.field.is_some()
@@ -251,7 +249,7 @@ fn table_readings(
 ) {
     let s = layout.scale;
     let readings = if market {
-        layout.rect(DESK_RAIL, 477., 244., 153.)
+        layout.buy_row_rail(477., 153.)
     } else {
         layout.readings()
     };
@@ -370,7 +368,12 @@ fn draw_cards(
                 ),
                 false,
             );
-            price(root, layout, x + width + 5., y + 9., offer.cost);
+            price(
+                root,
+                layout.price_badge(i % 3, i / 3),
+                layout.scale,
+                offer.cost,
+            );
         }
     } else if let Some(hand) = &view.rosters[index(view.seat)].hand {
         let can_select = matches!(
@@ -399,14 +402,13 @@ fn draw_cards(
     }
 }
 
-fn price(root: &mut ChildSpawnerCommands, layout: Layout, x: f32, y: f32, cost: u8) {
-    let s = layout.scale;
+fn price(root: &mut ChildSpawnerCommands, badge: Rect, s: f32, cost: u8) {
     root.spawn((
         Node {
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
             border_radius: BorderRadius::all(px(4. * s)),
-            ..layout.place(x, y, PRICE_WIDTH, 26.)
+            ..position(badge)
         },
         BackgroundColor(PRICE),
         Pickable::IGNORE,
@@ -440,17 +442,20 @@ pub(super) fn draw(
     };
     label(root, layout.place(x, 63., width, 35.), title, 24. * s, PALE);
     if market {
-        panel(root, layout.place(DESK_RAIL, 70., 244., 62.), s);
+        let deck = layout.buy_row_rail(70., 62.);
+        panel(root, position(deck), s);
+        let chrome = layout.chrome();
+        let inset = deck.min.x / s + 17.;
         label(
             root,
-            layout.place(835., 81., 215., 22.),
+            chrome.place(inset, 81., 215., 22.),
             "Free Agent Deck",
             17. * s,
             PALE,
         );
         label(
             root,
-            layout.place(835., 105., 215., 18.),
+            chrome.place(inset, 105., 215., 18.),
             format!("{} cards", view.free_agent_deck),
             12. * s,
             LABEL,
@@ -657,12 +662,9 @@ pub(super) fn disclose(
     let rows = if player.pinch_hitter { 2 } else { 1 };
     let rect = match target.source {
         Source::Hand(index, _) => layout.hand_help(index, rows),
-        Source::Offer(slot, _) => layout.rect(
-            DESK_RAIL,
-            if slot <= 3 { 151. } else { 333. },
-            244.,
-            68. * f32::from(rows),
-        ),
+        Source::Offer(slot, _) => {
+            layout.buy_row_rail(if slot <= 3 { 151. } else { 333. }, 68. * f32::from(rows))
+        }
         _ => return,
     };
     let scale = 0.9 * layout.scale;

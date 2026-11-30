@@ -236,8 +236,13 @@ class OpeningDesk:
         return self._at(left + 11 + column * (button + 8) + offset * button / 130, top + y - 464)
 
     def buy_row(self, x, y):
-        """The read-only Buy Row keeps its approved desk centred on the 1080 canvas."""
+        """The read-only Buy Row keeps its approved offers centred on the 1080 canvas."""
         return round(self.left + x * self.scale), round(self.top + y * self.scale)
+
+    def buy_rail(self, x, y):
+        """The Buy Row's deck, readings and help rail ends with Back to hand once wider than 1080."""
+        extra = self.span - 1080
+        return self._at(x + extra + min(extra, 1), y)
 
     def pinch_rail(self, x, y):
         """A point on the pinch-hit rail beside the park.
@@ -338,7 +343,7 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
 
         click(window, desk.readings(94, 543))
         point = desk.buy_row
-        capture(bounds, "buy-row", point(829, 95), PANEL)
+        capture(bounds, "buy-row", desk.buy_rail(829, 95), PANEL)
         move(window, point(672, 501))
         outline_start, outline_y = point(767, 386)
         price_left, _ = point(774, 386)
@@ -348,10 +353,10 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
                     if image.getpixel((x, outline_y)) == POINTED]
 
         market = capture_when(bounds, root / "lower-row-buy-help.png",
-                              lambda image: image.getpixel(point(1052, 342)) == PAPER and outline_pixels(image))
+                              lambda image: image.getpixel(desk.buy_rail(1052, 342)) == PAPER and outline_pixels(image))
         for badge_y in (111, 386):
             start, row = point(774, badge_y)
-            end, _ = point(818, badge_y)
+            end, _ = desk.buy_rail(818, badge_y)
             pixels = [x for x in range(start, end) if market.getpixel((x, row)) == PRICE]
             require(pixels and end - max(pixels) - 1 >= round(12 * scale) - 1,
                     "The price badge must clear the deck panel and the lower-row tooltip")

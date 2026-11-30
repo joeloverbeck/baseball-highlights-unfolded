@@ -28,7 +28,7 @@ For extra-inning commitments, the owner selected **D · Left field and hand** on
 
 The owner selected **Field and cards** for the opening hand and **Full desk** for its read-only Buy Row. Use six readable printed faces in a three-by-two grid, the gold outline for the selected hand card, and fixed **Set On Deck** and **Keep six** controls. Hover or keyboard focus opens the existing alternating-row speed and PH help. The Buy Row shows prices beside the faces and puts help to the right, with 12 px clearance at 1080 × 720. [Opening hand and Buy Row review](../../art/manager-review/opening-hand/REVIEW.md)
 
-For wider windows the owner selected **D · Full-size paired desk** for the opening hand on November 30. Give spare width to the park column. When the client reaches 1.76:1, put the symbol help and club readings side by side below the park. Keep the printed faces at full size where they fit, and never shrink them by more than 5%. At 1080 × 720 the approved layout is unchanged. [On Deck width review](../../art/manager-review/wide-layout/REVIEW.md)
+For wider windows the owner selected **D · Full-size paired desk** for the opening hand on November 30. Give spare width to the park column. When the client reaches 1.76:1, put the symbol help and club readings side by side below the park. Keep the printed faces at full size where they fit, and never shrink them by more than 5%. At 1080 × 720 the approved layout is unchanged. After playtesting, the owner asked that the read-only Buy Row's deck, readings and help rail share the right edge of **Back to hand** on wider clients, with its price badges widened to 43 units. [On Deck width review](../../art/manager-review/wide-layout/REVIEW.md)
 
 ## Authoring tools
 

@@ -46,7 +46,7 @@ Native evidence on executable `0252e0649669ce2e…`, using the audited #43 colle
 
 Decisions for the owner to judge in the native app:
 
-- The read-only Buy Row keeps its approved centred desk. Only the header and footer span the client.
+- The read-only Buy Row keeps its offers centred. After playtesting, the owner asked that its deck, readings and help rail end at **Back to hand**'s right edge on wider clients, with price badges widened from 32 to 43 units. The opening route passed again at all five sizes.
 - The header's score and series groups spread across the width, as in the D board.
 - The pinch-hit rail keeps hand-size faces and narrows its column padding: 205 units at 3840 × 2160 instead of 232.
 - When a taller stacked park fills the column, the card-motion status moves into the footer beside **Skip**. Below 1.76:1, for example at 1280 × 800, this happens during card motion.

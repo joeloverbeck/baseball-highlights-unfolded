@@ -62,6 +62,8 @@ pub(super) struct Rail {
 }
 
 const PARK_ASPECT: f32 = 290. / 168.;
+/// Left edge of the read-only Buy Row's deck and readings rail at 1080 x 720.
+const BUY_ROW_RAIL: f32 = 818.;
 const HAND_HELP_WIDTH: f32 = 294.;
 const READINGS_HEIGHT: f32 = 153.;
 const PAIRED_READINGS_WIDTH: f32 = 280.;
@@ -184,6 +186,29 @@ impl Layout {
             origin: (self.size - OPENING_DESIGN * self.scale) / 2.,
             ..self
         }
+    }
+
+    /// The read-only Buy Row's deck, readings and help rail: 244 units wide, its
+    /// right edge shared with the footer's trailing actions.
+    pub(super) fn buy_row_rail(self, y: f32, height: f32) -> Rect {
+        self.chrome().rect(self.buy_row_rail_x(), y, 244., height)
+    }
+
+    /// The rail's left edge from the client's left. The approved rail ends one
+    /// unit short of Back to hand at 1080 x 720; wider clients align the two.
+    fn buy_row_rail_x(self) -> f32 {
+        let extra = self.span() - OPENING_DESIGN.x;
+        BUY_ROW_RAIL + extra + extra.min(1.)
+    }
+
+    /// The price badge beside the Buy Row offer in `column` and `row`. Badges
+    /// widen toward 43 units while the third column keeps 12 units from the rail.
+    pub(super) fn price_badge(self, column: usize, row: usize) -> Rect {
+        // The rail's left edge on the centred 1080-unit Buy Row canvas.
+        let rail = self.buy_row_rail_x() - (self.span() - OPENING_DESIGN.x) / 2.;
+        let width = (rail - 12. - 774.).min(43.);
+        let y = if row == 0 { 106. } else { 381. };
+        self.rect(258. + column as f32 * 258., y, width, 26.)
     }
 
     /// The same layout anchored at the client's left edge, for the header and footer.
@@ -1317,6 +1342,25 @@ mod opening_desk_tests {
             Layout::new(Vec2::new(1080., 720.), true).rail().column,
             232.
         );
+    }
+
+    #[test]
+    fn the_buy_row_rail_shares_the_footer_right_edge_and_widens_its_prices() {
+        // 1080 x 720 keeps the approved rail and 32-unit badges 12 units from it.
+        let compact = Layout::new(Vec2::new(1080., 720.), true).buy_row();
+        assert_near(compact.buy_row_rail(70., 62.), 818., 70., 244., 62.);
+        assert_near(compact.price_badge(2, 0), 774., 106., 32., 26.);
+        assert_near(compact.price_badge(0, 1), 258., 381., 32., 26.);
+        // Wider clients move the rail to Back to hand's right edge; badges return to 43.
+        let row = Layout::new(Vec2::new(3756., 2074.), true).buy_row();
+        let back = row.chrome().rect(row.trailing(879.), 661., 184., 42.);
+        let rail = row.buy_row_rail(477., 153.);
+        assert!((rail.max.x - back.max.x).abs() <= 1., "{rail:?} {back:?}");
+        let badge = row.price_badge(2, 1);
+        assert!((badge.width() - 43. * row.scale).abs() < 0.5, "{badge:?}");
+        assert!(rail.min.x - badge.max.x >= 12. * row.scale - 0.5);
+        // The faces keep their approved centred places.
+        assert_near(row.price_badge(0, 0), 1065.68, 305.34, 123.86, 74.89);
     }
 
     #[test]
