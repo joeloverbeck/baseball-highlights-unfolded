@@ -9,7 +9,7 @@ use crate::{
     buy_round::{self, MODE, TITLE, position},
     checks::{GOLD, Part, more_colours_than, pixel, point},
     desktop::{self, Desktop, Launch},
-    seat::{self, ManagerSeat, Transcript, controls},
+    seat::{self, ManagerSeat, Target, Transcript, controls},
     source::{Executable, evidence_directory},
     wait::{TIMEOUT, wait_for},
 };
@@ -248,7 +248,8 @@ impl Run<'_> {
         }
         // Python's route pressed the choice without `activate`'s reachability check.
         let revision = seat::revision(&seats[0].observe()?)?;
-        seats[0].choose(revision, &format!("buy-first-{}", self.first.label()))?;
+        let choice = format!("buy-first-{}", self.first.label());
+        seats[0].press(revision, Target::Choice(&choice))?;
         let buyer = self.first.buyer();
         for seat in &mut seats {
             let reply = seat.observe()?;

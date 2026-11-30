@@ -10,7 +10,7 @@ use crate::{
     buy_round::{self, FIXTURE, MODE, TITLE},
     checks::{GOLD, Part, first_failure, pixel, round},
     desktop::{self, Desktop, Launch},
-    seat::{self, ManagerSeat, Transcript, controls},
+    seat::{self, ManagerSeat, Target, Transcript, controls},
     source::{Executable, evidence_directory},
     wait::{TIMEOUT, wait_checked, wait_for},
 };
@@ -253,7 +253,7 @@ fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
     let transcript = Transcript::create(&evidence.join("manager.jsonl"))?;
     let command = seat::command(executable, &save, "sf", MODE, assets);
     let mut sf = ManagerSeat::open(command, "sf", &evidence.join("sf-agent.log"), &transcript)?;
-    sf.activate("buy-first-sf")?;
+    sf.activate(Target::Choice("buy-first-sf"))?;
     let initial = sf.observe()?;
     let before = fs::read(&save)?;
     let revision = seat::revision(&initial)?;
