@@ -96,13 +96,19 @@ fn panel(root: &mut ChildSpawnerCommands, node: Node, scale: f32) {
 
 const RUNS_SIZE: f32 = 19.;
 const HOME_SIZE: f32 = 12.;
-const PENNANT: f32 = 18.;
+const PENNANT_SIZE: f32 = 18.;
 /// Between the pennant and its **Home** label.
 const PENNANT_GAP: f32 = 4.;
+/// The runs row's box from x 288, ending short of the series wins at 639.
+const ROW_WIDTH: f32 = 340.;
+
+fn runs_text(team: Seat, runs: u16) -> String {
+    format!("{}  {runs}", team.abbreviation())
+}
 
 /// An entry in the opening header's runs row.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Entry {
+enum RunsEntry {
     Runs(Seat),
     Home,
 }
@@ -110,19 +116,19 @@ enum Entry {
 /// The runs row from left to right, each entry with its leading gap in design
 /// units. The Home marker follows the home club's runs, so a wider score moves
 /// it and everything after it along instead of running underneath.
-fn runs_row(home: Seat) -> [(Entry, f32); 3] {
+fn runs_row(home: Seat) -> [(RunsEntry, f32); 3] {
     if home == Seat::SanFrancisco {
         [
-            (Entry::Runs(Seat::SanFrancisco), 0.),
-            (Entry::Home, 6.),
-            (Entry::Runs(Seat::NewYork), 18.),
+            (RunsEntry::Runs(Seat::SanFrancisco), 0.),
+            (RunsEntry::Home, 6.),
+            (RunsEntry::Runs(Seat::NewYork), 18.),
         ]
     } else {
         // The approved NY Home spacing.
         [
-            (Entry::Runs(Seat::SanFrancisco), 0.),
-            (Entry::Runs(Seat::NewYork), 53.),
-            (Entry::Home, 5.),
+            (RunsEntry::Runs(Seat::SanFrancisco), 0.),
+            (RunsEntry::Runs(Seat::NewYork), 53.),
+            (RunsEntry::Home, 5.),
         ]
     }
 }
@@ -168,7 +174,7 @@ fn header(
     root.spawn((
         Node {
             align_items: AlignItems::FlexStart,
-            ..layout.place(288. + runs_x, 20., 340., 26.)
+            ..layout.place(288. + runs_x, 20., ROW_WIDTH, 26.)
         },
         Pickable::IGNORE,
     ))
@@ -184,20 +190,25 @@ fn header(
                 ..default()
             };
             match entry {
-                Entry::Runs(team) => {
+                RunsEntry::Runs(team) => {
                     let runs = field.diamonds[index(team)].score;
                     label(
                         row,
                         entry_node(2.),
-                        format!("{}  {runs}", team.abbreviation()),
+                        runs_text(team, runs),
                         RUNS_SIZE * s,
                         PALE,
                     );
                 }
-                Entry::Home => {
+                RunsEntry::Home => {
                     row.spawn((entry_node(0.), Pickable::IGNORE))
                         .with_children(|marker| {
-                            picture(marker, prints.pennant.clone(), PENNANT * s, PENNANT * s);
+                            picture(
+                                marker,
+                                prints.pennant.clone(),
+                                PENNANT_SIZE * s,
+                                PENNANT_SIZE * s,
+                            );
                             label(
                                 marker,
                                 Node {
@@ -747,7 +758,9 @@ pub(super) fn disclose(
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, HOME_SIZE, PENNANT, PENNANT_GAP, RUNS_SIZE, runs_row};
+    use super::{
+        HOME_SIZE, PENNANT_GAP, PENNANT_SIZE, ROW_WIDTH, RUNS_SIZE, RunsEntry, runs_row, runs_text,
+    };
     use baseball_highlights_unfolded::Seat;
 
     /// Bevy's default Fira Mono advances each glyph 0.6 em.
@@ -757,15 +770,15 @@ mod tests {
 
     /// Lays the runs row out from x 288 as the header's flex row does, returning
     /// each entry's horizontal extent in design units.
-    fn extents(home: Seat, runs: u8) -> Vec<(Entry, f32, f32)> {
+    fn extents(home: Seat, runs: u16) -> Vec<(RunsEntry, f32, f32)> {
         let mut x = 288.;
         let mut placed = Vec::new();
         for (entry, gap) in runs_row(home) {
             let left = x + gap;
             let right = left
                 + match entry {
-                    Entry::Runs(_) => width(&format!("SF  {runs}"), RUNS_SIZE),
-                    Entry::Home => PENNANT + PENNANT_GAP + width("Home", HOME_SIZE),
+                    RunsEntry::Runs(team) => width(&runs_text(team, runs), RUNS_SIZE),
+                    RunsEntry::Home => PENNANT_SIZE + PENNANT_GAP + width("Home", HOME_SIZE),
                 };
             placed.push((entry, left, right));
             x = right;
@@ -778,13 +791,15 @@ mod tests {
         for home in [Seat::SanFrancisco, Seat::NewYork] {
             for runs in [0, 10, 16] {
                 let row = extents(home, runs);
-                let at = row.iter().position(|(entry, ..)| *entry == Entry::Home);
+                let at = row.iter().position(|(entry, ..)| *entry == RunsEntry::Home);
                 let at = at.expect("the row shows the Home marker");
-                assert_eq!(row[at - 1].0, Entry::Runs(home), "{home:?} {row:?}");
+                assert_eq!(row[at - 1].0, RunsEntry::Runs(home), "{home:?} {row:?}");
                 assert!(row[at].1 - row[at - 1].2 >= 4., "{home:?} {runs} {row:?}");
                 if let Some(next) = row.get(at + 1) {
                     assert!(next.1 - row[at].2 >= 12., "{home:?} {runs} {row:?}");
                 }
+                // The row stays inside its box, clear of the series wins.
+                assert!(row[2].2 <= 288. + ROW_WIDTH, "{home:?} {runs} {row:?}");
             }
         }
     }
