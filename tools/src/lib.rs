@@ -9,6 +9,7 @@ pub mod camera;
 pub mod checks;
 pub mod desktop;
 pub mod frame_check;
+pub mod glove;
 pub mod order;
 pub mod seat;
 pub mod source;

@@ -307,6 +307,13 @@ impl Desktop {
         )
     }
 
+    /// Raise and focus the window, and rest the pointer in its top-left corner.
+    pub fn focus(&self) -> Result<()> {
+        let window = self.window.to_string();
+        xdotool(&["windowraise", &window, "windowfocus", "--sync", &window])?;
+        xdotool(&["mousemove", "--window", &window, "5", "4"]).map(drop)
+    }
+
     /// The client's pixels from its origin, `width × height`.
     pub fn frame(&self, (width, height): (u32, u32)) -> Result<RgbImage> {
         let frame = window_capture::capture(
