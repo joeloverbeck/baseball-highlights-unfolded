@@ -28,6 +28,15 @@ fn market_takes_only_the_python_routes_flags() {
 }
 
 #[test]
+fn the_default_buy_round_takes_only_the_python_routes_flags() {
+    assert!(refuse(&["buy-round", "--seats-only"]).contains("unexpected argument '--seats-only'"));
+    assert!(
+        refuse(&["buy-round", "--executable"]).contains("a value is required for '--executable")
+    );
+    assert!(refuse(&["buy-round", "extra"]).contains("unexpected argument 'extra'"));
+}
+
+#[test]
 fn the_camera_takes_a_binary_and_a_collection() {
     assert!(
         refuse(&["camera", "--executable", "x"]).contains("unexpected argument '--executable'")
@@ -61,4 +70,12 @@ fn without_a_display_each_route_says_how_to_launch() {
             )
         );
     }
+}
+
+#[test]
+fn without_a_display_the_default_buy_round_says_how_to_launch() {
+    assert_eq!(
+        without_a_display("buy-round"),
+        "Launch through scripts/native-buy-round to start the isolated display.\n"
+    );
 }

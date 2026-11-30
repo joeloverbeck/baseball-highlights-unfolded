@@ -71,9 +71,24 @@ pub fn capture_when(
     parts: &[Part],
     before: Option<&RgbImage>,
     timeout: Duration,
-    mut grab: impl FnMut() -> Result<RgbImage>,
+    grab: impl FnMut() -> Result<RgbImage>,
 ) -> Result<RgbImage> {
-    if before.is_some_and(|before| first_failure(parts, before).is_none()) {
+    capture_until(path, before, timeout, grab, |image| {
+        first_failure(parts, image)
+    })
+}
+
+/// [`capture_when`] for a check that is not a named frame check, such as a reading
+/// beside a face measured on an earlier frame: `check` returns the name of the part
+/// a frame fails, or nothing when the frame passes.
+pub fn capture_until(
+    path: &Path,
+    before: Option<&RgbImage>,
+    timeout: Duration,
+    mut grab: impl FnMut() -> Result<RgbImage>,
+    mut check: impl FnMut(&RgbImage) -> Option<&'static str>,
+) -> Result<RgbImage> {
+    if before.is_some_and(|before| check(before).is_none()) {
         bail!(
             "The checks for {} already held before the input, so they cannot show it",
             path.display()
@@ -83,7 +98,7 @@ pub fn capture_when(
     let description = format!("the expected frame. See {}", path.display());
     let result = wait_checked(&description, timeout, || {
         let frame = grab()?;
-        let found = match first_failure(parts, &frame) {
+        let found = match check(&frame) {
             Some(part) => Err(part),
             None => Ok(frame.clone()),
         };

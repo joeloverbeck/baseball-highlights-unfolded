@@ -36,6 +36,32 @@ pub const REGISTRY: &[FrameCheck] = &[
         python: "native_market.review_window's closure rendered",
         parts: crate::market::RENDERED,
     },
+    FrameCheck {
+        name: "signing.pending_demotion",
+        python: "native_signing.review_window's closure pending_faces \
+                 (and review_recovery_and_pass's ready lambda)",
+        parts: crate::signing::PENDING_DEMOTION,
+    },
+    FrameCheck {
+        name: "signing.finish_buttons",
+        python: "native_signing.review_window's len(finish_buttons(frame(), scale)) == 2",
+        parts: crate::signing::FINISH_BUTTONS,
+    },
+    FrameCheck {
+        name: "buy_round.opening",
+        python: "native_buy_round.smoke's opening.png lambda (red of (966, 628) > 230)",
+        parts: crate::default_round::OPENING,
+    },
+    FrameCheck {
+        name: "buy_round.finished",
+        python: "native_buy_round.smoke's closure completed_matchup",
+        parts: crate::default_round::FINISHED,
+    },
+    FrameCheck {
+        name: "buy_round.history",
+        python: "native_buy_round.smoke's history.png lambda (not completed_matchup)",
+        parts: crate::default_round::HISTORY,
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static FrameCheck> {

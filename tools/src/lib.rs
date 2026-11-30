@@ -8,11 +8,13 @@
 pub mod buy_round;
 pub mod camera;
 pub mod checks;
+pub mod default_round;
 pub mod desktop;
 pub mod frame_check;
 pub mod market;
 pub mod order;
 pub mod seat;
+pub mod signing;
 pub mod source;
 pub mod wait;
 
