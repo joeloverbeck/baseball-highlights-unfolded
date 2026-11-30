@@ -59,6 +59,20 @@ fn run(command: &mut Command, timeout: Duration) -> Result<Output> {
     Ok(child.wait_with_output()?)
 }
 
+/// `(x, y, width, height)` of `window`, as `xdotool getwindowgeometry --shell` reports it.
+fn geometry(window: &str) -> Result<(i32, i32, i32, i32)> {
+    let geometry = xdotool(&["getwindowgeometry", "--shell", window])?;
+    let field = |key: &str| -> Result<i32> {
+        geometry
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .context("xdotool did not report the window geometry")?
+            .parse()
+            .context("xdotool reported an invalid window geometry")
+    };
+    Ok((field("X")?, field("Y")?, field("WIDTH")?, field("HEIGHT")?))
+}
+
 /// Refuse to run without the isolated display, or on one smaller than `minimum`.
 pub fn check_display(launcher: &str, minimum: (u32, u32)) -> Result<()> {
     let display = std::env::var("DISPLAY")
@@ -257,16 +271,7 @@ impl Desktop {
             ])?;
         }
         xdotool(&["windowraise", &window, "windowfocus", "--sync", &window])?;
-        let geometry = xdotool(&["getwindowgeometry", "--shell", &window])?;
-        let field = |key: &str| -> Result<i32> {
-            geometry
-                .lines()
-                .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-                .context("xdotool did not report the window geometry")?
-                .parse()
-                .context("xdotool reported an invalid window geometry")
-        };
-        let (x, y, width, height) = (field("X")?, field("Y")?, field("WIDTH")?, field("HEIGHT")?);
+        let (x, y, width, height) = geometry(&window)?;
         ensure!(
             (width, height) == (GAME_SIZE.0 as i32, GAME_SIZE.1 as i32),
             "Expected the default 1280x800 window, found {width}x{height}"
@@ -286,8 +291,24 @@ impl Desktop {
         })
     }
 
-    /// Resize the client and wait until X11 reports the new size.
+    /// Resize the client and wait until it reports the new size.
     pub fn resize(&self, (width, height): (u32, u32)) -> Result<()> {
+        self.resize_to(
+            (width, height),
+            None,
+            &format!("an actual {width} × {height} client"),
+        )
+    }
+
+    /// Resize the client to `size`, then wait, as `description`, until xdotool reports
+    /// that size and, when `origin` is given, that position: Python's wait on
+    /// `client_bounds(window)`. A timeout names the part that last failed.
+    pub fn resize_to(
+        &self,
+        (width, height): (u32, u32),
+        origin: Option<(i32, i32)>,
+        description: &str,
+    ) -> Result<()> {
         let window = self.window.to_string();
         xdotool(&[
             "windowsize",
@@ -296,15 +317,17 @@ impl Desktop {
             &width.to_string(),
             &height.to_string(),
         ])?;
-        wait_for(
-            &format!("an actual {width} × {height} client"),
-            TIMEOUT,
-            || {
-                let geometry = self.connection.get_geometry(self.window)?.reply()?;
-                Ok((u32::from(geometry.width), u32::from(geometry.height)) == (width, height))
-                    .map(|done| done.then_some(()))
-            },
-        )
+        let size = (i32::try_from(width)?, i32::try_from(height)?);
+        wait::wait_checked(description, TIMEOUT, || {
+            let (x, y, width, height) = geometry(&window)?;
+            Ok(if (width, height) != size {
+                Err("size")
+            } else if origin.is_some_and(|origin| (x, y) != origin) {
+                Err("position")
+            } else {
+                Ok(())
+            })
+        })
     }
 
     /// The client's pixels from its origin, `width × height`.
@@ -363,6 +386,19 @@ impl Desktop {
             &button,
         ])?;
         pause(Duration::from_millis(350))
+    }
+
+    /// Move the pointer to client pixel `(x, y)` without pressing, as Python's `move`.
+    pub fn move_pointer(&self, (x, y): (i64, i64)) -> Result<()> {
+        let window = self.window.to_string();
+        xdotool(&[
+            "mousemove",
+            "--window",
+            &window,
+            &x.to_string(),
+            &y.to_string(),
+        ])
+        .map(drop)
     }
 
     /// Press keys on the focused window, as `xdotool key` names them.

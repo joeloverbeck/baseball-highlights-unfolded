@@ -6,10 +6,11 @@
 //! fixture's public revenue ledger, the chooser's two actions, an unchanged save while
 //! the page is hovered and clicked, and the saved first buyer.
 use crate::{
-    checks::{Part, more_colours_than, pixel, point},
+    buy_round::{self, MODE, TITLE, position},
+    checks::{GOLD, Part, more_colours_than, pixel, point},
     desktop::{self, Desktop, Launch},
-    seat::{self, ManagerSeat, Transcript},
-    source::{Executable, root},
+    seat::{self, ManagerSeat, Target, Transcript, controls},
+    source::{Executable, evidence_directory},
     wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, ensure};
@@ -20,12 +21,8 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-use unfolded_seat_protocol::{Request, Status};
 
 const LAUNCHER: &str = "scripts/native-buy-round --order";
-const FIXTURE: &str = "tests/fixtures/expert-game-two-start.json";
-const MODE: &[&str] = &["--review-buy-round"];
-const TITLE: &str = "Baseball Highlights / Expert Buy Round";
 
 /// The fixture's public revenue ledger, in In Play order.
 const CONTRIBUTORS: [(&str, u64, [(&str, u64); 6]); 2] = [
@@ -56,7 +53,6 @@ const CONTRIBUTORS: [(&str, u64, [(&str, u64); 6]); 2] = [
 ];
 
 const LEDGER: [u8; 3] = [36, 59, 64];
-const GOLD: [u8; 3] = [245, 199, 122];
 
 /// The purchase-order page as its chooser sees it: the revenue ledger, a rendered
 /// offer face and both first-buyer actions available. Python's
@@ -99,11 +95,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         desktop::check_display(LAUNCHER, (3840, 2160))?;
     }
     let executable = Executable::select(args.executable.as_deref(), None)?;
-    let evidence = tempfile::Builder::new()
-        .prefix("baseball-purchase-order.")
-        .rand_bytes(8)
-        .tempdir()?
-        .keep();
+    let evidence = evidence_directory("baseball-purchase-order.")?;
     println!("Evidence {}", evidence.display());
     executable.record(&evidence)?;
     for (first, size) in [(First::Sf, (1080, 720)), (First::Ny, (3840, 2160))] {
@@ -171,7 +163,7 @@ struct Run<'a> {
 }
 
 fn fixture() -> Result<Vec<u8>> {
-    let path = root().join(FIXTURE);
+    let path = buy_round::fixture();
     fs::read(&path).with_context(|| format!("Cannot read {}", path.display()))
 }
 
@@ -204,12 +196,7 @@ impl Run<'_> {
                 view["decision"] == decision,
                 "Only the chooser may change the order"
             );
-            let controls = initial["table"]["controls"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let choices: BTreeSet<_> = controls
-                .iter()
+            let choices: BTreeSet<_> = controls(&initial)
                 .filter_map(|control| control["choice"].as_str())
                 .filter(|choice| choice.starts_with("buy-first-"))
                 .collect();
@@ -251,9 +238,7 @@ impl Run<'_> {
                 }
             }
             ensure!(
-                controls
-                    .iter()
-                    .all(|control| control["component"].is_null()),
+                controls(&initial).all(|control| control["component"].is_null()),
                 "Order information should not advertise inspection actions"
             );
             ensure!(
@@ -261,17 +246,10 @@ impl Run<'_> {
                 "Observing earnings changed the save"
             );
         }
-        let revision = seats[0].observe()?["revision"]
-            .as_u64()
-            .context("The chooser's observation has no revision")?;
-        seats[0].request(
-            &Request::Activate {
-                revision,
-                component: None,
-                choice: Some(format!("buy-first-{}", self.first.label())),
-            },
-            Status::Activated,
-        )?;
+        // Python's route pressed the choice without `activate`'s reachability check.
+        let revision = seat::revision(&seats[0].observe()?)?;
+        let choice = format!("buy-first-{}", self.first.label());
+        seats[0].press(revision, Target::Choice(&choice))?;
         let buyer = self.first.buyer();
         for seat in &mut seats {
             let reply = seat.observe()?;
@@ -332,14 +310,8 @@ impl Run<'_> {
         desktop.click(at(x, y), 1)?;
         let buyer = self.first.buyer();
         wait_for("the selected order to be saved", TIMEOUT, || {
-            Ok((first_buyer(&save)? == buyer).then_some(()))
+            Ok((position(&save)?["first_buyer"] == buyer).then_some(()))
         })?;
         Ok(())
     }
-}
-
-fn first_buyer(save: &Path) -> Result<Value> {
-    let record: Value = serde_json::from_slice(&fs::read(save)?)
-        .with_context(|| format!("Cannot read the save {}", save.display()))?;
-    Ok(record["payload"]["position"]["first_buyer"].clone())
 }

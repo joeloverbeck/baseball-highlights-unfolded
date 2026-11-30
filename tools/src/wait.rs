@@ -1,7 +1,7 @@
 //! Polling waits. With `BASEBALL_NATIVE_TIMINGS=1` each reports how long it took,
 //! including a wait that timed out, as `Waited 2.203 s for …`.
 use crate::checks::{Part, first_failure};
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use image::RgbImage;
 use std::{
     path::Path,
@@ -45,6 +45,21 @@ pub fn wait_for<T>(
     })
 }
 
+/// [`wait_for`] for a probe made of named parts: `probe` returns what it found, or
+/// the name of the part that did not hold. Any failure, a timeout included, names
+/// the part that last failed: `Timed out waiting for … (last frame failed: help)`.
+pub fn wait_checked<T>(
+    description: &str,
+    timeout: Duration,
+    mut probe: impl FnMut() -> Result<Result<T, &'static str>>,
+) -> Result<T> {
+    let mut failed = None;
+    wait_for(description, timeout, || {
+        Ok(probe()?.map_err(|part| failed = Some(part)).ok())
+    })
+    .map_err(|error| anyhow!("{error} (last frame failed: {})", failed.unwrap_or("None")))
+}
+
 /// Grab frames until one passes every part of `parts`, and keep the last frame
 /// grabbed at `path`, whether or not the wait succeeded. A timeout names the first
 /// part the last frame failed.
@@ -65,20 +80,18 @@ pub fn capture_when(
         );
     }
     let mut latest = None;
-    let mut failed = None;
     let description = format!("the expected frame. See {}", path.display());
-    let result = wait_for(&description, timeout, || {
+    let result = wait_checked(&description, timeout, || {
         let frame = grab()?;
-        failed = first_failure(parts, &frame);
-        let found = failed.is_none().then(|| frame.clone());
+        let found = match first_failure(parts, &frame) {
+            Some(part) => Err(part),
+            None => Ok(frame.clone()),
+        };
         latest = Some(frame);
         Ok(found)
     });
     if let Some(frame) = &latest {
         frame.save(path)?;
     }
-    result.map_err(|error| {
-        let failed = failed.unwrap_or("None");
-        anyhow::anyhow!("{error} (last frame failed: {failed})")
-    })
+    result
 }
