@@ -790,16 +790,18 @@ def visitor_save_desktop(executable, assets, root, size, pending, source, expect
             require(save.read_bytes() == glove, "Selecting a Save target changed the save")
             click(window, at(1702, 720))
             wait_for(lambda: save.read_bytes() == final, "Use Glove")
-        # A tie opens the extra-inning commitment instead of the final Scorebook.
-        def outcome(image):
+        # A tie opens the extra-inning desk, which lacks the regulation features
+        # capture_review waits for, instead of the final Scorebook.
+        def outcome(seat):
             if tied:
-                return extra_commitment_opened(image)
-            return image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER
-        label = "extra-commitment" if tied else "final"
-        capture(f"visitor-{label}", outcome)
+                capture_when(bounds, root / f"{seat}-extra-commitment.png", extra_commitment_opened)
+            else:
+                capture(f"{seat}-final", lambda image: image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER)
+
+        outcome("visitor")
     with open_seat("ny", "home-reopened") as (_, window, _):
         resize(window)
-        capture(f"home-{label}", outcome)
+        outcome("home")
         require(save.read_bytes() == final, "Reopening the result changed the save")
 
 
