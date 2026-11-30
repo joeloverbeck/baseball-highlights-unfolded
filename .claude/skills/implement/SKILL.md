@@ -14,7 +14,7 @@ For work that changes unfolded-tabletop, use the [shared compatibility instructi
 
 For visual work, start with filenames, diff stats, and targeted excerpts. Reserve tool output for the captures needed to verify the affected behavior.
 
-Before editing a native decision transition, record the choices and inspections available to each affected seat at the fixed point. Replay that position on the candidate before the full smoke. When returning from a read-only inspection, verify the pending decision, any selected card, and the save bytes match their state before inspection.
+Before editing a native decision transition, record the choices and inspections available to each affected seat at the fixed point. `--agent-seat` with `--seed` prints a seat's view of a seeded position as JSON. Replay that position on the candidate before the full smoke. When returning from a read-only inspection, verify the pending decision, any selected card, and the save bytes match their state before inspection.
 
 For animated transitions, read the [decision and motion rules](../../../docs/foundation/design.md). Before editing, record what each seat can see and do during each affected beat, the legal action you will exercise while motion is active, what **Skip** exposes, and the final position the spec or parent requires for this ticket. At minimum size, exercise the action during motion and check the widest affected label and reveal timing in both the in-progress and settled frames. Verify the specified final position at the approved sizes before exact review.
 
@@ -22,7 +22,7 @@ Before changing a native decision layout, open the selected frame and any accomp
 
 Call the Skill tool with "tdd" where possible, at pre-agreed seams.
 
-Run typechecking regularly, single test files regularly, and the full test suite once at the end. For desktop changes, choose the native route before running the smoke. Start with the affected decision, the most demanding window sizes, and one neighboring decision the change could disturb. Expand to the broader matrix when the change reaches those behaviors or the approved spec calls for it. Use [native wait timings](../../../README.md#repository-checks) to localize a stall. Before exact review, complete the affected routes at the sizes in the approved spec, including default and minimum, and include the most demanding rendered position in the review brief.
+Run typechecking regularly, single test files regularly, and `scripts/check` on the commit you hand off. Run a native sweep from a committed tree, or pass `--executable`, so `source.txt` names the tested commit. For desktop changes, choose the native route before running the smoke. Start with the affected decision, the most demanding window sizes, and one neighboring decision the change could disturb. Expand to the broader matrix when the change reaches those behaviors or the approved spec calls for it. Use [native wait timings](../../../README.md#repository-checks) to localize a stall. Before exact review, complete the affected routes at the sizes in the approved spec, including default and minimum, and include the most demanding rendered position in the review brief.
 
 When changing system registration or resources shared by desktop and headless seats, run the [headless tabletop tests](../../../README.md#repository-checks) before the native smoke.
 

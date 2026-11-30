@@ -159,6 +159,8 @@ pub(super) fn draw_fitted(
     let fixed = |index: usize| (2. * ROW_PADDING + rule_width(index)) * scale;
     let fixed_total = (0..count).map(fixed).sum::<f32>();
     let share = (minimum - 2. * FRAME_BORDER * scale - fixed_total) / count as f32;
+    // A basis of 0 with an automatic minimum lets a row outgrow the frame, which
+    // then clips it, so each row is sized from its content with the share as a floor.
     rows(parent, prints, player, scale, |index| {
         (Val::Auto, px(fixed(index) + share))
     });
