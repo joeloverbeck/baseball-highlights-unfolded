@@ -40,8 +40,9 @@ elif [ "${1-}" = --signing ]; then
     screen=3840x2160x24
 elif [ "${1-}" = --market ]; then
     shift
-    script=scripts/native_market.py
-    screen=3840x2160x24
+    # The Rust harness (#120) replaces scripts/native_market.py's route here.
+    exec timeout "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 3840x2160x24 -dpi 96" \
+        cargo run --locked --quiet -p baseball-tools -- market "$@"
 elif [ "${1-}" = --full-market ]; then
     shift
     script=scripts/native_full_market.py

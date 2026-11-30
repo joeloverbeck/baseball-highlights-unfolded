@@ -44,6 +44,13 @@ fn without_a_display_the_start_game_route_says_how_to_launch() {
 }
 
 #[test]
+fn market_takes_only_the_python_routes_flags() {
+    assert!(refuse(&["market", "--seats-only"]).contains("unexpected argument '--seats-only'"));
+    assert!(refuse(&["market", "--assets"]).contains("a value is required for '--assets"));
+    assert!(refuse(&["market", "extra"]).contains("unexpected argument 'extra'"));
+}
+
+#[test]
 fn the_camera_takes_a_binary_and_a_collection() {
     assert!(
         refuse(&["camera", "--executable", "x"]).contains("unexpected argument '--executable'")
@@ -55,16 +62,26 @@ fn an_unknown_route_is_refused() {
     assert!(refuse(&["--game-one"]).contains("unexpected argument '--game-one'"));
 }
 
-#[test]
-fn without_a_display_the_order_route_says_how_to_launch() {
+/// The message a route gives, and its exit status 1, when run without the display
+/// its launcher starts.
+fn without_a_display(route: &str) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
-        .args(["order", "--executable", "/bin/true"])
+        .args([route, "--executable", "/bin/true"])
         .env_remove("DISPLAY")
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        "Launch through scripts/native-buy-round --order to start the isolated display.\n"
-    );
+    assert_eq!(output.status.code(), Some(1), "{route}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn without_a_display_each_route_says_how_to_launch() {
+    for route in ["order", "market"] {
+        assert_eq!(
+            without_a_display(route),
+            format!(
+                "Launch through scripts/native-buy-round --{route} to start the isolated display.\n"
+            )
+        );
+    }
 }

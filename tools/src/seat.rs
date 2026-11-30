@@ -80,11 +80,33 @@ pub fn command(
     command
 }
 
+/// The controls a seat's reply lists in `table.controls`, or none.
+pub fn controls(reply: &Value) -> impl Iterator<Item = &Value> {
+    reply["table"]["controls"].as_array().into_iter().flatten()
+}
+
+/// The revision a seat's reply was observed at.
+pub fn revision(reply: &Value) -> Result<u64> {
+    reply["revision"]
+        .as_u64()
+        .context("The seat's observation has no revision")
+}
+
 /// A control a seat presses, by its component or its choice.
 #[derive(Clone, Copy)]
 pub enum Target<'a> {
     Component(&'a str),
     Choice(&'a str),
+}
+
+impl<'a> Target<'a> {
+    /// The control member that names this target, and the name.
+    fn member(self) -> (&'static str, &'a str) {
+        match self {
+            Self::Component(name) => ("component", name),
+            Self::Choice(name) => ("choice", name),
+        }
+    }
 }
 
 /// One manager-seat process and its session. Not the rules library's `Seat`, the
@@ -211,33 +233,28 @@ impl ManagerSeat {
     /// position, and return the observation that follows.
     pub fn activate(&mut self, target: Target<'_>) -> Result<Value> {
         let before = self.observe()?;
-        let (kind, name) = match target {
-            Target::Component(name) => ("component", name),
-            Target::Choice(name) => ("choice", name),
-        };
-        let reachable = before["table"]["controls"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|control| control[kind] == name)
+        let (member, name) = target.member();
+        let reachable = controls(&before)
+            .find(|control| control[member] == name)
             .is_some_and(|control| control["on_screen"] == true);
-        ensure!(reachable, "{} cannot reach {kind} {name}", self.name);
-        let revision = before["revision"]
-            .as_u64()
-            .context("The seat's observation has no revision")?;
-        let (component, choice) = match target {
-            Target::Component(name) => (Some(name.to_owned()), None),
-            Target::Choice(name) => (None, Some(name.to_owned())),
-        };
-        let after = self.request(
+        ensure!(reachable, "{} cannot reach {member} {name}", self.name);
+        let after = self.press(revision(&before)?, target)?;
+        Ok(after["observation"].clone())
+    }
+
+    /// Send `activate` for `target` at `revision` and require `activated`, without
+    /// [`activate`](Self::activate)'s reachability check.
+    pub fn press(&mut self, revision: u64, target: Target<'_>) -> Result<Value> {
+        let (member, name) = target.member();
+        let named = |wanted| (member == wanted).then(|| name.to_owned());
+        self.request(
             &Request::Activate {
                 revision,
-                component,
-                choice,
+                component: named("component"),
+                choice: named("choice"),
             },
             Status::Activated,
-        )?;
-        Ok(after["observation"].clone())
+        )
     }
 
     /// Observe the settled, current position: settle first if the seat is still moving.
