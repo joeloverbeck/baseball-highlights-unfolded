@@ -9,10 +9,10 @@
 //! keyboard travel, the primary Use Glove click and the resolved stadium. Its points
 //! are the selected 1920 × 1080 match study's, as `design_point` scales them.
 use crate::{
-    checks::{Bounds, Part, crop_resize, design_point, design_rect, pixel, same_within},
+    checks::{Bounds, GOLD, Part, crop_resize, design_point, design_rect, pixel, same_within},
     desktop::{self, Desktop, Launch},
-    seat::{self, ManagerSeat, Transcript, truthy},
-    source::{Executable, root},
+    seat::{self, ManagerSeat, Target, Transcript, truthy},
+    source::{Executable, evidence_directory, root},
     wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -33,7 +33,6 @@ const FIXTURE: &str = "tests/fixtures/expert-game-two-start.json";
 const COMMIT: &str = "commit-glove-target";
 
 const PAPER: [u8; 3] = [235, 214, 176];
-const GOLD: [u8; 3] = [245, 199, 122];
 const BOARD: [u8; 3] = [21, 40, 47];
 const HELP: [[u8; 3]; 2] = [[248, 238, 217], [237, 220, 186]];
 const PANEL: [u8; 3] = [32, 56, 62];
@@ -270,11 +269,7 @@ impl Fixture {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
-    let evidence = tempfile::Builder::new()
-        .prefix("baseball-native-glove.")
-        .rand_bytes(8)
-        .tempdir()?
-        .keep();
+    let evidence = evidence_directory("baseball-native-glove.")?;
     println!("Native Glove evidence in {}", evidence.display());
     desktop::check_display(LAUNCHER, SIZES[1])?;
     let executable = Executable::select(args.executable.as_deref(), None)?;
@@ -325,48 +320,10 @@ fn open_seat(
     ManagerSeat::open(command, name, &log, transcript)
 }
 
-fn activate(revision: u64, kind: &str, name: &str) -> Request {
-    let name = Some(name.to_owned());
-    match kind {
-        "component" => Request::Activate {
-            revision,
-            component: name,
-            choice: None,
-        },
-        _ => Request::Activate {
-            revision,
-            component: None,
-            choice: name,
-        },
-    }
-}
-
-/// The on-screen control whose `kind` (`component` or `choice`) is `name`.
+/// The on-screen control whose `kind` (`component` or `choice`) is `name`: Python's
+/// `control(reply, kind, name)`.
 fn control<'a>(reply: &'a Value, kind: &str, name: &str) -> Option<&'a Value> {
-    reply["table"]["controls"]
-        .as_array()?
-        .iter()
-        .find(|item| item[kind] == name && truthy(&item["on_screen"]))
-}
-
-/// Python's `native_game_two.activate`: observe, require the control on screen,
-/// activate it at the observed revision and return the new observation.
-fn choose(seat: &mut ManagerSeat, label: &str, kind: &str, name: &str) -> Result<Value> {
-    let before = seat.observe()?;
-    let reachable = before["table"]["controls"]
-        .as_array()
-        .and_then(|controls| controls.iter().find(|item| item[kind] == name))
-        .is_some_and(|item| truthy(&item["on_screen"]));
-    ensure!(reachable, "{label} cannot reach {kind} {name}");
-    let request = activate(revision_of(&before)?, kind, name);
-    let after = seat.request(&request, Status::Activated)?;
-    Ok(after["observation"].clone())
-}
-
-fn revision_of(reply: &Value) -> Result<u64> {
-    reply["revision"]
-        .as_u64()
-        .context("The seat's reply has no revision")
+    seat::controls(reply).find(|item| item[kind] == name && truthy(&item["on_screen"]))
 }
 
 /// A value as Python's f-string writes it: a string without its quotes.
@@ -376,22 +333,22 @@ fn plain(value: &Value) -> String {
         .map_or_else(|| value.to_string(), str::to_owned)
 }
 
-/// Sign the card in market slot five, demote `demotion` and pass.
+/// Python's `native_game_two.purchase`: sign the card in market slot five, demote
+/// `demotion` and pass.
 fn purchase(
     seat: &mut ManagerSeat,
-    label: &str,
     identity: &str,
     demotion: &str,
     replacement: &str,
 ) -> Result<()> {
-    let market = choose(seat, label, "component", "inspect-slot-5")?;
+    let market = seat.activate(Target::Component("inspect-slot-5"))?;
     let card = market["offers"][4]["player"]["card"].clone();
     ensure!(
         card["identity"] == identity,
         "Expected {identity} in slot five"
     );
     let instance = plain(&card["instance"]);
-    let signed = choose(seat, label, "choice", &format!("sign-5-{instance}"))?;
+    let signed = seat.activate(Target::Choice(&format!("sign-5-{instance}")))?;
     let events = signed["events"].as_array();
     ensure!(
         events
@@ -406,19 +363,16 @@ fn purchase(
         .and_then(|eligible| eligible.iter().find(|card| card["identity"] == demotion))
         .with_context(|| format!("{demotion} is missing from the eligible demotions"))?;
     let instance = plain(&demoted["instance"]);
-    choose(seat, label, "component", &format!("inspect-{demotion}"))?;
-    choose(
-        seat,
-        label,
-        "choice",
-        &format!("demote-{demotion}-{instance}"),
-    )?;
-    choose(seat, label, "choice", "pass").map(drop)
+    seat.activate(Target::Component(&format!("inspect-{demotion}")))?;
+    seat.activate(Target::Choice(&format!("demote-{demotion}-{instance}")))?;
+    seat.activate(Target::Choice("pass")).map(drop)
 }
 
-fn play(seat: &mut ManagerSeat, label: &str, identity: &str) -> Result<()> {
-    choose(seat, label, "component", &format!("inspect-{identity}"))?;
-    choose(seat, label, "choice", &format!("play-{identity}")).map(drop)
+/// Python's `native_game_two.play`: inspect the card in hand, then play it.
+fn play(seat: &mut ManagerSeat, identity: &str) -> Result<()> {
+    seat.activate(Target::Component(&format!("inspect-{identity}")))?;
+    seat.activate(Target::Choice(&format!("play-{identity}")))
+        .map(drop)
 }
 
 /// Open the fixture at SF's pending Glove decision and return that save.
@@ -455,13 +409,13 @@ fn prepare_pending(
             "ny",
             &mode,
         )?;
-        choose(&mut sf, "sf", "choice", "buy-first-sf")?;
-        purchase(&mut sf, "sf", "FA-065", "ST-004", "FA-067")?;
-        purchase(&mut seat, "ny", "FA-067", "ST-056", "FA-068")?;
-        choose(&mut sf, "sf", "choice", "start-game-two")?;
-        play(&mut sf, "sf", "ST-013")?;
-        play(&mut seat, "ny", "FA-067")?;
-        play(&mut sf, "sf", "FA-065")?;
+        sf.activate(Target::Choice("buy-first-sf"))?;
+        purchase(&mut sf, "FA-065", "ST-004", "FA-067")?;
+        purchase(&mut seat, "FA-067", "ST-056", "FA-068")?;
+        sf.activate(Target::Choice("start-game-two"))?;
+        play(&mut sf, "ST-013")?;
+        play(&mut seat, "FA-067")?;
+        play(&mut sf, "FA-065")?;
         ny = Some(seat);
     }
     ensure!(
@@ -478,7 +432,7 @@ fn prepare_pending(
 
 /// Require `commit-glove-target` at `revision` to be refused for `reason`.
 fn refused(seat: &mut ManagerSeat, revision: u64, reason: &str) -> Result<()> {
-    match seat.request(&activate(revision, "choice", COMMIT), Status::Activated) {
+    match seat.press(revision, Target::Choice(COMMIT)) {
         Ok(_) => bail!("{COMMIT} took effect when it should have been refused"),
         Err(error) => {
             let error = format!("{error:#}");
@@ -534,7 +488,7 @@ impl Branch<'_> {
         let mut ny = self.seat(&save, &transcript, "ny", &mode)?;
         let (start, observer) = (sf.observe()?, ny.observe()?);
         let (view, other) = (&start["observation"], &observer["observation"]);
-        let revision = revision_of(&start)?;
+        let revision = seat::revision(&start)?;
         ensure!(
             view["field"] == other["field"] && other["decision"].is_null(),
             "NY must see the same public field and wait for SF"
@@ -674,8 +628,7 @@ impl Branch<'_> {
                     "The practice preview must identify the runner scoring from second"
                 );
             }
-            let preview =
-                sf.request(&activate(revision, "component", &action), Status::Activated)?;
+            let preview = sf.press(revision, Target::Component(&action))?;
             ensure!(
                 preview["observation"] == *view
                     && preview["revision"] == revision
@@ -691,15 +644,15 @@ impl Branch<'_> {
         }
 
         // Re-select the branch, then commit exactly once with its original revision.
-        sf.request(
-            &activate(revision, "component", &format!("glove-hit-box-{target}")),
-            Status::Activated,
+        sf.press(
+            revision,
+            Target::Component(&format!("glove-hit-box-{target}")),
         )?;
         ensure!(
             ny.observe()?["observation"] == *other,
             "SF's preview changed NY's view"
         );
-        let committed = sf.request(&activate(revision, "choice", COMMIT), Status::Activated)?;
+        let committed = sf.press(revision, Target::Choice(COMMIT))?;
         let seen = ny.observe()?;
         let last = committed["observation"].clone();
         let field = &last["field"];
@@ -792,7 +745,7 @@ impl Branch<'_> {
             fs::read(&save)? == committed_bytes && committed_bytes != self.pending,
             "A stale activation changed the save"
         );
-        refused(&mut ny, revision_of(&committed)?, "unavailable")?;
+        refused(&mut ny, seat::revision(&committed)?, "unavailable")?;
         ny.quit()?;
         sf.quit()?;
 
@@ -803,7 +756,7 @@ impl Branch<'_> {
             result["observation"] == last,
             "Reopen lost the committed field"
         );
-        refused(&mut reopened, revision_of(&result)?, "unavailable")?;
+        refused(&mut reopened, seat::revision(&result)?, "unavailable")?;
         ensure!(
             fs::read(&save)? == committed_bytes,
             "Repeated activation changed the save"
@@ -848,7 +801,9 @@ impl Branch<'_> {
                 .assets(self.assets)
                 .origin((0, 0)),
         )?;
-        desktop.resize(size)?;
+        let (width, height) = size;
+        let description = format!("an actual {width} × {height} X11 client");
+        desktop.resize_to(size, Some((0, 0)), &description)?;
         desktop.focus()?;
         Ok(desktop)
     }

@@ -9,6 +9,10 @@ use std::collections::HashSet;
 
 pub type Part = (&'static str, fn(&RgbImage) -> bool);
 
+/// The gold of the game's actions and of a hovered face's outline, as the Python
+/// routes read it.
+pub const GOLD: [u8; 3] = [245, 199, 122];
+
 pub struct FrameCheck {
     pub name: &'static str,
     /// The Python check this one replaces, for the migration record.
@@ -35,6 +39,16 @@ pub const REGISTRY: &[FrameCheck] = {
             name: "order.chooser_ready",
             python: "native_purchase_order.order_ready(image, chooser=True)",
             parts: crate::order::CHOOSER_READY,
+        },
+        FrameCheck {
+            name: "market.card_boxes",
+            python: "native_market.card_boxes",
+            parts: crate::market::CARD_BOXES,
+        },
+        FrameCheck {
+            name: "market.rendered",
+            python: "native_market.review_window's closure rendered",
+            parts: crate::market::RENDERED,
         },
         FrameCheck {
             name: "glove.no_choices",
@@ -106,7 +120,6 @@ pub const REGISTRY: &[FrameCheck] = {
         review!("glove.resolved_2", "resolved, box 2", glove::RESOLVED[1]),
     ]
 };
-
 pub fn find(name: &str) -> Option<&'static FrameCheck> {
     REGISTRY.iter().find(|check| check.name == name)
 }
