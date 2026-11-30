@@ -116,7 +116,22 @@ fn which(command: &str, search: Option<OsString>) -> Option<PathBuf> {
 mod tests {
     use super::record;
     use crate::sha256_hex;
-    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::Path,
+        sync::{Mutex, MutexGuard},
+    };
+
+    /// One test at a time writes and runs a script. A process forked by another
+    /// test thread while a script is still open for writing would make running it
+    /// fail with "Text file busy".
+    fn serial() -> MutexGuard<'static, ()> {
+        static SCRIPTS: Mutex<()> = Mutex::new(());
+        SCRIPTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 
     fn script(directory: &Path, name: &str, body: &str) -> String {
         let path = directory.join(name);
@@ -128,6 +143,7 @@ mod tests {
 
     #[test]
     fn records_the_resolved_build_and_accepts_the_same_record_again() {
+        let _serial = serial();
         let directory = tempfile::tempdir().unwrap();
         let bin = directory.path().join("bin");
         fs::create_dir(&bin).unwrap();
@@ -153,6 +169,7 @@ mod tests {
 
     #[test]
     fn refuses_an_existing_record_of_a_different_build() {
+        let _serial = serial();
         let directory = tempfile::tempdir().unwrap();
         script(
             directory.path(),
@@ -176,6 +193,7 @@ mod tests {
 
     #[test]
     fn records_the_version_as_python_read_and_stripped_it() {
+        let _serial = serial();
         let directory = tempfile::tempdir().unwrap();
         script(
             directory.path(),
@@ -194,6 +212,7 @@ mod tests {
 
     #[test]
     fn refuses_a_missing_executable() {
+        let _serial = serial();
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("photocraft.json");
         let error = record(&output, "photocraft-cli", Some(directory.path().into())).unwrap_err();
@@ -206,6 +225,7 @@ mod tests {
 
     #[test]
     fn refuses_an_executable_that_changes_while_it_is_recorded() {
+        let _serial = serial();
         let directory = tempfile::tempdir().unwrap();
         script(
             directory.path(),
