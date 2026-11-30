@@ -189,24 +189,33 @@ def close(game, window):
 def capture_when(table, path, ready, *, settled=None):
     """Capture `table` once `ready(image)` holds.
 
+    `ready` may instead map names to checks that must all hold, in order. A timeout
+    then names the first check the last frame failed.
+
     A single grab can catch a frame still being drawn. Pass `settled=True`, or a
     box within the capture, to also require that region to match the previous grab.
     """
+    checks = ready if isinstance(ready, dict) else {"ready": ready}
     latest = None
     previous = None
+    failed = None
 
     def frame():
-        nonlocal latest, previous
+        nonlocal latest, previous, failed
         latest = ImageGrab.grab(bbox=table, xdisplay=os.environ["DISPLAY"]).convert("RGB")
         if settled is not None:
             region = (latest if settled is True else latest.crop(settled)).tobytes()
             steady, previous = region == previous, region
             if not steady:
+                failed = "settled"
                 return None
-        return latest if ready(latest) else None
+        failed = next((name for name, check in checks.items() if not check(latest)), None)
+        return None if failed else latest
 
     try:
         return wait_for(frame, f"the expected frame. See {path}")
+    except RuntimeError as error:
+        raise RuntimeError(f"{error} (last frame failed: {failed})") from None
     finally:
         if latest is not None:
             latest.save(path)
