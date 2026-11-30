@@ -1,0 +1,24 @@
+#!/bin/sh
+# Run the Rust checks CI runs, in its order, and name the commit they checked.
+set -eu
+
+cd -- "$(dirname -- "$0")/.."
+commit=$(git rev-parse HEAD)
+edited=$(git status --porcelain --untracked-files=no)
+
+step() {
+    printf '\n== %s\n' "$1"
+    shift
+    "$@"
+}
+
+step "Check formatting" cargo fmt --check
+step "Test game rules, saves, and repository data" cargo test --locked --no-default-features
+step "Typecheck the Ubuntu app" cargo check --locked --all-targets
+step "Test tabletop input, labels, and playback" cargo test --locked --bin baseball-highlights-unfolded
+
+if [ -n "$edited" ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    printf '\nChecks passed on commit %s with uncommitted edits.\n' "$commit"
+else
+    printf '\nChecks passed on commit %s.\n' "$commit"
+fi

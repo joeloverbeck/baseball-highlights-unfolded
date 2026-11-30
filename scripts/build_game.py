@@ -28,3 +28,12 @@ def build():
         if cargo.wait() or executable is None:
             raise RuntimeError("Cargo failed to build the ordinary Ubuntu game")
     return executable
+
+
+def source():
+    """Name the checkout a fresh build compiled: its commit, and whether it had uncommitted edits."""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+
+    edited = " with uncommitted edits" if git("status", "--porcelain", "--untracked-files=no") else ""
+    return f"commit {git('rev-parse', 'HEAD')}{edited}"

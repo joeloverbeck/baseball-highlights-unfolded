@@ -186,12 +186,23 @@ def close(game, window):
         raise RuntimeError("Game did not exit successfully after the window close")
 
 
-def capture_when(table, path, ready):
+def capture_when(table, path, ready, *, settled=None):
+    """Capture `table` once `ready(image)` holds.
+
+    A single grab can catch a frame still being drawn. Pass `settled=True`, or a
+    box within the capture, to also require that region to match the previous grab.
+    """
     latest = None
+    previous = None
 
     def frame():
-        nonlocal latest
+        nonlocal latest, previous
         latest = ImageGrab.grab(bbox=table, xdisplay=os.environ["DISPLAY"]).convert("RGB")
+        if settled is not None:
+            region = (latest if settled is True else latest.crop(settled)).tobytes()
+            steady, previous = region == previous, region
+            if not steady:
+                return None
         return latest if ready(latest) else None
 
     try:

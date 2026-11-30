@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from build_game import source as build_source
 from native_buy_round import (
     GAME_SIZE, build, capture_when, check_display, click, close, launch, position, require, wait_for, xdotool,
 )
@@ -300,21 +301,9 @@ def buy_help_rows(image, desk):
 
 
 def settled_buy_help(bounds, path, desk, shown):
-    """Capture the Buy Row once two consecutive frames agree on the rail and `shown(rows)` holds.
-
-    A single grab can catch the help while its frame is still being drawn.
-    """
-    rail = desk.buy_help_rail()
-    previous = None
-
-    def ready(image):
-        nonlocal previous
-        crop = image.crop(rail)
-        same = previous is not None and crop.tobytes() == previous.tobytes()
-        previous = crop
-        return same and shown(buy_help_rows(image, desk))
-
-    return capture_when(bounds, path, ready)
+    """Capture the Buy Row once its help rail is settled and `shown(rows)` holds."""
+    return capture_when(bounds, path, lambda image: shown(buy_help_rows(image, desk)),
+                        settled=desk.buy_help_rail())
 
 
 def check_buy_help_fits(image, desk, slot, player):
@@ -1560,7 +1549,9 @@ def main():
                          help="Replay and resume the seed-53 regulation Buy Round")
     focused.add_argument("--earned-buy-round-after-extras", action="store_true",
                          help="Replay and resume the seed-61 Buy Round after the 16–14 finish")
-    parser.add_argument("--size", choices=sizes, help="Client size for a focused case (default 1080x720)")
+    parser.add_argument("--size", choices=sizes, action="append",
+                        help="Client size for a focused case (default 1080x720). "
+                             "Repeat it with --opening or --save-case to check several sizes on one build")
     parser.add_argument("--replay-from", type=Path, metavar="EVIDENCE",
                         help="Resume desktop verification from completed manager evidence")
     args = parser.parse_args()
@@ -1572,16 +1563,29 @@ def main():
             else "opening" if args.opening else args.save_case)
     if not case and (args.size or args.replay_from):
         parser.error("--size and --replay-from require a focused game-one case")
-    size = sizes[args.size or "1080x720"]
-    minimum = max(size, GAME_SIZE) if case else SIZES[-1]
+    chosen = tuple(sizes[name] for name in dict.fromkeys(args.size or ["1080x720"]))
+    if len(chosen) > 1 and (args.replay_from or not (args.opening or args.save_case)):
+        parser.error("Repeat --size only with --opening or --save-case, without --replay-from")
+    size = chosen[0]
+    largest = tuple(max(extent) for extent in zip(*chosen))
+    minimum = max(largest, GAME_SIZE) if case else SIZES[-1]
     if args.long_extra_inning == "finish":
         minimum = (max(GAME_SIZE[0], 2 * size[0] + 32), max(size[1], GAME_SIZE[1]))
     check_display("scripts/native-buy-round --game-one", minimum)
 
     retained = args.replay_from / "baseball-highlights-unfolded" if args.replay_from else None
-    source = args.executable or (retained if retained and retained.is_file() else build())
+    if args.executable:
+        source, origin = args.executable, f"supplied executable {args.executable.resolve()}"
+    elif retained and retained.is_file():
+        source, origin = retained, f"executable retained in {args.replay_from.resolve()}"
+    else:
+        # Name the checkout before Cargo reads it, so an edit during the build shows as uncommitted.
+        origin = build_source()
+        source = build()
     root = Path(tempfile.mkdtemp(prefix="baseball-native-game-one-"))
     print(f"Game one evidence {root}", flush=True)
+    print(f"Built from {origin}", flush=True)
+    (root / "source.txt").write_text(origin + "\n")
     # Cargo may replace its output during tests. Each replay owns the bytes it launches.
     executable = str(root / "baseball-highlights-unfolded")
     subprocess.run(["cp", "--reflink=auto", "--preserve=mode", "--", source, executable], check=True)
@@ -1607,7 +1611,8 @@ def main():
         route = root / f"seed-{seed}"
         route.mkdir()
         trace = replay_managers(executable, assets, route, seed, 1 - visitor)
-        replay_desktop(executable, assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, trace)
+        for size in chosen:
+            replay_desktop(executable, assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, trace)
     elif earned_buy:
         checkpoint = root / case
         width, height = size
@@ -1650,7 +1655,7 @@ def main():
             regulation.mkdir()
             _, _, pending = regulation_managers(executable, assets, regulation, None,
                                                  reserve=case == "on-deck")
-        run_save_case(executable, assets, root / case, case, pending, (size,))
+        run_save_case(executable, assets, root / case, case, pending, chosen)
     else:
         play_game_one(executable, assets, root)
     require((file_digest(executable), file_digest(manifest)) == digests,
@@ -1660,7 +1665,8 @@ def main():
                  else f"Long extra inning {args.long_extra_inning}" if args.long_extra_inning
                  else "Extra inning" if args.extra_inning
                  else "Opening desk" if args.opening else f"Visitor Save {case}")
-        print(f"{label} matched the manager save at {size[0]}x{size[1]}.")
+        clients = ", ".join(f"{width}x{height}" for width, height in chosen)
+        print(f"{label} matched the manager save at {clients}.")
     else:
         print("Both manager seats and the minimum, default and maximized desktop clients agreed.")
 
