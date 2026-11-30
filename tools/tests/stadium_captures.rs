@@ -9,7 +9,8 @@
 //! against `at-rest.png` that need two frames, `check_visible_bases` and the anchored
 //! area. Any later proof of a route that reuses these readings runs it the same way.
 use baseball_tools::{
-    checks::{crop_resize, same_within},
+    checks::same_within,
+    pillow::crop_resize,
     stadium::{anchored_area, check_park, check_visible_bases, layout},
 };
 use std::{collections::HashSet, env, path::Path};

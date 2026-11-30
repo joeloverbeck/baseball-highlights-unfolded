@@ -453,6 +453,17 @@ impl Desktop {
         wait::capture_when(path, parts, None, true, TIMEOUT, || self.frame(size))
     }
 
+    /// Capture the client until `check` finds no failing part; see
+    /// [`wait::capture_until`].
+    pub fn capture_until(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        check: impl FnMut(&RgbImage) -> Option<&'static str>,
+    ) -> Result<RgbImage> {
+        wait::capture_until(path, None, false, TIMEOUT, || self.frame(size), check)
+    }
+
     /// Click at client pixel `(x, y)`. A new board ignores the pointer until it moves,
     /// so arrive from beside the target.
     pub fn click(&self, (x, y): (i64, i64), button: u8) -> Result<()> {
@@ -498,6 +509,25 @@ impl Desktop {
             &window,
             &x.to_string(),
             &y.to_string(),
+        ])
+        .map(drop)
+    }
+
+    /// Python's `native_signing.press`: jump straight to client pixel `(x, y)`, then
+    /// press and release the primary button there and return at once. Unlike
+    /// [`click`](Self::click), it neither arrives from beside the target nor pauses
+    /// after the release, so it suits a board that already follows the pointer.
+    pub fn press_directly(&self, point: (i64, i64)) -> Result<()> {
+        self.move_pointer(point)?;
+        xdotool(&[
+            "sleep",
+            "0.12",
+            "mousedown",
+            "1",
+            "sleep",
+            "0.09",
+            "mouseup",
+            "1",
         ])
         .map(drop)
     }

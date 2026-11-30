@@ -368,9 +368,15 @@ fn prepare_pending(run: &Run, fixture: Fixture) -> Result<Vec<u8>> {
     Ok(fs::read(&save)?)
 }
 
-/// Python's `refused` reason: `reason` in the refusal's casefolded text.
-fn refused_for(reason: &str) -> impl FnOnce(&str) -> bool {
-    move |error| error.to_lowercase().contains(reason)
+/// Python's `refused`: `commit-glove-target` at `revision` must be refused, with
+/// `reason` in the refusal's casefolded text.
+fn refused(seat: &mut ManagerSeat, revision: u64, reason: &str) -> Result<()> {
+    let refusal = seat.refusal(revision, COMMIT)?;
+    ensure!(
+        refusal.to_lowercase().contains(reason),
+        "{COMMIT} failed for a different reason: {refusal}"
+    );
+    Ok(())
 }
 
 /// One outcome SF cancels from one fixture's pending Glove.
@@ -490,7 +496,7 @@ impl Branch<'_> {
                     read["observation"] == initial["observation"] && unchanged()?,
                     "Public inspection changed the game"
                 );
-                seat.key(revision, "Escape")?;
+                seat.key(revision, "Escape", None)?;
                 ensure!(
                     seat.observe()?["table"]["glove_inspection"].is_null(),
                     "Escape must dismiss the public face help"
@@ -651,16 +657,12 @@ impl Branch<'_> {
             "The viewport moved after resolution"
         );
         let committed_bytes = fs::read(&save)?;
-        sf.refuse(revision, Target::Choice(COMMIT), refused_for("revision"))?;
+        refused(sf, revision, "revision")?;
         ensure!(
             fs::read(&save)? == committed_bytes && committed_bytes != self.pending,
             "A stale activation changed the save"
         );
-        ny.refuse(
-            seat::revision(&committed)?,
-            Target::Choice(COMMIT),
-            refused_for("unavailable"),
-        )?;
+        refused(ny, seat::revision(&committed)?, "unavailable")?;
         quit_all(seats)?;
 
         let mut seats = run.open_seats_in(mode, "manager-reopen.jsonl", &save, &["sf"])?;
@@ -670,12 +672,7 @@ impl Branch<'_> {
             result["observation"] == last,
             "Reopen lost the committed field"
         );
-        let reopened_at = seat::revision(&result)?;
-        reopened.refuse(
-            reopened_at,
-            Target::Choice(COMMIT),
-            refused_for("unavailable"),
-        )?;
+        refused(reopened, seat::revision(&result)?, "unavailable")?;
         ensure!(
             fs::read(&save)? == committed_bytes,
             "Repeated activation changed the save"

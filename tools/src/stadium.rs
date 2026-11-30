@@ -10,10 +10,11 @@
 //! nothing comes from the game's layout code.
 use crate::{
     buy_round::{self, FIXTURE, HANDS, Hand, MODE, Run, purchase, quit_all},
-    checks::{Bounds, GOLD, Part, crop_resize, design_rect, first_failure, more_colours_than},
+    checks::{Bounds, GOLD, Part, design_rect, first_failure, more_colours_than},
     checks::{pixel, round, same_within},
     desktop::{self, Geometry},
     market::{FOCUS, FRAME, FaceBox, row_runs},
+    pillow::crop_resize,
     seat::{self, Target, Transcript, array, at, is_none, named, position},
     source::{Executable, evidence_directory},
     start_game::card_keys,
@@ -103,7 +104,7 @@ pub fn action_span(
     let mut painted = (face.bottom + round(17.0 * scale)..face.bottom + round(55.0 * scale))
         .filter(|&y| pixel(image, (x, y)) == Some(colour));
     let first = painted.next()?;
-    Some((first, painted.last().unwrap_or(first) + 1))
+    Some((first, painted.next_back().unwrap_or(first) + 1))
 }
 
 /// The route's `visible_y[-1]`: the lowest row between the face's bottom and Play at
@@ -114,7 +115,7 @@ pub fn outline_below(image: &RgbImage, face: FaceBox, action_top: i64) -> Option
         .filter(
             |&y| matches!(pixel(image, (x, y)), Some(colour) if colour == GOLD || colour == FOCUS),
         )
-        .last()
+        .next_back()
 }
 
 /// Python's `harbor_rendered`: the park shrunk to 32 × 16 holds more than 16 colours.
@@ -534,8 +535,8 @@ fn review_managers(run: &Run) -> Result<()> {
     let save = evidence.join("manager-series.json");
     fs::copy(buy_round::fixture(), &save)?;
     let transcript = Transcript::create(&evidence.join("manager-transcript.jsonl"))?;
-    let mut sf = run.open_seat_in(MODE, &save, "sf", &transcript, evidence)?;
-    let mut ny = run.open_seat_in(MODE, &save, "ny", &transcript, evidence)?;
+    let mut sf = run.open_seat_in(MODE, &transcript, evidence, &save, "sf")?;
+    let mut ny = run.open_seat_in(MODE, &transcript, evidence, &save, "ny")?;
     sf.activate(Target::Choice("buy-first-sf"))?;
     purchase(&mut sf, "FA-065", "ST-004", "FA-067")?;
     purchase(&mut ny, "FA-067", "ST-056", "FA-068")?;
@@ -548,7 +549,7 @@ fn review_managers(run: &Run) -> Result<()> {
 
     let revision = seat::revision(&opening)?;
     let before = fs::read(&save)?;
-    let first = sf.key(revision, "Tab")?;
+    let first = sf.key(revision, "Tab", None)?;
     ensure!(
         first["table"]["focus"]["component"] == "inspect-FA-065",
         "Tab must focus the first opening face"
@@ -557,29 +558,29 @@ fn review_managers(run: &Run) -> Result<()> {
         marks(&first)? == ["S", "PH"],
         "Frankie Foxx must disclose only his printed Slow and PH symbols"
     );
-    let help_focus = sf.key(revision, "Tab")?;
+    let help_focus = sf.key(revision, "Tab", None)?;
     ensure!(
         help_focus["table"]["focus"]["component"] == "hand-help-FA-065",
         "Tab must reach the disclosure directly from its source face"
     );
-    let action_focus = sf.key(revision, "Tab")?;
+    let action_focus = sf.key(revision, "Tab", None)?;
     ensure!(
         action_focus["table"]["focus"]["choice"] == "play-FA-065",
         "Tab must reach the explicit Play control"
     );
-    let reversed_focus = sf.key(revision, "Shift+Tab")?;
+    let reversed_focus = sf.key(revision, "Shift+Tab", None)?;
     ensure!(
         reversed_focus["table"]["focus"]["component"] == "hand-help-FA-065",
         "Reverse Tab must return to the same disclosure from Play"
     );
-    let dismissed = sf.key(revision, "Escape")?;
+    let dismissed = sf.key(revision, "Escape", None)?;
     ensure!(
         dismissed["table"]["focus"]["component"] == "inspect-FA-065"
             && is_none(&dismissed, "/table/hand_inspection")?
             && is_none(&sf.observe()?, "/table/hand_inspection")?,
         "Escape must retain the focused face and suppress its disclosure"
     );
-    let next_face = sf.key(revision, "Tab")?;
+    let next_face = sf.key(revision, "Tab", None)?;
     ensure!(
         next_face["table"]["focus"]["component"] == "inspect-ST-013" && marks(&next_face)? == ["A"],
         "Focus on a different face must rearm help with that player's symbols"
@@ -589,9 +590,9 @@ fn review_managers(run: &Run) -> Result<()> {
             == json!({"identity": "ST-013", "instance": 98}),
         "The inspection must bind the full card, including its physical instance"
     );
-    let unavailable = |error: &str| error.contains("named control is unavailable");
-    sf.refuse(revision, Target::Choice("play-FA-065"), unavailable)?;
-    ny.refuse(revision, Target::Choice("play-ST-013"), unavailable)?;
+    let unavailable = "named control is unavailable";
+    sf.refuse(revision, "play-FA-065", unavailable)?;
+    ny.refuse(revision, "play-ST-013", unavailable)?;
     ensure!(
         fs::read(&save)? == before
             && at(&next_face, "/observation")? == at(&opening, "/observation")?,
@@ -601,16 +602,14 @@ fn review_managers(run: &Run) -> Result<()> {
     // A refusal deliberately disarms further input on that connection.
     let resumed = evidence.join("resumed-sf");
     fs::create_dir(&resumed)?;
-    let mut again = run.open_seat_in(MODE, &save, "sf", &transcript, &resumed)?;
+    let mut again = run.open_seat_in(MODE, &transcript, &resumed, &save, "sf")?;
     again.activate(Target::Component("inspect-ST-013"))?;
     again.activate(Target::Choice("play-ST-013"))?;
     let committed = fs::read(&save)?;
     let response = ny.observe()?;
     let waiting = again.observe()?;
     check_public_threat(&opening, &response, &waiting)?;
-    again.refuse(revision, Target::Choice("play-ST-013"), |error| {
-        error.contains("Outdated")
-    })?;
+    again.refuse(revision, "play-ST-013", "Outdated")?;
     ensure!(
         fs::read(&save)? == committed,
         "A stale play must leave the committed position intact"

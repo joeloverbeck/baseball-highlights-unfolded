@@ -94,7 +94,8 @@ pub fn array<'a>(value: &'a Value, what: &str) -> Result<&'a [Value]> {
         .with_context(|| format!("The seat reported no {what} array"))
 }
 
-/// The value at `pointer`, which Python indexed without a default: missing, it fails.
+/// The value at `pointer` in a seat's reply or a save, which Python indexed without a
+/// default: missing, it fails, as Python's `KeyError` and `IndexError` did.
 pub fn at<'a>(reply: &'a Value, pointer: &str) -> Result<&'a Value> {
     reply
         .pointer(pointer)
@@ -122,6 +123,14 @@ pub fn plain(value: &Value) -> String {
     value
         .as_str()
         .map_or_else(|| value.to_string(), str::to_owned)
+}
+
+/// The controls a seat's reply lists, failing on a reply without them, as Python's
+/// `reply["table"]["controls"]` did.
+pub fn listed(reply: &Value) -> Result<&Vec<Value>> {
+    reply["table"]["controls"]
+        .as_array()
+        .context("The seat's reply lists no controls")
 }
 
 /// The revision a seat's reply was observed at.
@@ -154,19 +163,45 @@ impl<'a> Target<'a> {
         }
     }
 
-    /// The `activate` request that presses this target at `revision`.
-    fn request(self, revision: u64) -> Request {
-        let name = Some(self.name().to_owned());
-        let (component, choice) = match self.member() {
-            "component" => (name, None),
-            _ => (None, name),
-        };
-        Request::Activate {
-            revision,
-            component,
-            choice,
+    /// The control's `component` and `choice`, the other one null.
+    fn members(self) -> (Option<&'a str>, Option<&'a str>) {
+        match self {
+            Self::Component(name) => (Some(name), None),
+            Self::Choice(name) => (None, Some(name)),
         }
     }
+
+    /// The `activate` request that presses this target at `revision`.
+    fn request(self, revision: u64) -> Request {
+        let (component, choice) = self.members();
+        Request::Activate {
+            revision,
+            component: component.map(str::to_owned),
+            choice: choice.map(str::to_owned),
+        }
+    }
+}
+
+/// Python's `native_signing.control`: the first control whose component and choice
+/// are exactly `target`'s, the other member null, on screen or not. It fails where
+/// Python's subscripts did: on a reply without controls, or on a control without a
+/// member that is read. As in Python's `and`, a control with another component is
+/// not read further.
+pub fn exact<'a>(reply: &'a Value, target: Target<'_>) -> Result<Option<&'a Value>> {
+    let member = |control: &'a Value, name: &str| {
+        control
+            .get(name)
+            .with_context(|| format!("A control the seat listed has no {name}"))
+    };
+    let (component, choice) = target.members();
+    for control in listed(reply)? {
+        if *member(control, "component")? == json!(component)
+            && *member(control, "choice")? == json!(choice)
+        {
+            return Ok(Some(control));
+        }
+    }
+    Ok(None)
 }
 
 /// Python's `named`: the first control `reply` lists on screen for `target`.
@@ -175,10 +210,10 @@ pub fn named<'a>(reply: &'a Value, target: Target<'_>) -> Option<&'a Value> {
         .find(|control| control[target.member()] == target.name() && control["on_screen"] == true)
 }
 
-/// A seat's reply that was not the status asked for: Python's `RuntimeError` from
-/// `receive`, whose text a refusal's reason is read from.
+/// A seat's answer that was not the status asked for, such as `refused`; Python's
+/// `RuntimeError` from `receive`.
 #[derive(Debug)]
-struct Refusal(String);
+pub struct Refusal(String);
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -333,35 +368,40 @@ impl ManagerSeat {
         self.request(&target.request(revision), Status::Activated)
     }
 
-    /// Press `key` at `revision` and require `pressed`.
-    pub fn key(&mut self, revision: u64, key: &str) -> Result<Value> {
-        let key = Request::Key {
-            key: key.to_owned(),
-            revision,
-            focused: None,
-        };
-        self.request(&key, Status::Pressed)
+    /// Python's `native_signing.refuse`: activating `choice` at `revision` must be
+    /// refused with an answer that contains `message`. Only a refusal counts, as
+    /// Python caught only the `RuntimeError` of an unexpected status; any other
+    /// failure, such as an unreadable answer, fails as itself.
+    pub fn refuse(&mut self, revision: u64, choice: &str, message: &str) -> Result<()> {
+        let refusal = self.refusal(revision, choice)?;
+        ensure!(refusal.contains(message), "{refusal}");
+        Ok(())
     }
 
-    /// Python's `native_stadium.refuse` and `native_glove.refused`: pressing `target`
-    /// at `revision` must be refused, and `reason` must accept the refusal's text, the
-    /// text of Python's `RuntimeError`. Any other failure is returned as it is.
-    pub fn refuse(
-        &mut self,
-        revision: u64,
-        target: Target<'_>,
-        reason: impl FnOnce(&str) -> bool,
-    ) -> Result<()> {
-        let name = target.name();
-        let error = match self.press(revision, target) {
-            Ok(_) => bail!("{name} took effect when it should have been refused"),
-            Err(error) => error,
-        };
-        let Some(Refusal(text)) = error.downcast_ref() else {
-            return Err(error);
-        };
-        ensure!(reason(text), "{name} failed for the wrong reason: {text}");
-        Ok(())
+    /// The text of the refusal that activating `choice` at `revision` must meet, for a
+    /// route that reads it otherwise than [`refuse`](Self::refuse), as Glove's
+    /// casefolded reason does.
+    pub fn refusal(&mut self, revision: u64, choice: &str) -> Result<String> {
+        match self.press(revision, Target::Choice(choice)) {
+            Ok(_) => bail!("The manager incorrectly activated {choice}."),
+            Err(error) => match error.downcast::<Refusal>() {
+                Ok(Refusal(text)) => Ok(text),
+                Err(error) => Err(error),
+            },
+        }
+    }
+
+    /// Send `key` at `revision`, naming the `focused` control when given, and
+    /// require `pressed`.
+    pub fn key(&mut self, revision: u64, key: &str, focused: Option<&str>) -> Result<Value> {
+        self.request(
+            &Request::Key {
+                key: key.to_owned(),
+                revision,
+                focused: focused.map(str::to_owned),
+            },
+            Status::Pressed,
+        )
     }
 
     /// Observe the settled, current position: settle first if the seat is still moving.
