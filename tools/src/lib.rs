@@ -13,6 +13,7 @@ pub mod frame_check;
 pub mod market;
 pub mod order;
 pub mod seat;
+pub mod signing;
 pub mod source;
 pub mod wait;
 

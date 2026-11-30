@@ -1,6 +1,6 @@
-//! The native smoke harness behind `scripts/native-buy-round --order` and `--market`,
-//! `scripts/native-stadium --camera` and `scripts/frame-check`.
-use baseball_tools::{camera, frame_check, market, order};
+//! The native smoke harness behind `scripts/native-buy-round --order`, `--market` and
+//! `--signing`, `scripts/native-stadium --camera` and `scripts/frame-check`.
+use baseball_tools::{camera, frame_check, market, order, signing};
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 use unfolded_dev_tools::process;
@@ -18,6 +18,8 @@ enum Route {
     Order(order::Args),
     /// Verify Press Box offer reading through the manager seat and X11.
     Market(market::Args),
+    /// Verify signing, demotion and the buying handoff through both manager interfaces.
+    Signing(signing::Args),
     /// Focused X11 replay of the Harbor Arcade framing accepted in #80.
     Camera(camera::Args),
     /// Grade a smoke's frame check against retained captures before rerunning the smoke.
@@ -33,6 +35,7 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Route::Order(args) => order::run(args),
         Route::Market(args) => market::run(args),
+        Route::Signing(args) => signing::run(args),
         Route::Camera(args) => camera::run(args),
         Route::FrameCheck(args) => frame_check::run(args),
     };

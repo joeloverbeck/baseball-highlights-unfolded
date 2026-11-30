@@ -310,13 +310,7 @@ impl Desktop {
         description: &str,
     ) -> Result<()> {
         let window = self.window.to_string();
-        xdotool(&[
-            "windowsize",
-            "--sync",
-            &window,
-            &width.to_string(),
-            &height.to_string(),
-        ])?;
+        self.set_size((width, height))?;
         let size = (i32::try_from(width)?, i32::try_from(height)?);
         wait::wait_checked(description, TIMEOUT, || {
             let (x, y, width, height) = geometry(&window)?;
@@ -328,6 +322,19 @@ impl Desktop {
                 Ok(())
             })
         })
+    }
+
+    /// Resize the client with `xdotool windowsize --sync` and nothing more, where the
+    /// Python route did not wait for the new size.
+    pub fn set_size(&self, (width, height): (u32, u32)) -> Result<()> {
+        xdotool(&[
+            "windowsize",
+            "--sync",
+            &self.window.to_string(),
+            &width.to_string(),
+            &height.to_string(),
+        ])
+        .map(drop)
     }
 
     /// The client's pixels from its origin, `width × height`.
@@ -350,6 +357,17 @@ impl Desktop {
         before: Option<&RgbImage>,
     ) -> Result<RgbImage> {
         wait::capture_when(path, parts, before, TIMEOUT, || self.frame(size))
+    }
+
+    /// Capture the client until `check` finds no failing part; see
+    /// [`wait::capture_until`].
+    pub fn capture_until(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        check: impl FnMut(&RgbImage) -> Option<&'static str>,
+    ) -> Result<RgbImage> {
+        wait::capture_until(path, None, TIMEOUT, || self.frame(size), check)
     }
 
     /// Click at client pixel `(x, y)`. A new board ignores the pointer until it moves,
@@ -397,6 +415,23 @@ impl Desktop {
             &window,
             &x.to_string(),
             &y.to_string(),
+        ])
+        .map(drop)
+    }
+
+    /// Python's `native_signing.press`: move to client pixel `(x, y)`, then press and
+    /// release the primary button there.
+    pub fn press(&self, point: (i64, i64)) -> Result<()> {
+        self.move_pointer(point)?;
+        xdotool(&[
+            "sleep",
+            "0.12",
+            "mousedown",
+            "1",
+            "sleep",
+            "0.09",
+            "mouseup",
+            "1",
         ])
         .map(drop)
     }

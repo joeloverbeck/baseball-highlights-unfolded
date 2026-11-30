@@ -1,7 +1,7 @@
 //! Waiting for an expected frame, with frames supplied by the test instead of X11.
 use baseball_tools::{
     checks::{GOLD, Part},
-    wait::{capture_when, wait_checked},
+    wait::{capture_until, capture_when, wait_checked},
 };
 use image::{Rgb, RgbImage};
 use std::{cell::Cell, time::Duration};
@@ -133,4 +133,43 @@ fn a_checked_wait_returns_what_its_probe_found() {
 
     assert_eq!(found, (480, 338));
     assert_eq!(probes.get(), 3);
+}
+
+#[test]
+fn a_check_measured_from_an_earlier_frame_names_its_failure_and_keeps_the_last_frame() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("sf-recovered-scorecard.png");
+    // The colour to find stands for a point measured on an earlier frame.
+    let wanted = GOLD;
+    let check = |image: &RgbImage| (image.get_pixel(1, 0).0 != wanted).then_some("action");
+
+    let error = capture_until(
+        &path,
+        None,
+        Duration::from_millis(400),
+        || Ok(frame([9, 9, 9], [26, 41, 33])),
+        check,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Timed out waiting for the expected frame. See {} (last frame failed: action)",
+            path.display()
+        )
+    );
+    assert_eq!(
+        image::open(&path).unwrap().to_rgb8(),
+        frame([9, 9, 9], [26, 41, 33])
+    );
+
+    let found = capture_until(
+        &path,
+        None,
+        Duration::from_secs(5),
+        || Ok(frame([9, 9, 9], GOLD)),
+        check,
+    )
+    .unwrap();
+    assert_eq!(found, frame([9, 9, 9], GOLD));
 }
