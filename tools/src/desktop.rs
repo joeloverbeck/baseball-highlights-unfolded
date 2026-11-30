@@ -455,7 +455,7 @@ impl Desktop {
     }
 
     /// Capture the client until `check` finds no failing part; see
-    /// [`wait::capture_until`]. The same text as #147's, which removes this copy.
+    /// [`wait::capture_until`].
     pub fn capture_until(
         &self,
         size: (u32, u32),
@@ -517,7 +517,7 @@ impl Desktop {
     /// Python's `native_signing.press`: jump straight to client pixel `(x, y)`, then
     /// press and release the primary button there and return at once. Unlike
     /// [`click`](Self::click), it neither arrives from beside the target nor pauses
-    /// after the release. #147 brings the same function, which replaces this copy.
+    /// after the release, so it suits a board that already follows the pointer.
     pub fn press_directly(&self, point: (i64, i64)) -> Result<()> {
         self.move_pointer(point)?;
         xdotool(&[

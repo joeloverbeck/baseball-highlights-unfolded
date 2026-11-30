@@ -15,6 +15,7 @@ pub mod game_two;
 pub mod glove;
 pub mod market;
 pub mod order;
+pub mod pillow;
 pub mod play_two_seats;
 pub mod seat;
 pub mod signing;

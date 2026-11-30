@@ -4,6 +4,7 @@
 mod common;
 
 use baseball_tools::{
+    buy_round::Team,
     game_two::{Click, Control, controls_json},
     glove::HitBox,
     market::FaceBox,
@@ -29,14 +30,14 @@ fn face((left, top, right, bottom): (i64, i64, i64, i64)) -> FaceBox {
 fn the_trace_is_written_as_python_dumped_it() {
     let trace = [
         Click {
-            seat: "sf",
+            seat: Team::Sf,
             target: Target::Choice("buy-first-sf".to_owned()),
             label: "SF buys first".to_owned(),
             point: (966, 641),
             save_digest: "ab".to_owned(),
         },
         Click {
-            seat: "ny",
+            seat: Team::Ny,
             target: Target::Component("inspect-x".to_owned()),
             label: "Inspect Rookie − Natural, 0–0 ×".to_owned(),
             point: (1, 2),

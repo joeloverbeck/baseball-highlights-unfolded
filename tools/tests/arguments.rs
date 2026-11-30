@@ -89,6 +89,13 @@ fn without_a_display_game_two_names_its_evidence_then_says_how_to_launch() {
 }
 
 #[test]
+fn signing_takes_only_the_python_routes_flags() {
+    assert!(refuse(&["signing", "--seats-only"]).contains("unexpected argument '--seats-only'"));
+    assert!(refuse(&["signing", "--executable"]).contains("a value is required for '--executable"));
+    assert!(refuse(&["signing", "extra"]).contains("unexpected argument 'extra'"));
+}
+
+#[test]
 fn the_camera_takes_a_binary_and_a_collection() {
     assert!(
         refuse(&["camera", "--executable", "x"]).contains("unexpected argument '--executable'")
@@ -148,7 +155,7 @@ fn without_a_display(route: &str) -> String {
 
 #[test]
 fn without_a_display_each_route_says_how_to_launch() {
-    for route in ["order", "market"] {
+    for route in ["order", "market", "signing"] {
         assert_eq!(
             without_a_display(route),
             format!(

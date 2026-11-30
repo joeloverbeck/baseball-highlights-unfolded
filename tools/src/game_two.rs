@@ -10,7 +10,7 @@
 //! final saves byte for byte. Its colours, fractions and bands are that route's and
 //! its imports'; nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, FIXTURE, MODE, Run, TITLE, position},
+    buy_round::{self, FIXTURE, MODE, Run, SIZES, TITLE, Team, position},
     checks::{Bounds, GOLD, Part, pixel, point, same_within, scale},
     desktop::{self, Desktop},
     glove::{HitBox, no_choices, pawn_at, selection_shown},
@@ -37,7 +37,6 @@ use std::{
 use unfolded_dev_tools::digest;
 
 const LAUNCHER: &str = "scripts/native-buy-round --game-two";
-pub const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 
 /// Python's closure `field_frame_ready`: the board shows just below the park, so the
 /// lower part of a cold reopen's resized client is painted.
@@ -80,7 +79,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
 /// One control a manager seat pressed: Python's `Click`, recorded in `controls.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Click {
-    pub seat: &'static str,
+    pub seat: Team,
     /// The control, by its component or its choice: Python's `kind` and `name`.
     pub target: Target<String>,
     pub label: String,
@@ -102,7 +101,7 @@ pub fn controls_json(trace: &[Click]) -> String {
             let (x, y) = click.point;
             format!(
                 "  {{\n{}{}{}{}    \"point\": [\n      {x},\n      {y}\n    ],\n    \"save_digest\": {}\n  }}",
-                text("seat", click.seat),
+                text("seat", click.seat.name()),
                 text("kind", click.target.member()),
                 text("name", click.target.name()),
                 text("label", &click.label),
@@ -189,7 +188,7 @@ fn smoke(executable: &Path, assets: Option<&Path>, evidence: &Path) -> Result<()
 /// `choose_ny`, `native_game_two.activate` with the run's trace.
 struct Chooser<'a> {
     seat: &'a mut ManagerSeat,
-    name: &'static str,
+    team: Team,
     save: &'a Path,
 }
 
@@ -209,7 +208,7 @@ impl Chooser<'_> {
             bail!("The control's position is not a point");
         };
         trace.push(Click {
-            seat: self.name,
+            seat: self.team,
             target: target.owned(),
             label: required(&control, "/label")?
                 .as_str()
@@ -282,18 +281,18 @@ fn replay_managers(
         assets,
         evidence: evidence.to_owned(),
     };
-    let mut seats = run.open_seats(save, &["sf", "ny"])?;
+    let mut seats = run.open_seats(save, &[Team::Sf.name(), Team::Ny.name()])?;
     let [sf, ny] = seats.as_mut_slice() else {
         unreachable!("two seats were opened");
     };
     let mut sf = Chooser {
         seat: sf,
-        name: "sf",
+        team: Team::Sf,
         save,
     };
     let mut ny = Chooser {
         seat: ny,
-        name: "ny",
+        team: Team::Ny,
         save,
     };
 
@@ -317,8 +316,9 @@ fn replay_managers(
     );
     let clubs = required(&position(save)?, "/clubs")?.clone();
     let before = fs::read(save)?;
-    for team in ["sf", "ny"] {
-        sf.choose(trace, Target::Component(&format!("open-dugout-{team}")))?;
+    for team in [Team::Sf, Team::Ny] {
+        let open = format!("open-dugout-{}", team.name());
+        sf.choose(trace, Target::Component(&open))?;
         sf.choose(trace, Target::Component("close-dugout"))?;
     }
     ensure!(
@@ -520,7 +520,7 @@ struct Window<'a> {
 }
 
 /// An open window and its seat, in the order Python's `windows` dict held them.
-type Windows = Vec<(&'static str, Desktop)>;
+type Windows = Vec<(Team, Desktop)>;
 
 /// What the replay measured on an earlier frame and reads again on a later one.
 #[derive(Default)]
@@ -547,9 +547,9 @@ impl Window<'_> {
 
     /// Python's `open_window`: launch `seat`'s window, the observer's beside the
     /// chooser's at the small size, resize it and record its bounds.
-    fn open(&self, seat: &'static str, name: &str) -> Result<Desktop> {
+    fn open(&self, team: Team, name: &str) -> Result<Desktop> {
         let (width, height) = self.size;
-        let x = if self.small() && seat == "ny" {
+        let x = if self.small() && team == Team::Ny {
             i32::try_from(width)? + 32
         } else {
             0
@@ -558,11 +558,11 @@ impl Window<'_> {
         let log = evidence.join(format!("{name}.log"));
         let desktop = self
             .run
-            .launch_at(MODE, TITLE, self.save, &log, seat, (x, 0))?;
+            .launch_at(MODE, TITLE, self.save, &log, team.name(), (x, 0))?;
         desktop.resize_to(
             self.size,
             Some((x, 0)),
-            &format!("actual {width} × {height} {seat} client"),
+            &format!("actual {width} × {height} {} client", team.name()),
         )?;
         fs::write(
             evidence.join(format!("{name}-geometry.json")),
@@ -594,10 +594,10 @@ impl Window<'_> {
         Ok(())
     }
 
-    fn find<'w>(windows: &'w Windows, seat: &str) -> Option<&'w Desktop> {
+    fn find(windows: &Windows, team: Team) -> Option<&Desktop> {
         windows
             .iter()
-            .find(|(name, _)| *name == seat)
+            .find(|(open, _)| *open == team)
             .map(|(_, desktop)| desktop)
     }
 
@@ -605,9 +605,9 @@ impl Window<'_> {
         let size = self.size;
         let stadium = stadium::geometry(size);
         let mut measured = Measured::default();
-        let mut windows: Windows = vec![("sf", self.open("sf", "sf-desktop")?)];
+        let mut windows: Windows = vec![(Team::Sf, self.open(Team::Sf, "sf-desktop")?)];
         if self.small() {
-            windows.push(("ny", self.open("ny", "ny-desktop")?));
+            windows.push((Team::Ny, self.open(Team::Ny, "ny-desktop")?));
             let ny = &windows[1].1;
             ny.raise()?;
             let order = self.capture(ny, "ny-revenue.png", OBSERVER_READY)?;
@@ -629,7 +629,7 @@ impl Window<'_> {
             let control = Control::of(entry.target.name())?;
             if Self::find(&windows, entry.seat).is_none() {
                 Self::close_all(&mut windows)?;
-                let name = format!("{step:02}-{}-desktop", entry.seat);
+                let name = format!("{step:02}-{}-desktop", entry.seat.name());
                 windows.push((entry.seat, self.open(entry.seat, &name)?));
             }
             let desktop = Self::find(&windows, entry.seat).context("the seat's window")?;
@@ -638,7 +638,7 @@ impl Window<'_> {
             let before = digest(self.save)?;
             let target = self.aim(entry, control, desktop, &named, &mut measured, &stadium)?;
             if control == Control::StartGameTwo && self.small() {
-                let observer = Self::find(&windows, "ny").context("the observer's window")?;
+                let observer = Self::find(&windows, Team::Ny).context("the observer's window")?;
                 self.capture(observer, "ny-dugout-matchup.png", CLUB_PANEL)?;
                 observer.click(point(size, 0.19, 0.72), 1)?;
                 self.capture(observer, "ny-dugout-before-start.png", DUGOUT_FACES)?;
@@ -653,7 +653,7 @@ impl Window<'_> {
             } else {
                 desktop.press_directly(target)?;
             }
-            let label = format!("{} / {}", entry.seat.to_uppercase(), entry.label);
+            let label = format!("{} / {}", entry.seat.name().to_uppercase(), entry.label);
             if let Target::Choice(_) = entry.target {
                 wait_for(&label, TIMEOUT, || {
                     Ok((digest(self.save)? != before).then_some(()))
@@ -672,7 +672,7 @@ impl Window<'_> {
                 }
                 Control::InspectSlot(slot) => {
                     let face = measured.selected_face.context("the selected offer")?;
-                    let name = named(&format!("{}-offer-{slot}", entry.seat));
+                    let name = named(&format!("{}-offer-{slot}", entry.seat.name()));
                     self.capture_until(desktop, &name, |image| {
                         annotation(image, face, scale(size), PAPER, false)
                             .is_none()
@@ -681,15 +681,16 @@ impl Window<'_> {
                 }
                 Control::Sign => {
                     measured.offer_faces = None;
-                    if entry.seat == "sf" {
+                    if entry.seat == Team::Sf {
                         self.capture(desktop, &named("foxx-refill"), PENDING_DEMOTION)?;
                         let index = windows
                             .iter()
-                            .position(|(seat, _)| *seat == "sf")
+                            .position(|(team, _)| *team == Team::Sf)
                             .context("the sf window")?;
                         let (_, closing) = windows.remove(index);
                         closing.close()?;
-                        windows.insert(index, ("sf", self.open("sf", "sf-desktop-resumed")?));
+                        let resumed = self.open(Team::Sf, "sf-desktop-resumed")?;
+                        windows.insert(index, (Team::Sf, resumed));
                         self.capture(
                             &windows[index].1,
                             "sf-resumed-pending-demotion.png",
@@ -724,12 +725,13 @@ impl Window<'_> {
         }
 
         let last = trace.last().context("The manager replay pressed nothing")?;
-        for seat in ["sf", "ny"] {
-            if Self::find(&windows, seat).is_none() {
+        for team in [Team::Sf, Team::Ny] {
+            let seat = team.name();
+            if Self::find(&windows, team).is_none() {
                 Self::close_all(&mut windows)?;
-                windows.push((seat, self.open(seat, &format!("{seat}-desktop-committed"))?));
+                windows.push((team, self.open(team, &format!("{seat}-desktop-committed"))?));
             }
-            let desktop = Self::find(&windows, seat).context("the seat's window")?;
+            let desktop = Self::find(&windows, team).context("the seat's window")?;
             desktop.raise()?;
             let resolved = self.capture(desktop, &format!("{seat}-committed.png"), COMMITTED)?;
             check_park(&resolved, stadium.park)?;
@@ -752,7 +754,7 @@ impl Window<'_> {
         measured: &mut Measured,
         stadium: &stadium::Geometry,
     ) -> Result<(i64, i64)> {
-        let (size, seat) = (self.size, entry.seat);
+        let (size, seat) = (self.size, entry.seat.name());
         let scale = scale(size);
         let identity = match control {
             Control::BuyFirst => {
@@ -824,7 +826,7 @@ impl Window<'_> {
         };
 
         let current = position(self.save)?;
-        let club = required(&current, if seat == "sf" { "/clubs/0" } else { "/clubs/1" })?;
+        let club = required(&current, &format!("/clubs/{}", entry.seat.index()))?;
         let index_of = |cards: &Value| -> Result<usize> {
             cards
                 .as_array()
@@ -846,7 +848,7 @@ impl Window<'_> {
                     .context("the replenished offers")?
                     .into_iter()
                     .map(FaceBox::bounds)
-                    .collect::<Result<_>>()?;
+                    .collect();
                 let face = *card_boxes(&opened)
                     .context("the demotion faces")?
                     .get(index)

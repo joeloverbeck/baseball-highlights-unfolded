@@ -144,6 +144,27 @@ pub const REGISTRY: &[FrameCheck] = {
             parts: glove::RESOLVED[1],
         },
         FrameCheck {
+            name: "capture.rendered",
+            python: "native_capture.rendered",
+            parts: crate::capture::RENDERED,
+        },
+        FrameCheck {
+            name: "signing.secondary_offers",
+            python: "native_signing.secondary_offers (and secondary_offer_faces)",
+            parts: crate::signing::SECONDARY_OFFERS,
+        },
+        FrameCheck {
+            name: "signing.pending_demotion",
+            python: "native_signing.review_window's closure pending_faces \
+                     (and review_recovery_and_pass's ready lambda)",
+            parts: crate::signing::PENDING_DEMOTION,
+        },
+        FrameCheck {
+            name: "signing.finish_buttons",
+            python: "native_signing.review_window's len(finish_buttons(frame(), scale)) == 2",
+            parts: crate::signing::FINISH_BUTTONS,
+        },
+        FrameCheck {
             name: "glove.selection_none",
             python: "native_glove.selection_is(image, None)",
             parts: glove::SELECTION_NONE,
@@ -159,17 +180,6 @@ pub const REGISTRY: &[FrameCheck] = {
             parts: glove::SELECTION_OF[1],
         },
         FrameCheck {
-            name: "signing.pending_demotion",
-            python: "native_signing.review_window's closure pending_faces \
-                     (and review_recovery_and_pass's ready lambda)",
-            parts: crate::signing::PENDING_DEMOTION,
-        },
-        FrameCheck {
-            name: "signing.finish_buttons",
-            python: "native_signing.review_window's len(finish_buttons(frame(), scale)) == 2",
-            parts: crate::signing::FINISH_BUTTONS,
-        },
-        FrameCheck {
             name: "order.observer_ready",
             python: "native_purchase_order.order_ready(image, chooser=False)",
             parts: crate::order::OBSERVER_READY,
@@ -179,11 +189,6 @@ pub const REGISTRY: &[FrameCheck] = {
             python: "native_game_two.replay_desktop's committed lambda \
                      (field_frame_ready, native_glove.no_choices and pawn_at(image, 1))",
             parts: crate::game_two::COMMITTED,
-        },
-        FrameCheck {
-            name: "capture.rendered",
-            python: "native_capture.rendered",
-            parts: crate::capture::RENDERED,
         },
     ]
 };
@@ -274,89 +279,4 @@ pub fn more_colours_than(
         }
     }
     false
-}
-
-/// Pillow's `image.crop(box).resize(size)` with its default bicubic filter, in
-/// Pillow's own arithmetic (`Resample.c`): weights normalised in `f64`, rounded to
-/// 22-bit fixed point, a horizontal pass and then a vertical pass, each clipped to
-/// eight bits. The box must lie within the image.
-pub fn crop_resize(
-    image: &RgbImage,
-    (left, top, right, bottom): (u32, u32, u32, u32),
-    (width, height): (u32, u32),
-) -> RgbImage {
-    let (columns, horizontal) = coefficients(right - left, width);
-    let (rows, vertical) = coefficients(bottom - top, height);
-    // Only the source rows the vertical pass reads are resampled horizontally.
-    let first = rows[0].0;
-    let last = rows.last().map_or(first, |&(start, count)| start + count);
-    let mut wide = vec![[0u8; 3]; (width * (last - first)) as usize];
-    for y in first..last {
-        for (x, (&(start, count), weights)) in columns.iter().zip(&horizontal).enumerate() {
-            let samples = (0..count).map(|i| image.get_pixel(left + start + i, top + y).0);
-            wide[((y - first) * width) as usize + x] = convolve(samples, weights);
-        }
-    }
-    RgbImage::from_fn(width, height, |x, y| {
-        let (start, count) = rows[y as usize];
-        let samples =
-            (start - first..start - first + count).map(|row| wide[(row * width + x) as usize]);
-        image::Rgb(convolve(samples, &vertical[y as usize]))
-    })
-}
-
-const PRECISION_BITS: u32 = 32 - 8 - 2;
-
-/// For each output pixel along one axis, the first source pixel, how many it reads
-/// and their fixed-point weights: Pillow's `precompute_coeffs` and
-/// `normalize_coeffs_8bpc` for the bicubic filter (`a = -0.5`, support 2).
-fn coefficients(source: u32, output: u32) -> (Vec<(u32, u32)>, Vec<Vec<i64>>) {
-    fn bicubic(x: f64) -> f64 {
-        let (a, x) = (-0.5, x.abs());
-        if x < 1.0 {
-            ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0
-        } else if x < 2.0 {
-            (((x - 5.0) * x + 8.0) * x - 4.0) * a
-        } else {
-            0.0
-        }
-    }
-    let scale = f64::from(source) / f64::from(output);
-    let filterscale = scale.max(1.0);
-    let support = 2.0 * filterscale;
-    // Pillow multiplies by the reciprocal, which can round differently from dividing.
-    let reciprocal = 1.0 / filterscale;
-    let mut bounds = Vec::new();
-    let mut weights = Vec::new();
-    for out in 0..output {
-        let center = (f64::from(out) + 0.5) * scale;
-        // C's `(int)` truncates toward zero.
-        let start = ((center - support + 0.5) as i64).max(0);
-        let end = ((center + support + 0.5) as i64).min(i64::from(source));
-        let raw: Vec<f64> = (start..end)
-            .map(|x| bicubic((x as f64 - center + 0.5) * reciprocal))
-            .collect();
-        let total: f64 = raw.iter().sum();
-        let fixed = raw
-            .iter()
-            .map(|&w| {
-                let w = if total == 0.0 { w } else { w / total };
-                let scaled = w * f64::from(1u32 << PRECISION_BITS);
-                (if w < 0.0 { scaled - 0.5 } else { scaled + 0.5 }) as i64
-            })
-            .collect();
-        bounds.push((start as u32, (end - start).max(0) as u32));
-        weights.push(fixed);
-    }
-    (bounds, weights)
-}
-
-fn convolve(samples: impl Iterator<Item = [u8; 3]>, weights: &[i64]) -> [u8; 3] {
-    let mut sums = [1i64 << (PRECISION_BITS - 1); 3];
-    for (sample, weight) in samples.zip(weights) {
-        for (sum, channel) in sums.iter_mut().zip(sample) {
-            *sum += i64::from(channel) * weight;
-        }
-    }
-    sums.map(|sum| (sum >> PRECISION_BITS).clamp(0, 255) as u8)
 }

@@ -11,10 +11,10 @@
 use crate::{
     buy_round::{self, Run, quit_all},
     checks::{
-        Bounds, GOLD, Part, crop_resize, design_point, design_rect, more_colours_than, pixel,
-        same_within,
+        Bounds, GOLD, Part, design_point, design_rect, more_colours_than, pixel, same_within,
     },
     desktop::{self, Desktop},
+    pillow::crop_resize,
     seat::{self, ManagerSeat, Target, named, python_indented, truthy},
     source::{Executable, evidence_directory},
     wait::{TIMEOUT, wait_for},

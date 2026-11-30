@@ -6,7 +6,7 @@
 //! fixture's public revenue ledger, the chooser's two actions, an unchanged save while
 //! the page is hovered and clicked, and the saved first buyer.
 use crate::{
-    buy_round::{self, Run, position, quit_all},
+    buy_round::{self, Run, Team, position, quit_all},
     checks::{GOLD, Part, more_colours_than, pixel, point},
     desktop,
     seat::{self, Target, controls},
@@ -108,11 +108,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let evidence = evidence_directory("baseball-purchase-order.")?;
     println!("Evidence {}", evidence.display());
     executable.record(&evidence)?;
-    for (first, size) in [(First::Sf, (1080, 720)), (First::Ny, (3840, 2160))] {
+    for (first, size) in [(Team::Sf, (1080, 720)), (Team::Ny, (3840, 2160))] {
         let run = Run {
             executable: &executable.path,
             assets: args.assets.as_deref(),
-            evidence: evidence.join(first.label()),
+            evidence: evidence.join(first.name()),
         };
         fs::create_dir(&run.evidence)?;
         exercise_seats(&run, first)?;
@@ -129,31 +129,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The manager the chooser names first buyer in one run.
-#[derive(Clone, Copy)]
-enum First {
-    Sf,
-    Ny,
-}
-
-impl First {
-    /// The run's evidence directory and the choice's suffix.
-    fn label(self) -> &'static str {
-        match self {
-            Self::Sf => "sf",
-            Self::Ny => "ny",
-        }
-    }
-
-    /// How the observation and the save name the first buyer.
-    fn buyer(self) -> &'static str {
-        match self {
-            Self::Sf => "san_francisco",
-            Self::Ny => "new_york",
-        }
-    }
-
-    /// The chooser's button for this first buyer, as fractions of the client.
+impl Team {
+    /// The chooser's button that names this team first buyer, as fractions of the
+    /// client.
     fn button(self) -> (f64, f64) {
         match self {
             Self::Sf => (0.76, 0.80),
@@ -168,7 +146,7 @@ fn fixture() -> Result<Vec<u8>> {
 }
 
 /// Choose `first` through both seats.
-fn exercise_seats(run: &Run, first: First) -> Result<()> {
+fn exercise_seats(run: &Run, first: Team) -> Result<()> {
     let save = run.evidence.join("series.json");
     let start = fixture()?;
     fs::write(&save, &start)?;
@@ -241,7 +219,7 @@ fn exercise_seats(run: &Run, first: First) -> Result<()> {
     }
     // Python's route pressed the choice without `activate`'s reachability check.
     let revision = seat::revision(&seats[0].observe()?)?;
-    let choice = format!("buy-first-{}", first.label());
+    let choice = format!("buy-first-{}", first.name());
     seats[0].press(revision, Target::Choice(&choice))?;
     let buyer = first.buyer();
     for seat in &mut seats {
@@ -263,7 +241,7 @@ fn exercise_seats(run: &Run, first: First) -> Result<()> {
 }
 
 /// Check the window's order page stays passive at `size`, then choose `first` there.
-fn exercise_native(run: &Run, first: First, size: (u32, u32)) -> Result<()> {
+fn exercise_native(run: &Run, first: Team, size: (u32, u32)) -> Result<()> {
     let evidence = &run.evidence;
     let save = evidence.join("native.json");
     let before = fixture()?;

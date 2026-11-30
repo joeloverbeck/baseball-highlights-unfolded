@@ -48,8 +48,8 @@ elif [ "${1-}" = --game-one ]; then
     done
 elif [ "${1-}" = --signing ]; then
     shift
-    script=scripts/native_signing.py
-    screen=3840x2160x24
+    # The Rust harness (#121) replaces scripts/native_signing.py's route here.
+    rust signing 3840x2160 "$@"
 elif [ "${1-}" = --market ]; then
     shift
     # The Rust harness (#120) replaces scripts/native_market.py's route here.

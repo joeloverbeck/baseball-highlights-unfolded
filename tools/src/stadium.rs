@@ -3,8 +3,9 @@
 //! frame and its gold action, and the anchored, rendered stadium. The study's boxes
 //! are that route's independent readings; nothing comes from the game's layout.
 use crate::{
-    checks::{Bounds, GOLD, crop_resize, design_rect, more_colours_than, pixel, round},
+    checks::{Bounds, GOLD, design_rect, more_colours_than, pixel, round},
     market::{FRAME, FaceBox, row_runs},
+    pillow::crop_resize,
 };
 use anyhow::{Result, ensure};
 use image::RgbImage;
