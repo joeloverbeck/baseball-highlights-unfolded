@@ -497,6 +497,7 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
+ "sha2",
  "skrifa",
  "tempfile",
  "unfolded-assets",
