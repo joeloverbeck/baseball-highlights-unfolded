@@ -1,0 +1,7 @@
+#!/bin/sh
+# Record the PhotoCraft executable used by a private crop batch; see docs/foundation/content.md.
+set -eu
+
+exec cargo run --quiet --locked --no-default-features \
+    --manifest-path "$(dirname -- "$0")/../Cargo.toml" \
+    --example required_card_fronts -- record "$@"
