@@ -88,7 +88,7 @@ Run `scripts/native-buy-round --game-one` for both seeded Home assignments, priv
 
 For a single Visitor Save route, run `scripts/native-buy-round --game-one --save-case on-deck --size 1080x720`. The available cases are `decline`, `lineup`, `on-deck`, and `tie`.
 
-After an opening layout change, run `scripts/native-buy-round --game-one --opening --size 3756x2074` for the On Deck selection and help, the Buy Row, both Dugouts, My On Deck, the reserve and the Visitor opener in both seats. `--size` also accepts `1080x720`, `1280x800`, `3840x2160` and `3440x1440`.
+After an opening layout change, run `scripts/native-buy-round --game-one --opening --size 3756x2074` for the On Deck selection and help, the Buy Row, both Dugouts, My On Deck, the reserve and the Visitor opener in both seats. It deals seed 2 and hovers each of the six offers. It fails when symbol-help text touches a row edge or is clipped by the frame. Derek Belanger's Average and PH help in slot 6 is the longest. Keyboard focus must show the same help for him. `--size` also accepts `1080x720`, `1280x800`, `3840x2160` and `3440x1440`.
 
 Run `scripts/native-buy-round --game-one --extra-inning` for the seed-61 first pair. It compares SF’s complete seat replies across NY’s three sealed commitment sources and checks reopening. The desktop replay captures both seats during Home’s pending Glove, checks the two projections for text spill, and matches the settled 3–2 save. Use `--size 1280x800` or `--size 3840x2160` for another client size.
 

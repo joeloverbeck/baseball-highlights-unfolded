@@ -53,6 +53,7 @@ class OpeningReplay:
     initial: bytes
     pending_digest: str
     opener_digest: str
+    offers: list
 
 
 def names(reply, kind):
@@ -179,7 +180,7 @@ def replay_managers(executable, assets, root, seed, reserve_index):
                 require({"inspect-buy-row", "inspect-on-deck", "inspect-sf-dugout", "inspect-ny-dugout"}
                         <= names(reply, "component"), "Both seats need read-only inspections at the opener")
 
-    return OpeningReplay(initial_position, initial, pending_digest, file_digest(save))
+    return OpeningReplay(initial_position, initial, pending_digest, file_digest(save), views[0]["offers"])
 
 
 class OpeningDesk:
@@ -268,6 +269,79 @@ class OpeningDesk:
         return self._at(face_left + offset, y)
 
 
+# The alternating paper of the symbol-help rows in src/tabletop/card_help.rs.
+HELP_PAPER = ((248, 238, 217), (237, 220, 186))
+# The Buy Row rail between the Free Agent Deck panel and the club readings.
+BUY_HELP_SPAN = (132, 477)
+
+
+def buy_help_rows(image, desk):
+    """The paper rows of the Buy Row symbol help as (paper, top, bottom) window rows.
+
+    The probe column lies in the frame's left padding, where only the frame's
+    border and the rule between rows interrupt the paper.
+    """
+    x, start = desk.buy_rail(823, BUY_HELP_SPAN[0])
+    _, end = desk.buy_rail(823, BUY_HELP_SPAN[1])
+    rows = []
+    for y in range(start, end):
+        paper = image.getpixel((x, y))
+        if paper not in HELP_PAPER:
+            continue
+        if rows and rows[-1][0] == paper and rows[-1][2] == y:
+            rows[-1][2] = y + 1
+        else:
+            rows.append([paper, y, y + 1])
+    return [tuple(row) for row in rows]
+
+
+def settled_buy_help(bounds, path, desk, shown):
+    """Capture the Buy Row once two consecutive frames agree on the rail and `shown(rows)` holds.
+
+    A single grab can catch the help while its frame is still being drawn.
+    """
+    rail = (*desk.buy_rail(818, BUY_HELP_SPAN[0]), *desk.buy_rail(1062, BUY_HELP_SPAN[1]))
+    previous = None
+
+    def ready(image):
+        nonlocal previous
+        crop = image.crop(rail)
+        same = previous is not None and crop.tobytes() == previous.tobytes()
+        previous = crop
+        return same and shown(buy_help_rows(image, desk))
+
+    return capture_when(bounds, path, ready)
+
+
+def check_buy_help_fits(image, desk, slot, player):
+    """Each symbol row keeps its text, descenders included, clear of the row's edges.
+
+    Upper-row offers open help from y 151 and lower-row offers from y 333, with
+    68 units per symbol (#44). Help for the lower row may grow upward to fit,
+    so its bottom edge stays put above the readings.
+    """
+    name = player["name"]
+    rows = buy_help_rows(image, desk)
+    count = 2 if player["pinch_hitter"] else 1
+    require([paper for paper, _, _ in rows] == list(HELP_PAPER[:count]),
+            f"{name}'s help needs {count} alternating symbol rows, found {rows}")
+    tolerance = 3 * desk.scale + 1
+    if slot <= 3:
+        _, edge = desk.buy_rail(0, 151)
+        require(abs(rows[0][1] - edge) <= tolerance, f"{name}'s help must open at the upper offer row")
+    else:
+        _, edge = desk.buy_rail(0, 333 + 68 * count)
+        require(abs(rows[-1][2] - edge) <= tolerance, f"{name}'s help must end above the readings")
+    left, _ = desk.buy_rail(870, 0)
+    right, _ = desk.buy_rail(1059, 0)
+    band = max(1, round(desk.scale))
+    for paper, top, bottom in rows:
+        for y in (*range(top, top + band), *range(bottom - band, bottom)):
+            ink = [x for x in range(left, right) if image.getpixel((x, y)) != paper]
+            require(not ink, f"{name}'s symbol text must clear its row edges; window row {y} "
+                    f"of rows {top}..{bottom} has ink at x {ink[:1]}..{ink[-1:]}")
+
+
 def check_fresh_desktop(executable, assets, root):
     save = root / "fresh-desktop.json"
     log = root / "fresh-desktop.log"
@@ -287,6 +361,8 @@ def check_fresh_desktop(executable, assets, root):
 
 
 def replay_desktop(executable, assets, root, size, visitor_index, reserve_index, expected):
+    from PIL import ImageChops
+
     root.mkdir()
     save = root / "desktop.json"
     save.write_bytes(expected.initial)
@@ -364,6 +440,31 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
                     "The price badge must clear the deck panel and the lower-row tooltip")
         require(price_left - max(outline_pixels(market)) - 1 >= round(2 * scale) - 1,
                 "The price badge must also clear the hovered face's outline")
+        # Every offer's symbol help fits its rows (#98). The pointer first leaves
+        # the faces so a capture cannot read the previous offer's help.
+        away = point(795, 240)
+        rail = (*desk.buy_rail(818, BUY_HELP_SPAN[0]), *desk.buy_rail(1062, BUY_HELP_SPAN[1]))
+        helps = {}
+        for offer in expected.offers:
+            slot, player = offer["slot"], offer["player"]
+            move(window, away)
+            settled_buy_help(bounds, root / "buy-help-cleared.png", desk, lambda rows: not rows)
+            move(window, point(155 + 258 * ((slot - 1) % 3), 230 if slot <= 3 else 501))
+            count = 2 if player["pinch_hitter"] else 1
+            shown = settled_buy_help(bounds, root / f"buy-help-slot-{slot}.png", desk,
+                                     lambda rows, count=count: len(rows) == count)
+            check_buy_help_fits(shown, desk, slot, player)
+            helps[slot] = shown.crop(rail)
+        # Keyboard focus reaches the same help.
+        move(window, away)
+        settled_buy_help(bounds, root / "buy-help-cleared.png", desk, lambda rows: not rows)
+        last = expected.offers[-1]
+        for _ in range(last["slot"]):
+            xdotool("key", "--clearmodifiers", "Tab", "sleep", "0.14")
+        focused = settled_buy_help(bounds, root / "buy-help-keyboard.png", desk, bool)
+        check_buy_help_fits(focused, desk, last["slot"], last["player"])
+        require(ImageChops.difference(focused.crop(rail), helps[last["slot"]]).getbbox() is None,
+                f"Keyboard focus must show the same help as hovering {last['player']['name']}")
         back = desk.footer(967, 681)
         click(window, back)
         capture(bounds, "after-market-selection", set_on_deck, GOLD)
@@ -1488,7 +1589,9 @@ def main():
                 "Run the case without --replay-from to record fresh manager evidence.")
     if args.opening:
         require(not args.replay_from, "The opening case records fresh manager evidence")
-        seed, visitor = (0, 0) if size == SIZES[0] else (2, 1)
+        # Seed 2 offers Derek Belanger (Average and PH) in slot 6, the longest
+        # two-row symbol help (#98), at every size. The full route keeps seed 0.
+        seed, visitor = 2, 1
         route = root / f"seed-{seed}"
         route.mkdir()
         trace = replay_managers(executable, assets, route, seed, 1 - visitor)

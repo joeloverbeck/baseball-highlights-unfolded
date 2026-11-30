@@ -126,22 +126,57 @@ pub(super) fn draw_compact(
 pub(super) fn frame(node: Node, scale: f32) -> Node {
     Node {
         flex_direction: FlexDirection::Column,
-        border: UiRect::all(px(2. * scale)),
+        border: UiRect::all(px(FRAME_BORDER * scale)),
         overflow: Overflow::clip(),
         ..node
     }
 }
 
+/// Rows sharing the frame's fixed height.
 pub(super) fn draw(parent: &mut ChildSpawnerCommands, prints: &Prints, player: Player, scale: f32) {
+    rows(parent, prints, player, scale, |_| (px(0.), px(0.)));
+}
+
+/// Rows for a frame of automatic height. While their explanations fit, the
+/// rows divide `minimum`, the frame's height, exactly as `draw` divides a fixed
+/// frame. A row whose explanation wraps further grows to hold it.
+pub(super) fn draw_fitted(
+    parent: &mut ChildSpawnerCommands,
+    prints: &Prints,
+    player: Player,
+    scale: f32,
+    minimum: f32,
+) {
+    // Each row starts from its padding and its rule, and the rest is shared.
+    let count = symbols(player).count();
+    let fixed = |index: usize| (2. * ROW_PADDING + index as f32) * scale;
+    let fixed_total = (0..count).map(fixed).sum::<f32>();
+    let share = (minimum - 2. * FRAME_BORDER * scale - fixed_total) / count as f32;
+    rows(parent, prints, player, scale, |index| {
+        (Val::Auto, px(fixed(index) + share))
+    });
+}
+
+const FRAME_BORDER: f32 = 2.;
+const ROW_PADDING: f32 = 2.;
+
+fn rows(
+    parent: &mut ChildSpawnerCommands,
+    prints: &Prints,
+    player: Player,
+    scale: f32,
+    size: impl Fn(usize) -> (Val, Val),
+) {
     for (index, symbol) in symbols(player).enumerate() {
+        let (flex_basis, min_height) = size(index);
         parent
             .spawn((
                 Node {
-                    flex_basis: px(0.),
+                    flex_basis,
                     flex_grow: 1.,
-                    min_height: px(0.),
+                    min_height,
                     align_items: AlignItems::Center,
-                    padding: UiRect::axes(px(8. * scale), px(2. * scale)),
+                    padding: UiRect::axes(px(8. * scale), px(ROW_PADDING * scale)),
                     column_gap: px(8. * scale),
                     border: UiRect::top(px(index as f32 * scale)),
                     ..default()
