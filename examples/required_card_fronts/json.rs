@@ -1,13 +1,15 @@
 //! JSON that keeps the source key order and is written as Python's
 //! `json.dumps(value, indent=2)` writes it, because staged digests depend on those bytes.
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde_json::value::RawValue;
 use std::fmt::{self, Write};
 
 #[derive(Clone, Debug)]
 pub enum Json {
     Null,
     Bool(bool),
-    Int(i128),
+    /// The integer's decimal digits, exact at any size, with `-0` written `0`.
+    Int(String),
     Float(f64),
     Str(String),
     Array(Vec<Json>),
@@ -16,7 +18,41 @@ pub enum Json {
 
 impl Json {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
-        serde_json::from_slice(bytes).map_err(|error| error.to_string())
+        let raw: &RawValue = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        Self::from_raw(raw).map_err(|error| error.to_string())
+    }
+
+    /// Read numbers from their JSON text so that each keeps the exact value
+    /// Python's `json.loads` gives it.
+    fn from_raw(raw: &RawValue) -> Result<Self, serde_json::Error> {
+        let text = raw.get().trim_matches([' ', '\t', '\n', '\r']);
+        Ok(match text.as_bytes()[0] {
+            b'{' => {
+                // A repeated key keeps its first position and its last value.
+                let mut object = Json::Object(Vec::new());
+                for (key, value) in serde_json::from_str::<Members>(text)?.0 {
+                    object.set(&key, Self::from_raw(value)?);
+                }
+                object
+            }
+            b'[' => Json::Array(
+                serde_json::from_str::<Vec<&RawValue>>(text)?
+                    .into_iter()
+                    .map(Self::from_raw)
+                    .collect::<Result<_, _>>()?,
+            ),
+            b'"' => Json::Str(serde_json::from_str(text)?),
+            _ => match text {
+                "null" => Json::Null,
+                "true" => Json::Bool(true),
+                "false" => Json::Bool(false),
+                // serde_json has checked the number grammar; Rust rounds decimals correctly,
+                // and overflows to infinity as Python does.
+                float if float.contains(['.', 'e', 'E']) => Json::Float(float.parse().unwrap()),
+                "-0" => Json::Int("0".into()),
+                int => Json::Int(int.into()),
+            },
+        })
     }
 
     pub fn get(&self, key: &str) -> Option<&Json> {
@@ -71,11 +107,11 @@ impl Json {
         }
     }
 
-    fn number(&self) -> Option<Number> {
-        match *self {
-            Json::Bool(value) => Some(Number::Int(value.into())),
-            Json::Int(value) => Some(Number::Int(value)),
-            Json::Float(value) => Some(Number::Float(value)),
+    fn number(&self) -> Option<Number<'_>> {
+        match self {
+            Json::Bool(value) => Some(Number::Int(if *value { "1" } else { "0" })),
+            Json::Int(digits) => Some(Number::Int(digits)),
+            Json::Float(value) => Some(Number::Float(*value)),
             _ => None,
         }
     }
@@ -97,7 +133,7 @@ impl Json {
         match self {
             Json::Null => out.push_str("null"),
             Json::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
-            Json::Int(value) => write!(out, "{value}").unwrap(),
+            Json::Int(digits) => out.push_str(digits),
             Json::Float(value) => out.push_str(&python_float(*value)),
             Json::Str(text) => write_string(out, text),
             Json::Array(items) => {
@@ -122,18 +158,25 @@ impl Json {
     }
 }
 
-enum Number {
-    Int(i128),
+enum Number<'a> {
+    Int(&'a str),
     Float(f64),
 }
 
-impl Number {
+impl Number<'_> {
+    /// Exact equality, as Python compares an int with a float.
     fn equals(&self, other: &Number) -> bool {
         match (self, other) {
             (Number::Int(left), Number::Int(right)) => left == right,
             (Number::Float(left), Number::Float(right)) => left == right,
             (Number::Int(int), Number::Float(float)) | (Number::Float(float), Number::Int(int)) => {
-                *int as f64 == *float
+                // Fixed-point formatting writes an integral float's exact digits.
+                let digits = if *float == 0.0 {
+                    "0".to_owned()
+                } else {
+                    format!("{float:.0}")
+                };
+                float.is_finite() && float.fract() == 0.0 && digits == *int
             }
         }
     }
@@ -179,9 +222,13 @@ fn write_string(out: &mut String, text: &str) {
     out.push('"');
 }
 
-/// Python's `repr` of a finite float: the shortest round-trip digits, with an
-/// exponent below 1e-4 and from 1e16, written as `e-05` or `e+16`.
+/// Python's `repr` of a float: the shortest round-trip digits, with an
+/// exponent below 1e-4 and from 1e16, written as `e-05` or `e+16`. A decimal too
+/// large for a float reads as infinity, which `json.dumps` writes as `Infinity`.
 fn python_float(value: f64) -> String {
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
+    }
     // Rust's Debug uses the same digits and the same exponent thresholds.
     let text = format!("{value:?}");
     match text.split_once('e') {
@@ -196,64 +243,30 @@ fn python_float(value: f64) -> String {
     }
 }
 
-impl<'de> Deserialize<'de> for Json {
+/// Object members in source order, each value still its raw JSON text.
+struct Members<'a>(Vec<(String, &'a RawValue)>);
+
+impl<'de> Deserialize<'de> for Members<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(JsonVisitor)
-    }
-}
+        struct MembersVisitor;
 
-struct JsonVisitor;
+        impl<'de> Visitor<'de> for MembersVisitor {
+            type Value = Members<'de>;
 
-impl<'de> Visitor<'de> for JsonVisitor {
-    type Value = Json;
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
 
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("JSON")
-    }
-
-    fn visit_unit<E>(self) -> Result<Json, E> {
-        Ok(Json::Null)
-    }
-
-    fn visit_bool<E>(self, value: bool) -> Result<Json, E> {
-        Ok(Json::Bool(value))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<Json, E> {
-        Ok(Json::Int(value.into()))
-    }
-
-    fn visit_u64<E>(self, value: u64) -> Result<Json, E> {
-        Ok(Json::Int(value.into()))
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<Json, E> {
-        Ok(Json::Float(value))
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Json, E> {
-        Ok(Json::Str(value.to_owned()))
-    }
-
-    fn visit_string<E>(self, value: String) -> Result<Json, E> {
-        Ok(Json::Str(value))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
-        let mut items = Vec::new();
-        while let Some(item) = seq.next_element()? {
-            items.push(item);
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Members<'de>, A::Error> {
+                let mut members = Vec::new();
+                while let Some(member) = map.next_entry()? {
+                    members.push(member);
+                }
+                Ok(Members(members))
+            }
         }
-        Ok(Json::Array(items))
-    }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
-        // A repeated key keeps its first position and its last value, as in Python.
-        let mut object = Json::Object(Vec::new());
-        while let Some((key, value)) = map.next_entry::<String, Json>()? {
-            object.set(&key, value);
-        }
-        Ok(object)
+        deserializer.deserialize_map(MembersVisitor)
     }
 }
 
@@ -270,6 +283,28 @@ mod tests {
         let expected = "{\n  \"b\": [\n    1,\n    2.0,\n    1e-05,\n    1e+16,\n    1.5e+16,\n    0.0001,\n    -0.0,\n    123456789012345.6,\n    1e+300\n  ],\n  \"a\": \"Zo\\u00eb \\u2013 \\ud83c\\udf89\\u0007\\\"\\\\\\n\\t\\u007f/\",\n  \"e\": [],\n  \"o\": {},\n  \"n\": null,\n  \"t\": true,\n  \"f\": false,\n  \"x\": {\n    \"k\": [\n      {}\n    ]\n  }\n}\n";
         let value = Json::parse(source.as_bytes()).unwrap();
         assert_eq!(value.python_indented() + "\n", expected);
+    }
+
+    #[test]
+    fn writes_numbers_as_python_reads_and_writes_them() {
+        let source = "[-0, 18446744073709551616, 9007199254740993.0, 2.2250738585072011e-308, \
+                      1e400, -1e400, 1E2, -0.0]";
+        // Printed by Python 3.14: json.dumps(json.loads(source), indent=2).
+        let expected = "[\n  0,\n  18446744073709551616,\n  9007199254740992.0,\n  2.225073858507201e-308,\n  Infinity,\n  -Infinity,\n  100.0,\n  -0.0\n]";
+        assert_eq!(
+            Json::parse(source.as_bytes()).unwrap().python_indented(),
+            expected
+        );
+    }
+
+    #[test]
+    fn compares_integers_and_floats_exactly() {
+        let parse = |text: &str| Json::parse(text.as_bytes()).unwrap();
+        // Python: 9007199254740993 == 9007199254740992.0 is False; the others are True.
+        assert!(!parse("9007199254740993").same(&parse("9007199254740992.0")));
+        assert!(parse("0").same(&parse("-0.0")));
+        assert!(parse("18446744073709551616").same(&parse("1.8446744073709552e19")));
+        assert!(parse("100").same(&parse("1E2")));
     }
 
     #[test]

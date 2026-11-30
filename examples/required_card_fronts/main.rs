@@ -102,6 +102,12 @@ fn run(args: Vec<OsString>) -> Result<String, Failure> {
     }
 }
 
+/// Lowercase hexadecimal SHA-256, as `SHA256SUMS` and the review records write it.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 /// The printed card IDs whose fronts the Expert series and the Maris glove review load.
 fn required_faces(source: &std::path::Path) -> Result<BTreeSet<String>, String> {
     let collection = Collection::open(source)?;

@@ -1,6 +1,5 @@
 //! Stage private PhotoCraft exports as a new owner-local card collection.
-use crate::json::Json;
-use sha2::{Digest, Sha256};
+use crate::{json::Json, sha256_hex};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
@@ -15,10 +14,6 @@ pub enum Mode {
     Probe,
     /// Require a reviewed export for every required face.
     Final,
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Check every input, then publish OUTPUT whole with its `SHA256SUMS` written last.
@@ -77,7 +72,7 @@ pub fn stage(
     }
     for (identity, card) in faces.iter() {
         let card_id = field(card, "card_id", "Source mapping", identity)?;
-        // A repeated card_id resolves to its last entry, as Python's dict did.
+        // A repeated card_id resolves to its last entry.
         let entry = entries
             .iter()
             .rev()
@@ -87,7 +82,7 @@ pub fn stage(
             })?;
         let differs = ["face", "back", "sheet"]
             .iter()
-            .any(|key| !matches!((card.get(key), entry.get(key)), (Some(a), Some(b)) if a.same(b)));
+            .any(|key| !same_member(card.get(key), entry.get(key)));
         if differs {
             return Err(format!(
                 "Source mapping differs from the audited catalog for {identity}."
@@ -108,12 +103,13 @@ pub fn stage(
         (CATALOG.to_owned(), catalog),
     ]);
 
-    let mut parsed = None;
+    // Outlives the final-mode branch, because `checked` borrows its rows.
+    let mut reviewed_crops = None;
     let mut checked = Faces::default();
     if mode == Mode::Final {
         let provenance = read(&review.join("provenance.json"))?;
-        let parsed = parsed.insert(parse(&provenance, "provenance.json")?);
-        let Some(Json::Array(rows)) = parsed.get("faces") else {
+        let reviewed_crops = reviewed_crops.insert(parse(&provenance, "provenance.json")?);
+        let Some(Json::Array(rows)) = reviewed_crops.get("faces") else {
             return Err("provenance.json must list the reviewed faces.".into());
         };
         checked = by_identity(rows.iter(), "Crop provenance")?;
@@ -124,9 +120,8 @@ pub fn stage(
         let mut edited: Vec<(&Json, &Json)> = Vec::new();
         for (identity, row) in checked.iter() {
             let card = faces.get(identity).unwrap();
-            let matches = |left: Option<&Json>, right| matches!((left, right), (Some(a), Some(b)) if a.same(b));
-            if !matches(row.get("workshop_id"), card.get("card_id"))
-                || !matches(row.get("runtime_path"), card.get("face"))
+            if !same_member(row.get("workshop_id"), card.get("card_id"))
+                || !same_member(row.get("runtime_path"), card.get("face"))
             {
                 return Err(format!(
                     "Crop provenance differs from source mapping for {identity}."
@@ -226,7 +221,7 @@ struct Manifest<'a> {
 
 impl<'a> Manifest<'a> {
     fn read(source: &'a Path) -> Result<Self, String> {
-        let bytes = read(&source.join("SHA256SUMS"))?;
+        let bytes = read_source(source, "SHA256SUMS")?;
         let text = String::from_utf8(bytes).map_err(|_| "SHA256SUMS is not UTF-8.".to_owned())?;
         let mut digests = HashMap::new();
         for line in text.lines() {
@@ -244,7 +239,7 @@ impl<'a> Manifest<'a> {
             .digests
             .get(path)
             .ok_or_else(|| format!("Source SHA256SUMS does not list {path}."))?;
-        let content = read(&self.source.join(path))?;
+        let content = read_source(self.source, path)?;
         if sha256_hex(&content) != *expected {
             return Err(format!("Source digest differs for {path}"));
         }
@@ -252,8 +247,8 @@ impl<'a> Manifest<'a> {
     }
 }
 
-/// Rows keyed by their `identity`, in first-seen order with the last row kept,
-/// as a Python dict built from them would hold them.
+/// Rows keyed by their `identity`. A repeated identity keeps its first position
+/// and its last row.
 #[derive(Default)]
 struct Faces<'a> {
     order: Vec<&'a str>,
@@ -340,7 +335,7 @@ fn exported_faces(exports: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
         if let Some(stem) = name.strip_suffix(".png")
             && path.is_file()
         {
-            // Python names a bare ".png" by its whole name.
+            // A file named only ".png" keeps its whole name.
             let stem = if stem.is_empty() { name } else { stem };
             available.insert(stem.to_owned(), path.clone());
         }
@@ -359,6 +354,18 @@ fn path_field<'a>(card: &'a Json, key: &str, identity: &str) -> Result<&'a str, 
         .ok_or_else(|| format!("Source mapping for {identity} gives a {key} that is not a path."))
 }
 
+/// Whether both members are present and equal.
+fn same_member(left: Option<&Json>, right: Option<&Json>) -> bool {
+    matches!((left, right), (Some(left), Some(right)) if left.same(right))
+}
+
+/// A regular file inside the source collection, reached through no symbolic link.
+fn read_source(source: &Path, relative: &str) -> Result<Vec<u8>, String> {
+    let path = unfolded_assets::regular_file(source, relative)
+        .map_err(|error| format!("Could not read the source file {relative}: {error}"))?;
+    read(&path)
+}
+
 fn parse(bytes: &[u8], name: &str) -> Result<Json, String> {
     Json::parse(bytes).map_err(|error| format!("{name}: {error}"))
 }
@@ -369,7 +376,8 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mode, sha256_hex, stage};
+    use super::{Mode, stage};
+    use crate::sha256_hex;
     use serde_json::{Value, json};
     use std::{collections::BTreeMap, fs, path::Path};
     use tempfile::TempDir;

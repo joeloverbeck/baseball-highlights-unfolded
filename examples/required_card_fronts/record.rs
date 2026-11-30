@@ -1,5 +1,5 @@
 //! Record the PhotoCraft executable used by a private crop batch.
-use crate::{json::Json, stage::sha256_hex};
+use crate::{json::Json, sha256_hex};
 use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
@@ -49,7 +49,7 @@ pub fn record(output: &Path, command: &str, search: Option<OsString>) -> Result<
         .ok_or_else(|| format!("{} is not a UTF-8 path.", executable.display()))?;
     let record = Json::Object(vec![
         ("executable".into(), Json::Str(path.into())),
-        ("version".into(), Json::Str(version.trim().into())),
+        ("version".into(), Json::Str(version_line(&version))),
         ("executable_sha256".into(), Json::Str(before)),
     ])
     .python_indented()
@@ -73,6 +73,18 @@ pub fn record(output: &Path, command: &str, search: Option<OsString>) -> Result<
     Ok(executable)
 }
 
+/// The `--version` output with every line ending read as `\n` and surrounding
+/// whitespace removed, including the separators U+001C to U+001F.
+fn version_line(output: &str) -> String {
+    output
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim_matches(|character: char| {
+            character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
+        })
+        .to_owned()
+}
+
 fn digest(executable: &Path) -> Result<String, String> {
     fs::read(executable)
         .map(|bytes| sha256_hex(&bytes))
@@ -90,7 +102,11 @@ fn which(command: &str, search: Option<OsString>) -> Option<PathBuf> {
         let path = PathBuf::from(command);
         return executable(&path).then_some(path);
     }
+    // An unset PATH searches the default directories; an empty one searches nothing.
     let search = search.unwrap_or_else(|| "/bin:/usr/bin".into());
+    if search.is_empty() {
+        return None;
+    }
     std::env::split_paths(&search)
         .map(|directory| directory.join(command))
         .find(|path| executable(path))
@@ -99,7 +115,7 @@ fn which(command: &str, search: Option<OsString>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::record;
-    use crate::stage::sha256_hex;
+    use crate::sha256_hex;
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
     fn script(directory: &Path, name: &str, body: &str) -> String {
@@ -155,6 +171,24 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&output).unwrap(),
             "{\n  \"version\": \"PhotoCraft 1.2.3\"\n}\n"
+        );
+    }
+
+    #[test]
+    fn records_the_version_as_python_read_and_stripped_it() {
+        let directory = tempfile::tempdir().unwrap();
+        script(
+            directory.path(),
+            "photocraft-cli",
+            r"printf '\034 PhotoCraft\r2 \r\n'",
+        );
+        let output = directory.path().join("photocraft.json");
+        record(&output, "photocraft-cli", Some(directory.path().into())).unwrap();
+        // Python's check_output(text=True).strip() gave "PhotoCraft\n2".
+        let text = fs::read_to_string(&output).unwrap();
+        assert!(
+            text.contains("  \"version\": \"PhotoCraft\\n2\",\n"),
+            "{text}"
         );
     }
 
