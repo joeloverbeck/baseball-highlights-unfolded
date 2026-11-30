@@ -3,36 +3,43 @@
 //! frame and its gold action, and the anchored, rendered stadium. The study's boxes
 //! are that route's independent readings; nothing comes from the game's layout.
 use crate::{
-    checks::{Bounds, GOLD, crop_resize, design_rect, pixel, round},
+    checks::{Bounds, GOLD, crop_resize, design_rect, more_colours_than, pixel, round},
     market::{FRAME, FaceBox, row_runs},
 };
 use anyhow::{Result, ensure};
 use image::RgbImage;
-use std::collections::HashSet;
 
 /// The board around the park.
 pub const BOARD: [u8; 3] = [21, 40, 47];
 
-/// Python's `geometry(size)`: the match study's scale at `size`, the park, and the
-/// six hand faces, the top row's three left to right and then the bottom row's.
-pub fn geometry(size: (u32, u32)) -> (f64, Bounds, [FaceBox; 6]) {
+/// Python's `geometry(size)`: where the match study puts the stadium at a size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geometry {
+    /// The match study's scale.
+    pub scale: f64,
+    /// The park.
+    pub park: Bounds,
+    /// The six hand faces, the top row's three left to right and then the bottom row's.
+    pub hand_faces: [FaceBox; 6],
+}
+
+/// Python's `geometry(size)`.
+pub fn geometry(size: (u32, u32)) -> Geometry {
     let (width, height) = size;
     let scale = f64::min(f64::from(width) / 1920.0, f64::from(height) / 1080.0);
     let park = design_rect(size, 39.0, 155.0, 1073.0, 758.0);
-    let faces = std::array::from_fn(|index| {
+    let hand_faces = std::array::from_fn(|index| {
         let (x, y) = (
             [1130.0, 1382.0, 1634.0][index % 3],
             [258.0, 633.0][index / 3],
         );
-        let (left, top, right, bottom) = design_rect(size, x, y, x + 222.0, y + 309.0);
-        FaceBox {
-            left: left.into(),
-            top: top.into(),
-            right: right.into(),
-            bottom: bottom.into(),
-        }
+        FaceBox::from(design_rect(size, x, y, x + 222.0, y + 309.0))
     });
-    (scale, park, faces)
+    Geometry {
+        scale,
+        park,
+        hand_faces,
+    }
 }
 
 /// Python's `faces_visible`: each face's top frame shows, a run of the frame colour
@@ -58,11 +65,7 @@ pub fn action_span(image: &RgbImage, face: FaceBox, scale: f64) -> Option<(i64, 
 /// Python's `harbor_rendered`: the park, shrunk to 32 × 16 as Pillow shrinks it,
 /// has more than 16 colours.
 pub fn harbor_rendered(image: &RgbImage, park: Bounds) -> bool {
-    let colours: HashSet<_> = crop_resize(image, park, (32, 16))
-        .pixels()
-        .map(|pixel| pixel.0)
-        .collect();
-    colours.len() > 16
+    more_colours_than(&crop_resize(image, park, (32, 16)), (0, 0), (32, 16), 16)
 }
 
 /// Python's `check_park`: the board shows just outside each edge of the park and not

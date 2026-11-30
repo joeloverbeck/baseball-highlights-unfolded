@@ -4,9 +4,11 @@
 mod common;
 
 use baseball_tools::{
-    game_two::{Click, controls_json},
+    game_two::{Click, Control, controls_json},
+    glove::HitBox,
     market::FaceBox,
-    stadium::{BOARD, action_span, check_park, faces_visible, geometry},
+    seat::Target,
+    stadium::{BOARD, Geometry, action_span, check_park, faces_visible, geometry},
 };
 use common::{built, grade};
 use image::{Rgb, RgbImage};
@@ -28,16 +30,14 @@ fn the_trace_is_written_as_python_dumped_it() {
     let trace = [
         Click {
             seat: "sf",
-            kind: "choice",
-            name: "buy-first-sf".to_owned(),
+            target: Target::Choice("buy-first-sf".to_owned()),
             label: "SF buys first".to_owned(),
             point: (966, 641),
             save_digest: "ab".to_owned(),
         },
         Click {
             seat: "ny",
-            kind: "component",
-            name: "inspect-x".to_owned(),
+            target: Target::Component("inspect-x".to_owned()),
             label: "Inspect Rookie − Natural, 0–0 ×".to_owned(),
             point: (1, 2),
             save_digest: "cd".to_owned(),
@@ -76,8 +76,43 @@ fn the_trace_is_written_as_python_dumped_it() {
 }
 
 #[test]
+fn each_recorded_control_is_read_by_the_names_python_tested() {
+    let [first, second] = HitBox::BOTH;
+    let cases = [
+        ("buy-first-sf", Control::BuyFirst),
+        ("inspect-slot-5", Control::InspectSlot(5)),
+        ("sign-5-28", Control::Sign),
+        ("pass", Control::Pass),
+        ("open-dugout-ny", Control::OpenDugout("ny")),
+        ("close-dugout", Control::CloseDugout),
+        ("start-game-two", Control::StartGameTwo),
+        ("glove-hit-box-1", Control::GlovePreview(first)),
+        ("glove-hit-box-2", Control::GlovePreview(second)),
+        ("commit-glove-target", Control::CommitGlove),
+        ("inspect-ST-004", Control::Card("ST-004")),
+        ("demote-ST-004-45", Control::Card("ST-004-45")),
+        ("play-FA-065", Control::Card("FA-065")),
+        // Python tested `startswith("open-dugout-")`, so another `open-` name is a card.
+        ("open-other", Control::Card("other")),
+    ];
+    for (name, control) in cases {
+        assert_eq!(Control::of(name).unwrap(), control, "{name}");
+    }
+    for name in ["glove-hit-box-3", "inspect-slot-x", "pitch"] {
+        assert_eq!(
+            Control::of(name).unwrap_err().to_string(),
+            format!("No physical route to {name}")
+        );
+    }
+}
+
+#[test]
 fn the_match_study_places_the_park_and_six_hand_faces() {
-    let (scale, park, faces) = geometry((1080, 720));
+    let Geometry {
+        scale,
+        park,
+        hand_faces: faces,
+    } = geometry((1080, 720));
     assert_eq!(scale, 0.5625);
     assert_eq!(park, (22, 143, 604, 483));
     assert_eq!(
@@ -91,7 +126,11 @@ fn the_match_study_places_the_park_and_six_hand_faces() {
             (919, 412, 1044, 586),
         ]
     );
-    let (scale, park, faces) = geometry((3840, 2160));
+    let Geometry {
+        scale,
+        park,
+        hand_faces: faces,
+    } = geometry((3840, 2160));
     assert_eq!(scale, 2.0);
     assert_eq!(park, (78, 310, 2146, 1516));
     assert_eq!(
@@ -172,68 +211,6 @@ fn the_park_fills_its_bounds_with_rendered_art() {
          ((21, 40, 47), (21, 40, 47), (21, 40, 47), (21, 40, 47)) / \
          ((21, 40, 47), (21, 40, 47), (21, 40, 47), (21, 40, 47))"
     );
-}
-
-/// A 1080 × 720 frame of `colour` with the matchup panel's colour at (43, 187) when
-/// `matchup`.
-fn page(colour: [u8; 3], matchup: bool) -> RgbImage {
-    let mut image = RgbImage::from_pixel(1080, 720, Rgb(colour));
-    if matchup {
-        image.put_pixel(43, 187, Rgb([36, 60, 64]));
-    }
-    image
-}
-
-#[test]
-fn the_matchup_and_dugout_checks_grade_retained_frames() {
-    let evidence = built();
-    let base = evidence.path();
-    page([200, 20, 20], true)
-        .save(base.join("matchup.png"))
-        .unwrap();
-    page([200, 20, 20], false)
-        .save(base.join("dugout.png"))
-        .unwrap();
-    page(BOARD, false).save(base.join("board.png")).unwrap();
-    let mut covered = page([200, 20, 20], false);
-    // One of the five Dugout points, (738, 324), still shows the panel.
-    covered.put_pixel(738, 324, Rgb([64, 94, 99]));
-    covered.save(base.join("covered.png")).unwrap();
-    let at = |name: &str| format!("{}/{name}.png", base.display());
-
-    let (status, stdout, _) = grade(&[
-        "game_two.matchup",
-        "--accept",
-        &at("matchup"),
-        "--reject",
-        &at("dugout"),
-    ]);
-    assert_eq!(status, 0, "{stdout}");
-    assert!(stdout.contains(&format!(
-        "ok       reject {} (failed: matchup)",
-        at("dugout")
-    )));
-
-    let (status, stdout, _) = grade(&[
-        "game_two.dugouts",
-        "--accept",
-        &at("dugout"),
-        "--reject",
-        &at("matchup"),
-        "--reject",
-        &at("board"),
-        "--reject",
-        &at("covered"),
-    ]);
-    assert_eq!(status, 0, "{stdout}");
-    assert!(stdout.contains(&format!(
-        "ok       reject {} (failed: matchup hidden)",
-        at("matchup")
-    )));
-    assert!(stdout.contains(&format!(
-        "ok       reject {} (failed: dugout faces)",
-        at("covered")
-    )));
 }
 
 #[test]

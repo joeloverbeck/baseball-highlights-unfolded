@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use unfolded_dev_tools::{
-    process::{Completion, OwnedChild, check_interrupt, pause},
+    process::{Completion, OwnedChild, check_interrupt, interrupted, pause},
     window_capture,
 };
 use x11rb::{
@@ -160,6 +160,8 @@ pub fn vulkan_adapter(log: &Path) -> Result<String> {
 /// default Buy Round route launches with no seat and no window move, so both stay
 /// optional.
 pub struct Launch<'a> {
+    /// `scripts/play-two-seats` on the caller's own display; see [`Launch::caller_display`].
+    caller: bool,
     executable: &'a Path,
     save: &'a Path,
     log: &'a Path,
@@ -176,6 +178,7 @@ impl<'a> Launch<'a> {
     /// `title` (an xdotool name pattern without its anchors) within Python's 12 s.
     pub fn new(executable: &'a Path, save: &'a Path, log: &'a Path, title: &'a str) -> Self {
         Self {
+            caller: false,
             executable,
             save,
             log,
@@ -218,6 +221,87 @@ impl<'a> Launch<'a> {
     pub fn startup(self, startup: Duration) -> Self {
         Self { startup, ..self }
     }
+
+    /// Launch as Python's `scripts/play-two-seats` did on the caller's own display:
+    /// the game keeps the caller's environment and standard input, and its window is
+    /// the first visible one whose title starts with `title`.
+    pub fn caller_display(self) -> Self {
+        Self {
+            caller: true,
+            ..self
+        }
+    }
+
+    /// Start the game, its output in the log, and wait for its window by process.
+    /// Return the running game and its window. A game that exits first fails the wait.
+    pub fn open(&self) -> Result<(OwnedChild, String)> {
+        let mut command = Command::new(self.executable);
+        command.arg("--save").arg(self.save).args(self.mode);
+        if let Some(seat) = self.seat {
+            command.args(["--seat", seat]);
+        }
+        if let Some(assets) = self.assets {
+            command.arg("--assets").arg(assets);
+        }
+        let output = File::create(self.log)?;
+        if !self.caller {
+            command
+                .env_remove("WAYLAND_DISPLAY")
+                .env("RUST_LOG", "info")
+                .stdin(Stdio::null());
+        }
+        command.stdout(output.try_clone()?).stderr(output);
+        let mut game = OwnedChild::spawn(&mut command).context("Cannot start the game")?;
+        drop(command);
+        let log = self.log.display();
+        let pid = game.id().to_string();
+        let mut search = vec!["search", "--onlyvisible", "--all"];
+        let title = if self.caller {
+            search.extend(["--limit", "1"]);
+            format!("^{}", self.title)
+        } else {
+            format!("^{}$", self.title)
+        };
+        search.extend(["--pid", &pid, "--name", &title]);
+        let window = wait_for(&format!("the game window. See {log}"), self.startup, || {
+            if let Completion::Exited(status) = game.wait(Duration::ZERO)? {
+                bail!("Game exited with {status}. See {log}");
+            }
+            let found = run(
+                Command::new("xdotool").args(&search),
+                Duration::from_secs(5),
+            )?;
+            Ok(found
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&found.stdout).trim().to_owned())
+                .filter(|window| !window.is_empty()))
+        })?;
+        Ok((game, window))
+    }
+}
+
+/// Connect to `display`, or to `$DISPLAY`, retrying for up to [`TIMEOUT`]. Xvfb
+/// resets when its last client leaves, as when the previous window closed. During
+/// the reset it refuses a connection, or drops one it has just accepted, so a
+/// connection counts only once the server has answered a first request on it. An
+/// interrupt ends the retry as the interrupt.
+pub fn connect(display: Option<&str>) -> Result<RustConnection> {
+    let attempt = || -> Result<RustConnection> {
+        let (connection, _) = RustConnection::connect(display)?;
+        connection.get_input_focus()?.reply()?;
+        Ok(connection)
+    };
+    let mut refused = None;
+    wait_for("the isolated X11 display", TIMEOUT, || {
+        Ok(attempt().map_err(|error| refused = Some(error)).ok())
+    })
+    .map_err(|error| match refused.take() {
+        Some(cause) if !interrupted() => {
+            anyhow!("Could not connect to the isolated X11 display: {cause:#}")
+        }
+        _ => error,
+    })
 }
 
 /// A running desktop game and its verified window. Dropping it ends the game's
@@ -231,65 +315,10 @@ pub struct Desktop {
 
 impl Desktop {
     pub fn launch(launch: Launch<'_>) -> Result<Self> {
-        // Xvfb resets when its last client leaves, as when the previous window closed;
-        // a connection made during the reset is dropped, so try again until it holds.
         // Connecting before the game starts keeps the server up for the game.
-        let mut refused = None;
-        let connection = wait_for("the isolated X11 display", TIMEOUT, || {
-            Ok(RustConnection::connect(None)
-                .map_err(|error| refused = Some(error))
-                .ok()
-                .map(|(connection, _)| connection))
-        })
-        .map_err(|error| match refused.take() {
-            Some(cause) => anyhow!("Could not connect to the isolated X11 display: {cause}"),
-            None => error,
-        })?;
-        let mut command = Command::new(launch.executable);
-        command.arg("--save").arg(launch.save).args(launch.mode);
-        if let Some(seat) = launch.seat {
-            command.args(["--seat", seat]);
-        }
-        if let Some(assets) = launch.assets {
-            command.arg("--assets").arg(assets);
-        }
-        let output = File::create(launch.log)?;
-        command
-            .env_remove("WAYLAND_DISPLAY")
-            .env("RUST_LOG", "info")
-            .stdin(Stdio::null())
-            .stdout(output.try_clone()?)
-            .stderr(output);
-        let mut game = OwnedChild::spawn(&mut command).context("Cannot start the game")?;
-        drop(command);
+        let connection = connect(None)?;
+        let (game, window) = launch.open()?;
         let log = launch.log.display();
-        let pid = game.id().to_string();
-        let title = format!("^{}$", launch.title);
-        let window = wait_for(
-            &format!("the game window. See {log}"),
-            launch.startup,
-            || {
-                if let Completion::Exited(status) = game.wait(Duration::ZERO)? {
-                    bail!("Game exited with {status}. See {log}");
-                }
-                let found = run(
-                    Command::new("xdotool").args([
-                        "search",
-                        "--onlyvisible",
-                        "--all",
-                        "--pid",
-                        &pid,
-                        "--name",
-                        &title,
-                    ]),
-                    Duration::from_secs(5),
-                )?;
-                Ok(found
-                    .status
-                    .success()
-                    .then(|| String::from_utf8_lossy(&found.stdout).trim().to_owned()))
-            },
-        )?;
         println!(
             "Vulkan adapter ({}) {}",
             launch.log.file_stem().unwrap_or_default().display(),
@@ -304,13 +333,13 @@ impl Desktop {
                 &y.to_string(),
             ])?;
         }
-        xdotool(&["windowraise", &window, "windowfocus", "--sync", &window])?;
         let desktop = Self {
             connection,
             window: window.parse().context("xdotool named an invalid window")?,
             log: launch.log.to_owned(),
             game,
         };
+        desktop.raise()?;
         let Geometry { origin, size, .. } = desktop.geometry()?;
         ensure!(
             size == GAME_SIZE,
@@ -376,6 +405,22 @@ impl Desktop {
         })
     }
 
+    /// Raise and focus the window, as every launch does: the Python routes'
+    /// `xdotool("windowraise", window, "windowfocus", "--sync", window)`.
+    pub fn raise(&self) -> Result<()> {
+        let window = self.window.to_string();
+        xdotool(&["windowraise", &window, "windowfocus", "--sync", &window]).map(drop)
+    }
+
+    /// Raise and focus the window, and rest the pointer in its top-left corner:
+    /// Python's `native_glove.focus`. A launch only raises and focuses, as Python's
+    /// `launch` did, so the pointer stays where it was.
+    pub fn focus(&self) -> Result<()> {
+        self.raise()?;
+        let window = self.window.to_string();
+        xdotool(&["mousemove", "--window", &window, "5", "4"]).map(drop)
+    }
+
     /// The client's pixels from its origin, `width × height`.
     pub fn frame(&self, (width, height): (u32, u32)) -> Result<RgbImage> {
         let frame = window_capture::capture(
@@ -395,18 +440,29 @@ impl Desktop {
         parts: &[Part],
         before: Option<&RgbImage>,
     ) -> Result<RgbImage> {
-        wait::capture_when(path, parts, before, TIMEOUT, || self.frame(size))
+        wait::capture_when(path, parts, before, false, TIMEOUT, || self.frame(size))
+    }
+
+    /// Capture the client until it is settled and every part of `parts` holds; see
+    /// [`wait::capture_when`].
+    pub fn capture_settled(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        parts: &[Part],
+    ) -> Result<RgbImage> {
+        wait::capture_when(path, parts, None, true, TIMEOUT, || self.frame(size))
     }
 
     /// Capture the client until `check` finds no failing part; see
-    /// [`wait::capture_until`].
+    /// [`wait::capture_until`]. The same text as #147's, which removes this copy.
     pub fn capture_until(
         &self,
         size: (u32, u32),
         path: &Path,
         check: impl FnMut(&RgbImage) -> Option<&'static str>,
     ) -> Result<RgbImage> {
-        wait::capture_until(path, None, TIMEOUT, || self.frame(size), check)
+        wait::capture_until(path, None, false, TIMEOUT, || self.frame(size), check)
     }
 
     /// Click at client pixel `(x, y)`. A new board ignores the pointer until it moves,
@@ -458,16 +514,11 @@ impl Desktop {
         .map(drop)
     }
 
-    /// Raise and focus the window, as the Python routes'
-    /// `xdotool("windowraise", window, "windowfocus", "--sync", window)`.
-    pub fn raise(&self) -> Result<()> {
-        let window = self.window.to_string();
-        xdotool(&["windowraise", &window, "windowfocus", "--sync", &window]).map(drop)
-    }
-
-    /// Python's `native_signing.press`: move to client pixel `(x, y)`, then press and
-    /// release the primary button there.
-    pub fn press(&self, point: (i64, i64)) -> Result<()> {
+    /// Python's `native_signing.press`: jump straight to client pixel `(x, y)`, then
+    /// press and release the primary button there and return at once. Unlike
+    /// [`click`](Self::click), it neither arrives from beside the target nor pauses
+    /// after the release. #147 brings the same function, which replaces this copy.
+    pub fn press_directly(&self, point: (i64, i64)) -> Result<()> {
         self.move_pointer(point)?;
         xdotool(&[
             "sleep",

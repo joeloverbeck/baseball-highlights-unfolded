@@ -14,22 +14,19 @@ screen=1440x900x24
 deadline=10m
 
 # Run Rust harness route $1 on an isolated "$2"-sized X11 screen; the rest are its flags.
-# Set profile=--release for a route that must read 3840 × 2160 frames as fast as Python.
 rust() {
     route=$1
     size=$2
     shift 2
+    . scripts/harness.sh
+    build_harness .
     exec timeout "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 ${size}x24 -dpi 96" \
-        cargo run --locked --quiet ${profile-} -p baseball-tools -- "$route" "$@"
+        "$harness" "$route" "$@"
 }
 
 if [ "${1-}" = --game-two ]; then
     shift
-    # The Rust harness (#119) replaces scripts/native_game_two.py's route here. A debug
-    # harness takes about 1.8 s to decode and save each 3840 × 2160 frame, against
-    # Python's 0.35 s, and then presses too late after a change; the game itself stays
-    # a debug build.
-    profile=--release
+    # The Rust harness (#119) replaces scripts/native_game_two.py's route here.
     rust game-two 4096x2304 "$@"
 elif [ "${1-}" = --runner-targets ]; then
     shift

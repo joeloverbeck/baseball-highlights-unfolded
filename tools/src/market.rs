@@ -8,7 +8,7 @@
 //! bands searched beneath a face are that route's; nothing comes from the game's layout.
 use crate::{
     buy_round::{self, FIXTURE, MODE, TITLE},
-    checks::{GOLD, Part, first_failure, pixel, round},
+    checks::{Bounds, GOLD, Part, first_failure, pixel, round},
     desktop::{self, Desktop, Launch},
     seat::{self, ManagerSeat, Target, Transcript, controls},
     source::{Executable, evidence_directory},
@@ -61,6 +61,29 @@ impl FaceBox {
     /// The middle of its top edge, where its hover or focus outline is read.
     pub fn top_center(self) -> (i64, i64) {
         (self.center_x(), self.top)
+    }
+
+    /// The face as a client box, as Pillow's `crop` takes it. A face measured in a
+    /// frame lies within it.
+    pub fn bounds(self) -> Result<Bounds> {
+        let axis = |value: i64| u32::try_from(value).context("A face lies outside the frame");
+        Ok((
+            axis(self.left)?,
+            axis(self.top)?,
+            axis(self.right)?,
+            axis(self.bottom)?,
+        ))
+    }
+}
+
+impl From<Bounds> for FaceBox {
+    fn from((left, top, right, bottom): Bounds) -> Self {
+        Self {
+            left: left.into(),
+            top: top.into(),
+            right: right.into(),
+            bottom: bottom.into(),
+        }
     }
 }
 
@@ -365,7 +388,7 @@ fn review_window(
     size: (u32, u32),
 ) -> Result<()> {
     let (width, height) = size;
-    let scale = f64::min(f64::from(width) / 1080.0, f64::from(height) / 720.0);
+    let scale = crate::checks::scale(size);
     let desktop = Desktop::launch(
         Launch::new(executable, save, &evidence.join("desktop.log"), TITLE)
             .mode(MODE)

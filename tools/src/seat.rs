@@ -92,16 +92,17 @@ pub fn revision(reply: &Value) -> Result<u64> {
         .context("The seat's observation has no revision")
 }
 
-/// A control a seat presses, by its component or its choice.
-#[derive(Clone, Copy)]
-pub enum Target<'a> {
-    Component(&'a str),
-    Choice(&'a str),
+/// A control a seat presses, by its component or its choice: borrowed, `Target<&str>`,
+/// to press it, or owned, `Target<String>`, to record it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target<N> {
+    Component(N),
+    Choice(N),
 }
 
-impl<'a> Target<'a> {
+impl<N: AsRef<str>> Target<N> {
     /// The control member that names this target: `component` or `choice`.
-    pub fn member(self) -> &'static str {
+    pub fn member(&self) -> &'static str {
         match self {
             Self::Component(_) => "component",
             Self::Choice(_) => "choice",
@@ -109,14 +110,30 @@ impl<'a> Target<'a> {
     }
 
     /// The name the control lists under [`member`](Self::member).
-    pub fn name(self) -> &'a str {
+    pub fn name(&self) -> &str {
         match self {
-            Self::Component(name) | Self::Choice(name) => name,
+            Self::Component(name) | Self::Choice(name) => name.as_ref(),
+        }
+    }
+
+    /// The same target, borrowing its name.
+    pub fn borrowed(&self) -> Target<&str> {
+        match self {
+            Self::Component(name) => Target::Component(name.as_ref()),
+            Self::Choice(name) => Target::Choice(name.as_ref()),
+        }
+    }
+
+    /// The same target, owning its name.
+    pub fn owned(&self) -> Target<String> {
+        match self {
+            Self::Component(name) => Target::Component(name.as_ref().to_owned()),
+            Self::Choice(name) => Target::Choice(name.as_ref().to_owned()),
         }
     }
 
     /// The `activate` request that presses this target at `revision`.
-    fn request(self, revision: u64) -> Request {
+    fn request(&self, revision: u64) -> Request {
         let name = Some(self.name().to_owned());
         let (component, choice) = match self.member() {
             "component" => (name, None),
@@ -131,7 +148,7 @@ impl<'a> Target<'a> {
 }
 
 /// Python's `named`: the first control `reply` lists on screen for `target`.
-pub fn named<'a>(reply: &'a Value, target: Target<'_>) -> Option<&'a Value> {
+pub fn named<'a>(reply: &'a Value, target: Target<&str>) -> Option<&'a Value> {
     controls(reply)
         .find(|control| control[target.member()] == target.name() && control["on_screen"] == true)
 }
@@ -258,14 +275,14 @@ impl ManagerSeat {
 
     /// Python's `activate`: press `target`, which must be on screen in the settled
     /// position, and return the observation that follows.
-    pub fn activate(&mut self, target: Target<'_>) -> Result<Value> {
+    pub fn activate(&mut self, target: Target<&str>) -> Result<Value> {
         self.activate_control(target)
             .map(|(_, observation)| observation)
     }
 
     /// [`activate`](Self::activate), also returning the control pressed, as it was
     /// listed before the press: what `native_game_two.activate` recorded in its trace.
-    pub fn activate_control(&mut self, target: Target<'_>) -> Result<(Value, Value)> {
+    pub fn activate_control(&mut self, target: Target<&str>) -> Result<(Value, Value)> {
         let before = self.observe()?;
         // The first control with that name, which must be on screen; unlike `named`,
         // a later on-screen control of the same name does not make it reachable.
@@ -285,7 +302,7 @@ impl ManagerSeat {
 
     /// Send `activate` for `target` at `revision` and require `activated`, without
     /// [`activate`](Self::activate)'s reachability check.
-    pub fn press(&mut self, revision: u64, target: Target<'_>) -> Result<Value> {
+    pub fn press(&mut self, revision: u64, target: Target<&str>) -> Result<Value> {
         self.request(&target.request(revision), Status::Activated)
     }
 
@@ -367,6 +384,18 @@ pub fn python_json(text: &str) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+/// `json.dumps(members, indent=2)` with the members in Python's order, plus its
+/// trailing newline.
+pub fn python_indented(members: &[(&str, Value)]) -> Result<String> {
+    let mut text = String::from("{\n");
+    for (index, (key, value)) in members.iter().enumerate() {
+        let value = serde_json::to_string_pretty(value)?.replace('\n', "\n  ");
+        let separator = if index + 1 < members.len() { "," } else { "" };
+        text += &format!("  {}: {value}{separator}\n", json!(key));
+    }
+    Ok(text + "}\n")
 }
 
 fn python_string(out: &mut String, text: &str) {

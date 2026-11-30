@@ -3,21 +3,17 @@
 //! demotion face and the Finish buying row. The colours and bands are that route's;
 //! nothing comes from the game's layout.
 //!
-//! Each item is the same text as on the `--signing` port's branch (#121), so the two
-//! ports share one copy once both land.
+//! A minimal local copy of the items `--game-two` needs from the `--signing` port
+//! (#121, PR #147), which is still in review: remove it when #147 lands and import
+//! that port's items instead.
 use crate::{
-    checks::{Part, round},
+    checks::{Part, round, scale},
     market::{FRAME, FaceBox, card_boxes, row_runs},
 };
 use image::RgbImage;
 
 /// The paper of the Finish buying and Round history buttons.
 pub const FINISH: [u8; 3] = [235, 214, 176];
-
-/// `min(width / 1080, height / 720)`: the route's scale for a client size.
-fn scale_of((width, height): (u32, u32)) -> f64 {
-    f64::min(f64::from(width) / 1080.0, f64::from(height) / 720.0)
-}
 
 /// Python's `secondary_offer_faces`: the six replenished faces of the market below
 /// the demotion row, from the first and last rows between 53 % and 83 % of the
@@ -94,5 +90,5 @@ pub const PENDING_DEMOTION: &[Part] = &[
 
 /// The demotion board's two buttons, Finish buying and Round history.
 pub const FINISH_BUTTONS: &[Part] = &[("two finish buttons", |image| {
-    finish_buttons(image, scale_of(image.dimensions())).len() == 2
+    finish_buttons(image, scale(image.dimensions())).len() == 2
 })];

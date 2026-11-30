@@ -10,13 +10,14 @@
 //! `05-sf-eligible.png` and `10-ny-eligible.png`: help and Sign beside an offer and
 //! Send to Minors beneath a demotion face.
 use baseball_tools::{
-    checks::{GOLD, first_failure},
-    game_two::{COMMITTED, DUGOUTS, MATCHUP_SHOWN, field_frame_ready},
-    glove::{no_choices, pawn_at, selection_is},
+    checks::{GOLD, first_failure, scale},
+    game_two::{COMMITTED, field_frame_ready},
+    glove::{HitBox, no_choices, pawn_at, selection_is},
     market::{FaceBox, PAPER, annotation, card_boxes},
     order::{CHOOSER_READY, OBSERVER_READY},
     signing::{demotion_action, finish_buttons, secondary_offer_faces},
-    stadium::{action_span, check_park, faces_visible, geometry},
+    stadium::{Geometry, action_span, check_park, faces_visible, geometry},
+    start_game::{CLUB_PANEL, DUGOUT_FACES},
 };
 use image::RgbImage;
 use std::{env, path::Path};
@@ -68,9 +69,12 @@ fn retained_captures_print_the_routes_readings() {
         captures.sort();
         for capture in captures {
             let image = image::open(&capture).unwrap().to_rgb8();
-            let (width, height) = image.dimensions();
-            let scale = f64::min(f64::from(width) / 1080.0, f64::from(height) / 720.0);
-            let (stadium_scale, park, hand) = geometry((width, height));
+            let scale = scale(image.dimensions());
+            let Geometry {
+                scale: stadium_scale,
+                park,
+                hand_faces: hand,
+            } = geometry(image.dimensions());
             let name = capture.file_name().unwrap().to_string_lossy();
             let visible: Vec<_> = (1..=6)
                 .map(|count| flag(faces_visible(&image, &hand[..count], stadium_scale)).to_string())
@@ -90,16 +94,16 @@ fn retained_captures_print_the_routes_readings() {
                 "frame {size}/{name}: matchup {} dugouts {} observer {} chooser {} \
                  offers {} secondary {} finish {} selection {}{}{} no-choices {} pawn {} \
                  field {} committed {} park {} visible {} spans {}",
-                holds(MATCHUP_SHOWN, &image),
-                holds(DUGOUTS, &image),
+                holds(CLUB_PANEL, &image),
+                holds(DUGOUT_FACES, &image),
                 holds(OBSERVER_READY, &image),
                 holds(CHOOSER_READY, &image),
                 boxes(card_boxes(&image)),
                 boxes(secondary_offer_faces(&image)),
                 finish.join(";"),
-                flag(selection_is(&image, 0)),
-                flag(selection_is(&image, 1)),
-                flag(selection_is(&image, 2)),
+                flag(selection_is(&image, None)),
+                flag(selection_is(&image, Some(HitBox::BOTH[0]))),
+                flag(selection_is(&image, Some(HitBox::BOTH[1]))),
                 flag(no_choices(&image)),
                 flag(pawn_at(&image, 1)),
                 flag(field_frame_ready(&image)),

@@ -20,96 +20,173 @@ pub struct FrameCheck {
     pub parts: &'static [Part],
 }
 
-pub const REGISTRY: &[FrameCheck] = &[
-    FrameCheck {
-        name: "order.chooser_ready",
-        python: "native_purchase_order.order_ready(image, chooser=True)",
-        parts: crate::order::CHOOSER_READY,
-    },
-    FrameCheck {
-        name: "start_game.matchup_sf",
-        python: "native_game_start.exercise_native's matchup closure for team sf",
-        parts: crate::start_game::MATCHUP_SF,
-    },
-    FrameCheck {
-        name: "start_game.matchup_ny",
-        python: "native_game_start.exercise_native's matchup closure for team ny",
-        parts: crate::start_game::MATCHUP_NY,
-    },
-    FrameCheck {
-        name: "start_game.dugout_faces",
-        python: "native_game_start.exercise_native's closure dugout_faces",
-        parts: crate::start_game::DUGOUT_FACES,
-    },
-    FrameCheck {
-        name: "start_game.club_panel",
-        python: "native_game_start.exercise_native's closure club_panel",
-        parts: crate::start_game::CLUB_PANEL,
-    },
-    FrameCheck {
-        name: "start_game.started",
-        python: "native_game_start.exercise_native's started closure (not club_panel)",
-        parts: crate::start_game::STARTED,
-    },
-    FrameCheck {
-        name: "market.card_boxes",
-        python: "native_market.card_boxes",
-        parts: crate::market::CARD_BOXES,
-    },
-    FrameCheck {
-        name: "market.rendered",
-        python: "native_market.review_window's closure rendered",
-        parts: crate::market::RENDERED,
-    },
-    FrameCheck {
-        name: "signing.pending_demotion",
-        python: "native_signing.review_window's closure pending_faces \
-                 (and review_recovery_and_pass's ready lambda)",
-        parts: crate::signing::PENDING_DEMOTION,
-    },
-    FrameCheck {
-        name: "signing.finish_buttons",
-        python: "native_signing.review_window's len(finish_buttons(frame(), scale)) == 2",
-        parts: crate::signing::FINISH_BUTTONS,
-    },
-    FrameCheck {
-        name: "order.observer_ready",
-        python: "native_purchase_order.order_ready(image, chooser=False)",
-        parts: crate::order::OBSERVER_READY,
-    },
-    FrameCheck {
-        name: "game_two.matchup",
-        python: "native_game_two.replay_desktop's closure matchup",
-        parts: crate::game_two::MATCHUP_SHOWN,
-    },
-    FrameCheck {
-        name: "game_two.dugouts",
-        python: "native_game_two.replay_desktop's closure dugouts",
-        parts: crate::game_two::DUGOUTS,
-    },
-    FrameCheck {
-        name: "game_two.committed",
-        python: "native_game_two.replay_desktop's committed lambda \
-                 (field_frame_ready, native_glove.no_choices and pawn_at(image, 1))",
-        parts: crate::game_two::COMMITTED,
-    },
-    FrameCheck {
-        name: "game_two.selection_none",
-        python: "native_glove.selection_is(image, None)",
-        parts: crate::game_two::SELECTION[0],
-    },
-    FrameCheck {
-        name: "game_two.selection_1",
-        python: "native_glove.selection_is(image, 1)",
-        parts: crate::game_two::SELECTION[1],
-    },
-    FrameCheck {
-        name: "game_two.selection_2",
-        python: "native_glove.selection_is(image, 2)",
-        parts: crate::game_two::SELECTION[2],
-    },
-];
-
+pub const REGISTRY: &[FrameCheck] = {
+    use crate::glove;
+    &[
+        FrameCheck {
+            name: "order.chooser_ready",
+            python: "native_purchase_order.order_ready(image, chooser=True)",
+            parts: crate::order::CHOOSER_READY,
+        },
+        FrameCheck {
+            name: "start_game.matchup_sf",
+            python: "native_game_start.exercise_native's matchup closure for team sf",
+            parts: crate::start_game::MATCHUP_SF,
+        },
+        FrameCheck {
+            name: "start_game.matchup_ny",
+            python: "native_game_start.exercise_native's matchup closure for team ny",
+            parts: crate::start_game::MATCHUP_NY,
+        },
+        FrameCheck {
+            name: "start_game.dugout_faces",
+            python: "native_game_start.exercise_native's closure dugout_faces",
+            parts: crate::start_game::DUGOUT_FACES,
+        },
+        FrameCheck {
+            name: "start_game.club_panel",
+            python: "native_game_start.exercise_native's closure club_panel",
+            parts: crate::start_game::CLUB_PANEL,
+        },
+        FrameCheck {
+            name: "start_game.started",
+            python: "native_game_start.exercise_native's started closure (not club_panel)",
+            parts: crate::start_game::STARTED,
+        },
+        FrameCheck {
+            name: "market.card_boxes",
+            python: "native_market.card_boxes",
+            parts: crate::market::CARD_BOXES,
+        },
+        FrameCheck {
+            name: "market.rendered",
+            python: "native_market.review_window's closure rendered",
+            parts: crate::market::RENDERED,
+        },
+        FrameCheck {
+            name: "glove.no_choices",
+            python: "native_glove.no_choices",
+            parts: glove::NO_CHOICES,
+        },
+        FrameCheck {
+            name: "glove.faces_visible",
+            python: "native_glove.faces_visible",
+            parts: glove::FACES_VISIBLE,
+        },
+        FrameCheck {
+            name: "glove.stadium_rendered",
+            python: "native_glove.stadium_rendered",
+            parts: glove::STADIUM_RENDERED,
+        },
+        FrameCheck {
+            name: "glove.ny_pending",
+            python: "native_glove.capture_review(…, no_choices)",
+            parts: glove::NY_PENDING,
+        },
+        FrameCheck {
+            name: "glove.pending",
+            python: "native_glove.capture_review(…, selection_is(image, None))",
+            parts: glove::PENDING,
+        },
+        FrameCheck {
+            name: "glove.selected_1",
+            python: "native_glove.capture_review(…, selection_is(image, 1))",
+            parts: glove::SELECTED[0],
+        },
+        FrameCheck {
+            name: "glove.selected_2",
+            python: "native_glove.capture_review(…, selection_is(image, 2))",
+            parts: glove::SELECTED[1],
+        },
+        FrameCheck {
+            name: "glove.batter_help",
+            python: "native_glove.capture_review(…, border_at(image, 974, 800, (FOCUS,)) and HELP at (1055, 265))",
+            parts: glove::BATTER_HELP,
+        },
+        FrameCheck {
+            name: "glove.batter_dismissed",
+            python: "native_glove.capture_review(…, no HELP at (1055, 265))",
+            parts: glove::BATTER_DISMISSED,
+        },
+        FrameCheck {
+            name: "glove.defender_help",
+            python: "native_glove.capture_review(…, HELP at (506, 266))",
+            parts: glove::DEFENDER_HELP,
+        },
+        FrameCheck {
+            name: "glove.keyboard_box_1",
+            python: "native_glove.capture_review(…, border_at(image, 1310, 342, (FOCUS,)))",
+            parts: glove::KEYBOARD[0],
+        },
+        FrameCheck {
+            name: "glove.keyboard_box_2",
+            python: "native_glove.capture_review(…, border_at(image, 1702, 342, (FOCUS,)))",
+            parts: glove::KEYBOARD[1],
+        },
+        FrameCheck {
+            name: "glove.focus_moved_1",
+            python: "native_glove.capture_review(…, selection_is(image, 1) and border_at(image, 1702, 342, (FOCUS,)))",
+            parts: glove::FOCUS_MOVED[0],
+        },
+        FrameCheck {
+            name: "glove.focus_moved_2",
+            python: "native_glove.capture_review(…, selection_is(image, 2) and border_at(image, 1702, 603, (FOCUS,)))",
+            parts: glove::FOCUS_MOVED[1],
+        },
+        FrameCheck {
+            name: "glove.resolved_1",
+            python: "native_glove.capture_review(…, resolved, box 1)",
+            parts: glove::RESOLVED[0],
+        },
+        FrameCheck {
+            name: "glove.resolved_2",
+            python: "native_glove.capture_review(…, resolved, box 2)",
+            parts: glove::RESOLVED[1],
+        },
+        FrameCheck {
+            name: "glove.selection_none",
+            python: "native_glove.selection_is(image, None)",
+            parts: glove::SELECTION_NONE,
+        },
+        FrameCheck {
+            name: "glove.selection_1",
+            python: "native_glove.selection_is(image, 1)",
+            parts: glove::SELECTION_OF[0],
+        },
+        FrameCheck {
+            name: "glove.selection_2",
+            python: "native_glove.selection_is(image, 2)",
+            parts: glove::SELECTION_OF[1],
+        },
+        FrameCheck {
+            name: "signing.pending_demotion",
+            python: "native_signing.review_window's closure pending_faces \
+                     (and review_recovery_and_pass's ready lambda)",
+            parts: crate::signing::PENDING_DEMOTION,
+        },
+        FrameCheck {
+            name: "signing.finish_buttons",
+            python: "native_signing.review_window's len(finish_buttons(frame(), scale)) == 2",
+            parts: crate::signing::FINISH_BUTTONS,
+        },
+        FrameCheck {
+            name: "order.observer_ready",
+            python: "native_purchase_order.order_ready(image, chooser=False)",
+            parts: crate::order::OBSERVER_READY,
+        },
+        FrameCheck {
+            name: "game_two.committed",
+            python: "native_game_two.replay_desktop's committed lambda \
+                     (field_frame_ready, native_glove.no_choices and pawn_at(image, 1))",
+            parts: crate::game_two::COMMITTED,
+        },
+        FrameCheck {
+            name: "capture.rendered",
+            python: "native_capture.rendered",
+            parts: crate::capture::RENDERED,
+        },
+    ]
+};
 pub fn find(name: &str) -> Option<&'static FrameCheck> {
     REGISTRY.iter().find(|check| check.name == name)
 }
@@ -125,6 +202,12 @@ pub fn first_failure(parts: &[Part], image: &RgbImage) -> Option<&'static str> {
 /// Python's `round(value)`: to the nearest integer, ties to even.
 pub fn round(value: f64) -> i64 {
     value.round_ties_even() as i64
+}
+
+/// `min(width / 1080, height / 720)`: how far a client of `size` scales the
+/// 1080 × 720 window that the buy-round routes measure against.
+pub fn scale((width, height): (u32, u32)) -> f64 {
+    f64::min(f64::from(width) / 1080.0, f64::from(height) / 720.0)
 }
 
 /// `(round(width × x), round(height × y))`: a point at fractions of a frame.
