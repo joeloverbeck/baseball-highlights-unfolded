@@ -74,7 +74,7 @@ Close and reopen the same save to resume. Add `--seat ny` in a second window to 
 
 ## Repository checks
 
-Run `scripts/check` for the checks CI runs. It refuses new Python files, compiles the remaining Python scripts, checks formatting, then tests the game rules, saves, original-card ledger and game-two fixture checksum. It then typechecks the Ubuntu app and runs the headless Scorebook input and extra-inning playback tests. Last, it tests the native smoke harness in `tools/` without a display, cards or a GPU. It finishes by naming the commit it checked and whether that commit had uncommitted edits.
+Run `scripts/check` for the checks CI runs. It refuses new Python files, compiles the remaining Python scripts, checks formatting, then tests the game rules, saves, original-card ledger and game-two fixture checksum. It then typechecks the Ubuntu app and runs the headless Scorebook input and extra-inning playback tests. Last, it tests the native smoke harness in `tools/` without a display, cards or a GPU. Cargo builds that harness optimised (`opt-level = 3`) even in the dev profile, because the smokes grade every 3840 × 2160 frame they wait for. It finishes by naming the commit it checked and whether that commit had uncommitted edits.
 
 Before handing off a two-seat playtest, run the exact launcher command from outside the checkout. Verify the reported executable, two distinct seat windows, and a shared save seeded from the recorded starting position.
 
@@ -128,7 +128,7 @@ Run `scripts/native-stadium` to replay the Visitor opener through both manager s
 
 Run `scripts/native-stadium --camera` for close zoom, centering, clearance at both orbit limits, pitch changes, and Home in the ordinary Expert app. It reopens a seed-0 On Deck decision and a live match, each at 1080 × 720 and 3756 × 2074. Add `--binary PATH` to use an existing desktop build or `--assets DIRECTORY` for another audited collection. The command prints the local directory with captures and does its work on scratch saves.
 
-Run `scripts/native-glove` with the same prerequisites to exercise both Glove commitments from the game-two and practice positions at both client sizes. It checks preview switching, the NY observer and reopening and recovering the pending SF choice.
+Run `scripts/native-glove` with the same prerequisites to exercise both Glove commitments from the game-two and practice positions at both client sizes. It checks preview switching, the NY observer and reopening and recovering the pending SF choice. Its `source.txt` names the commit it built, or the executable passed with `--executable PATH`, and `scripts/frame-check` grades its desk captures with the `glove.*` checks.
 
 For a position no route reaches, run `scripts/native-capture --seed N` or `--save FILE` with `--size` for each client size. It captures the settled window in a printed evidence directory, on a scratch copy of the save. Add `--click X,Y` in client pixels with a single `--size`, and `--crop header` for header strips without card faces. Pass `--executable PATH` to reuse a tested build.
 

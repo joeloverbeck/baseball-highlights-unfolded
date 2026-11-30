@@ -21,7 +21,7 @@ pub struct FrameCheck {
 }
 
 pub const REGISTRY: &[FrameCheck] = {
-    use crate::stadium;
+    use crate::{glove, stadium};
     &[
         FrameCheck {
             name: "order.chooser_ready",
@@ -62,6 +62,86 @@ pub const REGISTRY: &[FrameCheck] = {
             name: "market.rendered",
             python: "native_market.review_window's closure rendered",
             parts: crate::market::RENDERED,
+        },
+        FrameCheck {
+            name: "glove.no_choices",
+            python: "native_glove.no_choices",
+            parts: glove::NO_CHOICES,
+        },
+        FrameCheck {
+            name: "glove.faces_visible",
+            python: "native_glove.faces_visible",
+            parts: glove::FACES_VISIBLE,
+        },
+        FrameCheck {
+            name: "glove.stadium_rendered",
+            python: "native_glove.stadium_rendered",
+            parts: glove::STADIUM_RENDERED,
+        },
+        FrameCheck {
+            name: "glove.ny_pending",
+            python: "native_glove.capture_review(…, no_choices)",
+            parts: glove::NY_PENDING,
+        },
+        FrameCheck {
+            name: "glove.pending",
+            python: "native_glove.capture_review(…, selection_is(image, None))",
+            parts: glove::PENDING,
+        },
+        FrameCheck {
+            name: "glove.selected_1",
+            python: "native_glove.capture_review(…, selection_is(image, 1))",
+            parts: glove::SELECTED[0],
+        },
+        FrameCheck {
+            name: "glove.selected_2",
+            python: "native_glove.capture_review(…, selection_is(image, 2))",
+            parts: glove::SELECTED[1],
+        },
+        FrameCheck {
+            name: "glove.batter_help",
+            python: "native_glove.capture_review(…, border_at(image, 974, 800, (FOCUS,)) and HELP at (1055, 265))",
+            parts: glove::BATTER_HELP,
+        },
+        FrameCheck {
+            name: "glove.batter_dismissed",
+            python: "native_glove.capture_review(…, no HELP at (1055, 265))",
+            parts: glove::BATTER_DISMISSED,
+        },
+        FrameCheck {
+            name: "glove.defender_help",
+            python: "native_glove.capture_review(…, HELP at (506, 266))",
+            parts: glove::DEFENDER_HELP,
+        },
+        FrameCheck {
+            name: "glove.keyboard_box_1",
+            python: "native_glove.capture_review(…, border_at(image, 1310, 342, (FOCUS,)))",
+            parts: glove::KEYBOARD[0],
+        },
+        FrameCheck {
+            name: "glove.keyboard_box_2",
+            python: "native_glove.capture_review(…, border_at(image, 1702, 342, (FOCUS,)))",
+            parts: glove::KEYBOARD[1],
+        },
+        FrameCheck {
+            name: "glove.focus_moved_1",
+            python: "native_glove.capture_review(…, selection_is(image, 1) and border_at(image, 1702, 342, (FOCUS,)))",
+            parts: glove::FOCUS_MOVED[0],
+        },
+        FrameCheck {
+            name: "glove.focus_moved_2",
+            python: "native_glove.capture_review(…, selection_is(image, 2) and border_at(image, 1702, 603, (FOCUS,)))",
+            parts: glove::FOCUS_MOVED[1],
+        },
+        FrameCheck {
+            name: "glove.resolved_1",
+            python: "native_glove.capture_review(…, resolved, box 1)",
+            parts: glove::RESOLVED[0],
+        },
+        FrameCheck {
+            name: "glove.resolved_2",
+            python: "native_glove.capture_review(…, resolved, box 2)",
+            parts: glove::RESOLVED[1],
         },
         FrameCheck {
             name: "stadium.rendered",

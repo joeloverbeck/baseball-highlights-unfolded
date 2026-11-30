@@ -9,7 +9,7 @@
 //! is that route's independent reading of the selected 1920 × 1080 match study;
 //! nothing comes from the game's layout code.
 use crate::{
-    buy_round::{self, FIXTURE, Run, quit_all},
+    buy_round::{self, FIXTURE, MODE, Run, quit_all},
     checks::{Bounds, GOLD, Part, crop_resize, design_rect, first_failure, more_colours_than},
     checks::{pixel, round, same_within},
     desktop::{self, Geometry},
@@ -491,8 +491,8 @@ fn review_managers(run: &Run) -> Result<()> {
     let save = evidence.join("manager-series.json");
     fs::copy(buy_round::fixture(), &save)?;
     let transcript = Transcript::create(&evidence.join("manager-transcript.jsonl"))?;
-    let mut sf = run.open_seat(&save, "sf", &transcript, evidence)?;
-    let mut ny = run.open_seat(&save, "ny", &transcript, evidence)?;
+    let mut sf = run.open_seat_in(MODE, &save, "sf", &transcript, evidence)?;
+    let mut ny = run.open_seat_in(MODE, &save, "ny", &transcript, evidence)?;
     sf.activate(Target::Choice("buy-first-sf"))?;
     purchase(&mut sf, "FA-065", "ST-004", "FA-067")?;
     purchase(&mut ny, "FA-067", "ST-056", "FA-068")?;
@@ -567,7 +567,7 @@ fn review_managers(run: &Run) -> Result<()> {
     // A refusal deliberately disarms further input on that connection.
     let resumed = evidence.join("resumed-sf");
     fs::create_dir(&resumed)?;
-    let mut again = run.open_seat(&save, "sf", &transcript, &resumed)?;
+    let mut again = run.open_seat_in(MODE, &save, "sf", &transcript, &resumed)?;
     again.activate(Target::Component("inspect-ST-013"))?;
     again.activate(Target::Choice("play-ST-013"))?;
     let committed = fs::read(&save)?;

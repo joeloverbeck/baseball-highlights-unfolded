@@ -58,6 +58,40 @@ fn the_camera_takes_a_binary_and_a_collection() {
 }
 
 #[test]
+fn glove_takes_a_collection_and_an_executable_or_binary() {
+    assert!(refuse(&["glove", "--seats-only"]).contains("unexpected argument '--seats-only'"));
+    assert!(refuse(&["glove", "--binary"]).contains("a value is required for '--executable"));
+    assert!(refuse(&["glove", "--assets"]).contains("a value is required for '--assets"));
+}
+
+/// Python's Glove route names its evidence before it looks for the display.
+#[test]
+fn without_a_display_the_glove_route_says_how_to_launch() {
+    let scratch = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args(["glove", "--binary", "/bin/true"])
+        .env_remove("DISPLAY")
+        .env("TMPDIR", scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let evidence = stdout
+        .strip_prefix("Native Glove evidence in ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .unwrap();
+    let prefix = scratch.path().join("baseball-native-glove.");
+    assert!(
+        evidence.starts_with(&*prefix.to_string_lossy()),
+        "{evidence}"
+    );
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Launch through scripts/native-glove to start the isolated display.\n"
+    );
+}
+
+#[test]
 fn the_stadium_takes_a_binary_and_a_collection() {
     assert!(
         refuse(&["stadium", "--executable", "x"]).contains("unexpected argument '--executable'")
@@ -66,22 +100,27 @@ fn the_stadium_takes_a_binary_and_a_collection() {
     assert!(refuse(&["stadium", "extra"]).contains("unexpected argument 'extra'"));
 }
 
+/// Python's stadium route names its evidence before it looks for the display.
 #[test]
 fn without_a_display_the_stadium_names_its_evidence_and_says_how_to_launch() {
+    let scratch = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
         .args(["stadium", "--binary", "/bin/true"])
         .env_remove("DISPLAY")
+        .env("TMPDIR", scratch.path())
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    // As in Python, the evidence directory comes first.
     let stdout = String::from_utf8(output.stdout).unwrap();
     let evidence = stdout
         .strip_prefix("Stadium evidence in ")
         .and_then(|rest| rest.strip_suffix('\n'))
         .unwrap();
-    assert!(std::path::Path::new(evidence).is_dir());
-    std::fs::remove_dir(evidence).unwrap();
+    let prefix = scratch.path().join("baseball-native-stadium.");
+    assert!(
+        evidence.starts_with(&*prefix.to_string_lossy()),
+        "{evidence}"
+    );
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         "Launch through scripts/native-stadium to start the isolated display.\n"

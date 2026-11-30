@@ -28,6 +28,13 @@ pub fn built() -> tempfile::TempDir {
     scratch
 }
 
+/// Save `image` as `name` in the evidence directory `root` and return its path.
+pub fn save(root: &Path, name: &str, image: &image::RgbImage) -> String {
+    let path = root.join(name);
+    image.save(&path).unwrap();
+    path.display().to_string()
+}
+
 /// Run `baseball-tools frame-check` with `args`: its exit status, output and errors.
 pub fn grade(args: &[&str]) -> (i32, String, String) {
     let Output {
