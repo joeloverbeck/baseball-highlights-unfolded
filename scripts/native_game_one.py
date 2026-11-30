@@ -38,7 +38,7 @@ PRICE = (40, 67, 71)
 HEADER = (12, 32, 36)
 POINTED = (167, 214, 201)
 SAVE_CHOICES = {"visitor-save-on-deck", "visitor-save-lineup", "decline-visitor-save"}
-# The prompt both seats see once the Visitor Save settles.
+# The prompts both seats can see once the Visitor Save settles.
 GAME_FINAL = "Game one final"
 EXTRA_INNING = "Commit an extra-inning card"
 
@@ -48,6 +48,15 @@ class SaveCase:
     source: str
     runs: tuple
     outcome: str
+    # Whether the Save's source leaves a Glove target to choose before the outcome.
+    glove: bool = False
+
+    def __post_init__(self):
+        require(self.outcome in (GAME_FINAL, EXTRA_INNING), f"No checks for the outcome {self.outcome!r}")
+
+    @property
+    def extra_inning(self):
+        return self.outcome == EXTRA_INNING
 
 
 # Every stage reads a case's expected outcome here: the manager seats, the desktop and the
@@ -55,11 +64,12 @@ class SaveCase:
 SAVE_CASES = {
     "decline": SaveCase("decline-visitor-save", (5, 4), GAME_FINAL),
     "lineup": SaveCase("visitor-save-lineup", (5, 2), GAME_FINAL),
-    "on-deck": SaveCase("visitor-save-on-deck", (5, 3), GAME_FINAL),
+    "on-deck": SaveCase("visitor-save-on-deck", (5, 3), GAME_FINAL, glove=True),
     "tie": SaveCase("visitor-save-on-deck", (2, 2), EXTRA_INNING),
 }
 # Each seat's seed-61 extra-inning hand after the tied Save, and whether selecting the card
-# offers Pinch hit. Both clubs keep a Lineup, so only the printed PH marker decides.
+# offers Pinch hit. The manager stage checks both clubs keep a Lineup, so only the printed
+# PH marker decides.
 TIE_HANDS = {
     "sf": {"ST-009": False, "ST-015": False, "ST-013": False},
     "ny": {"ST-051": True, "ST-059": True, "ST-057": False},
@@ -808,8 +818,9 @@ def visitor_save_managers(executable, assets, root, pending, case):
                     "The Glove selection and pending Save must survive inspections")
             require(not names(observe(ny), "choice"), "Home cannot choose the Save's target")
             current = activate(sf, "choice", "commit-glove-target")
+        require((glove is not None) == case.glove, "The Save must leave a Glove target exactly when expected")
         final = current["observation"]
-        extra = case.outcome == EXTRA_INNING
+        extra = case.extra_inning
         home_reply = observe(ny)
         require([diamond["score"] for diamond in final["field"]["diamonds"]] == list(case.runs)
                 and final["standing"]["wins"] == ([0, 0] if extra else [1, 0])
@@ -823,10 +834,11 @@ def visitor_save_managers(executable, assets, root, pending, case):
                     and final["field"]["diamonds"] == field["diamonds"]
                     and final["rosters"][0]["dugout"][-1]["card"] == reserved,
                     "The cycle-only Save must move the card and preserve both tied diamonds")
-            for seat, reply in (("sf", current), ("ny", home_reply)):
-                hand = {entry["card"]["identity"]: entry["pinch_hitter"]
-                        for entry in reply["observation"]["decision"]["hand"]}
-                require(hand == TIE_HANDS[seat], f"{seat.upper()} must hold its expected extra-inning hand")
+            for index, (seat, reply) in enumerate((("sf", current), ("ny", home_reply))):
+                view = reply["observation"]
+                hand = {entry["card"]["identity"]: entry["pinch_hitter"] for entry in view["decision"]["hand"]}
+                require(hand == TIE_HANDS[seat] and view["rosters"][index]["lineup"],
+                        f"{seat.upper()} must hold its expected extra-inning hand and keep a Lineup")
         committed = save.read_bytes()
         with manager(executable, save, assets, root, transcript, "sf", game_one=True) as reopened:
             require(observe(reopened)["observation"] == final and save.read_bytes() == committed,
@@ -853,14 +865,14 @@ def visitor_save_desktop(executable, assets, root, size, pending, case, expected
         return capture_review(bounds, root / f"{label}.png", ready)
 
     def capture_result(label, seat, window):
-        if case.outcome == GAME_FINAL:
+        if not case.extra_inning:
             capture(f"{label}-final", lambda image: image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER)
             return
-        require(case.outcome == EXTRA_INNING, f"No desktop check for the outcome {case.outcome!r}")
         # The extra-inning desk lacks the regulation features capture_review waits for.
         capture_when(bounds, root / f"{label}-extra-commitment.png", EXTRA_COMMITMENT_OPENED)
         for identity, pinch in TIE_HANDS[seat].items():
-            image = select_extra(save, seat, int(identity[3:]), window, size,
+            serial = int(identity.removeprefix("ST-"))
+            image = select_extra(save, seat, serial, window, size,
                                  lambda name, ready: capture_when(
                                      bounds, root / f"{label}-{identity}-{name}.png", ready))
             require(extra_pinch_color(image) == (PANEL if pinch else DISABLED),
@@ -941,7 +953,7 @@ def restore_save_checkpoint(source, root, *, needs_glove=False, with_choices=Fal
 
 def replay_save_case(executable, assets, root, evidence, case, size):
     pending, glove, committed = restore_save_checkpoint(
-        evidence / case, root, needs_glove=case == "on-deck",
+        evidence / case, root, needs_glove=SAVE_CASES[case].glove,
     )
     width, height = size
     visitor_save_desktop(executable, assets, root / f"{width}x{height}",
@@ -1236,13 +1248,25 @@ EXTRA_COMMITMENT_OPENED = {
 }
 
 
-def extra_face_point(size, slot):
+def extra_face_span(size, slot):
+    """The desk x of a hand face's left edge, its width, and the desk mapping."""
     width, field_width, at = extra_desk(size)
     left = field_width + 56
     span = width - left - 22
     face = (span - 24) // 3
     inset = (span - 3 * face - 24) // 2
-    return at(left + inset + face / 2 + (face + 12) * slot, 300)
+    return left + inset + (face + 12) * slot, face, at
+
+
+def extra_face_point(size, slot):
+    left, face, at = extra_face_span(size, slot)
+    return at(left + face / 2, 300)
+
+
+def extra_face_selected(image, slot):
+    """Whether the gold selection outline, 3 to 6 desk units outside the face, marks this slot."""
+    left, _, at = extra_face_span(image.size, slot)
+    return image.getpixel(at(left - 4.5, 300)) == GOLD
 
 
 def select_extra(save, seat, serial, window, size, capture):
@@ -1251,7 +1275,11 @@ def select_extra(save, seat, serial, window, size, capture):
     hand = position(save)["clubs"][index]["hand"]
     slot = next(i for i, card in enumerate(hand) if card["identity"] == f"ST-{serial:03d}")
     click(window, extra_face_point(size, slot))
-    image = capture("selected", lambda image: extra_commit_color(image) == GOLD)
+    # Wait for this face's outline: after an earlier selection, Commit from hand is already gold.
+    image = capture("selected", {
+        f"ST-{serial:03d} outlined": lambda image: [s for s in range(3) if extra_face_selected(image, s)] == [slot],
+        "Commit from hand available": lambda image: extra_commit_color(image) == GOLD,
+    })
     require(save.read_bytes() == before, f"Selecting ST-{serial:03d} changed the save")
     return image
 
