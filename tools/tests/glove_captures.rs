@@ -32,7 +32,7 @@ type Boxed = fn((u32, u32)) -> Bounds;
 const BOXES: [(&str, Boxed); 3] = [
     ("live", |size| study(size, LIVE)),
     ("park", |size| study(size, PARK)),
-    ("stadium", |size| stadium::layout(size).park),
+    ("stadium", |size| stadium::geometry(size).park),
 ];
 
 fn python(value: bool) -> &'static str {

@@ -283,36 +283,35 @@ pub fn quit_all(mut seats: Vec<ManagerSeat>) -> Result<()> {
     Ok(())
 }
 
-/// Python's `native_game_two.purchase`: sign `identity` from slot five, which must
-/// reveal `replacement`, demote `demotion` and pass.
+/// Python's `native_game_two.purchase`: through `choose`, which activates a control
+/// and returns the observation that follows, sign `identity` from slot five, which
+/// must reveal `replacement`, demote `demotion` and pass. Returns the last observation.
 pub fn purchase(
-    seat: &mut ManagerSeat,
+    mut choose: impl FnMut(Target<&str>) -> Result<Value>,
     identity: &str,
     demotion: &str,
     replacement: &str,
-) -> Result<()> {
-    let market = seat.activate(Target::Component("inspect-slot-5"))?;
-    let card = market["offers"][4]["player"]["card"].clone();
+) -> Result<Value> {
+    let market = choose(Target::Component("inspect-slot-5"))?;
+    let card = at(&market, "/offers/4/player/card")?.clone();
     ensure!(
-        card["identity"] == identity,
+        *at(&card, "/identity")? == identity,
         "Expected {identity} in slot five"
     );
-    let signing = format!("sign-5-{}", plain(&card["instance"]));
-    let signed = seat.activate(Target::Choice(&signing))?;
-    let last = array(&signed["events"], "events")?
-        .last()
-        .context("The seat reported no events after the signing")?;
+    let sign = format!("sign-5-{}", plain(at(&card, "/instance")?));
+    let signed = choose(Target::Choice(&sign))?;
+    let event = last(&signed, "/events")?;
     ensure!(
-        last["card"] == card && signed["offers"][4]["player"]["card"]["identity"] == replacement,
+        *at(event, "/card")? == card
+            && *at(&signed, "/offers/4/player/card/identity")? == replacement,
         "Expected to sign {identity} and reveal {replacement}"
     );
-    let demoted = array(&signed["decision"]["eligible"], "eligible demotion")?
+    let demoted = list(&signed, "/decision/eligible")?
         .iter()
         .find(|card| card["identity"] == demotion)
         .with_context(|| format!("{demotion} is missing from the eligible demotions"))?;
-    let demote = format!("demote-{demotion}-{}", plain(&demoted["instance"]));
-    seat.activate(Target::Component(&format!("inspect-{demotion}")))?;
-    seat.activate(Target::Choice(&demote))?;
-    seat.activate(Target::Choice("pass"))?;
-    Ok(())
+    let demote = format!("demote-{demotion}-{}", plain(at(demoted, "/instance")?));
+    choose(Target::Component(&format!("inspect-{demotion}")))?;
+    choose(Target::Choice(&demote))?;
+    choose(Target::Choice("pass"))
 }

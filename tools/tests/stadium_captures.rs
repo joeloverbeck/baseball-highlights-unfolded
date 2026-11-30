@@ -11,7 +11,7 @@
 use baseball_tools::{
     checks::same_within,
     pillow::crop_resize,
-    stadium::{anchored_area, check_park, check_visible_bases, layout},
+    stadium::{anchored_area, check_park, check_visible_bases, geometry},
 };
 use std::{collections::HashSet, env, path::Path};
 
@@ -33,8 +33,8 @@ fn retained_captures_print_the_routes_readings() {
         captures.sort();
         for capture in captures {
             let image = image::open(&capture).unwrap().to_rgb8();
-            let layout = layout(image.dimensions());
-            let park = layout.park;
+            let stadium_at = geometry(image.dimensions());
+            let park = stadium_at.park;
             let name = capture.file_name().unwrap().to_string_lossy();
             let colours: HashSet<_> = crop_resize(&image, park, (32, 16))
                 .pixels()
@@ -43,10 +43,11 @@ fn retained_captures_print_the_routes_readings() {
             let checked =
                 check_park(&image, park).map_or_else(|error| error.to_string(), |()| "ok".into());
             let help = scratch.path().join("help.png");
-            let bases = check_visible_bases(&rest, &image, park, layout.scale, &help).map_or_else(
-                |error| error.to_string().split(". See").next().unwrap().to_owned(),
-                |()| "ok".into(),
-            );
+            let bases = check_visible_bases(&rest, &image, park, stadium_at.scale, &help)
+                .map_or_else(
+                    |error| error.to_string().split(". See").next().unwrap().to_owned(),
+                    |()| "ok".into(),
+                );
             let fixed = same_within(&rest, &image, anchored_area(park));
             println!(
                 "reading {size}/{name}: colours {} check_park {checked} bases {bases} static {}",

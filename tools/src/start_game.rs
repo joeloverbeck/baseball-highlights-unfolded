@@ -158,8 +158,18 @@ fn exercise_seats(run: &Run) -> Result<String> {
     fs::copy(&fixture, &save).with_context(|| format!("Cannot read {}", fixture.display()))?;
     let mut seats = run.open_seats(&save, &TEAMS)?;
     seats[0].activate(Target::Choice("buy-first-sf"))?;
-    purchase(&mut seats[0], "FA-065", "ST-004", "FA-067")?;
-    purchase(&mut seats[1], "FA-067", "ST-056", "FA-068")?;
+    purchase(
+        |target| seats[0].activate(target),
+        "FA-065",
+        "ST-004",
+        "FA-067",
+    )?;
+    purchase(
+        |target| seats[1].activate(target),
+        "FA-067",
+        "ST-056",
+        "FA-068",
+    )?;
     fs::copy(&save, evidence.join("completed-buy-round.json"))?;
     for (index, seat) in seats.iter_mut().enumerate() {
         inspect_seat(seat, index, &save)?;

@@ -8,7 +8,7 @@ use baseball_tools::{
     buy_round::HANDS,
     checks::GOLD,
     market::{FOCUS, FRAME},
-    stadium::{self, Layout},
+    stadium::{self, Geometry},
 };
 use common::{built, grade};
 use image::{Rgb, RgbImage};
@@ -28,19 +28,18 @@ const FACES: [(i64, i64, i64, i64); 6] = [
 ];
 
 #[test]
-fn the_layout_is_pythons_reading_of_the_match_study_at_each_size() {
-    let boxes = |layout: Layout| {
+fn the_geometry_is_pythons_reading_of_the_match_study_at_each_size() {
+    let boxes = |at: Geometry| {
         (
-            layout.scale,
-            layout.park,
-            layout
-                .faces
+            at.scale,
+            at.park,
+            at.hand_faces
                 .map(|face| (face.left, face.top, face.right, face.bottom)),
         )
     };
-    assert_eq!(boxes(stadium::layout((1080, 720))), (0.5625, PARK, FACES));
+    assert_eq!(boxes(stadium::geometry((1080, 720))), (0.5625, PARK, FACES));
     assert_eq!(
-        boxes(stadium::layout((1280, 800))),
+        boxes(stadium::geometry((1280, 800))),
         (
             0.6666666666666666,
             (26, 143, 715, 545),
@@ -55,7 +54,7 @@ fn the_layout_is_pythons_reading_of_the_match_study_at_each_size() {
         )
     );
     assert_eq!(
-        boxes(stadium::layout((3840, 2160))),
+        boxes(stadium::geometry((3840, 2160))),
         (
             2.0,
             (78, 310, 2146, 1516),
@@ -251,29 +250,29 @@ fn paint(image: &mut RgbImage, index: usize, outline: [u8; 3], play: Option<([u8
 
 #[test]
 fn outline_and_play_are_read_where_python_reads_them() {
-    let layout = stadium::layout((1080, 720));
-    let first = layout.faces[0];
+    let stadium_at = stadium::geometry((1080, 720));
+    let first = stadium_at.hand_faces[0];
     let gold = hovered(GOLD);
-    assert!(stadium::outline(&gold, first, layout.scale, GOLD));
-    assert!(!stadium::outline(&gold, first, layout.scale, FOCUS));
+    assert!(stadium::outline(&gold, first, stadium_at.scale, GOLD));
+    assert!(!stadium::outline(&gold, first, stadium_at.scale, FOCUS));
     assert!(!stadium::outline(
         &gold,
-        layout.faces[1],
-        layout.scale,
+        stadium_at.hand_faces[1],
+        stadium_at.scale,
         GOLD
     ));
     assert_eq!(
-        stadium::action_span(&gold, first, layout.scale, GOLD),
+        stadium::action_span(&gold, first, stadium_at.scale, GOLD),
         Some((385, 403))
     );
     assert_eq!(
-        stadium::action_span(&gold, first, layout.scale, FOCUS),
+        stadium::action_span(&gold, first, stadium_at.scale, FOCUS),
         None
     );
     // Python's visible outline beneath the face: rows 375 and 376 above Play at 385.
     assert_eq!(stadium::outline_below(&gold, first, 385), Some(376));
     let focus = hovered(FOCUS);
-    assert!(stadium::outline(&focus, first, layout.scale, FOCUS));
+    assert!(stadium::outline(&focus, first, stadium_at.scale, FOCUS));
     assert_eq!(stadium::outline_below(&focus, first, 385), Some(376));
     assert_eq!(stadium::outline_below(&at_rest(), first, 385), None);
 }
@@ -283,9 +282,15 @@ fn hand_help_must_leave_every_base_visible() {
     let scratch = tempfile::tempdir().unwrap();
     let failure = scratch.path().join("face-1-help.png");
     let rest = at_rest();
-    let layout = stadium::layout((1080, 720));
-    stadium::check_visible_bases(&rest, &rest.clone(), layout.park, layout.scale, &failure)
-        .unwrap();
+    let stadium_at = stadium::geometry((1080, 720));
+    stadium::check_visible_bases(
+        &rest,
+        &rest.clone(),
+        stadium_at.park,
+        stadium_at.scale,
+        &failure,
+    )
+    .unwrap();
     assert!(!failure.exists());
 
     // Python: third base at (461, 550) is client (259, 365), ± 7 pixels. One channel
@@ -293,8 +298,9 @@ fn hand_help_must_leave_every_base_visible() {
     let mut covered = rest.clone();
     let Rgb([red, green, blue]) = *covered.get_pixel(265, 358);
     covered.put_pixel(265, 358, Rgb([red, green, blue + 1]));
-    let error = stadium::check_visible_bases(&rest, &covered, layout.park, layout.scale, &failure)
-        .unwrap_err();
+    let error =
+        stadium::check_visible_bases(&rest, &covered, stadium_at.park, stadium_at.scale, &failure)
+            .unwrap_err();
     assert_eq!(
         error.to_string(),
         format!(
@@ -310,8 +316,8 @@ fn hand_help_must_leave_every_base_visible() {
     stadium::check_visible_bases(
         &rest,
         &beside,
-        layout.park,
-        layout.scale,
+        stadium_at.park,
+        stadium_at.scale,
         &scratch.path().join("beside.png"),
     )
     .unwrap();
@@ -348,7 +354,7 @@ fn the_opening_faces_form_three_columns_and_two_rows_in_hand_order() {
 #[test]
 fn geometry_is_written_as_pythons_json_dumps_wrote_it() {
     let reach = stadium::Reach {
-        face: stadium::layout((1080, 720)).faces[0],
+        face: stadium::geometry((1080, 720)).hand_faces[0],
         gap: (698, 380),
         play: (698, 394),
     };
@@ -587,12 +593,12 @@ fn the_anchored_area_is_the_upper_half_of_the_park_inside_its_edges() {
 fn a_park_sample_off_the_frame_fails_the_route_and_the_check_alike() {
     // At 30 × 20 the park starts at x = 1, so its left board sample is x = -1.
     let image = RgbImage::from_pixel(30, 20, BOARD);
-    let park = stadium::layout((30, 20)).park;
+    let park = stadium::geometry((30, 20)).park;
     assert_eq!(park, (1, 4, 17, 13));
     assert_eq!(
         stadium::check_park(&image, park).unwrap_err().to_string(),
         "The rendered stadium must fill the 1034 × 603 design bounds, sampled \
-         (None, (21, 40, 47), (21, 40, 47), (21, 40, 47)) / \
+         (outside, (21, 40, 47), (21, 40, 47), (21, 40, 47)) / \
          ((21, 40, 47), (21, 40, 47), (21, 40, 47), (21, 40, 47))"
     );
     let scratch = evidence(&[("small.png", image)]);
@@ -708,12 +714,17 @@ fn a_hovered_face_has_play_32_units_tall_14_units_below_its_outline() {
     // At 1080 × 720, 32 units are 18 pixels and 14 units 7.875: Play from row 385,
     // the outline's last row 376.
     let hovered_face = hovered(GOLD);
-    let layout = stadium::layout((1080, 720));
-    assert!(stadium::play_height((385, 403), layout.scale));
-    assert!(stadium::play_height((385, 405), layout.scale));
-    assert!(!stadium::play_height((385, 406), layout.scale));
+    let stadium_at = stadium::geometry((1080, 720));
+    assert!(stadium::play_height((385, 403), stadium_at.scale));
+    assert!(stadium::play_height((385, 405), stadium_at.scale));
+    assert!(!stadium::play_height((385, 406), stadium_at.scale));
     assert_eq!(
-        stadium::clearance(&hovered_face, layout.faces[0], layout.scale, 385),
+        stadium::clearance(
+            &hovered_face,
+            stadium_at.hand_faces[0],
+            stadium_at.scale,
+            385
+        ),
         Some(376)
     );
     // Play 21 pixels tall is 3 too many.

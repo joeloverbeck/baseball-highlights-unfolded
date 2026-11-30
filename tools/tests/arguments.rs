@@ -51,6 +51,44 @@ fn market_takes_only_the_python_routes_flags() {
 }
 
 #[test]
+fn game_two_takes_only_the_python_routes_flags() {
+    assert!(refuse(&["game-two", "--seats-only"]).contains("unexpected argument '--seats-only'"));
+    assert!(
+        refuse(&["game-two", "--executable"]).contains("a value is required for '--executable")
+    );
+    assert!(
+        refuse(&["game-two", "--assets", "x", "extra"]).contains("unexpected argument 'extra'")
+    );
+}
+
+/// Python's game-two route names its evidence directory before it looks for the
+/// display, as `native_game_two.main` did.
+#[test]
+fn without_a_display_game_two_names_its_evidence_then_says_how_to_launch() {
+    let scratch = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args(["game-two", "--executable", "/bin/true"])
+        .env_remove("DISPLAY")
+        .env("TMPDIR", scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let evidence = stdout
+        .strip_prefix("Native game-two evidence in ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .unwrap();
+    let evidence = std::path::Path::new(evidence);
+    assert!(evidence.is_dir() && evidence.starts_with(scratch.path()));
+    let name = evidence.file_name().unwrap().to_str().unwrap();
+    assert_eq!(name.len(), "baseball-native-game-two.".len() + 8, "{name}");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Launch through scripts/native-buy-round --game-two to start the isolated display.\n"
+    );
+}
+
+#[test]
 fn the_default_buy_round_takes_only_the_python_routes_flags() {
     assert!(refuse(&["buy-round", "--seats-only"]).contains("unexpected argument '--seats-only'"));
     assert!(

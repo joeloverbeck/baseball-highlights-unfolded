@@ -7,13 +7,14 @@
 //! pointer travel across the clearance beneath each face, the bases left visible by
 //! hand help, and one legal opener that leaves the stadium in place. Every box below
 //! is that route's independent reading of the selected 1920 × 1080 match study;
-//! nothing comes from the game's layout code.
+//! nothing comes from the game's layout code. `scripts/native-buy-round --game-two`
+//! reads the stadium with these functions, as Python's game-two route imported them.
 use crate::{
     buy_round::control_position,
     buy_round::{self, FIXTURE, HANDS, Hand, MODE, Run, array, at, is_none, purchase, quit_all},
     checks::{Bounds, GOLD, Part, design_rect, first_failure, more_colours_than},
     checks::{pixel, round, same_within},
-    desktop::{self, Geometry},
+    desktop,
     market::{FOCUS, FRAME, FaceBox, row_runs},
     pillow::crop_resize,
     seat::{self, Target, Transcript, named},
@@ -46,34 +47,31 @@ pub const BASE_POINTS: [(&str, (f64, f64)); 4] = [
     ("home", (556.0, 629.0)),
 ];
 
-/// Python's `geometry(size)`: the study's scale at this client, the park, and the six
-/// opening faces, the top row left to right and then the bottom row.
-#[derive(Clone, Copy, Debug)]
-pub struct Layout {
+/// Python's `geometry(size)`: where the match study puts the stadium at a size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geometry {
+    /// The match study's scale.
     pub scale: f64,
+    /// The park.
     pub park: Bounds,
-    pub faces: [FaceBox; 6],
+    /// The six hand faces, the top row's three left to right and then the bottom row's.
+    pub hand_faces: [FaceBox; 6],
 }
 
-pub fn layout(size: (u32, u32)) -> Layout {
+/// Python's `geometry(size)`.
+pub fn geometry(size: (u32, u32)) -> Geometry {
     let (width, height) = (f64::from(size.0), f64::from(size.1));
     let face = |index: usize| {
         let (x, y) = (
             [1130.0, 1382.0, 1634.0][index % 3],
             [258.0, 633.0][index / 3],
         );
-        let (left, top, right, bottom) = design_rect(size, x, y, x + 222.0, y + 309.0);
-        FaceBox {
-            left: left.into(),
-            top: top.into(),
-            right: right.into(),
-            bottom: bottom.into(),
-        }
+        FaceBox::from(design_rect(size, x, y, x + 222.0, y + 309.0))
     };
-    Layout {
+    Geometry {
         scale: f64::min(width / 1920.0, height / 1080.0),
         park: design_rect(size, 39.0, 155.0, 1073.0, 758.0),
-        faces: std::array::from_fn(face),
+        hand_faces: std::array::from_fn(face),
     }
 }
 
@@ -112,11 +110,9 @@ pub fn action_span(
 /// `action_top` that its middle column paints gold or focus, the outline beneath it.
 pub fn outline_below(image: &RgbImage, face: FaceBox, action_top: i64) -> Option<i64> {
     let x = face.center_x();
-    (face.bottom..action_top)
-        .filter(
-            |&y| matches!(pixel(image, (x, y)), Some(colour) if colour == GOLD || colour == FOCUS),
-        )
-        .next_back()
+    (face.bottom..action_top).rfind(
+        |&y| matches!(pixel(image, (x, y)), Some(colour) if colour == GOLD || colour == FOCUS),
+    )
 }
 
 /// Python's `harbor_rendered`: the park shrunk to 32 × 16 holds more than 16 colours.
@@ -124,9 +120,9 @@ pub fn harbor_rendered(image: &RgbImage, park: Bounds) -> bool {
     more_colours_than(&crop_resize(image, park, (32, 16)), (0, 0), (32, 16), 16)
 }
 
-/// [`harbor_rendered`] for the park of `image`'s [`layout`].
+/// [`harbor_rendered`] for the park of `image`'s [`geometry`].
 pub fn harbor(image: &RgbImage) -> bool {
-    harbor_rendered(image, layout(image.dimensions()).park)
+    harbor_rendered(image, geometry(image.dimensions()).park)
 }
 
 /// The route's `static` box: the upper half of the park, two pixels inside its edges,
@@ -139,7 +135,8 @@ pub fn anchored_area((left, top, right, bottom): Bounds) -> Bounds {
 type Samples = [[Option<[u8; 3]>; 4]; 2];
 
 /// `check_park`'s samples: two pixels outside each edge's middle, then two inside. A
-/// sample off the frame is `None`, neither board nor art; Python's `getpixel` raised.
+/// sample off the frame is `None`, neither board nor art, and reads as `outside`;
+/// Python's `getpixel` raised.
 fn park_samples(image: &RgbImage, (left, top, right, bottom): Bounds) -> Samples {
     let (left, top, right, bottom): (i64, i64, i64, i64) =
         (left.into(), top.into(), right.into(), bottom.into());
@@ -178,7 +175,7 @@ pub fn check_park(image: &RgbImage, park: Bounds) -> Result<()> {
     let tuple = |samples: [Option<[u8; 3]>; 4]| {
         let colours: Vec<_> = samples
             .iter()
-            .map(|sample| sample.map_or("None".into(), |[r, g, b]| format!("({r}, {g}, {b})")))
+            .map(|sample| sample.map_or("outside".into(), |[r, g, b]| format!("({r}, {g}, {b})")))
             .collect();
         format!("({})", colours.join(", "))
     };
@@ -231,24 +228,24 @@ pub fn check_visible_bases(
 pub const RENDERED: &[Part] = &[
     ("harbor", harbor),
     ("six faces", |image| {
-        let layout = layout(image.dimensions());
-        faces_visible(image, &layout.faces, layout.scale)
+        let stadium = geometry(image.dimensions());
+        faces_visible(image, &stadium.hand_faces, stadium.scale)
     }),
 ];
 
 /// The route's `waiting_frame` closure: the hand has left after the play.
 pub const WAITING: &[Part] = &[("faces hidden", |image| {
-    let layout = layout(image.dimensions());
-    !faces_visible(image, &layout.faces, layout.scale)
+    let stadium = geometry(image.dimensions());
+    !faces_visible(image, &stadium.hand_faces, stadium.scale)
 })];
 
 /// Python's `check_park` as a frame check.
 pub const PARK: &[Part] = &[
     ("board outside", |image| {
-        board_outside(park_samples(image, layout(image.dimensions()).park))
+        board_outside(park_samples(image, geometry(image.dimensions()).park))
     }),
     ("art inside", |image| {
-        art_inside(park_samples(image, layout(image.dimensions()).park))
+        art_inside(park_samples(image, geometry(image.dimensions()).park))
     }),
     ("harbor", harbor),
 ];
@@ -265,10 +262,10 @@ pub fn clearance(image: &RgbImage, face: FaceBox, scale: f64, action_top: i64) -
         .filter(|&visible| ((action_top - visible - 1) as f64 - 14.0 * scale).abs() <= 2.0)
 }
 
-/// Face `FACE` of `image`'s [`layout`], 1 to 6, and the layout's scale.
+/// Face `FACE` of `image`'s [`geometry`], 1 to 6, and the study's scale.
 fn face<const FACE: usize>(image: &RgbImage) -> (FaceBox, f64) {
-    let layout = layout(image.dimensions());
-    (layout.faces[FACE - 1], layout.scale)
+    let stadium = geometry(image.dimensions());
+    (stadium.hand_faces[FACE - 1], stadium.scale)
 }
 
 fn focused<const FACE: usize>(image: &RgbImage) -> bool {
@@ -539,8 +536,8 @@ fn review_managers(run: &Run) -> Result<()> {
     let mut sf = run.open_seat_in(MODE, &transcript, evidence, &save, "sf")?;
     let mut ny = run.open_seat_in(MODE, &transcript, evidence, &save, "ny")?;
     sf.activate(Target::Choice("buy-first-sf"))?;
-    purchase(&mut sf, "FA-065", "ST-004", "FA-067")?;
-    purchase(&mut ny, "FA-067", "ST-056", "FA-068")?;
+    purchase(|target| sf.activate(target), "FA-065", "ST-004", "FA-067")?;
+    purchase(|target| ny.activate(target), "FA-067", "ST-056", "FA-068")?;
     sf.activate(Target::Choice("start-game-two"))?;
     fs::copy(&save, evidence.join("visitor-opener.json"))?;
     let opening = sf.observe()?;
@@ -667,17 +664,17 @@ fn review_window(
     committed: &[u8],
 ) -> Result<()> {
     let (width, height) = size;
-    let Layout {
+    let Geometry {
         scale: s,
         park,
-        faces,
-    } = layout(size);
+        hand_faces: faces,
+    } = geometry(size);
     let save = evidence.join("series.json");
     fs::write(&save, opener)?;
     let desktop = run.launch(&save, &evidence.join("desktop.log"), "sf")?;
     // Python read the geometry once, right after the synchronous resize.
     desktop.resize_sync(size)?;
-    let Geometry {
+    let desktop::Geometry {
         origin, size: got, ..
     } = desktop.geometry()?;
     ensure!(

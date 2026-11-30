@@ -14,6 +14,7 @@ use crate::{
     wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, ensure};
+use image::RgbImage;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::PathBuf, process::ExitCode};
 
@@ -53,24 +54,38 @@ const LEDGER: [u8; 3] = [36, 59, 64];
 /// offer face and both first-buyer actions available. Python's
 /// `order_ready(image, chooser=True)`, its one condition split into named parts.
 pub const CHOOSER_READY: &[Part] = &[
-    ("ledger", |image| {
-        pixel(image, point(image.dimensions(), 0.028, 0.735)) == Some(LEDGER)
-    }),
-    ("rendered offer", |image| {
-        let size = image.dimensions();
-        more_colours_than(
-            image,
-            point(size, 0.305, 0.255),
-            point(size, 0.325, 0.285),
-            8,
-        )
-    }),
-    ("chooser buttons", |image| {
-        [0.76, 0.92]
-            .into_iter()
-            .all(|x| pixel(image, point(image.dimensions(), x, 0.78)) == Some(GOLD))
-    }),
+    ("ledger", ledger),
+    ("rendered offer", rendered_offer),
+    ("chooser buttons", |image| buttons(image, GOLD)),
 ];
+
+/// The same page as the waiting manager sees it, with both first-buyer buttons dark:
+/// Python's `order_ready(image, chooser=False)`.
+pub const OBSERVER_READY: &[Part] = &[
+    ("ledger", ledger),
+    ("rendered offer", rendered_offer),
+    ("observer buttons", |image| buttons(image, [26, 41, 33])),
+];
+
+fn ledger(image: &RgbImage) -> bool {
+    pixel(image, point(image.dimensions(), 0.028, 0.735)) == Some(LEDGER)
+}
+
+fn rendered_offer(image: &RgbImage) -> bool {
+    let size = image.dimensions();
+    more_colours_than(
+        image,
+        point(size, 0.305, 0.255),
+        point(size, 0.325, 0.285),
+        8,
+    )
+}
+
+fn buttons(image: &RgbImage, colour: [u8; 3]) -> bool {
+    [0.76, 0.92]
+        .into_iter()
+        .all(|x| pixel(image, point(image.dimensions(), x, 0.78)) == Some(colour))
+}
 
 #[derive(clap::Args)]
 pub struct Args {
