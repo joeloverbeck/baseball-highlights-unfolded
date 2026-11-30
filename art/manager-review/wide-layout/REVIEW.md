@@ -32,3 +32,25 @@ Every candidate keeps the park pane at or wider than the native 1.73:1, so the v
 Reuse checked on 2026-11-30: unfolded-tabletop `80ef36a0823a` (Baseball pins `67784c9971cf`), Arkham `310607d119e6`, Cuba Libre `3d51edf2b825` (docs-only change since the brief's `5d9af48c9ded`), Netrunner `5727b703b2ef`, and Mudsong `9630c8c0bd45`. The comparison needs no shared extraction. The three Python recipes are git-ignored, owner-local study and capture scripts. They extend the existing Python authoring and smoke helpers, which `docs/foundation/engineering.md` keeps available. They are not maintained repository tools.
 
 Consulted constitution rev. 2026-11-28.1: PURP-3, WORK-1/2/5, EVID-3/4/5/6, REP-2, AGENT-3/5, OPS-1/4, and the baseball design and engineering foundations.
+
+## Native implementation of D
+
+Candidate `24d16fb` applies D to the whole opening family. The park column takes the spare width. From 1.76:1 the symbol help and club readings sit side by side below the park, and the printed faces keep full size or shrink by at most 5%. At 1080 × 720 the approved layout is unchanged. The Dugout, My On Deck and pinch-hit views share the desk, so the park stays anchored through inspections and preview. Unit tests in `src/tabletop/field.rs` (`opening_desk_tests`) cover the minimum layout and your maximized client, the switch and the cap, separation across eight client shapes, the rail and the Buy Row.
+
+Native evidence on executable `0252e0649669ce2e…`, using the audited #43 collection:
+
+- `local/issue-92/native/selected-help-3756x2074.png` and `-1080x720.png` show the seed-0 SF hand with a selection and PH help. The save bytes were unchanged.
+- The game-one opening route passed at 1080 × 720, 1280 × 800, 3840 × 2160, 3756 × 2074 and 3440 × 1440. It covers selection, help, the Buy Row price clearance, both Dugouts, My On Deck privacy, the reserve and the Visitor opener, with save digests checked at each step. The driver is `local/issue-92/native/opening_routes.py`.
+- `scripts/native-buy-round --pinch-hit` passed at all three smoke sizes. `scripts/native-stadium` passed with an anchored stadium. `scripts/native-stadium --camera` now frames the On Deck park at 3756 × 2074 as well, with clearance at every orbit limit.
+- The full `--game-one` route stops in its Visitor Save tie case. That case also fails on `5b786f3` with a binary built from that clean checkout before any #92 change: the build now opens extra innings where the smoke expects a final Scorebook. It is a stale expectation, separate from #92.
+
+Decisions for the owner to judge in the native app:
+
+- The read-only Buy Row keeps its approved centred desk. Only the header and footer span the client.
+- The header's score and series groups spread across the width, as in the D board.
+- The pinch-hit rail keeps hand-size faces and narrows its column padding: 205 units at 3840 × 2160 instead of 232.
+- When a taller stacked park fills the column, the card-motion status moves into the footer beside **Skip**. Below 1.76:1, for example at 1280 × 800, this happens during card motion.
+
+Existing issues seen during verification and unchanged by D: when SF is Home, the header's "Home" label overlaps "NY 0", and the Buy Row's two-row symbol help clips its last line at 3840 × 2160.
+
+The smoke helper `OpeningDesk` in `scripts/native_game_one.py` re-derives D's rules from this review, not from the Rust code. The maximized test values match the selected board's measurements: a 1691 × 980 park and 501 × 697 faces.
