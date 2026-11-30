@@ -58,6 +58,37 @@ fn the_camera_takes_a_binary_and_a_collection() {
 }
 
 #[test]
+fn the_stadium_takes_a_binary_and_a_collection() {
+    assert!(
+        refuse(&["stadium", "--executable", "x"]).contains("unexpected argument '--executable'")
+    );
+    assert!(refuse(&["stadium", "--binary"]).contains("a value is required for '--binary"));
+    assert!(refuse(&["stadium", "extra"]).contains("unexpected argument 'extra'"));
+}
+
+#[test]
+fn without_a_display_the_stadium_names_its_evidence_and_says_how_to_launch() {
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args(["stadium", "--binary", "/bin/true"])
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    // As in Python, the evidence directory comes first.
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let evidence = stdout
+        .strip_prefix("Stadium evidence in ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .unwrap();
+    assert!(std::path::Path::new(evidence).is_dir());
+    std::fs::remove_dir(evidence).unwrap();
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Launch through scripts/native-stadium to start the isolated display.\n"
+    );
+}
+
+#[test]
 fn an_unknown_route_is_refused() {
     assert!(refuse(&["--game-one"]).contains("unexpected argument '--game-one'"));
 }

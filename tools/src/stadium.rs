@@ -1,0 +1,826 @@
+//! `scripts/native-stadium`: replay the game-two Visitor opener through both manager
+//! seats, then through the ordinary X11 window at 1080 × 720, 1280 × 800 and
+//! 3840 × 2160, with the Harbor Arcade anchored throughout.
+//!
+//! Ported from `scripts/native_stadium.py`, which defines what is checked: the opening
+//! hands and prompts, keyboard travel between a face, its help and its Play control,
+//! pointer travel across the clearance beneath each face, the bases left visible by
+//! hand help, and one legal opener that leaves the stadium in place. Every box below
+//! is that route's independent reading of the selected 1920 × 1080 match study;
+//! nothing comes from the game's layout code.
+use crate::{
+    buy_round::{self, FIXTURE, Run, quit_all},
+    checks::{Bounds, GOLD, Part, crop_resize, design_rect, first_failure, more_colours_than},
+    checks::{pixel, round, same_within},
+    desktop::{self, Geometry},
+    market::{FOCUS, FRAME, FaceBox, row_runs},
+    seat::{self, ManagerSeat, Target, Transcript, named},
+    source::{Executable, evidence_directory},
+    start_game::{HANDS, Hand, array, card_keys, purchase},
+    wait::{TIMEOUT, wait_checked, wait_for},
+};
+use anyhow::{Context, Result, bail, ensure};
+use image::RgbImage;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
+use unfolded_dev_tools::{digest, process::pause};
+use unfolded_seat_protocol::{Request, Status};
+
+const LAUNCHER: &str = "scripts/native-stadium";
+pub const SIZES: [(u32, u32); 3] = [(1080, 720), (1280, 800), (3840, 2160)];
+/// The board around the park.
+pub const BOARD: [u8; 3] = [21, 40, 47];
+/// Base centres at Home, first, second, third and home, in the 1920 × 1080 field
+/// composition. The native camera projects the four base anchors from the measured park.
+pub const BASE_POINTS: [(&str, (f64, f64)); 4] = [
+    ("first", (651.0, 550.0)),
+    ("second", (556.0, 482.0)),
+    ("third", (461.0, 550.0)),
+    ("home", (556.0, 629.0)),
+];
+
+/// Python's `geometry(size)`: the study's scale at this client, the park, and the six
+/// opening faces, the top row left to right and then the bottom row.
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    pub scale: f64,
+    pub park: Bounds,
+    pub faces: [FaceBox; 6],
+}
+
+pub fn layout(size: (u32, u32)) -> Layout {
+    let (width, height) = (f64::from(size.0), f64::from(size.1));
+    let face = |index: usize| {
+        let (x, y) = (
+            [1130.0, 1382.0, 1634.0][index % 3],
+            [258.0, 633.0][index / 3],
+        );
+        let (left, top, right, bottom) = design_rect(size, x, y, x + 222.0, y + 309.0);
+        FaceBox {
+            left: left.into(),
+            top: top.into(),
+            right: right.into(),
+            bottom: bottom.into(),
+        }
+    };
+    Layout {
+        scale: f64::min(width / 1920.0, height / 1080.0),
+        park: design_rect(size, 39.0, 155.0, 1073.0, 758.0),
+        faces: std::array::from_fn(face),
+    }
+}
+
+/// Python's `faces_visible`: each face has a frame run nearly its width on one of
+/// its first rows.
+pub fn faces_visible(image: &RgbImage, faces: &[FaceBox], scale: f64) -> bool {
+    faces.iter().all(|face| {
+        let minimum = (face.right - face.left) - round(22.0 * scale);
+        (face.top..=face.top + round(3.0 * scale))
+            .any(|y| !row_runs(image, y, FRAME, minimum, Some((face.left, face.right))).is_empty())
+    })
+}
+
+/// Python's `outline`: `colour` just above the face's middle column.
+pub fn outline(image: &RgbImage, face: FaceBox, scale: f64, colour: [u8; 3]) -> bool {
+    let x = face.center_x();
+    (face.top - round(7.0 * scale)..face.top).any(|y| pixel(image, (x, y)) == Some(colour))
+}
+
+/// Python's `action_span`: the rows `[first, last + 1)` painted `colour` a fifth of the
+/// way across the face, 17 to 55 design units below it.
+pub fn action_span(
+    image: &RgbImage,
+    face: FaceBox,
+    scale: f64,
+    colour: [u8; 3],
+) -> Option<(i64, i64)> {
+    let x = face.left + (face.right - face.left) / 5;
+    let mut painted = (face.bottom + round(17.0 * scale)..face.bottom + round(55.0 * scale))
+        .filter(|&y| pixel(image, (x, y)) == Some(colour));
+    let first = painted.next()?;
+    Some((first, painted.last().unwrap_or(first) + 1))
+}
+
+/// The route's `visible_y[-1]`: the lowest row between the face's bottom and Play at
+/// `action_top` that its middle column paints gold or focus, the outline beneath it.
+pub fn outline_below(image: &RgbImage, face: FaceBox, action_top: i64) -> Option<i64> {
+    let x = face.center_x();
+    (face.bottom..action_top)
+        .filter(
+            |&y| matches!(pixel(image, (x, y)), Some(colour) if colour == GOLD || colour == FOCUS),
+        )
+        .last()
+}
+
+/// Python's `harbor_rendered`: the park shrunk to 32 × 16 holds more than 16 colours.
+pub fn harbor_rendered(image: &RgbImage, park: Bounds) -> bool {
+    more_colours_than(&crop_resize(image, park, (32, 16)), (0, 0), (32, 16), 16)
+}
+
+/// `check_park`'s samples: two pixels outside each edge's middle, then two inside.
+fn park_samples(image: &RgbImage, (left, top, right, bottom): Bounds) -> [[Option<[u8; 3]>; 4]; 2] {
+    let (left, top, right, bottom): (i64, i64, i64, i64) =
+        (left.into(), top.into(), right.into(), bottom.into());
+    let (middle_x, middle_y) = ((left + right) / 2, (top + bottom) / 2);
+    let at = |points: [(i64, i64); 4]| points.map(|point| pixel(image, point));
+    [
+        at([
+            (left - 2, middle_y),
+            (middle_x, top - 2),
+            (right + 2, middle_y),
+            (middle_x, bottom + 2),
+        ]),
+        at([
+            (left + 2, middle_y),
+            (middle_x, top + 2),
+            (right - 2, middle_y),
+            (middle_x, bottom - 2),
+        ]),
+    ]
+}
+
+/// Python's `check_park`: the board surrounds the park's design bounds, the art fills
+/// them, and the art is rendered.
+pub fn check_park(image: &RgbImage, park: Bounds) -> Result<()> {
+    let [outside, inside] = park_samples(image, park);
+    let tuple = |samples: [Option<[u8; 3]>; 4]| -> Result<String> {
+        let colours = samples
+            .iter()
+            .map(|sample| {
+                let [red, green, blue] = sample.context("The park's samples leave the frame")?;
+                Ok(format!("({red}, {green}, {blue})"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(format!("({})", colours.join(", ")))
+    };
+    let (expected, actual) = (tuple(outside)?, tuple(inside)?);
+    ensure!(
+        outside.iter().all(|&pixel| pixel == Some(BOARD))
+            && inside.iter().all(|&pixel| pixel != Some(BOARD)),
+        "The rendered stadium must fill the 1034 × 603 design bounds, sampled {expected} / {actual}"
+    );
+    ensure!(
+        harbor_rendered(image, park),
+        "The stadium art must be rendered inside its viewport"
+    );
+    Ok(())
+}
+
+/// Python's `check_visible_bases`: hand help leaves the area around each base exactly
+/// as it was at rest. On a difference, `help` is saved to `failure`.
+pub fn check_visible_bases(
+    rest: &RgbImage,
+    help: &RgbImage,
+    park: Bounds,
+    scale: f64,
+    failure: &Path,
+) -> Result<()> {
+    for (base, (x, y)) in BASE_POINTS {
+        let px = round(f64::from(park.0) + (x - 39.0) * scale);
+        let py = round(f64::from(park.1) + (y - 155.0) * scale);
+        let margin = round(12.0 * scale);
+        let area = (px - margin, py - margin, px + margin, py + margin);
+        let area: Bounds = (
+            area.0.try_into()?,
+            area.1.try_into()?,
+            area.2.try_into()?,
+            area.3.try_into()?,
+        );
+        if !same_within(rest, help, area) {
+            help.save(failure)?;
+            bail!(
+                "Hand help must leave {base} base visible. See {}",
+                failure.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The route's `rendered` closure: the park has art and all six faces are framed.
+pub const RENDERED: &[Part] = &[
+    ("harbor", |image| {
+        harbor_rendered(image, layout(image.dimensions()).park)
+    }),
+    ("six faces", |image| {
+        let layout = layout(image.dimensions());
+        faces_visible(image, &layout.faces, layout.scale)
+    }),
+];
+
+/// The route's `waiting_frame` closure: the hand has left after the play.
+pub const WAITING: &[Part] = &[("faces hidden", |image| {
+    let layout = layout(image.dimensions());
+    !faces_visible(image, &layout.faces, layout.scale)
+})];
+
+/// Python's `check_park` as a frame check.
+pub const PARK: &[Part] = &[
+    ("board outside", |image| {
+        park_samples(image, layout(image.dimensions()).park)[0]
+            .iter()
+            .all(|&pixel| pixel == Some(BOARD))
+    }),
+    ("art inside", |image| {
+        park_samples(image, layout(image.dimensions()).park)[1]
+            .iter()
+            .all(|&pixel| pixel.is_some_and(|pixel| pixel != BOARD))
+    }),
+    ("harbor", |image| {
+        harbor_rendered(image, layout(image.dimensions()).park)
+    }),
+];
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// The audited owner-local art collection
+    #[arg(long)]
+    assets: Option<PathBuf>,
+    /// Test an already built desktop binary
+    #[arg(long)]
+    binary: Option<PathBuf>,
+}
+
+pub fn run(args: Args) -> Result<ExitCode> {
+    let evidence = evidence_directory("baseball-native-stadium.")?;
+    println!("Stadium evidence in {}", evidence.display());
+    desktop::check_display(LAUNCHER, SIZES[2])?;
+    let executable = Executable::select(args.binary.as_deref(), None)?;
+    executable.record(&evidence)?;
+    // Python named a supplied binary as given.
+    let named = args.binary.as_deref().unwrap_or(&executable.path);
+    let built = digest(&executable.path)?;
+    fs::write(
+        evidence.join("inputs.sha256"),
+        format!(
+            "{built}  {}\n{}  {FIXTURE}\n",
+            named.display(),
+            digest(&buy_round::fixture())?
+        ),
+    )?;
+    let run = Run {
+        executable: &executable.path,
+        assets: args.assets.as_deref(),
+        evidence,
+    };
+    review_managers(&run)?;
+    let opener = fs::read(run.evidence.join("visitor-opener.json"))?;
+    let committed = fs::read(run.evidence.join("manager-after-play.json"))?;
+    for size in SIZES {
+        let capture = run.evidence.join(format!("{}x{}", size.0, size.1));
+        fs::create_dir(&capture)?;
+        review_window(&run, &capture, size, &opener, &committed)?;
+    }
+    ensure!(
+        digest(&executable.path)? == built,
+        "The executable changed during verification"
+    );
+    println!(
+        "Both seats and all three X11 client sizes replayed the exact Visitor card with an anchored stadium."
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The value at `pointer`, which Python indexed without a default: missing, it fails.
+fn at<'a>(reply: &'a Value, pointer: &str) -> Result<&'a Value> {
+    reply
+        .pointer(pointer)
+        .with_context(|| format!("The seat reported no {pointer}"))
+}
+
+/// Python's `value is None` for a member it indexed.
+fn is_none(reply: &Value, pointer: &str) -> Result<bool> {
+    Ok(at(reply, pointer)?.is_null())
+}
+
+/// A control's `position`, its first two numbers.
+fn position(control: &Value) -> Result<(f64, f64)> {
+    let axis = |index: usize| {
+        control["position"]
+            .get(index)
+            .and_then(Value::as_f64)
+            .with_context(|| format!("A control has no position: {control}"))
+    };
+    Ok((axis(0)?, axis(1)?))
+}
+
+/// The symbol marks the hand inspection in `reply` discloses.
+fn marks(reply: &Value) -> Result<Vec<&str>> {
+    array(&reply["table"]["hand_inspection"]["symbols"], "symbols")?
+        .iter()
+        .map(|symbol| {
+            at(symbol, "/mark")?
+                .as_str()
+                .with_context(|| format!("A symbol has no mark: {symbol}"))
+        })
+        .collect()
+}
+
+fn key(seat: &mut ManagerSeat, revision: u64, key: &str) -> Result<Value> {
+    seat.request(
+        &Request::Key {
+            key: key.to_owned(),
+            revision,
+            focused: None,
+        },
+        Status::Pressed,
+    )
+}
+
+/// Python's `refuse`: activating `choice` at `revision` must fail, for `reason`.
+pub fn refuse(seat: &mut ManagerSeat, revision: u64, choice: &str, reason: &str) -> Result<()> {
+    match seat.press(revision, Target::Choice(choice)) {
+        Ok(_) => bail!("{choice} took effect when it should have been refused"),
+        Err(error) => {
+            ensure!(
+                error.to_string().contains(reason),
+                "{choice} failed for the wrong reason: {error}"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Python's `hand_faces`: the position of each card's face control, which must be on
+/// screen.
+fn hand_faces(reply: &Value, cards: &Hand) -> Result<Vec<(f64, f64)>> {
+    let faces: Vec<_> = cards
+        .iter()
+        .map(|(identity, _)| named(reply, Target::Component(&format!("inspect-{identity}"))))
+        .collect();
+    ensure!(
+        faces.iter().all(Option::is_some),
+        "Every opening card needs a reachable face"
+    );
+    faces.into_iter().flatten().map(position).collect()
+}
+
+/// Python's `check_grid`: three aligned columns and two rows, in hand order.
+pub fn check_grid(faces: &[(f64, f64)]) -> Result<()> {
+    let (top, bottom) = faces.split_at(3);
+    ensure!(
+        top[0].1 == top[1].1
+            && top[1].1 == top[2].1
+            && bottom[0].1 == bottom[1].1
+            && bottom[1].1 == bottom[2].1
+            && bottom[2].1 > top[0].1
+            && top
+                .iter()
+                .map(|face| face.0)
+                .eq(bottom.iter().map(|face| face.0))
+            && top[0].0 < top[1].0
+            && top[1].0 < top[2].0,
+        "The opening faces must form three aligned columns and two rows in hand order"
+    );
+    Ok(())
+}
+
+/// The Visitor opener as both seats first see it: the standing, each manager's own
+/// hand alone, and the prompts, with no face controls for the observer.
+pub fn check_opening(opening: &Value, observer: &Value) -> Result<()> {
+    for (index, reply) in [opening, observer].into_iter().enumerate() {
+        let view = &reply["observation"];
+        let scores = || -> Result<Vec<&Value>> {
+            array(&view["field"]["diamonds"], "diamonds")?
+                .iter()
+                .map(|diamond| at(diamond, "/score"))
+                .collect()
+        };
+        ensure!(
+            view["standing"] == json!({"game": 2, "home": "new_york", "wins": [0, 1]})
+                && scores()? == [&json!(0), &json!(0)]
+                && view["acting_manager"] == "san_francisco",
+            "Game runs, series wins, Home and the acting manager must be distinct"
+        );
+        let other = || {
+            view["rosters"][1 - index]
+                .as_object()
+                .context("The seat reported no opponent's roster")
+        };
+        ensure!(
+            card_keys(array(&view["rosters"][index]["hand"], "hand")?)? == HANDS[index]
+                && !other()?.contains_key("hand"),
+            "Each manager must see their own exact hand and only their own hand"
+        );
+    }
+    ensure!(
+        opening["table"]["stadium"]["prompt"] == "Play your first player"
+            && observer["table"]["stadium"]["prompt"] == "Waiting for San Francisco to open"
+            && is_none(observer, "/observation/decision")?
+            && is_none(observer, "/table/hand_inspection")?,
+        "The Home manager may watch the Visitor opener without seeing their choice"
+    );
+    for control in array(&observer["table"]["controls"], "controls")? {
+        let component = at(control, "/component")?.as_str().unwrap_or("");
+        ensure!(
+            !component.starts_with("inspect-"),
+            "Waiting must not expose face controls for the Visitor's hand"
+        );
+    }
+    Ok(())
+}
+
+/// After SF's legal opener: the park stays put, Home is asked to respond to the public
+/// threat, and the selected Veteran Natural stands in SF's slot below the park.
+pub fn check_public_threat(opening: &Value, response: &Value, waiting: &Value) -> Result<()> {
+    let viewport = at(opening, "/table/stadium/viewport")?;
+    for reply in [response, waiting] {
+        ensure!(
+            at(reply, "/table/stadium/viewport")? == viewport,
+            "The stadium must remain anchored after a legal play"
+        );
+    }
+    ensure!(
+        response["table"]["stadium"]["prompt"] == "Choose a response to the threat"
+            && waiting["table"]["stadium"]["prompt"] == "Waiting for New York to respond"
+            && response["table"]["stadium"]["threat"]
+                == "San Francisco's Veteran Natural threatens a single."
+            && waiting["table"]["stadium"]["recent_plays"]
+                == json!(["San Francisco played Veteran Natural, threatening a single."])
+            && at(response, "/observation/field")? == at(waiting, "/observation/field")?,
+        "Both seats must see the public threat, with the next choice going to Home"
+    );
+    let slot = named(waiting, Target::Component("inspect-field-opener"));
+    let park = array(at(waiting, "/table/stadium/viewport")?, "stadium viewport")?;
+    ensure!(
+        park.len() == 4,
+        "The stadium viewport must be x, y, width and height, not {park:?}"
+    );
+    let park = park
+        .iter()
+        .map(|value| {
+            value
+                .as_f64()
+                .context("The stadium viewport must be numbers")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (park_x, park_y, park_width, park_height) = (park[0], park[1], park[2], park[3]);
+    let in_slot = match slot {
+        None => false,
+        Some(slot) => {
+            let label = at(slot, "/label")?
+                .as_str()
+                .context("The opener's slot has no label")?;
+            label.contains("Veteran Natural, SF In Play") && {
+                let (x, y) = position(slot)?;
+                park_x < x && x < park_x + park_width / 2.0 && y > park_y + park_height
+            }
+        }
+    };
+    ensure!(
+        in_slot,
+        "The first played card belongs in the SF slot below the park"
+    );
+    let in_play = array(&waiting["observation"]["rosters"][0]["in_play"], "in-play")?
+        .last()
+        .context("SF has no card in play")?;
+    ensure!(
+        at(in_play, "/card")? == &json!({"identity": "ST-013", "instance": 98}),
+        "Play must use the selected physical Veteran Natural"
+    );
+    Ok(())
+}
+
+fn review_managers(run: &Run) -> Result<()> {
+    let evidence = &run.evidence;
+    let save = evidence.join("manager-series.json");
+    fs::copy(buy_round::fixture(), &save)?;
+    let transcript = Transcript::create(&evidence.join("manager-transcript.jsonl"))?;
+    let mut sf = run.open_seat(&save, "sf", &transcript, evidence)?;
+    let mut ny = run.open_seat(&save, "ny", &transcript, evidence)?;
+    sf.activate(Target::Choice("buy-first-sf"))?;
+    purchase(&mut sf, "FA-065", "ST-004", "FA-067")?;
+    purchase(&mut ny, "FA-067", "ST-056", "FA-068")?;
+    sf.activate(Target::Choice("start-game-two"))?;
+    fs::copy(&save, evidence.join("visitor-opener.json"))?;
+    let opening = sf.observe()?;
+    let observer = ny.observe()?;
+    check_opening(&opening, &observer)?;
+    check_grid(&hand_faces(&opening, &HANDS[0])?)?;
+
+    let revision = seat::revision(&opening)?;
+    let before = fs::read(&save)?;
+    let first = key(&mut sf, revision, "Tab")?;
+    ensure!(
+        first["table"]["focus"]["component"] == "inspect-FA-065",
+        "Tab must focus the first opening face"
+    );
+    ensure!(
+        marks(&first)? == ["S", "PH"],
+        "Frankie Foxx must disclose only his printed Slow and PH symbols"
+    );
+    let help_focus = key(&mut sf, revision, "Tab")?;
+    ensure!(
+        help_focus["table"]["focus"]["component"] == "hand-help-FA-065",
+        "Tab must reach the disclosure directly from its source face"
+    );
+    let action_focus = key(&mut sf, revision, "Tab")?;
+    ensure!(
+        action_focus["table"]["focus"]["choice"] == "play-FA-065",
+        "Tab must reach the explicit Play control"
+    );
+    let reversed_focus = key(&mut sf, revision, "Shift+Tab")?;
+    ensure!(
+        reversed_focus["table"]["focus"]["component"] == "hand-help-FA-065",
+        "Reverse Tab must return to the same disclosure from Play"
+    );
+    let dismissed = key(&mut sf, revision, "Escape")?;
+    ensure!(
+        dismissed["table"]["focus"]["component"] == "inspect-FA-065"
+            && is_none(&dismissed, "/table/hand_inspection")?
+            && is_none(&sf.observe()?, "/table/hand_inspection")?,
+        "Escape must retain the focused face and suppress its disclosure"
+    );
+    let next_face = key(&mut sf, revision, "Tab")?;
+    ensure!(
+        next_face["table"]["focus"]["component"] == "inspect-ST-013" && marks(&next_face)? == ["A"],
+        "Focus on a different face must rearm help with that player's symbols"
+    );
+    ensure!(
+        next_face["table"]["hand_inspection"]["card"]
+            == json!({"identity": "ST-013", "instance": 98}),
+        "The inspection must bind the full card, including its physical instance"
+    );
+    refuse(
+        &mut sf,
+        revision,
+        "play-FA-065",
+        "named control is unavailable",
+    )?;
+    refuse(
+        &mut ny,
+        revision,
+        "play-ST-013",
+        "named control is unavailable",
+    )?;
+    ensure!(
+        fs::read(&save)? == before
+            && at(&next_face, "/observation")? == at(&opening, "/observation")?,
+        "Focus, dismissal and inaccessible card or seat requests must preserve the position"
+    );
+
+    // A refusal deliberately disarms further input on that connection.
+    let resumed = evidence.join("resumed-sf");
+    fs::create_dir(&resumed)?;
+    let mut again = run.open_seat(&save, "sf", &transcript, &resumed)?;
+    again.activate(Target::Component("inspect-ST-013"))?;
+    again.activate(Target::Choice("play-ST-013"))?;
+    let committed = fs::read(&save)?;
+    let response = ny.observe()?;
+    let waiting = again.observe()?;
+    check_public_threat(&opening, &response, &waiting)?;
+    refuse(&mut again, revision, "play-ST-013", "Outdated")?;
+    ensure!(
+        fs::read(&save)? == committed,
+        "A stale play must leave the committed position intact"
+    );
+    fs::write(evidence.join("manager-after-play.json"), &committed)?;
+    quit_all(vec![sf, ny, again])
+}
+
+/// Where the pointer reached one face's Play: the route's `points` entry.
+pub struct Reach {
+    pub face: FaceBox,
+    pub gap: (i64, i64),
+    pub play: (i64, i64),
+}
+
+/// `geometry.json` as Python's `json.dumps({"client": …, "stadium": …, "hand": …},
+/// indent=2)` wrote it, with its final newline.
+pub fn geometry_json(size: (u32, u32), park: Bounds, hand: &[Reach]) -> String {
+    let hand = hand
+        .iter()
+        .map(|reach| {
+            let FaceBox {
+                left,
+                top,
+                right,
+                bottom,
+            } = reach.face;
+            // Members in Python's order, which is also alphabetical.
+            json!({
+                "face": [left, top, right, bottom],
+                "gap": [reach.gap.0, reach.gap.1],
+                "play": [reach.play.0, reach.play.1],
+            })
+        })
+        .collect();
+    let member = |value: Value| {
+        serde_json::to_string_pretty(&value)
+            .expect("JSON values serialize")
+            .replace('\n', "\n  ")
+    };
+    format!(
+        "{{\n  \"client\": {},\n  \"stadium\": {},\n  \"hand\": {}\n}}\n",
+        member(json!([size.0, size.1])),
+        member(json!([park.0, park.1, park.2, park.3])),
+        member(Value::Array(hand)),
+    )
+}
+
+/// `Ok` when `found`, else the part that did not hold.
+fn part(found: bool, name: &'static str) -> Result<(), &'static str> {
+    if found { Ok(()) } else { Err(name) }
+}
+
+fn review_window(
+    run: &Run,
+    evidence: &Path,
+    size: (u32, u32),
+    opener: &[u8],
+    committed: &[u8],
+) -> Result<()> {
+    let (width, height) = size;
+    let Layout {
+        scale: s,
+        park,
+        faces,
+    } = layout(size);
+    let save = evidence.join("series.json");
+    fs::write(&save, opener)?;
+    let desktop = run.launch(&save, &evidence.join("desktop.log"), "sf")?;
+    // Python read the geometry once, right after the synchronous resize.
+    desktop.resize_sync(size)?;
+    let Geometry {
+        origin, size: got, ..
+    } = desktop.geometry()?;
+    ensure!(
+        origin == (0, 0) && got == size,
+        "Expected an actual {width} × {height} X11 client"
+    );
+    let frame = || desktop.frame(size);
+    let wait = |seconds: f64| pause(Duration::from_secs_f64(seconds));
+    let (w, h) = (i64::from(width), i64::from(height));
+    desktop.move_pointer((w - 5, h - 5))?;
+    // As in Python, each reading grabs its own frame.
+    let play_under = |face| -> Result<_> { Ok(action_span(&frame()?, face, s, GOLD)) };
+
+    let rest = wait_checked(
+        &format!("all six rendered faces in the {width} × {height} client"),
+        TIMEOUT,
+        || {
+            let image = frame()?;
+            Ok(match first_failure(RENDERED, &image) {
+                Some(failed) => Err(failed),
+                None => Ok(image),
+            })
+        },
+    )?;
+    check_park(&rest, park)?;
+    rest.save(evidence.join("at-rest.png"))?;
+
+    let first = faces[0];
+    desktop.key(&["Tab"])?;
+    wait_checked("Tab focusing the first face", TIMEOUT, || {
+        Ok(part(outline(&frame()?, first, s, FOCUS), "focus outline"))
+    })?;
+    desktop.key(&["Tab"])?;
+    wait_checked("Tab moving from face to the disclosure", TIMEOUT, || {
+        Ok(part(outline(&frame()?, first, s, GOLD), "gold outline"))
+    })?;
+    desktop.key(&["Tab"])?;
+    wait_checked("Tab reaching Play", TIMEOUT, || {
+        Ok(action_span(&frame()?, first, s, FOCUS).ok_or("focused Play"))
+    })?;
+    desktop.key(&["shift+Tab"])?;
+    wait_checked("reverse Tab returning to the disclosure", TIMEOUT, || {
+        let span = action_span(&frame()?, first, s, FOCUS);
+        Ok(part(span.is_none(), "focused Play closed"))
+    })?;
+    desktop.key(&["Escape"])?;
+    wait_checked("Escape closing the disclosure", TIMEOUT, || {
+        Ok(part(play_under(first)?.is_none(), "Play closed"))
+    })?;
+    wait(0.55)?;
+    ensure!(
+        outline(&frame()?, first, s, FOCUS) && play_under(first)?.is_none(),
+        "Escape must keep the face focused without reopening Play"
+    );
+    desktop.key(&["Tab"])?;
+    wait_checked("Tab reopening on a different face", TIMEOUT, || {
+        if !outline(&frame()?, faces[1], s, FOCUS) {
+            return Ok(Err("focus outline"));
+        }
+        Ok(play_under(faces[1])?.ok_or("Play"))
+    })?;
+
+    let mut points = Vec::new();
+    for (index, &face) in faces.iter().enumerate() {
+        let number = index + 1;
+        let x = face.center_x();
+        desktop.move_pointer(face.center())?;
+        let (action_top, action_bottom) = wait_checked(
+            &format!("Play under opening face {number}"),
+            TIMEOUT,
+            || Ok(play_under(face)?.ok_or("Play")),
+        )?;
+        ensure!(
+            ((action_bottom - action_top) as f64 - 32.0 * s).abs() <= 2.0,
+            "The displayed Play control on face {number} must be 32 design units"
+        );
+        let highlight = frame()?;
+        let failure = evidence.join(format!("face-{number}-help.png"));
+        check_visible_bases(&rest, &highlight, park, s, &failure)?;
+        let visible = outline_below(&highlight, face, action_top);
+        let Some(visible) =
+            visible.filter(|&visible| ((action_top - visible - 1) as f64 - 14.0 * s).abs() <= 2.0)
+        else {
+            bail!("Face {number} must have 14 visible design units between outline and Play");
+        };
+        let gap = (visible + action_top) / 2;
+        for y in [face.bottom - round(12.0 * s), face.bottom, gap] {
+            desktop.move_pointer((x, y))?;
+            wait(0.17)?;
+        }
+        wait(0.42)?;
+        ensure!(
+            play_under(face)?.is_some(),
+            "Play disappeared during slow pointer travel"
+        );
+        desktop.click((x, gap), 1)?;
+        ensure!(
+            fs::read(&save)? == opener && play_under(face)?.is_some(),
+            "Clicking the clearance must preserve the position and the open disclosure"
+        );
+        let aim = (x, (action_top + action_bottom) / 2);
+        desktop.move_pointer((x, action_top))?;
+        wait(0.17)?;
+        ensure!(
+            play_under(face)?.is_some(),
+            "Play disappeared at the action edge"
+        );
+        desktop.move_pointer(aim)?;
+        wait(0.16)?;
+        points.push(Reach {
+            face,
+            gap: (x, gap),
+            play: aim,
+        });
+        frame()?.save(evidence.join(format!("face-{number}-play.png")))?;
+        ensure!(
+            play_under(face)?.is_some(),
+            "The pointer could not reach Play"
+        );
+    }
+
+    // Travel across the row gap and then up the gutter to the help.
+    // The panel occupies the outfield above the bases for either hand row.
+    let (x, y) = points.last().context("No face was reached")?.gap;
+    let help_x = round((w as f64 - 1920.0 * s) / 2.0 + 1122.0 * s);
+    let help_y = round((h as f64 - 1080.0 * s) / 2.0 + 265.0 * s);
+    desktop.move_pointer((x, y))?;
+    for fraction in [0.15, 0.35, 0.55, 0.75, 1.0] {
+        desktop.move_pointer((round(x as f64 + (help_x - x) as f64 * fraction), y))?;
+        wait(0.12)?;
+    }
+    for fraction in [0.25, 0.5, 0.75, 1.0] {
+        desktop.move_pointer((help_x, round(y as f64 + (help_y - y) as f64 * fraction)))?;
+        wait(0.12)?;
+    }
+    desktop.move_pointer((help_x - round(20.0 * s), help_y))?;
+    wait(0.35)?;
+    ensure!(
+        play_under(faces[5])?.is_some(),
+        "Pointer travel to the help lost the source face"
+    );
+    frame()?.save(evidence.join("beside-card-help.png"))?;
+
+    // The seat check above played the second card in this exact position.
+    desktop.move_pointer(faces[1].center())?;
+    wait_checked("the same Veteran Natural's Play", TIMEOUT, || {
+        Ok(play_under(faces[1])?.ok_or("Play"))
+    })?;
+    desktop.click(points[1].play, 1)?;
+    wait_for("the Veteran Natural's legal opener", TIMEOUT, || {
+        Ok((fs::read(&save)? != opener).then_some(()))
+    })?;
+    ensure!(
+        fs::read(&save)? == committed,
+        "The native and seat plays selected different cards"
+    );
+    let waiting = wait_checked("the public view after the Visitor commits", TIMEOUT, || {
+        let image = frame()?;
+        Ok(match first_failure(WAITING, &image) {
+            Some(failed) => Err(failed),
+            None => Ok(image),
+        })
+    })?;
+    waiting.save(evidence.join("visitor-played.png"))?;
+    check_park(&waiting, park)?;
+    let (left, top, right, bottom) = park;
+    let fixed = (left + 2, top + 2, right - 2, (top + bottom) / 2);
+    ensure!(
+        same_within(&rest, &waiting, fixed),
+        "The stadium background changed position across the play"
+    );
+    fs::write(
+        evidence.join("geometry.json"),
+        geometry_json(size, park, &points),
+    )?;
+    desktop.close()
+}

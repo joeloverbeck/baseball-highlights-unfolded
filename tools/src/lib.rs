@@ -14,6 +14,7 @@ pub mod market;
 pub mod order;
 pub mod seat;
 pub mod source;
+pub mod stadium;
 pub mod start_game;
 pub mod wait;
 

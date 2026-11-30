@@ -1,6 +1,7 @@
 //! The native smoke harness behind `scripts/native-buy-round --order`, `--market` and
-//! `--start-game`, `scripts/native-stadium --camera` and `scripts/frame-check`.
-use baseball_tools::{camera, frame_check, market, order, start_game};
+//! `--start-game`, `scripts/native-stadium` with and without `--camera`, and
+//! `scripts/frame-check`.
+use baseball_tools::{camera, frame_check, market, order, stadium, start_game};
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 use unfolded_dev_tools::process;
@@ -20,6 +21,8 @@ enum Route {
     Market(market::Args),
     /// Inspect both public Dugouts and start Game 2 from the completed Expert Buy Round.
     StartGame(start_game::Args),
+    /// Verify the game-two stadium and hand through the manager seats and X11.
+    Stadium(stadium::Args),
     /// Focused X11 replay of the Harbor Arcade framing accepted in #80.
     Camera(camera::Args),
     /// Grade a smoke's frame check against retained captures before rerunning the smoke.
@@ -36,6 +39,7 @@ fn main() -> ExitCode {
         Route::Order(args) => order::run(args),
         Route::Market(args) => market::run(args),
         Route::StartGame(args) => start_game::run(args),
+        Route::Stadium(args) => stadium::run(args),
         Route::Camera(args) => camera::run(args),
         Route::FrameCheck(args) => frame_check::run(args),
     };

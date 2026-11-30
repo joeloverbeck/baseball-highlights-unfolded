@@ -56,12 +56,26 @@ impl Run<'_> {
         let transcript = Transcript::create(&self.evidence.join("manager-transcript.jsonl"))?;
         teams
             .iter()
-            .map(|&team| {
-                let command = seat::command(self.executable, save, team, MODE, self.assets);
-                let log = self.evidence.join(format!("{team}-agent.log"));
-                ManagerSeat::open(command, team, &log, &transcript)
-            })
+            .map(|&team| self.open_seat(save, team, &transcript, &self.evidence))
             .collect()
+    }
+
+    /// Open the manager seat for `team` on `save`, its exchanges in `transcript` and
+    /// its standard error in `<team>-agent.log` under `logs`.
+    pub fn open_seat(
+        &self,
+        save: &Path,
+        team: &str,
+        transcript: &Transcript,
+        logs: &Path,
+    ) -> Result<ManagerSeat> {
+        let command = seat::command(self.executable, save, team, MODE, self.assets);
+        ManagerSeat::open(
+            command,
+            team,
+            &logs.join(format!("{team}-agent.log")),
+            transcript,
+        )
     }
 }
 

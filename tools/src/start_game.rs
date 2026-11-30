@@ -26,7 +26,7 @@ const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 /// A public Dugout's five cards, by identity and instance.
 type Cards = [(&'static str, u64); 5];
 /// A drawn hand's six cards, by identity and instance.
-type Hand = [(&'static str, u64); 6];
+pub type Hand = [(&'static str, u64); 6];
 
 /// Physical cards in the issue #8 fixture after the recorded demotions and signings.
 const DUGOUTS: [Cards; 2] = [
@@ -45,7 +45,7 @@ const DUGOUTS: [Cards; 2] = [
         ("ST-060", 81),
     ],
 ];
-const HANDS: [Hand; 2] = [
+pub const HANDS: [Hand; 2] = [
     [
         ("FA-065", 28),
         ("ST-013", 98),
@@ -153,7 +153,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
 
 /// The array `value` must be, which Python indexed without a default: `what` names
 /// it when it is not one.
-fn array<'a>(value: &'a Value, what: &str) -> Result<&'a [Value]> {
+pub fn array<'a>(value: &'a Value, what: &str) -> Result<&'a [Value]> {
     value
         .as_array()
         .map(Vec::as_slice)
@@ -180,7 +180,7 @@ pub fn card_keys<'a>(cards: impl IntoIterator<Item = &'a Value>) -> Result<Vec<(
 
 /// Python's `native_game_two.purchase`: sign `identity` from slot five, which must
 /// reveal `replacement`, demote `demotion` and pass.
-fn purchase(
+pub fn purchase(
     seat: &mut ManagerSeat,
     identity: &str,
     demotion: &str,
