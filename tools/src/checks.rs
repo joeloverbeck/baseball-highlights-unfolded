@@ -61,6 +61,11 @@ pub const REGISTRY: &[FrameCheck] = &[
         python: "native_market.review_window's closure rendered",
         parts: crate::market::RENDERED,
     },
+    FrameCheck {
+        name: "capture.rendered",
+        python: "native_capture.rendered",
+        parts: crate::capture::RENDERED,
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static FrameCheck> {

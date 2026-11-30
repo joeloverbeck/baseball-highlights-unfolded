@@ -7,11 +7,13 @@
 //! presentation or tabletop code; the rules library only sets up seeded positions.
 pub mod buy_round;
 pub mod camera;
+pub mod capture;
 pub mod checks;
 pub mod desktop;
 pub mod frame_check;
 pub mod market;
 pub mod order;
+pub mod play_two_seats;
 pub mod seat;
 pub mod source;
 pub mod start_game;

@@ -1,7 +1,7 @@
 //! Waiting for an expected frame, with frames supplied by the test instead of X11.
 use baseball_tools::{
     checks::{GOLD, Part},
-    wait::{capture_when, wait_checked},
+    wait::{capture_settled, capture_when, wait_checked},
 };
 use image::{Rgb, RgbImage};
 use std::{cell::Cell, time::Duration};
@@ -133,4 +133,54 @@ fn a_checked_wait_returns_what_its_probe_found() {
 
     assert_eq!(found, (480, 338));
     assert_eq!(probes.get(), 3);
+}
+
+#[test]
+fn a_settled_capture_needs_two_identical_grabs_that_pass_and_keeps_the_last() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("step-0.png");
+    // Drawn but still changing, then unpainted twice, then drawn twice.
+    let frames = [
+        frame([9, 9, 9], GOLD),
+        frame([0, 0, 0], GOLD),
+        frame([0, 0, 0], GOLD),
+        frame([7, 7, 7], GOLD),
+        frame([7, 7, 7], GOLD),
+    ];
+    let grabs = Cell::new(0);
+
+    let found = capture_settled(&path, PARTS, Duration::from_secs(5), || {
+        grabs.set(grabs.get() + 1);
+        Ok(frames[grabs.get() - 1].clone())
+    })
+    .unwrap();
+
+    assert_eq!(found, frames[4]);
+    assert_eq!(grabs.get(), 5);
+    assert_eq!(image::open(&path).unwrap().to_rgb8(), frames[4]);
+}
+
+#[test]
+fn a_frame_that_keeps_changing_times_out_as_not_settled() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("step-1.png");
+    let grabs = Cell::new(0u8);
+
+    let error = capture_settled(&path, PARTS, Duration::from_millis(400), || {
+        grabs.set(grabs.get().wrapping_add(1));
+        Ok(frame([grabs.get(), 1, 1], GOLD))
+    })
+    .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Timed out waiting for the expected frame. See {} (last frame failed: settled)",
+            path.display()
+        )
+    );
+    assert_eq!(
+        image::open(&path).unwrap().to_rgb8(),
+        frame([grabs.get(), 1, 1], GOLD)
+    );
 }

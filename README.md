@@ -52,7 +52,7 @@ Each new decision rotates the active save into its `.previous` record. If the ex
 
 ## Follow the signings into game two
 
-Use the recorded starting position to repeat the same deals in two Ubuntu windows. With Python 3 and `xdotool` installed, run this from the checkout.
+Use the recorded starting position to repeat the same deals in two Ubuntu windows. With `xdotool` installed, run this from the checkout.
 
 ```sh
 scripts/play-two-seats

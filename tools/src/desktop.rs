@@ -386,6 +386,17 @@ impl Desktop {
         wait::capture_when(path, parts, before, TIMEOUT, || self.frame(size))
     }
 
+    /// Capture the client until it is settled and every part of `parts` holds; see
+    /// [`wait::capture_settled`].
+    pub fn capture_settled(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        parts: &[Part],
+    ) -> Result<RgbImage> {
+        wait::capture_settled(path, parts, TIMEOUT, || self.frame(size))
+    }
+
     /// Click at client pixel `(x, y)`. A new board ignores the pointer until it moves,
     /// so arrive from beside the target.
     pub fn click(&self, (x, y): (i64, i64), button: u8) -> Result<()> {
