@@ -18,6 +18,7 @@ Before pushing the reviewed head, reconcile the tracked walkthrough with the tes
 
 - Use authenticated `gh` for authorized writes to this repository. The current GitHub connector integration has read access. Check the target with `gh repo view --json nameWithOwner` and verify each write by reading back the resulting state. For PRs, pass `--repo` and use `--body-file` for the description.
 - Read a ticket and its discussion with `gh issue view <number> --json number,title,body,labels,comments`. Find work with `gh issue list --state open` and the relevant label filters.
+- Before filing a bug found while verifying other work, search open issues for the failing check's name, such as `visitor-final`. If one matches, add the new reproduction to it as a comment.
 - Publish with `gh issue create --title "..." --body-file <file>`. Use a body file for multiline comments with `gh issue comment <number> --body-file <file>`.
 - Use native sub-issues and dependencies. Create with `--parent <parent>` and `--blocked-by <blocker>` as applicable. Link existing issues with `gh issue edit <parent> --add-sub-issue <child>` or `gh issue edit <child> --add-blocked-by <blocker>`. Use `gh issue view <child> --json blockedBy` to inspect blockers and check their state.
 - Change labels with `gh issue edit <number> --add-label <label>` or `--remove-label <label>`. To close an issue, record the reason in a comment, then run `gh issue close <number>`.

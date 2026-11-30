@@ -873,8 +873,8 @@ def visitor_save_desktop(executable, assets, root, size, pending, case, expected
         for identity, pinch in TIE_HANDS[seat].items():
             serial = int(identity.removeprefix("ST-"))
             image = select_extra(save, seat, serial, window, size,
-                                 lambda name, ready: capture_when(
-                                     bounds, root / f"{label}-{identity}-{name}.png", ready))
+                                 lambda name, ready, **options: capture_when(
+                                     bounds, root / f"{label}-{identity}-{name}.png", ready, **options))
             require(extra_pinch_color(image) == (PANEL if pinch else DISABLED),
                     f"Pinch hit must be {'available' if pinch else 'disabled'} with {identity} selected")
         require(save.read_bytes() == final, f"{label} selections changed the extra-inning save")
@@ -1274,12 +1274,13 @@ def select_extra(save, seat, serial, window, size, capture):
     index = 0 if seat == "sf" else 1
     hand = position(save)["clubs"][index]["hand"]
     slot = next(i for i, card in enumerate(hand) if card["identity"] == f"ST-{serial:03d}")
+    unselected = capture("before-select", lambda image: True)
     click(window, extra_face_point(size, slot))
     # Wait for this face's outline: after an earlier selection, Commit from hand is already gold.
     image = capture("selected", {
         f"ST-{serial:03d} outlined": lambda image: [s for s in range(3) if extra_face_selected(image, s)] == [slot],
         "Commit from hand available": lambda image: extra_commit_color(image) == GOLD,
-    })
+    }, before=unselected)
     require(save.read_bytes() == before, f"Selecting ST-{serial:03d} changed the save")
     return image
 
@@ -1355,8 +1356,8 @@ def late_extra_desktop(executable, assets, root, size, checkpoint, case):
                     _, window, bounds = windows[seat]
                     xdotool("windowraise", window, "windowfocus", "--sync", window)
 
-                    def capture(label, ready):
-                        return capture_when(bounds, root / f"{step:02}-{seat}-{label}.png", ready)
+                    def capture(label, ready, **options):
+                        return capture_when(bounds, root / f"{step:02}-{seat}-{label}.png", ready, **options)
 
                     capture("hand", extra_ticket_ready)
                     select_extra(save, seat, serial, window, size, capture)
@@ -1374,8 +1375,8 @@ def late_extra_desktop(executable, assets, root, size, checkpoint, case):
             seat, serial = ("ny", 58) if case == "recycle" else ("sf", 12)
             game, window, bounds = open_extra_window(exits, executable, assets, root, save, size, seat)
 
-            def capture(label, ready):
-                return capture_when(bounds, root / f"{label}.png", ready)
+            def capture(label, ready, **options):
+                return capture_when(bounds, root / f"{label}.png", ready, **options)
 
             capture("before-recycle", extra_ticket_ready)
             select_extra(save, seat, serial, window, size, capture)
