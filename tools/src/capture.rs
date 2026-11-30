@@ -1,0 +1,213 @@
+//! `scripts/native-capture`: open a seeded deal or a copy of a save in the ordinary
+//! desktop app and capture it.
+//!
+//! For a one-off look at a position the named routes do not reach: each size gets a
+//! settled full-window capture, a capture after each click, and with `--crop header`
+//! the top 56 opening-design units, which hold no card faces. The source save is
+//! never written; the app runs on a scratch copy and the copy must stay unchanged
+//! unless `--allow-change` is given.
+//!
+//! Ported from `scripts/native_capture.py`, which defines what it does.
+use crate::{
+    checks::{Part, more_colours_than, round},
+    desktop::{self, Desktop, Launch},
+    source::{Executable, evidence_directory},
+};
+use anyhow::{Context, Result, ensure};
+use image::{RgbImage, imageops};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
+use unfolded_dev_tools::digest;
+
+const LAUNCHER: &str = "scripts/native-capture";
+/// Any window of the desktop app, whatever its launch mode.
+const ANY_TITLE: &str = "Baseball Highlights / .*";
+const DEFAULT_SIZE: (u32, u32) = (1080, 720);
+
+/// Python's `rendered`: a drawn frame has many colours; an unpainted client has a
+/// handful. Pillow's `image.getcolors(64) is None`.
+pub const RENDERED: &[Part] = &[("rendered", |image| {
+    more_colours_than(
+        image,
+        (0, 0),
+        (i64::from(image.width()), i64::from(image.height())),
+        64,
+    )
+})];
+
+#[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("start").required(true).args(["seed", "save"])))]
+pub struct Args {
+    /// Deal a fresh Expert game one from this seed
+    #[arg(long, allow_negative_numbers = true)]
+    seed: Option<i128>,
+    /// Open a scratch copy of this save
+    #[arg(long)]
+    save: Option<PathBuf>,
+    /// Client size such as 1080x720; repeat for several (default 1080x720)
+    #[arg(long, value_parser = size)]
+    size: Vec<(u32, u32)>,
+    #[arg(long, default_value = "sf", value_parser = ["sf", "ny"])]
+    seat: String,
+    /// Client pixel X,Y to click after the first capture; repeatable, one --size only
+    #[arg(long, value_parser = point, allow_hyphen_values = true)]
+    click: Vec<(i64, i64)>,
+    /// Also save the header strip of each capture
+    #[arg(long, value_enum)]
+    crop: Option<Crop>,
+    /// Let the clicks make a move
+    #[arg(long)]
+    allow_change: bool,
+    /// The audited owner-local art collection
+    #[arg(long)]
+    assets: Option<PathBuf>,
+    /// An existing desktop build to use instead of building
+    #[arg(long)]
+    executable: Option<PathBuf>,
+}
+
+/// What `--crop` also saves: Python's only choice, the header strip.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Crop {
+    Header,
+}
+
+/// Python's `size`: `WIDTHxHEIGHT`, either case.
+fn size(text: &str) -> Result<(u32, u32), String> {
+    let text = text.to_lowercase();
+    let mut values = text.split('x').map(|value| value.trim().parse::<u32>());
+    match (values.next(), values.next(), values.next()) {
+        (Some(Ok(width)), Some(Ok(height)), None) => Ok((width, height)),
+        _ => Err(format!("invalid size value: '{text}'")),
+    }
+}
+
+/// Python's `point`: `X,Y`.
+fn point(text: &str) -> Result<(i64, i64), String> {
+    let mut values = text.split(',').map(|value| value.trim().parse::<i64>());
+    match (values.next(), values.next(), values.next()) {
+        (Some(Ok(x)), Some(Ok(y)), None) => Ok((x, y)),
+        _ => Err(format!("invalid point value: '{text}'")),
+    }
+}
+
+/// Python's `header`: the top 56 of the 1080 × 720 opening design's units, scaled to
+/// fit the frame and centred vertically, across the frame's whole width.
+pub fn header(image: &RgbImage) -> RgbImage {
+    let (width, height) = image.dimensions();
+    let scale = (f64::from(width) / 1080.0).min(f64::from(height) / 720.0);
+    let top = round((f64::from(height) - 720.0 * scale) / 2.0);
+    let strip = round(56.0 * scale);
+    imageops::crop_imm(image, 0, top as u32, width, strip as u32).to_image()
+}
+
+pub fn run(args: Args) -> Result<ExitCode> {
+    let sizes = if args.size.is_empty() {
+        vec![DEFAULT_SIZE]
+    } else {
+        args.size.clone()
+    };
+    ensure!(
+        args.click.is_empty() || sizes.len() == 1,
+        "Client-pixel clicks need exactly one --size"
+    );
+    let widest = sizes.iter().map(|size| size.0).max().unwrap_or(0).max(1280);
+    let tallest = sizes.iter().map(|size| size.1).max().unwrap_or(0).max(800);
+    desktop::check_display(LAUNCHER, (widest, tallest))?;
+
+    let built = Executable::select(args.executable.as_deref(), None)?;
+    let root = evidence_directory("baseball-native-capture-")?;
+    println!("Capture evidence {}", root.display());
+    built.record(&root)?;
+    let executable = built.retain(&root)?.path;
+    let assets = args
+        .assets
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("local/issue-43/assets"));
+    let assets = assets
+        .canonicalize()
+        .or_else(|_| std::path::absolute(&assets))?;
+    for size in sizes {
+        open_and_capture(
+            &executable,
+            &assets,
+            &root.join(format!("{}x{}", size.0, size.1)),
+            size,
+            &args,
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One client size: launch on a scratch save, capture the settled window, click and
+/// capture again, close, and require the scratch save to be unchanged.
+fn open_and_capture(
+    executable: &Path,
+    assets: &Path,
+    root: &Path,
+    (width, height): (u32, u32),
+    args: &Args,
+) -> Result<()> {
+    fs::create_dir(root).with_context(|| format!("Cannot create {}", root.display()))?;
+    let save = root.join("scratch.json");
+    let seed = args.seed.map(|seed| seed.to_string());
+    let mode: Vec<&str> = match &seed {
+        Some(seed) => vec!["--seed", seed],
+        None => {
+            let source = args
+                .save
+                .as_deref()
+                .expect("clap requires --seed or --save");
+            fs::copy(source, &save)
+                .with_context(|| format!("Cannot copy the save {}", source.display()))?;
+            vec![]
+        }
+    };
+    let desktop = Desktop::launch(
+        Launch::new(executable, &save, &root.join("desktop.log"), ANY_TITLE)
+            .mode(&mode)
+            .seat(&args.seat)
+            .assets(Some(assets))
+            .origin((0, 0))
+            .startup(Duration::from_secs(30)),
+    )?;
+    let size = (width, height);
+    desktop.resize_to(
+        size,
+        Some((0, 0)),
+        &format!("actual {width} × {height} client"),
+    )?;
+    let before = digest(&save)?;
+    let mut shots = vec![desktop.capture_settled(size, &root.join("step-0.png"), RENDERED)?];
+    for (step, &target) in (1..).zip(&args.click) {
+        desktop.click(target, 1)?;
+        shots.push(desktop.capture_settled(
+            size,
+            &root.join(format!("step-{step}.png")),
+            RENDERED,
+        )?);
+    }
+    desktop.close()?;
+    if !args.allow_change {
+        ensure!(
+            digest(&save)? == before,
+            "The clicks changed the scratch save in {}",
+            root.display()
+        );
+    }
+    if let Some(Crop::Header) = args.crop {
+        for (step, shot) in shots.iter().enumerate() {
+            header(shot).save(root.join(format!("step-{step}-header.png")))?;
+        }
+    }
+    println!(
+        "{width} × {height}: {} captures in {}",
+        shots.len(),
+        root.display()
+    );
+    Ok(())
+}

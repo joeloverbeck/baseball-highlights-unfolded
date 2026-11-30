@@ -1,7 +1,10 @@
 //! The native smoke harness behind `scripts/native-buy-round --order`, `--market` and
 //! `--start-game`, `scripts/native-stadium` with and without `--camera`,
-//! `scripts/native-glove` and `scripts/frame-check`.
-use baseball_tools::{camera, frame_check, glove, market, order, stadium, start_game};
+//! `scripts/native-glove`, `scripts/native-capture`, `scripts/play-two-seats` and
+//! `scripts/frame-check`.
+use baseball_tools::{
+    camera, capture, frame_check, glove, market, order, play_two_seats, stadium, start_game,
+};
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 use unfolded_dev_tools::process;
@@ -27,6 +30,10 @@ enum Route {
     Camera(camera::Args),
     /// Verify both Glove fixtures through the manager seats and ordinary X11 window.
     Glove(glove::Args),
+    /// Open a seeded deal or a copy of a save in the ordinary desktop app and capture it.
+    Capture(capture::Args),
+    /// Open both manager seats for the Expert playthrough.
+    PlayTwoSeats(play_two_seats::Args),
     /// Grade a smoke's frame check against retained captures before rerunning the smoke.
     FrameCheck(frame_check::Args),
 }
@@ -44,6 +51,8 @@ fn main() -> ExitCode {
         Route::Stadium(args) => stadium::run(args),
         Route::Camera(args) => camera::run(args),
         Route::Glove(args) => glove::run(args),
+        Route::Capture(args) => capture::run(args),
+        Route::PlayTwoSeats(args) => play_two_seats::run(args),
         Route::FrameCheck(args) => frame_check::run(args),
     };
     match result {

@@ -2,5 +2,6 @@
 # Grade a smoke frame check on retained captures; see tools/src/frame_check.rs.
 set -eu
 
-exec cargo run --locked --quiet --manifest-path "$(dirname -- "$0")/../Cargo.toml" \
-    -p baseball-tools -- frame-check "$@"
+. "$(dirname -- "$0")/harness.sh"
+build_harness "$(dirname -- "$0")/.."
+exec "$harness" frame-check "$@"

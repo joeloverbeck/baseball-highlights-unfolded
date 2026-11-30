@@ -144,6 +144,11 @@ pub const REGISTRY: &[FrameCheck] = {
             parts: glove::RESOLVED[1],
         },
         FrameCheck {
+            name: "capture.rendered",
+            python: "native_capture.rendered",
+            parts: crate::capture::RENDERED,
+        },
+        FrameCheck {
             name: "stadium.rendered",
             python: "native_stadium.review_window's closure rendered",
             parts: stadium::RENDERED,

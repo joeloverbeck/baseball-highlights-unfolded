@@ -18,8 +18,10 @@ rust() {
     route=$1
     size=$2
     shift 2
+    . scripts/harness.sh
+    build_harness .
     exec timeout "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 ${size}x24 -dpi 96" \
-        cargo run --locked --quiet -p baseball-tools -- "$route" "$@"
+        "$harness" "$route" "$@"
 }
 
 if [ "${1-}" = --game-two ]; then

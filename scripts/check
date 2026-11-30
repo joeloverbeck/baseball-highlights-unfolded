@@ -17,7 +17,6 @@ step() {
 python_remaining='scripts/build_game.py
 scripts/frame_check.py
 scripts/native_buy_round.py
-scripts/native_capture.py
 scripts/native_full_market.py
 scripts/native_game_one.py
 scripts/native_game_start.py

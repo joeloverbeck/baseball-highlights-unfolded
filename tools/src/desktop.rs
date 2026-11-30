@@ -160,6 +160,8 @@ pub fn vulkan_adapter(log: &Path) -> Result<String> {
 /// default Buy Round route launches with no seat and no window move, so both stay
 /// optional.
 pub struct Launch<'a> {
+    /// `scripts/play-two-seats` on the caller's own display; see [`Launch::caller_display`].
+    caller: bool,
     executable: &'a Path,
     save: &'a Path,
     log: &'a Path,
@@ -176,6 +178,7 @@ impl<'a> Launch<'a> {
     /// `title` (an xdotool name pattern without its anchors) within Python's 12 s.
     pub fn new(executable: &'a Path, save: &'a Path, log: &'a Path, title: &'a str) -> Self {
         Self {
+            caller: false,
             executable,
             save,
             log,
@@ -218,10 +221,66 @@ impl<'a> Launch<'a> {
     pub fn startup(self, startup: Duration) -> Self {
         Self { startup, ..self }
     }
+
+    /// Launch as Python's `scripts/play-two-seats` did on the caller's own display:
+    /// the game keeps the caller's environment and standard input, and its window is
+    /// the first visible one whose title starts with `title`.
+    pub fn caller_display(self) -> Self {
+        Self {
+            caller: true,
+            ..self
+        }
+    }
+
+    /// Start the game, its output in the log, and wait for its window by process.
+    /// Return the running game and its window. A game that exits first fails the wait.
+    pub fn open(&self) -> Result<(OwnedChild, String)> {
+        let mut command = Command::new(self.executable);
+        command.arg("--save").arg(self.save).args(self.mode);
+        if let Some(seat) = self.seat {
+            command.args(["--seat", seat]);
+        }
+        if let Some(assets) = self.assets {
+            command.arg("--assets").arg(assets);
+        }
+        let output = File::create(self.log)?;
+        if !self.caller {
+            command
+                .env_remove("WAYLAND_DISPLAY")
+                .env("RUST_LOG", "info")
+                .stdin(Stdio::null());
+        }
+        command.stdout(output.try_clone()?).stderr(output);
+        let mut game = OwnedChild::spawn(&mut command).context("Cannot start the game")?;
+        drop(command);
+        let log = self.log.display();
+        let pid = game.id().to_string();
+        let mut search = vec!["search", "--onlyvisible", "--all"];
+        let title = if self.caller {
+            search.extend(["--limit", "1"]);
+            format!("^{}", self.title)
+        } else {
+            format!("^{}$", self.title)
+        };
+        search.extend(["--pid", &pid, "--name", &title]);
+        let window = wait_for(&format!("the game window. See {log}"), self.startup, || {
+            if let Completion::Exited(status) = game.wait(Duration::ZERO)? {
+                bail!("Game exited with {status}. See {log}");
+            }
+            let found = run(
+                Command::new("xdotool").args(&search),
+                Duration::from_secs(5),
+            )?;
+            Ok(found
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&found.stdout).trim().to_owned())
+                .filter(|window| !window.is_empty()))
+        })?;
+        Ok((game, window))
+    }
 }
 
-/// A running desktop game and its verified window. Dropping it ends the game's
-/// process group.
 /// Connect to `display`, or to `$DISPLAY`, retrying for up to [`TIMEOUT`]. Xvfb
 /// resets when its last client leaves, as when the previous window closed. During
 /// the reset it refuses a connection, or drops one it has just accepted, so a
@@ -245,6 +304,8 @@ pub fn connect(display: Option<&str>) -> Result<RustConnection> {
     })
 }
 
+/// A running desktop game and its verified window. Dropping it ends the game's
+/// process group.
 pub struct Desktop {
     connection: RustConnection,
     pub window: Window,
@@ -256,51 +317,8 @@ impl Desktop {
     pub fn launch(launch: Launch<'_>) -> Result<Self> {
         // Connecting before the game starts keeps the server up for the game.
         let connection = connect(None)?;
-        let mut command = Command::new(launch.executable);
-        command.arg("--save").arg(launch.save).args(launch.mode);
-        if let Some(seat) = launch.seat {
-            command.args(["--seat", seat]);
-        }
-        if let Some(assets) = launch.assets {
-            command.arg("--assets").arg(assets);
-        }
-        let output = File::create(launch.log)?;
-        command
-            .env_remove("WAYLAND_DISPLAY")
-            .env("RUST_LOG", "info")
-            .stdin(Stdio::null())
-            .stdout(output.try_clone()?)
-            .stderr(output);
-        let mut game = OwnedChild::spawn(&mut command).context("Cannot start the game")?;
-        drop(command);
+        let (game, window) = launch.open()?;
         let log = launch.log.display();
-        let pid = game.id().to_string();
-        let title = format!("^{}$", launch.title);
-        let window = wait_for(
-            &format!("the game window. See {log}"),
-            launch.startup,
-            || {
-                if let Completion::Exited(status) = game.wait(Duration::ZERO)? {
-                    bail!("Game exited with {status}. See {log}");
-                }
-                let found = run(
-                    Command::new("xdotool").args([
-                        "search",
-                        "--onlyvisible",
-                        "--all",
-                        "--pid",
-                        &pid,
-                        "--name",
-                        &title,
-                    ]),
-                    Duration::from_secs(5),
-                )?;
-                Ok(found
-                    .status
-                    .success()
-                    .then(|| String::from_utf8_lossy(&found.stdout).trim().to_owned()))
-            },
-        )?;
         println!(
             "Vulkan adapter ({}) {}",
             launch.log.file_stem().unwrap_or_default().display(),
@@ -421,7 +439,18 @@ impl Desktop {
         parts: &[Part],
         before: Option<&RgbImage>,
     ) -> Result<RgbImage> {
-        wait::capture_when(path, parts, before, TIMEOUT, || self.frame(size))
+        wait::capture_when(path, parts, before, false, TIMEOUT, || self.frame(size))
+    }
+
+    /// Capture the client until it is settled and every part of `parts` holds; see
+    /// [`wait::capture_when`].
+    pub fn capture_settled(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        parts: &[Part],
+    ) -> Result<RgbImage> {
+        wait::capture_when(path, parts, None, true, TIMEOUT, || self.frame(size))
     }
 
     /// Click at client pixel `(x, y)`. A new board ignores the pointer until it moves,
