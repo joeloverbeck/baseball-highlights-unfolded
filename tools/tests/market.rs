@@ -3,13 +3,15 @@
 //! (81, 107, 101) runs of at least `width // 12` on two rows at least `height / 5`
 //! apart, the help paper (248, 238, 217) and the gold Sign action (245, 199, 122)
 //! in the bands `annotation` searches beneath a face.
+mod common;
+
 use baseball_tools::{
     checks::GOLD,
     market::{FaceBox, PAPER, annotation, card_boxes, offer_row},
 };
+use common::{built, grade};
 use image::{Rgb, RgbImage};
 use serde_json::{Value, json};
-use std::{fs, process::Command};
 
 const BACKGROUND: Rgb<u8> = Rgb([12, 32, 36]);
 const FRAME: Rgb<u8> = Rgb(baseball_tools::market::FRAME);
@@ -81,30 +83,15 @@ fn help_and_sign_are_read_in_their_bands_beneath_a_face() {
     assert_eq!(annotation(&narrow, face, 1.0, GOLD, true), None);
 }
 
-fn grade(check: &str, accept: &str, reject: &str) -> (i32, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
-        .args(["frame-check", check, "--accept", accept, "--reject", reject])
-        .output()
-        .unwrap();
-    (
-        output.status.code().unwrap(),
-        String::from_utf8(output.stdout).unwrap(),
-    )
-}
-
-fn evidence() -> tempfile::TempDir {
-    let scratch = tempfile::tempdir().unwrap();
-    fs::write(
-        scratch.path().join("source.txt"),
-        "commit 0123456789abcdef0123456789abcdef01234567\n",
-    )
-    .unwrap();
-    scratch
+/// `baseball-tools frame-check check --accept accept --reject reject`.
+fn check(check: &str, accept: &str, reject: &str) -> (i32, String) {
+    let (status, stdout, _) = grade(&[check, "--accept", accept, "--reject", reject]);
+    (status, stdout)
 }
 
 #[test]
 fn frame_check_grades_the_offer_row() {
-    let scratch = evidence();
+    let scratch = built();
     let base = scratch.path().display();
     press_box(300, 6)
         .save(scratch.path().join("at-rest.png"))
@@ -113,7 +100,7 @@ fn frame_check_grades_the_offer_row() {
         .save(scratch.path().join("five.png"))
         .unwrap();
 
-    let (status, stdout) = grade(
+    let (status, stdout) = check(
         "market.card_boxes",
         &format!("{base}/at-rest.png"),
         &format!("{base}/five.png"),
@@ -132,7 +119,7 @@ fn frame_check_grades_the_offer_row() {
 
 #[test]
 fn frame_check_grades_a_finished_render_by_its_header_and_footer() {
-    let scratch = evidence();
+    let scratch = built();
     let base = scratch.path().display();
     let header = Rgb([26, 41, 33]);
     let mut finished = RgbImage::from_pixel(1080, 720, BACKGROUND);
@@ -151,7 +138,7 @@ fn frame_check_grades_a_finished_render_by_its_header_and_footer() {
     headless.put_pixel(10, 20, BACKGROUND);
     headless.save(scratch.path().join("headless.png")).unwrap();
 
-    let (status, stdout) = grade(
+    let (status, stdout) = check(
         "market.rendered",
         &format!("{base}/[fp]*.png"),
         &format!("{base}/[hu]*.png"),
