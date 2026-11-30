@@ -216,15 +216,15 @@ fn draw_rail(
     let s = layout.scale;
     let (left, top, stride, width, face_width, face_height, action_offset, type_scale) =
         if layout.opening {
-            // Beside a widened park the rail narrows to the content width.
-            let (left, r) = layout.rail();
-            let face_height = 242. * r;
+            // Beside a widened park the columns narrow; faces keep the hand's size.
+            let rail = layout.rail();
+            let face_height = rail.face * 242. / 174.;
             (
-                left,
+                rail.left,
                 108.,
-                242. * r,
-                232. * r,
-                174. * r,
+                rail.column + 10.,
+                rail.column,
+                rail.face,
                 face_height,
                 61. + face_height,
                 1.,
@@ -322,8 +322,13 @@ pub(super) fn disclose(
     role: RailFace,
 ) {
     let (left, top, width, type_scale) = if layout.opening {
-        let (left, r) = layout.rail();
-        (left + 2., 510., 468. * r, 1.)
+        let rail = layout.rail();
+        (
+            rail.left + 2.,
+            510.,
+            468.0_f32.min(3. * rail.column + 18.),
+            1.,
+        )
     } else if role == RailFace::CleanupOnDeck {
         (1416., 823., 435., 1.4)
     } else {

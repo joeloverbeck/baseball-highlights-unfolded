@@ -106,7 +106,7 @@ fn header(
     let s = layout.scale;
     let layout = layout.chrome();
     // Spread the score and series groups across a wider header.
-    let spread = layout.span() / 1080. - 1.;
+    let spread = layout.span() / super::OPENING_DESIGN.x - 1.;
     let runs_x = 288. * spread;
     let series_x = 639. * spread;
     root.spawn((
@@ -351,12 +351,8 @@ fn draw_cards(
     prints: &Prints,
     market: bool,
 ) {
-    let (left, stride, first, second, width, height) = if market {
-        (58., 258., 97., 372., 195., 270.)
-    } else {
-        (355., 233., 109., 377., 174., 242.)
-    };
     if market {
+        let (left, stride, first, second, width, height) = (58., 258., 97., 372., 195., 270.);
         for (i, offer) in view.offers.iter().enumerate() {
             let x = left + (i % 3) as f32 * stride;
             let y = if i < 3 { first } else { second };
@@ -640,7 +636,10 @@ pub(super) fn draw(
     if let Some(error) = &ui.error {
         label(
             root,
-            layout.chrome().place(19., 664., layout.trailing(660.), 48.),
+            // The message ends where the footer actions begin.
+            layout
+                .chrome()
+                .place(19., 664., layout.trailing(679.) - 19., 48.),
             error.as_str(),
             15. * s,
             SELECTED,

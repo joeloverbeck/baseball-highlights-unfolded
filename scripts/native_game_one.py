@@ -209,14 +209,14 @@ class OpeningDesk:
             self.help_top = 108 + min(self.column * 168 / 290, 199) + 19
             gap = 46
         self.cards_x = 19 + self.column + gap
-        content = self.cards_x - 16
-        self.rail_left = content
-        self.rail = min(1, (self.span - 18 - content) / 716)
+        self.rail_left = self.cards_x - 16
+        # Rail columns narrow beside a wide park; their faces keep the hand's size.
+        self.rail_column = min(232, (self.span - 18 - self.rail_left + 10) / 3 - 10)
 
     def _at(self, x, y):
         return round(x * self.scale), round(self.top + y * self.scale)
 
-    def help(self, x, below_top):
+    def symbol_help(self, x, below_top):
         """A point on top-row symbol help, `below_top` units under its upper edge."""
         return self._at(x, self.help_top + below_top)
 
@@ -240,15 +240,25 @@ class OpeningDesk:
         return round(self.left + x * self.scale), round(self.top + y * self.scale)
 
     def pinch_rail(self, x, y):
-        """A point on the pinch-hit rail, which narrows to the content beside the park."""
-        r = self.rail
+        """A point on the pinch-hit rail beside the park.
+
+        Approved columns are 232 units wide, 242 apart, with a 174-unit face 29 units in.
+        Points keep their offset from the face's left edge; points on the face scale with it.
+        Symbol help from y 510 starts two units in from the rail.
+        """
+        f = self.face
         if y >= 510:
-            pass
-        elif y > 394:
-            y -= 242 * (1 - r)
+            return self._at(self.rail_left + (x - 339), y)
+        column = min(2, max(0, int((x - 339) // 242)))
+        offset = x - (339 + 242 * column + 29)
+        if 0 <= offset:
+            offset *= f
+        face_left = self.rail_left + column * (self.rail_column + 10) + (self.rail_column - 174 * f) / 2
+        if y > 394:
+            y -= 242 * (1 - f)
         elif y > 152:
-            y = 152 + (y - 152) * r
-        return self._at(self.rail_left + (x - 339) * r, y)
+            y = 152 + (y - 152) * f
+        return self._at(face_left + offset, y)
 
 
 def check_fresh_desktop(executable, assets, root):
@@ -297,7 +307,7 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
 
     set_on_deck = desk.footer(713, 669)
     # Hand help and the chosen face's outline, read on the hand grid.
-    help_paper = desk.help(305, 10)
+    help_paper = desk.symbol_help(305, 10)
     chosen_outline = desk.hand(815, 230)
 
     with open_seat(reserve_index, "reserve") as (game, window, _):

@@ -52,6 +52,15 @@ struct Desk {
     paired: bool,
 }
 
+/// The opening pinch-hit rail in design units: three columns 10 units apart.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Rail {
+    pub(super) left: f32,
+    pub(super) column: f32,
+    /// Face width; the height keeps the printed 174 : 242 proportion.
+    pub(super) face: f32,
+}
+
 const PARK_ASPECT: f32 = 290. / 168.;
 const HAND_HELP_WIDTH: f32 = 294.;
 const READINGS_HEIGHT: f32 = 153.;
@@ -238,22 +247,29 @@ impl Layout {
         19. + self.desk.column + if self.desk.paired { 20. } else { 13. }
     }
 
-    /// The pinch-hit rail's left edge and the scale that fits its three
-    /// 242-unit columns into the content beside a widened park.
-    pub(super) fn rail(self) -> (f32, f32) {
-        (
-            self.content_x(),
-            (self.content_width() / (3. * 242. - 10.)).min(1.),
-        )
+    /// The pinch-hit rail beside the park. Its three columns narrow to fit the
+    /// content while its faces keep the hand's size.
+    pub(super) fn rail(self) -> Rail {
+        Rail {
+            left: self.content_x(),
+            column: ((self.content_width() + 10.) / 3. - 10.).min(232.),
+            face: 174. * self.desk.face,
+        }
     }
 
-    /// Card-motion status in the park column, clear of the symbol help.
+    /// Card-motion status in the park column, clear of the symbol help. When a
+    /// taller stacked park leaves no room above the readings, it joins the
+    /// footer beside Skip and short of the trailing actions.
     pub(super) fn shuffle_status(self) -> Rect {
         let desk = self.desk;
+        let below_help = desk.park_bottom() + 151.;
         if desk.paired {
             self.rect(19., desk.park_bottom() + 136., HAND_HELP_WIDTH, 33.)
+        } else if below_help + 33. <= 464. - 4. {
+            self.rect(19., below_help, desk.column, 33.)
         } else {
-            self.rect(19., desk.park_bottom() + 151., desk.column, 33.)
+            self.chrome()
+                .rect(202., 661., self.trailing(688.) - 202., 42.)
         }
     }
 
@@ -1266,6 +1282,7 @@ mod opening_desk_tests {
                 ("top-row help", desk.hand_help(0, 2)),
                 ("bottom-row help", desk.hand_help(3, 2)),
                 ("readings", desk.readings()),
+                ("card-motion status", desk.shuffle_status()),
             ];
             parts.extend((0..6).map(|i| ("face", desk.hand_face(i).inflate(4. * desk.scale))));
             for (i, (name, rect)) in parts.iter().enumerate() {
@@ -1279,6 +1296,27 @@ mod opening_desk_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_pinch_hit_rail_keeps_hand_size_faces_beside_a_wide_park() {
+        for size in [(1080., 720.), (3756., 2074.), (3840., 2160.)] {
+            let desk = Layout::new(Vec2::from(size), true);
+            let rail = desk.rail();
+            // The rail narrows its columns, not its faces.
+            assert_eq!(rail.face, 174. * desk.face_scale(), "{size:?}");
+            assert!(rail.face + 16. <= rail.column, "{size:?}");
+            let right = rail.left + 3. * rail.column + 20.;
+            assert!(
+                right <= desk.span() - 18. + 0.01,
+                "rail leaves the content at {size:?}"
+            );
+        }
+        // At 1080 x 720 the approved 232-unit columns are unchanged.
+        assert_eq!(
+            Layout::new(Vec2::new(1080., 720.), true).rail().column,
+            232.
+        );
     }
 
     #[test]
