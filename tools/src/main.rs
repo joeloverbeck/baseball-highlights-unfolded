@@ -1,6 +1,6 @@
-//! The native smoke harness behind `scripts/native-buy-round --order`, `--market` and
-//! `--start-game`, `scripts/native-stadium --camera` and `scripts/frame-check`.
-use baseball_tools::{camera, frame_check, market, order, start_game};
+//! The native smoke harness behind `scripts/native-buy-round --order`, `--game-two`,
+//! `--market` and `--start-game`, `scripts/native-stadium --camera` and `scripts/frame-check`.
+use baseball_tools::{camera, frame_check, game_two, market, order, start_game};
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 use unfolded_dev_tools::process;
@@ -16,6 +16,8 @@ struct Cli {
 enum Route {
     /// Check public purchase-order information and the only available actions.
     Order(order::Args),
+    /// Replay the reviewed Expert continuation through both manager interfaces.
+    GameTwo(game_two::Args),
     /// Verify Press Box offer reading through the manager seat and X11.
     Market(market::Args),
     /// Inspect both public Dugouts and start Game 2 from the completed Expert Buy Round.
@@ -34,6 +36,7 @@ fn main() -> ExitCode {
     }
     let result = match cli.command {
         Route::Order(args) => order::run(args),
+        Route::GameTwo(args) => game_two::run(args),
         Route::Market(args) => market::run(args),
         Route::StartGame(args) => start_game::run(args),
         Route::Camera(args) => camera::run(args),

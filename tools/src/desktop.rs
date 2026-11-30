@@ -458,6 +458,13 @@ impl Desktop {
         .map(drop)
     }
 
+    /// Raise and focus the window, as the Python routes'
+    /// `xdotool("windowraise", window, "windowfocus", "--sync", window)`.
+    pub fn raise(&self) -> Result<()> {
+        let window = self.window.to_string();
+        xdotool(&["windowraise", &window, "windowfocus", "--sync", &window]).map(drop)
+    }
+
     /// Python's `native_signing.press`: move to client pixel `(x, y)`, then press and
     /// release the primary button there.
     pub fn press(&self, point: (i64, i64)) -> Result<()> {

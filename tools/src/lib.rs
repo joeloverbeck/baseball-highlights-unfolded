@@ -10,10 +10,14 @@ pub mod camera;
 pub mod checks;
 pub mod desktop;
 pub mod frame_check;
+pub mod game_two;
+pub mod glove;
 pub mod market;
 pub mod order;
 pub mod seat;
+pub mod signing;
 pub mod source;
+pub mod stadium;
 pub mod start_game;
 pub mod wait;
 

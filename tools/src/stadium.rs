@@ -20,7 +20,10 @@ pub fn geometry(size: (u32, u32)) -> (f64, Bounds, [FaceBox; 6]) {
     let scale = f64::min(f64::from(width) / 1920.0, f64::from(height) / 1080.0);
     let park = design_rect(size, 39.0, 155.0, 1073.0, 758.0);
     let faces = std::array::from_fn(|index| {
-        let (x, y) = ([1130.0, 1382.0, 1634.0][index % 3], [258.0, 633.0][index / 3]);
+        let (x, y) = (
+            [1130.0, 1382.0, 1634.0][index % 3],
+            [258.0, 633.0][index / 3],
+        );
         let (left, top, right, bottom) = design_rect(size, x, y, x + 222.0, y + 309.0);
         FaceBox {
             left: left.into(),
@@ -37,9 +40,8 @@ pub fn geometry(size: (u32, u32)) -> (f64, Bounds, [FaceBox; 6]) {
 pub fn faces_visible(image: &RgbImage, faces: &[FaceBox], scale: f64) -> bool {
     faces.iter().all(|face| {
         let minimum = (face.right - face.left) - round(22.0 * scale);
-        (face.top..=face.top + round(3.0 * scale)).any(|y| {
-            !row_runs(image, y, FRAME, minimum, Some((face.left, face.right))).is_empty()
-        })
+        (face.top..=face.top + round(3.0 * scale))
+            .any(|y| !row_runs(image, y, FRAME, minimum, Some((face.left, face.right))).is_empty())
     })
 }
 
@@ -67,7 +69,8 @@ pub fn harbor_rendered(image: &RgbImage, park: Bounds) -> bool {
 /// just inside it, and the art inside is rendered.
 pub fn check_park(image: &RgbImage, park: Bounds) -> Result<()> {
     let (x, y, right, bottom) = park;
-    let (x, y, right, bottom) = (x.into(), y.into(), right.into(), bottom.into());
+    let (x, y, right, bottom): (i64, i64, i64, i64) =
+        (x.into(), y.into(), right.into(), bottom.into());
     let (mid_x, mid_y) = ((x + right) / 2, (y + bottom) / 2);
     let sample = |points: [(i64, i64); 4]| points.map(|point| pixel(image, point));
     let expected = sample([
@@ -91,7 +94,9 @@ pub fn check_park(image: &RgbImage, park: Bounds) -> Result<()> {
     };
     ensure!(
         expected.iter().all(|&pixel| pixel == Some(BOARD))
-            && actual.iter().all(|&pixel| pixel.is_some() && pixel != Some(BOARD)),
+            && actual
+                .iter()
+                .all(|&pixel| pixel.is_some() && pixel != Some(BOARD)),
         "The rendered stadium must fill the 1034 × 603 design bounds, sampled {} / {}",
         tuple(expected),
         tuple(actual)

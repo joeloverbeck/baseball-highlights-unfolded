@@ -61,6 +61,53 @@ pub const REGISTRY: &[FrameCheck] = &[
         python: "native_market.review_window's closure rendered",
         parts: crate::market::RENDERED,
     },
+    FrameCheck {
+        name: "signing.pending_demotion",
+        python: "native_signing.review_window's closure pending_faces \
+                 (and review_recovery_and_pass's ready lambda)",
+        parts: crate::signing::PENDING_DEMOTION,
+    },
+    FrameCheck {
+        name: "signing.finish_buttons",
+        python: "native_signing.review_window's len(finish_buttons(frame(), scale)) == 2",
+        parts: crate::signing::FINISH_BUTTONS,
+    },
+    FrameCheck {
+        name: "order.observer_ready",
+        python: "native_purchase_order.order_ready(image, chooser=False)",
+        parts: crate::order::OBSERVER_READY,
+    },
+    FrameCheck {
+        name: "game_two.matchup",
+        python: "native_game_two.replay_desktop's closure matchup",
+        parts: crate::game_two::MATCHUP_SHOWN,
+    },
+    FrameCheck {
+        name: "game_two.dugouts",
+        python: "native_game_two.replay_desktop's closure dugouts",
+        parts: crate::game_two::DUGOUTS,
+    },
+    FrameCheck {
+        name: "game_two.committed",
+        python: "native_game_two.replay_desktop's committed lambda \
+                 (field_frame_ready, native_glove.no_choices and pawn_at(image, 1))",
+        parts: crate::game_two::COMMITTED,
+    },
+    FrameCheck {
+        name: "game_two.selection_none",
+        python: "native_glove.selection_is(image, None)",
+        parts: crate::game_two::SELECTION[0],
+    },
+    FrameCheck {
+        name: "game_two.selection_1",
+        python: "native_glove.selection_is(image, 1)",
+        parts: crate::game_two::SELECTION[1],
+    },
+    FrameCheck {
+        name: "game_two.selection_2",
+        python: "native_glove.selection_is(image, 2)",
+        parts: crate::game_two::SELECTION[2],
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static FrameCheck> {

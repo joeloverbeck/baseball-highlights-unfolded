@@ -101,7 +101,7 @@ pub enum Target<'a> {
 
 impl<'a> Target<'a> {
     /// The control member that names this target: `component` or `choice`.
-    fn member(self) -> &'static str {
+    pub fn member(self) -> &'static str {
         match self {
             Self::Component(_) => "component",
             Self::Choice(_) => "choice",
@@ -109,7 +109,7 @@ impl<'a> Target<'a> {
     }
 
     /// The name the control lists under [`member`](Self::member).
-    fn name(self) -> &'a str {
+    pub fn name(self) -> &'a str {
         match self {
             Self::Component(name) | Self::Choice(name) => name,
         }
@@ -259,19 +259,28 @@ impl ManagerSeat {
     /// Python's `activate`: press `target`, which must be on screen in the settled
     /// position, and return the observation that follows.
     pub fn activate(&mut self, target: Target<'_>) -> Result<Value> {
+        self.activate_control(target)
+            .map(|(_, observation)| observation)
+    }
+
+    /// [`activate`](Self::activate), also returning the control pressed, as it was
+    /// listed before the press: what `native_game_two.activate` recorded in its trace.
+    pub fn activate_control(&mut self, target: Target<'_>) -> Result<(Value, Value)> {
         let before = self.observe()?;
         // The first control with that name, which must be on screen; unlike `named`,
         // a later on-screen control of the same name does not make it reachable.
         let control = controls(&before).find(|control| control[target.member()] == target.name());
-        ensure!(
-            control.is_some_and(|control| truthy(&control["on_screen"])),
-            "{} cannot reach {} {}",
-            self.name,
-            target.member(),
-            target.name()
-        );
+        let Some(control) = control.filter(|control| truthy(&control["on_screen"])) else {
+            bail!(
+                "{} cannot reach {} {}",
+                self.name,
+                target.member(),
+                target.name()
+            );
+        };
+        let control = control.clone();
         let after = self.press(revision(&before)?, target)?;
-        Ok(after["observation"].clone())
+        Ok((control, after["observation"].clone()))
     }
 
     /// Send `activate` for `target` at `revision` and require `activated`, without
