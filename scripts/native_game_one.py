@@ -770,6 +770,14 @@ def visitor_save_desktop(executable, assets, root, size, pending, source, expect
     def capture(label, ready):
         return capture_review(bounds, root / f"{label}.png", ready)
 
+    def capture_result(seat):
+        # A tie opens the extra-inning desk instead of the final Scorebook. That desk
+        # lacks the regulation features capture_review waits for.
+        if tied:
+            capture_when(bounds, root / f"{seat}-extra-commitment.png", extra_commitment_opened)
+        else:
+            capture(f"{seat}-final", lambda image: image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER)
+
     glove, final = expected
     with open_seat("sf", "visitor") as (_, window, _):
         resize(window)
@@ -790,11 +798,10 @@ def visitor_save_desktop(executable, assets, root, size, pending, source, expect
             require(save.read_bytes() == glove, "Selecting a Save target changed the save")
             click(window, at(1702, 720))
             wait_for(lambda: save.read_bytes() == final, "Use Glove")
-        outcome_point = at(1142, 580 if tied else 363)
-        capture("visitor-final", lambda image: image.getpixel(outcome_point) == SCOREBOOK_PAPER)
+        capture_result("visitor")
     with open_seat("ny", "home-reopened") as (_, window, _):
         resize(window)
-        capture("home-final", lambda image: image.getpixel(outcome_point) == SCOREBOOK_PAPER)
+        capture_result("home")
         require(save.read_bytes() == final, "Reopening the result changed the save")
 
 
@@ -1086,6 +1093,19 @@ def extra_skip_color(image):
 
 def extra_ticket_ready(image):
     return extra_commit_color(image) == DISABLED
+
+
+def extra_pinch_color(image):
+    width, _, at = extra_desk(image.size)
+    return image.getpixel(at(width - 410, 666))
+
+
+def extra_commitment_opened(image):
+    """The unselected extra-inning desk: a painted hand and both commitment controls disabled."""
+    x, y = extra_face_point(image.size, 0)
+    face = (x - 20, y - 20, x + 20, y + 20)
+    return (extra_ticket_ready(image) and extra_pinch_color(image) == DISABLED
+            and image.crop(face).getcolors(50) is None)
 
 
 def extra_face_point(size, slot):
