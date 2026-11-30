@@ -660,19 +660,25 @@ pub(super) fn disclose(
     prints: &Prints,
 ) {
     let rows = if player.pinch_hitter { 2 } else { 1 };
-    let rect = match target.source {
-        Source::Hand(index, _) => layout.hand_help(index, rows),
-        Source::Offer(slot, _) => {
-            layout.buy_row_rail(if slot <= 3 { 151. } else { 333. }, 68. * f32::from(rows))
-        }
-        _ => return,
-    };
     let scale = 0.9 * layout.scale;
-    root.spawn((
-        card_help::frame(position(rect), scale),
-        BackgroundColor(controls::CREAM),
-        BorderColor::all(card_help::BORDER),
-        Pickable::IGNORE,
-    ))
-    .with_children(|help| card_help::draw(help, prints, player, scale));
+    let frame = |node| {
+        (
+            card_help::frame(node, scale),
+            BackgroundColor(controls::CREAM),
+            BorderColor::all(card_help::BORDER),
+            Pickable::IGNORE,
+        )
+    };
+    match target.source {
+        Source::Hand(index, _) => {
+            root.spawn(frame(position(layout.hand_help(index, rows))))
+                .with_children(|help| card_help::draw(help, prints, player, scale));
+        }
+        Source::Offer(slot, _) => {
+            let (node, minimum) = layout.buy_row_help(slot, rows);
+            root.spawn(frame(node))
+                .with_children(|help| card_help::draw_fitted(help, prints, player, scale, minimum));
+        }
+        _ => {}
+    }
 }

@@ -196,6 +196,33 @@ impl Layout {
         self.chrome().rect(self.buy_row_rail_x(), y, 244., height)
     }
 
+    /// Symbol help on the Buy Row rail for the offer in `slot`. Each symbol keeps
+    /// at least its approved 68 units and grows when its explanation wraps
+    /// further (#98). Upper-row help opens from y 151 and grows downward;
+    /// lower-row help keeps the bottom edge of its approved place, from y 333,
+    /// and grows upward, clear of the club readings. Returns the frame and its
+    /// minimum height.
+    pub(super) fn buy_row_help(self, slot: u8, rows: u8) -> (Node, f32) {
+        let lower = slot > 3;
+        let rect = self.buy_row_rail(if lower { 333. } else { 151. }, 68. * f32::from(rows));
+        let minimum = rect.height();
+        let node = Node {
+            height: Val::Auto,
+            min_height: px(minimum),
+            ..position(rect)
+        };
+        let node = if lower {
+            Node {
+                top: Val::Auto,
+                bottom: px(self.size.y - rect.max.y),
+                ..node
+            }
+        } else {
+            node
+        };
+        (node, minimum)
+    }
+
     /// The rail's left edge from the client's left. The approved rail ends one
     /// unit short of Back to hand at 1080 x 720; wider clients align the two.
     fn buy_row_rail_x(self) -> f32 {
@@ -1238,7 +1265,7 @@ fn surround_stadium(root: &mut ChildSpawnerCommands, layout: Layout, color: Colo
 #[cfg(test)]
 mod opening_desk_tests {
     use super::Layout;
-    use bevy::prelude::{Rect, Vec2};
+    use bevy::prelude::{Rect, Val, Vec2, px};
 
     /// Rectangles in window pixels, compared to within a pixel.
     fn assert_near(actual: Rect, x: f32, y: f32, width: f32, height: f32) {
@@ -1363,6 +1390,36 @@ mod opening_desk_tests {
         assert!(rail.min.x - badge.max.x >= 12. * row.scale - 0.5);
         // The faces keep their approved centred places.
         assert_near(row.price_badge(0, 0), 1065.68, 305.34, 123.86, 74.89);
+    }
+
+    #[test]
+    fn buy_row_help_keeps_its_approved_place_and_grows_away_from_its_neighbours() {
+        for size in [Vec2::new(1080., 720.), Vec2::new(3840., 2160.)] {
+            let row = Layout::new(size, true).buy_row();
+            let s = row.scale;
+            // Upper-row help keeps the 151 top below the Free Agent Deck and grows down.
+            let (upper, minimum) = row.buy_row_help(2, 2);
+            assert!((minimum - 136. * s).abs() < 0.01);
+            let rail = row.buy_row_rail(151., 136.);
+            assert_eq!(upper.top, px(rail.min.y));
+            assert_eq!(upper.left, px(rail.min.x));
+            assert_eq!(upper.width, px(rail.width()));
+            assert_eq!((upper.height, upper.min_height), (Val::Auto, px(136. * s)));
+            assert_eq!(upper.bottom, Val::Auto);
+            // Lower-row help keeps its approved bottom edge and grows upward, so
+            // the club readings from y 477 stay clear.
+            for (rows, bottom) in [(1, 401.), (2, 469.)] {
+                let (lower, _) = row.buy_row_help(6, rows);
+                assert_eq!(lower.top, Val::Auto);
+                let Val::Px(gap) = lower.bottom else {
+                    panic!("{:?}", lower.bottom)
+                };
+                let edge = row.buy_row_rail(bottom, 0.).min.y;
+                assert!((size.y - gap - edge).abs() < 0.01, "{gap} {edge}");
+                assert_eq!(lower.min_height, px(68. * f32::from(rows) * s));
+                assert!(bottom < 477.);
+            }
+        }
     }
 
     #[test]
