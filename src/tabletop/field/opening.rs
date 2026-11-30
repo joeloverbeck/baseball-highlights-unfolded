@@ -94,6 +94,28 @@ fn panel(root: &mut ChildSpawnerCommands, node: Node, scale: f32) {
     ));
 }
 
+/// Left edges, in design units before the header spreads, of SF's and NY's runs
+/// and of the Home marker (pennant and label) beside the home club.
+struct Scoreboard {
+    runs: [f32; 2],
+    marker: f32,
+}
+
+fn scoreboard(home: Seat) -> Scoreboard {
+    if home == Seat::SanFrancisco {
+        // NY's score follows SF's Home marker.
+        Scoreboard {
+            runs: [288., 420.],
+            marker: 351.,
+        }
+    } else {
+        Scoreboard {
+            runs: [288., 398.],
+            marker: 460.,
+        }
+    }
+}
+
 fn header(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
@@ -130,7 +152,12 @@ fn header(
         11. * s,
         LABEL,
     );
-    for (x, team) in [(288., Seat::SanFrancisco), (398., Seat::NewYork)] {
+    let board = scoreboard(field.home);
+    for (x, team) in board
+        .runs
+        .into_iter()
+        .zip([Seat::SanFrancisco, Seat::NewYork])
+    {
         let runs = field.diamonds[index(team)].score;
         label(
             root,
@@ -140,12 +167,7 @@ fn header(
             PALE,
         );
     }
-    let home_x = runs_x
-        + if field.home == Seat::SanFrancisco {
-            351.
-        } else {
-            460.
-        };
+    let home_x = runs_x + board.marker;
     root.spawn((layout.place(home_x, 20., 18., 18.), Pickable::IGNORE))
         .with_children(|pennant| picture(pennant, prints.pennant.clone(), 18. * s, 18. * s));
     label(
@@ -680,5 +702,40 @@ pub(super) fn disclose(
                 .with_children(|help| card_help::draw_fitted(help, prints, player, scale, minimum));
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scoreboard;
+    use baseball_highlights_unfolded::Seat;
+
+    /// Bevy's default Fira Mono advances each glyph 0.6 em.
+    fn extent(x: f32, words: &str, size: f32) -> (f32, f32) {
+        (x, x + 0.6 * size * words.chars().count() as f32)
+    }
+
+    #[test]
+    fn the_home_marker_sits_beside_its_club_clear_of_both_scores() {
+        for (home, club) in [(Seat::SanFrancisco, 0), (Seat::NewYork, 1)] {
+            let board = scoreboard(home);
+            let scores = board.runs.map(|x| extent(x, "SF  0", 19.));
+            let marker = (board.marker, extent(board.marker + 22., "Home", 12.).1);
+            // The marker follows its own club's score.
+            assert!(
+                marker.0 - scores[club].1 >= 4.,
+                "{home:?} {marker:?} {scores:?}"
+            );
+            // A visible gap separates it from the next score.
+            if let Some(next) = scores.get(club + 1) {
+                assert!(next.0 - marker.1 >= 12., "{home:?} {marker:?} {next:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ny_home_keeps_the_approved_header() {
+        let board = scoreboard(Seat::NewYork);
+        assert_eq!((board.runs, board.marker), ([288., 398.], 460.));
     }
 }
