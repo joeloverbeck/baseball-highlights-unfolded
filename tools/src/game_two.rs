@@ -10,16 +10,14 @@
 //! final saves byte for byte. Its colours, fractions and bands are that route's and
 //! its imports'; nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, FIXTURE, MODE, Run, SIZES, TITLE, Team, position},
+    buy_round::{self, FIXTURE, MODE, Run, SIZES, TITLE, Team, at, last, list, position},
     checks::{Bounds, GOLD, Part, pixel, point, same_within, scale},
     desktop::{self, Desktop},
     glove::{HitBox, no_choices, pawn_at, selection_shown},
-    market::{FaceBox, PAPER, annotation, card_boxes},
+    market::{Band, FaceBox, PAPER, annotation, card_boxes},
     order::{CHOOSER_READY, OBSERVER_READY},
     seat::{ManagerSeat, Target, truthy},
-    signing::{
-        FINISH_BUTTONS, PENDING_DEMOTION, demotion_action, finish_buttons, secondary_offer_faces,
-    },
+    signing::{FINISH_BUTTONS, PENDING_DEMOTION, finish_buttons, secondary_offer_faces},
     source::{Executable, evidence_directory},
     stadium::{self, BOARD, action_span, check_park, faces_visible},
     start_game::{CLUB_PANEL, DUGOUT_FACES},
@@ -118,14 +116,6 @@ fn ascii(text: &str) -> String {
     crate::seat::python_json(&Value::from(text).to_string()).expect("a JSON string")
 }
 
-/// The value at JSON `pointer` in `value`, which must be there, as Python's
-/// subscripts required.
-fn required<'a>(value: &'a Value, pointer: &str) -> Result<&'a Value> {
-    value
-        .pointer(pointer)
-        .with_context(|| format!("The seat's reply has no {pointer}"))
-}
-
 /// A value as Python's f-string writes it: a string without its quotes.
 fn plain(value: &Value) -> String {
     value
@@ -195,9 +185,7 @@ struct Chooser<'a> {
 impl Chooser<'_> {
     fn choose(&mut self, trace: &mut Vec<Click>, target: Target<&str>) -> Result<Value> {
         let (control, observation) = self.seat.activate_control(target)?;
-        let position = required(&control, "/position")?
-            .as_array()
-            .context("The control's position is not a list")?;
+        let position = list(&control, "/position")?;
         let axis = |value: &Value| {
             value
                 .as_f64()
@@ -210,7 +198,7 @@ impl Chooser<'_> {
         trace.push(Click {
             seat: self.team,
             target: target.owned(),
-            label: required(&control, "/label")?
+            label: at(&control, "/label")?
                 .as_str()
                 .context("The control's label is not text")?
                 .to_owned(),
@@ -230,33 +218,25 @@ impl Chooser<'_> {
         replacement: &str,
     ) -> Result<Value> {
         let market = self.choose(trace, Target::Component("inspect-slot-5"))?;
-        let card = required(&market, "/offers/4/player/card")?.clone();
+        let card = at(&market, "/offers/4/player/card")?.clone();
         ensure!(
-            *required(&card, "/identity")? == identity,
+            *at(&card, "/identity")? == identity,
             "Expected {identity} in slot five"
         );
-        let sign = format!("sign-5-{}", plain(required(&card, "/instance")?));
+        let sign = format!("sign-5-{}", plain(at(&card, "/instance")?));
         let signed = self.choose(trace, Target::Choice(&sign))?;
-        let last = required(&signed, "/events")?
-            .as_array()
-            .and_then(|events| events.last())
-            .context("The signing reported no event")?;
+        let event = last(&signed, "/events")?;
         ensure!(
-            *required(last, "/card")? == card
-                && *required(&signed, "/offers/4/player/card/identity")? == replacement,
+            *at(event, "/card")? == card
+                && *at(&signed, "/offers/4/player/card/identity")? == replacement,
             "Expected to sign {identity} and reveal {replacement}"
         );
-        let eligible = required(&signed, "/decision/eligible")?
-            .as_array()
-            .context("The demotion lists no eligible cards")?;
+        let eligible = list(&signed, "/decision/eligible")?;
         let demoted = eligible
             .iter()
             .find(|card| card["identity"] == demotion)
             .with_context(|| format!("{demotion} is missing from the eligible demotions"))?;
-        let demote = format!(
-            "demote-{demotion}-{}",
-            plain(required(demoted, "/instance")?)
-        );
+        let demote = format!("demote-{demotion}-{}", plain(at(demoted, "/instance")?));
         self.choose(trace, Target::Component(&format!("inspect-{demotion}")))?;
         self.choose(trace, Target::Choice(&demote))?;
         self.choose(trace, Target::Choice("pass"))
@@ -297,24 +277,22 @@ fn replay_managers(
     };
 
     ensure!(
-        !truthy(required(&ny.seat.observe()?, "/table/controls")?),
+        !truthy(at(&ny.seat.observe()?, "/table/controls")?),
         "The waiting manager should only see read-only buy-order information"
     );
     sf.choose(trace, Target::Choice("buy-first-sf"))?;
     sf.choose(trace, Target::Component("inspect-slot-2"))?;
     sf.purchase(trace, "FA-065", "ST-004", "FA-067")?;
     let closed = ny.purchase(trace, "FA-067", "ST-056", "FA-068")?;
-    let active: Vec<&Value> = required(&closed, "/rosters")?
-        .as_array()
-        .context("The reply lists no rosters")?
+    let active: Vec<&Value> = list(&closed, "/rosters")?
         .iter()
-        .map(|club| required(club, "/active"))
+        .map(|club| at(club, "/active"))
         .collect::<Result<_>>()?;
     ensure!(
-        *required(&closed, "/balances")? == json!([0, 0]) && active == [&json!(15), &json!(15)],
+        *at(&closed, "/balances")? == json!([0, 0]) && active == [&json!(15), &json!(15)],
         "The Buy Round must end with 15 active players per team and zero balance"
     );
-    let clubs = required(&position(save)?, "/clubs")?.clone();
+    let clubs = at(&position(save)?, "/clubs")?.clone();
     let before = fs::read(save)?;
     for team in [Team::Sf, Team::Ny] {
         let open = format!("open-dugout-{}", team.name());
@@ -327,7 +305,7 @@ fn replay_managers(
     );
     ny.seat.activate(Target::Component("open-dugout-sf"))?;
     ensure!(
-        !required(&ny.seat.observe()?, "/table/dugout_inspection")?.is_null(),
+        !at(&ny.seat.observe()?, "/table/dugout_inspection")?.is_null(),
         "NY must be able to inspect SF's public Dugout before Game 2"
     );
     ensure!(
@@ -336,18 +314,18 @@ fn replay_managers(
     );
     let sf_drawn = sf.choose(trace, Target::Choice("start-game-two"))?;
     fs::copy(save, evidence.join("sf-hand-position.json"))?;
-    let ny_drawn = required(&ny.seat.observe()?, "/observation")?.clone();
+    let ny_drawn = at(&ny.seat.observe()?, "/observation")?.clone();
     let standing = json!({"game": 2, "home": "new_york", "wins": [0, 1]});
     ensure!(
-        *required(&sf_drawn, "/standing")? == *required(&ny_drawn, "/standing")?
-            && *required(&ny_drawn, "/standing")? == standing,
+        *at(&sf_drawn, "/standing")? == *at(&ny_drawn, "/standing")?
+            && *at(&ny_drawn, "/standing")? == standing,
         "NY must host game two with its game-one win"
     );
     for (index, view) in [&sf_drawn, &ny_drawn].into_iter().enumerate() {
-        let own = required(view, &format!("/rosters/{index}"))?;
-        let other = required(view, &format!("/rosters/{}", 1 - index))?;
+        let own = at(view, &format!("/rosters/{index}"))?;
+        let other = at(view, &format!("/rosters/{}", 1 - index))?;
         // Python's `lineup[-1:-7:-1]`: the last six Lineup cards, last first.
-        let lineup: Vec<Value> = required(&clubs, &format!("/{index}/lineup"))?
+        let lineup: Vec<Value> = at(&clubs, &format!("/{index}/lineup"))?
             .as_array()
             .context("The club has no Lineup")?
             .iter()
@@ -356,7 +334,7 @@ fn replay_managers(
             .cloned()
             .collect();
         ensure!(
-            *required(own, "/hand")? == Value::Array(lineup),
+            *at(own, "/hand")? == Value::Array(lineup),
             "Draw changed the Lineup order"
         );
         ensure!(
@@ -369,20 +347,18 @@ fn replay_managers(
     fs::copy(save, evidence.join("ny-hand-position.json"))?;
     ny.play(trace, "FA-067")?;
     let pending = sf.play(trace, "FA-065")?;
-    let observer = required(&ny.seat.observe()?, "/observation")?.clone();
-    let cancelled: Vec<&Value> = required(&pending, "/decision/targets")?
-        .as_array()
-        .context("The Glove decision lists no targets")?
+    let observer = at(&ny.seat.observe()?, "/observation")?.clone();
+    let cancelled: Vec<&Value> = list(&pending, "/decision/targets")?
         .iter()
-        .map(|target| required(target, "/cancelled"))
+        .map(|target| at(target, "/cancelled"))
         .collect::<Result<_>>()?;
     ensure!(
         cancelled == [&json!("single"), &json!("home_run")],
         "Foxx must be able to cancel either of Maris's hits"
     );
     ensure!(
-        required(&observer, "/field")? == required(&pending, "/field")?
-            && required(&observer, "/decision")?.is_null(),
+        at(&observer, "/field")? == at(&pending, "/field")?
+            && at(&observer, "/decision")?.is_null(),
         "NY must see the pending field without an action"
     );
 
@@ -400,19 +376,13 @@ fn replay_managers(
 
     let committed = sf.choose(trace, Target::Choice("commit-glove-target"))?;
     let observed = [sf.seat.observe()?, ny.seat.observe()?];
-    let observer = required(&observed[1], "/observation")?;
-    let field = required(&committed, "/field")?;
+    let observer = at(&observed[1], "/observation")?;
+    let field = at(&committed, "/field")?;
     for reply in &observed {
         // Python's `{item["component"]: item["label"] for item in controls}`.
         let mut faces = HashMap::new();
-        for item in required(reply, "/table/controls")?
-            .as_array()
-            .context("The reply lists no controls")?
-        {
-            faces.insert(
-                plain(required(item, "/component")?),
-                required(item, "/label")?,
-            );
+        for item in list(reply, "/table/controls")? {
+            faces.insert(plain(at(item, "/component")?), at(item, "/label")?);
         }
         ensure!(
             faces.get("inspect-glove-batter").copied()
@@ -423,32 +393,26 @@ fn replay_managers(
         );
     }
     ensure!(
-        required(&committed, "/decision")?.is_null()
-            && required(observer, "/decision")?.is_null()
-            && field == required(observer, "/field")?,
+        at(&committed, "/decision")?.is_null()
+            && at(observer, "/decision")?.is_null()
+            && field == at(observer, "/field")?,
         "Both seats must see the same completed field without a pending action"
     );
-    let [sf_diamond, ny_diamond] = required(field, "/diamonds")?
-        .as_array()
-        .context("The field has no diamonds")?
-        .as_slice()
-    else {
+    let [sf_diamond, ny_diamond] = list(field, "/diamonds")?.as_slice() else {
         bail!("The field must have two diamonds");
     };
-    let maris = required(&ny_drawn, "/rosters/1/hand/0")?;
-    let foxx = required(&sf_drawn, "/rosters/0/hand/0")?;
+    let maris = at(&ny_drawn, "/rosters/1/hand/0")?;
+    let foxx = at(&sf_drawn, "/rosters/0/hand/0")?;
     ensure!(
-        *required(sf_diamond, "/score")? == 0
-            && *required(ny_diamond, "/score")? == 0
-            && *required(ny_diamond, "/bases")?
+        *at(sf_diamond, "/score")? == 0
+            && *at(ny_diamond, "/score")? == 0
+            && *at(ny_diamond, "/bases")?
                 == json!([{"card": maris, "speed": "average"}, null, null]),
         "Cancelling the home run must leave the acquired Maris on first at 0–0"
     );
-    let threatened: Vec<(&Value, &Value)> = required(field, "/threatened")?
-        .as_array()
-        .context("The field lists no threats")?
+    let threatened: Vec<(&Value, &Value)> = list(field, "/threatened")?
         .iter()
-        .map(|hit| Ok((required(hit, "/hit")?, required(hit, "/target/card")?)))
+        .map(|hit| Ok((at(hit, "/hit")?, at(hit, "/target/card")?)))
         .collect::<Result<_>>()?;
     ensure!(
         threatened == [(&json!("double"), foxx)],
@@ -556,9 +520,8 @@ impl Window<'_> {
         };
         let evidence = &self.run.evidence;
         let log = evidence.join(format!("{name}.log"));
-        let desktop = self
-            .run
-            .launch_at(MODE, TITLE, self.save, &log, team.name(), (x, 0))?;
+        let game = self.run.game(MODE, TITLE, self.save, &log);
+        let desktop = Desktop::launch(game.seat(team.name()).origin((x, 0)))?;
         desktop.resize_to(
             self.size,
             Some((x, 0)),
@@ -674,7 +637,7 @@ impl Window<'_> {
                     let face = measured.selected_face.context("the selected offer")?;
                     let name = named(&format!("{}-offer-{slot}", entry.seat.name()));
                     self.capture_until(desktop, &name, |image| {
-                        annotation(image, face, scale(size), PAPER, false)
+                        annotation(image, face, scale(size), PAPER, Band::HELP)
                             .is_none()
                             .then_some("help")
                     })?;
@@ -778,7 +741,7 @@ impl Window<'_> {
             }
             Control::Sign => {
                 let face = measured.selected_face.context("the selected offer")?;
-                let sign = |image: &RgbImage| annotation(image, face, scale, GOLD, true);
+                let sign = |image: &RgbImage| annotation(image, face, scale, GOLD, Band::ACTION);
                 let render =
                     self.capture_until(desktop, &named(&format!("{seat}-signing")), |image| {
                         sign(image).is_none().then_some("sign")
@@ -826,7 +789,7 @@ impl Window<'_> {
         };
 
         let current = position(self.save)?;
-        let club = required(&current, &format!("/clubs/{}", entry.seat.index()))?;
+        let club = at(&current, &format!("/clubs/{}", entry.seat.index()))?;
         let index_of = |cards: &Value| -> Result<usize> {
             cards
                 .as_array()
@@ -836,9 +799,9 @@ impl Window<'_> {
                 .with_context(|| format!("{identity} is not in the club's cards"))
         };
         let name = entry.target.name();
-        if *required(&current, "/phase")? == "Demotion" {
+        if *at(&current, "/phase")? == "Demotion" {
             if let Target::Component(_) = entry.target {
-                let index = index_of(required(club, "/in_play")?)?;
+                let index = index_of(at(club, "/in_play")?)?;
                 let opened = self.capture(
                     desktop,
                     &named(&format!("{seat}-eligible")),
@@ -858,7 +821,7 @@ impl Window<'_> {
                 return Ok(face.center());
             }
             let face = measured.selected_face.context("the selected demotion")?;
-            let action = |image: &RgbImage| demotion_action(image, face, scale, GOLD);
+            let action = |image: &RgbImage| annotation(image, face, scale, GOLD, Band::DEMOTION);
             let prepared = self.capture_until(
                 desktop,
                 &named(&format!("{seat}-send-to-minors")),
@@ -881,7 +844,7 @@ impl Window<'_> {
             name.starts_with("inspect-") || name.starts_with("play-"),
             "No physical route to {name}"
         );
-        let hand = required(club, "/hand")?;
+        let hand = at(club, "/hand")?;
         let held = hand.as_array().context("The club has no hand")?.len();
         let face = *stadium
             .hand_faces

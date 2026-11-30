@@ -13,9 +13,9 @@ use baseball_tools::{
     checks::{GOLD, first_failure, scale},
     game_two::{COMMITTED, field_frame_ready},
     glove::{HitBox, no_choices, pawn_at, selection_is},
-    market::{FaceBox, PAPER, annotation, card_boxes},
+    market::{Band, FaceBox, PAPER, annotation, card_boxes},
     order::{CHOOSER_READY, OBSERVER_READY},
-    signing::{demotion_action, finish_buttons, secondary_offer_faces},
+    signing::{finish_buttons, secondary_offer_faces},
     stadium::{Geometry, action_span, check_park, faces_visible, geometry},
     start_game::{CLUB_PANEL, DUGOUT_FACES},
 };
@@ -117,9 +117,9 @@ fn retained_captures_print_the_routes_readings() {
                     println!(
                         "face {size}/{name} {source} {}: help {} sign {} send {}",
                         index + 1,
-                        point(annotation(&image, face, scale, PAPER, false)),
-                        point(annotation(&image, face, scale, GOLD, true)),
-                        point(demotion_action(&image, face, scale, GOLD)),
+                        point(annotation(&image, face, scale, PAPER, Band::HELP)),
+                        point(annotation(&image, face, scale, GOLD, Band::ACTION)),
+                        point(annotation(&image, face, scale, GOLD, Band::DEMOTION)),
                     );
                 }
             }
