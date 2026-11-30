@@ -43,7 +43,7 @@ pub const RENDERED: &[Part] = &[("rendered", |image| {
 #[command(group(clap::ArgGroup::new("start").required(true).args(["seed", "save"])))]
 pub struct Args {
     /// Deal a fresh Expert game one from this seed
-    #[arg(long)]
+    #[arg(long, allow_negative_numbers = true)]
     seed: Option<i128>,
     /// Open a scratch copy of this save
     #[arg(long)]
@@ -57,8 +57,8 @@ pub struct Args {
     #[arg(long, value_parser = point, allow_hyphen_values = true)]
     click: Vec<(i64, i64)>,
     /// Also save the header strip of each capture
-    #[arg(long, value_parser = ["header"])]
-    crop: Option<String>,
+    #[arg(long, value_enum)]
+    crop: Option<Crop>,
     /// Let the clicks make a move
     #[arg(long)]
     allow_change: bool,
@@ -68,6 +68,12 @@ pub struct Args {
     /// An existing desktop build to use instead of building
     #[arg(long)]
     executable: Option<PathBuf>,
+}
+
+/// What `--crop` also saves: Python's only choice, the header strip.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Crop {
+    Header,
 }
 
 /// Python's `size`: `WIDTHxHEIGHT`, either case.
@@ -193,7 +199,7 @@ fn open_and_capture(
             root.display()
         );
     }
-    if args.crop.is_some() {
+    if let Some(Crop::Header) = args.crop {
         for (step, shot) in shots.iter().enumerate() {
             header(shot).save(root.join(format!("step-{step}-header.png")))?;
         }

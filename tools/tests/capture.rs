@@ -72,6 +72,8 @@ fn without_a_display_it_says_how_to_launch() {
             "--click",
             "-5,40",
         ],
+        // argparse took a negative seed and left refusing it to the game.
+        &["--seed", "-5"],
         &[
             "--seed",
             "4",

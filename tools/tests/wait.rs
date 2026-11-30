@@ -1,7 +1,7 @@
 //! Waiting for an expected frame, with frames supplied by the test instead of X11.
 use baseball_tools::{
     checks::{GOLD, Part},
-    wait::{capture_settled, capture_when, wait_checked},
+    wait::{capture_when, wait_checked},
 };
 use image::{Rgb, RgbImage};
 use std::{cell::Cell, time::Duration};
@@ -28,6 +28,7 @@ fn a_frame_whose_checks_held_before_the_input_is_refused_at_once() {
         &path,
         PARTS,
         Some(&frame([9, 9, 9], GOLD)),
+        false,
         Duration::from_secs(5),
         || {
             grabs.set(grabs.get() + 1);
@@ -56,6 +57,7 @@ fn a_timeout_names_the_first_check_the_last_frame_failed_and_keeps_it() {
         &path,
         PARTS,
         Some(&frame([0, 0, 0], GOLD)),
+        false,
         Duration::from_millis(400),
         || Ok(frame([9, 9, 9], [26, 41, 33])),
     )
@@ -81,7 +83,7 @@ fn the_first_frame_that_passes_every_check_is_kept() {
     let frames = [frame([0, 0, 0], GOLD), frame([7, 7, 7], GOLD)];
     let grabs = Cell::new(0);
 
-    let found = capture_when(&path, PARTS, None, Duration::from_secs(5), || {
+    let found = capture_when(&path, PARTS, None, false, Duration::from_secs(5), || {
         grabs.set(grabs.get() + 1);
         Ok(frames[(grabs.get() - 1).min(1)].clone())
     })
@@ -149,7 +151,7 @@ fn a_settled_capture_needs_two_identical_grabs_that_pass_and_keeps_the_last() {
     ];
     let grabs = Cell::new(0);
 
-    let found = capture_settled(&path, PARTS, Duration::from_secs(5), || {
+    let found = capture_when(&path, PARTS, None, true, Duration::from_secs(5), || {
         grabs.set(grabs.get() + 1);
         Ok(frames[grabs.get() - 1].clone())
     })
@@ -166,7 +168,7 @@ fn a_frame_that_keeps_changing_times_out_as_not_settled() {
     let path = scratch.path().join("step-1.png");
     let grabs = Cell::new(0u8);
 
-    let error = capture_settled(&path, PARTS, Duration::from_millis(400), || {
+    let error = capture_when(&path, PARTS, None, true, Duration::from_millis(400), || {
         grabs.set(grabs.get().wrapping_add(1));
         Ok(frame([grabs.get(), 1, 1], GOLD))
     })

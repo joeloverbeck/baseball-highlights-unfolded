@@ -6,16 +6,16 @@
 //! environment and the window size alone, and keeps no evidence beyond the seat logs.
 use crate::{
     buy_round::{MODE, fixture},
-    desktop::xdotool,
-    source::{build, evidence_directory},
+    desktop::{Launch, xdotool},
+    source::{Executable, evidence_directory},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::{
-    fs::{self, File},
+    fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
-    time::{Duration, Instant},
+    process::ExitCode,
+    time::Duration,
 };
 use unfolded_dev_tools::process::{Completion, OwnedChild, check_interrupt, interrupted, pause};
 
@@ -60,11 +60,6 @@ fn on_path(program: &str) -> bool {
     })
 }
 
-fn existing(path: &Path) -> Result<PathBuf> {
-    path.canonicalize()
-        .with_context(|| format!("Cannot find {}", path.display()))
-}
-
 fn play(args: &Args, children: &mut Vec<OwnedChild>) -> Result<()> {
     ensure!(
         on_path("xdotool"),
@@ -78,7 +73,14 @@ fn play(args: &Args, children: &mut Vec<OwnedChild>) -> Result<()> {
         .ok()
         .and_then(|size| <[u32; 2]>::try_from(size).ok())
         .ok_or_else(|| anyhow!("xdotool reported an invalid display geometry: {geometry}"))?;
-    let save = args.save.as_deref().map(existing).transpose()?;
+    let save = args
+        .save
+        .as_deref()
+        .map(|path| {
+            path.canonicalize()
+                .with_context(|| format!("Cannot find {}", path.display()))
+        })
+        .transpose()?;
     if let Some(save) = &save {
         ensure!(
             save.is_file(),
@@ -86,10 +88,7 @@ fn play(args: &Args, children: &mut Vec<OwnedChild>) -> Result<()> {
             save.display()
         );
     }
-    let executable = match &args.executable {
-        Some(executable) => existing(executable)?,
-        None => build()?,
-    };
+    let executable = Executable::select(args.executable.as_deref(), None)?.path;
     ensure!(
         executable_file(&executable),
         "Expected a game executable at {}",
@@ -114,14 +113,25 @@ fn play(args: &Args, children: &mut Vec<OwnedChild>) -> Result<()> {
 
     let mut windows = Vec::new();
     for seat in SEATS {
-        windows.push(launch(
-            &executable,
-            &save,
-            args.assets.as_deref(),
-            seat,
-            &directory,
-            children,
-        )?);
+        let log = directory.join(format!("{seat}.log"));
+        let (game, window) = Launch::new(&executable, &save, &log, "Baseball Highlights")
+            .mode(MODE)
+            .seat(seat)
+            .assets(args.assets.as_deref())
+            .startup(Duration::from_secs(30))
+            .caller_display()
+            .open()
+            .map_err(|_| {
+                anyhow!(
+                    "The {} seat did not open. See {}",
+                    seat.to_uppercase(),
+                    log.display()
+                )
+            })?;
+        children.push(game);
+        let title = format!("Baseball Highlights / {}", seat.to_uppercase());
+        xdotool(&["set_window", "--name", &title, &window])?;
+        windows.push(window);
     }
     place_windows(&windows[0], &windows[1], display)?;
     println!(
@@ -148,61 +158,6 @@ fn play(args: &Args, children: &mut Vec<OwnedChild>) -> Result<()> {
         }
         pause(POLL)?;
     }
-}
-
-/// Start `seat`'s window, its output in `<seat>.log`, and give it the seat's title
-/// once xdotool finds it, within 30 s; return the window.
-fn launch(
-    executable: &Path,
-    save: &Path,
-    assets: Option<&Path>,
-    seat: &str,
-    directory: &Path,
-    children: &mut Vec<OwnedChild>,
-) -> Result<String> {
-    let log = directory.join(format!("{seat}.log"));
-    let output = File::create(&log)?;
-    let mut command = Command::new(executable);
-    command
-        .args(MODE)
-        .arg("--save")
-        .arg(save)
-        .args(["--seat", seat]);
-    if let Some(assets) = assets {
-        command.arg("--assets").arg(assets);
-    }
-    command.stdout(output.try_clone()?).stderr(output);
-    children.push(OwnedChild::spawn(&mut command).context("Cannot start the game")?);
-    let game = children.last_mut().expect("just pushed");
-    let pid = game.id().to_string();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while matches!(game.wait(Duration::ZERO)?, Completion::TimedOut) && Instant::now() < deadline {
-        let found = xdotool(&[
-            "search",
-            "--all",
-            "--onlyvisible",
-            "--limit",
-            "1",
-            "--pid",
-            &pid,
-            "--name",
-            "^Baseball Highlights",
-        ]);
-        if let Ok(window) = found
-            && !window.is_empty()
-        {
-            let title = format!("Baseball Highlights / {}", seat.to_uppercase());
-            xdotool(&["set_window", "--name", &title, &window])?;
-            return Ok(window);
-        }
-        pause(POLL)?;
-    }
-    check_interrupt()?;
-    bail!(
-        "The {} seat did not open. See {}",
-        seat.to_uppercase(),
-        log.display()
-    )
 }
 
 /// Side by side at 1920 × 1080 on a display of at least 4000 × 1160, side by side

@@ -1,12 +1,18 @@
 //! `scripts/play-two-seats` in Rust, against a scripted xdotool and game on `PATH`:
 //! the launches, titles, window placement, exit statuses and cleanup of
 //! `scripts/play-two-seats`'s Python, which defines them.
+//!
+//! Every test holds [`common::scripts`] while it runs anything, since the fakes are
+//! scripts it writes and the tool then runs.
+mod common;
+
 use std::{
     fs,
     io::{BufRead, BufReader},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::MutexGuard,
     time::{Duration, Instant},
 };
 
@@ -42,10 +48,13 @@ exit "$(cat "$FAKE/exit-$seat" 2>/dev/null || echo 0)"
 
 struct Fake {
     dir: tempfile::TempDir,
+    /// Held from writing the scripts until the last run of them ends.
+    _scripts: MutexGuard<'static, ()>,
 }
 
 impl Fake {
     fn new(geometry: &str) -> Self {
+        let scripts = common::scripts();
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
         fs::create_dir(&bin).unwrap();
@@ -58,7 +67,10 @@ impl Fake {
         }
         fs::write(dir.path().join("geometry"), format!("{geometry}\n")).unwrap();
         fs::write(dir.path().join("life"), "1\n").unwrap();
-        Self { dir }
+        Self {
+            dir,
+            _scripts: scripts,
+        }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -109,7 +121,7 @@ impl Fake {
 
     fn search(&self, seat: &str) -> String {
         format!(
-            "search --all --onlyvisible --limit 1 --pid {} --name ^Baseball Highlights",
+            "search --onlyvisible --all --limit 1 --pid {} --name ^Baseball Highlights",
             self.pid(seat)
         )
     }
@@ -172,7 +184,7 @@ fn both_seats_open_on_the_recorded_start_with_distinct_titles_side_by_side() {
         assert_eq!(
             fake.read(&format!("{seat}.args")),
             format!(
-                "--review-buy-round\n--save\n{}\n--seat\n{seat}\n--assets\nrelative/cards\n",
+                "--save\n{}\n--review-buy-round\n--seat\n{seat}\n--assets\nrelative/cards\n",
                 save.display()
             )
         );
@@ -231,7 +243,7 @@ fn smaller_displays_place_the_windows_as_python_did() {
         assert_eq!(
             fake.read("sf.args"),
             format!(
-                "--review-buy-round\n--save\n{}\n--seat\nsf\n",
+                "--save\n{}\n--review-buy-round\n--seat\nsf\n",
                 save.display()
             )
         );
@@ -346,6 +358,7 @@ fn missing_inputs_are_refused_before_anything_launches() {
 
 #[test]
 fn without_xdotool_it_says_to_install_it() {
+    let _scripts = common::scripts();
     let empty = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
         .arg("play-two-seats")
@@ -361,6 +374,7 @@ fn without_xdotool_it_says_to_install_it() {
 
 #[test]
 fn it_takes_only_the_python_flags() {
+    let _scripts = common::scripts();
     let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
         .args(["play-two-seats", "--seat", "sf"])
         .output()
