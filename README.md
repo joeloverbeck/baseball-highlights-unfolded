@@ -128,7 +128,7 @@ Run `scripts/native-stadium` to replay the Visitor opener through both manager s
 
 Run `scripts/native-stadium --camera` for close zoom, centering, clearance at both orbit limits, pitch changes, and Home in the ordinary Expert app. It reopens a seed-0 On Deck decision and a live match, each at 1080 × 720 and 3756 × 2074. Add `--binary PATH` to use an existing desktop build or `--assets DIRECTORY` for another audited collection. The command prints the local directory with captures and does its work on scratch saves.
 
-Run `scripts/native-glove` with the same prerequisites to exercise both Glove commitments from the game-two and practice positions at both client sizes. It checks preview switching, the NY observer and reopening and recovering the pending SF choice.
+Run `scripts/native-glove` with the same prerequisites to exercise both Glove commitments from the game-two and practice positions at both client sizes. It checks preview switching, the NY observer and reopening and recovering the pending SF choice. Its `source.txt` names the commit it built, or the executable passed with `--executable PATH`, and `scripts/frame-check` grades its desk captures with the `glove.*` checks.
 
 For a position no route reaches, run `scripts/native-capture --seed N` or `--save FILE` with `--size` for each client size. It captures the settled window in a printed evidence directory, on a scratch copy of the save. Add `--click X,Y` in client pixels with a single `--size`, and `--crop header` for header strips without card faces. Pass `--executable PATH` to reuse a tested build.
 
