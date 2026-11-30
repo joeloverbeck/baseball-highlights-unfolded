@@ -1,7 +1,7 @@
 //! The pixel arithmetic the frame checks share reproduces Pillow's. The expected
 //! pixels below are Pillow 12.1.1's own output for the same synthetic images,
 //! `image.crop(box).resize(size)` with its default bicubic filter.
-use baseball_tools::checks::{crop_resize, same_within};
+use baseball_tools::{checks::same_within, pillow::crop_resize};
 use image::{Rgb, RgbImage};
 
 fn pixels(image: &RgbImage) -> Vec<[u8; 3]> {

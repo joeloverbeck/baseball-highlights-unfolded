@@ -6,11 +6,13 @@
 mod common;
 
 use baseball_tools::{
+    buy_round::Team,
     checks::GOLD,
     market::{FOCUS, FRAME, FaceBox, card_boxes},
+    pillow::resize_bilinear,
     signing::{
         FINISH, check_face_down, demotion_action, face_down_differences, finish_buttons,
-        resize_bilinear, secondary_offer_faces,
+        secondary_offer_faces,
     },
 };
 use common::{built, grade};
@@ -92,15 +94,15 @@ fn a_crop_is_resized_as_pillow_resizes_it() {
 fn face_down_piles_are_compared_with_the_deck_as_python_compared_them() {
     let image = frame(520);
     assert_eq!(
-        face_down_differences(&image, (1080, 720), "sf").unwrap(),
+        face_down_differences(&image, (1080, 720), Team::Sf).unwrap(),
         [57.36839644693782, 78.94576905095839]
     );
     assert_eq!(
-        face_down_differences(&image, (1080, 720), "ny").unwrap(),
+        face_down_differences(&image, (1080, 720), Team::Ny).unwrap(),
         [35.35250116877045, 72.70219728845255]
     );
     assert_eq!(
-        check_face_down(&image, (1080, 720), "ny")
+        check_face_down(&image, (1080, 720), Team::Ny)
             .unwrap_err()
             .to_string(),
         "ny Lineup must use the visible back of the Free Agent Deck"
@@ -121,10 +123,10 @@ fn piles_showing_the_deck_back_pass() {
         }
     }
     assert_eq!(
-        face_down_differences(&image, (1080, 720), "sf").unwrap(),
+        face_down_differences(&image, (1080, 720), Team::Sf).unwrap(),
         [0.0, 0.0]
     );
-    check_face_down(&image, (1080, 720), "sf").unwrap();
+    check_face_down(&image, (1080, 720), Team::Sf).unwrap();
 }
 
 /// `frame-check check --accept accept --reject reject`, which must hold.
@@ -191,7 +193,7 @@ fn frame_check_grades_the_pending_demotion_and_its_buttons() {
 #[test]
 fn a_frame_without_the_buy_row_fails_the_face_down_check() {
     assert_eq!(
-        check_face_down(&RgbImage::new(1080, 720), (1080, 720), "sf")
+        check_face_down(&RgbImage::new(1080, 720), (1080, 720), Team::Sf)
             .unwrap_err()
             .to_string(),
         "Six offers must return to the complete Buy Row after demotion"

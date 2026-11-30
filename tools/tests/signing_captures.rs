@@ -10,10 +10,12 @@
 //! two demotion faces, and each seat's face-down differences. Then the motion of each
 //! demotion and the recovered SF Scorecard rows.
 use baseball_tools::{
-    checks::{GOLD, round},
-    market::{FOCUS, FaceBox, PAPER, annotation, card_boxes, row_runs},
+    buy_round::Team,
+    checks::{GOLD, scale},
+    market::{FOCUS, FaceBox, annotation, card_boxes},
     signing::{
-        changed, demotion_action, face_down_differences, finish_buttons, secondary_offer_faces,
+        demotion_action, face_down_differences, faces_kept, finish_buttons, moved, scorecard_rows,
+        secondary_offer_faces,
     },
 };
 use image::RgbImage;
@@ -47,15 +49,16 @@ fn retained_captures_print_the_routes_readings() {
     let evidence = env::var("BASEBALL_SIGNING_EVIDENCE").expect("BASEBALL_SIGNING_EVIDENCE");
     for (size, (width, height)) in [("1080x720", (1080, 720)), ("3840x2160", (3840, 2160))] {
         let directory = Path::new(&evidence).join(size);
-        let scale = f64::min(f64::from(width) / 1080.0, f64::from(height) / 720.0);
-        let seat_faces = |seat: &str| {
+        let scale = scale((width, height));
+        let seat_faces = |team: Team| {
+            let seat = team.name();
             let market = card_boxes(&open(&directory.join(format!("{seat}-market.png"))));
             let pending = card_boxes(&open(
                 &directory.join(format!("{seat}-pending-demotion.png")),
             ));
-            (market.unwrap()[4], pending.unwrap())
+            (team, (market.unwrap()[4], pending.unwrap()))
         };
-        let seats = [("sf", seat_faces("sf")), ("ny", seat_faces("ny"))];
+        let seats = [seat_faces(Team::Sf), seat_faces(Team::Ny)];
         let mut captures: Vec<_> = glob::glob(&format!("{}/*.png", directory.display()))
             .unwrap()
             .map(Result::unwrap)
@@ -71,11 +74,12 @@ fn retained_captures_print_the_routes_readings() {
                 .map(|found| point(Some(found)))
                 .collect();
             println!("buttons {name}: [{}]", buttons.join(", "));
-            for (seat, (sign_face, pending)) in &seats {
+            for &(team, (sign_face, ref pending)) in &seats {
+                let seat = team.name();
                 println!(
                     "sign {seat} {name}: gold {} focus {}",
-                    point(annotation(&image, *sign_face, scale, GOLD, true)),
-                    point(annotation(&image, *sign_face, scale, FOCUS, true)),
+                    point(annotation(&image, sign_face, scale, GOLD, true)),
+                    point(annotation(&image, sign_face, scale, FOCUS, true)),
                 );
                 for (index, face) in pending.iter().take(2).enumerate() {
                     println!(
@@ -86,7 +90,7 @@ fn retained_captures_print_the_routes_readings() {
                 }
                 if card_boxes(&image).is_some() {
                     let [lineup, minors] =
-                        face_down_differences(&image, (width, height), seat).unwrap();
+                        face_down_differences(&image, (width, height), team).unwrap();
                     println!("face-down {seat} {name}: [{lineup:?}, {minors:?}]");
                 }
             }
@@ -94,15 +98,9 @@ fn retained_captures_print_the_routes_readings() {
         for seat in ["sf", "ny"] {
             let initial = open(&directory.join(format!("{seat}-demotion-initial.png")));
             let settled = open(&directory.join(format!("{seat}-demotion-settled.png")));
-            let region = (
-                i64::from(width) / 14,
-                i64::from(height) / 8,
-                i64::from(width) - i64::from(width) / 14,
-                i64::from(height) - i64::from(height) / 10,
-            );
             println!(
                 "motion {size} {seat}: {}",
-                truth(changed(&initial, &settled, region))
+                truth(moved(&initial, &settled, (width, height)))
             );
         }
         let rest = open(&directory.join("sf-recovery.png"));
@@ -112,25 +110,16 @@ fn retained_captures_print_the_routes_readings() {
             "scorecard {size} action: {}",
             point(demotion_action(&help, face, scale, GOLD))
         );
-        let left = face.right + round(14.0 * scale);
-        for (colour, top) in [(PAPER, 18.0), ([237, 220, 186], 70.0)] {
-            let rows = face.bottom + round(top * scale)..face.bottom + round((top + 20.0) * scale);
-            let found = rows.into_iter().any(|y| {
-                !row_runs(
-                    &help,
-                    y,
-                    colour,
-                    round(140.0 * scale),
-                    Some((left, left + round(412.0 * scale))),
-                )
-                .is_empty()
-            });
-            println!("scorecard {size} row {top}: {}", truth(found));
+        for (shown, top) in scorecard_rows(&help, face, scale)
+            .into_iter()
+            .zip([18.0, 70.0])
+        {
+            println!("scorecard {size} row {top}: {}", truth(shown));
         }
-        let kept: Vec<_> = secondary_offer_faces(&rest)
+        let kept: Vec<_> = faces_kept(&rest, &help)
             .unwrap()
             .into_iter()
-            .map(|o| truth(!changed(&rest, &help, (o.left, o.top, o.right, o.bottom))))
+            .map(truth)
             .collect();
         println!("scorecard {size} faces kept: [{}]", kept.join(", "));
     }

@@ -7,11 +7,9 @@
 //! unaffordable $7 offer without one, and one explicit purchase. The colours and the
 //! bands searched beneath a face are that route's; nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, FIXTURE, MODE, TITLE},
-    checks::{GOLD, Part, first_failure, pixel, round},
-    desktop::{self, Desktop, Launch},
-    seat::{self, ManagerSeat, Target, Transcript, controls},
-    source::{Executable, evidence_directory},
+    buy_round::{self, MODE, Run, SIZES},
+    checks::{Bounds, GOLD, Part, first_failure, pixel, round, scale},
+    seat::{self, Target, Transcript, controls},
     wait::{TIMEOUT, wait_checked, wait_for},
 };
 use anyhow::{Context, Result, ensure};
@@ -24,11 +22,10 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-use unfolded_dev_tools::{digest, process::pause};
+use unfolded_dev_tools::process::pause;
 use unfolded_seat_protocol::{Request, Status};
 
 const LAUNCHER: &str = "scripts/native-buy-round --market";
-pub const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 
 // These colours identify visible chrome on the ordinary window. Card content, help
 // and actions are found in the captured client rather than from seat pixels.
@@ -61,6 +58,17 @@ impl FaceBox {
     /// The middle of its top edge, where its hover or focus outline is read.
     pub fn top_center(self) -> (i64, i64) {
         (self.center_x(), self.top)
+    }
+
+    /// The face as a crop box.
+    pub fn bounds(self) -> Bounds {
+        let edge = |value: i64| u32::try_from(value).unwrap_or(0);
+        (
+            edge(self.left),
+            edge(self.top),
+            edge(self.right),
+            edge(self.bottom),
+        )
     }
 }
 
@@ -162,32 +170,23 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
-    desktop::check_display(LAUNCHER, SIZES[1])?;
-    let evidence = evidence_directory("baseball-native-market.")?;
-    println!("Press Box evidence in {}", evidence.display());
-    let executable = Executable::select(args.executable.as_deref(), None)?;
-    executable.record(&evidence)?;
-    let built = digest(&executable.path)?;
-    let assets = args.assets.as_deref();
-    review_manager(&executable.path, assets, &evidence)?;
-    for (width, height) in SIZES {
-        let native = evidence.join(format!("{width}x{height}"));
-        fs::create_dir(&native)?;
-        let save = native.join("series.json");
-        fs::copy(evidence.join("manager.json"), &save)?;
-        review_window(&executable.path, assets, &native, &save, (width, height))?;
-    }
-    ensure!(
-        digest(&executable.path)? == built,
-        "The executable changed during the replay"
-    );
-    fs::write(
-        evidence.join("inputs.sha256"),
-        format!(
-            "{built}  {}\n{}  {FIXTURE}\n",
-            executable.path.display(),
-            digest(&buy_round::fixture())?
-        ),
+    buy_round::replay(
+        LAUNCHER,
+        "baseball-native-market.",
+        "Press Box",
+        args.executable.as_deref(),
+        args.assets.as_deref(),
+        |run| {
+            review_manager(run)?;
+            for (width, height) in SIZES {
+                let native = run.evidence.join(format!("{width}x{height}"));
+                fs::create_dir(&native)?;
+                let save = native.join("series.json");
+                fs::copy(run.evidence.join("manager.json"), &save)?;
+                review_window(run, &native, &save, (width, height))?;
+            }
+            Ok(())
+        },
     )?;
     println!("Verified Press Box inspection through the manager seat and both X11 client sizes.");
     Ok(ExitCode::SUCCESS)
@@ -246,31 +245,20 @@ pub fn offer_row(initial: &Value) -> Result<()> {
     Ok(())
 }
 
-fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> Result<()> {
-    let save = evidence.join("manager.json");
+fn review_manager(run: &Run) -> Result<()> {
+    let save = run.evidence.join("manager.json");
     let fixture = buy_round::fixture();
     fs::copy(&fixture, &save).with_context(|| format!("Cannot copy {}", fixture.display()))?;
-    let transcript = Transcript::create(&evidence.join("manager.jsonl"))?;
-    let command = seat::command(executable, &save, "sf", MODE, assets);
-    let mut sf = ManagerSeat::open(command, "sf", &evidence.join("sf-agent.log"), &transcript)?;
+    let transcript = Transcript::create(&run.evidence.join("manager.jsonl"))?;
+    let mut sf = run.open_seat_in(MODE, &transcript, &run.evidence, &save, "sf")?;
     sf.activate(Target::Choice("buy-first-sf"))?;
     let initial = sf.observe()?;
     let before = fs::read(&save)?;
     let revision = seat::revision(&initial)?;
-    let key = |sf: &mut ManagerSeat, key: &str| {
-        sf.request(
-            &Request::Key {
-                key: key.to_owned(),
-                revision,
-                focused: None,
-            },
-            Status::Pressed,
-        )
-    };
 
     offer_row(&initial)?;
 
-    let first = key(&mut sf, "Tab")?;
+    let first = sf.key(revision, "Tab", None)?;
     ensure!(
         text(&first, "/table/focus/component") == "inspect-slot-1",
         "Tab must focus the first face"
@@ -288,7 +276,7 @@ fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
         "An unaffordable offer must have no signing action"
     );
 
-    let dismissed = key(&mut sf, "Escape")?;
+    let dismissed = sf.key(revision, "Escape", None)?;
     ensure!(
         dismissed["table"]["market_inspection"].is_null()
             && text(&dismissed, "/table/focus/component") == "inspect-slot-1",
@@ -298,22 +286,22 @@ fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
         sf.observe()?["table"]["market_inspection"].is_null(),
         "The same focused target reopened without a change"
     );
-    let second = key(&mut sf, "Tab")?;
+    let second = sf.key(revision, "Tab", None)?;
     ensure!(
         text(&second, "/table/focus/component") == "inspect-slot-2",
         "The next face should open again after Escape"
     );
-    let help_shown = key(&mut sf, "Tab")?;
+    let help_shown = sf.key(revision, "Tab", None)?;
     ensure!(
         text(&help_shown, "/table/focus/component") == "offer-help-2",
         "The disclosure must be reachable from the face"
     );
-    let sign_shown = key(&mut sf, "Tab")?;
+    let sign_shown = sf.key(revision, "Tab", None)?;
     ensure!(
         text(&sign_shown, "/table/focus/choice").starts_with("sign-2-"),
         "Tab must continue from the disclosure to the explicit Sign action"
     );
-    let back = key(&mut sf, "Shift+Tab")?;
+    let back = sf.key(revision, "Shift+Tab", None)?;
     ensure!(
         text(&back, "/table/focus/component") == "offer-help-2",
         "Reverse Tab must return from Sign to the same disclosure"
@@ -357,22 +345,10 @@ fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
     sf.quit()
 }
 
-fn review_window(
-    executable: &Path,
-    assets: Option<&Path>,
-    evidence: &Path,
-    save: &Path,
-    size: (u32, u32),
-) -> Result<()> {
+fn review_window(run: &Run, evidence: &Path, save: &Path, size: (u32, u32)) -> Result<()> {
     let (width, height) = size;
-    let scale = f64::min(f64::from(width) / 1080.0, f64::from(height) / 720.0);
-    let desktop = Desktop::launch(
-        Launch::new(executable, save, &evidence.join("desktop.log"), TITLE)
-            .mode(MODE)
-            .seat("sf")
-            .assets(assets)
-            .origin((0, 0)),
-    )?;
+    let scale = scale(size);
+    let desktop = run.launch(save, &evidence.join("desktop.log"), "sf")?;
     desktop.resize_to(
         size,
         Some((0, 0)),

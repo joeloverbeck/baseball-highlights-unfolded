@@ -484,9 +484,11 @@ impl Desktop {
         .map(drop)
     }
 
-    /// Python's `native_signing.press`: move to client pixel `(x, y)`, then press and
-    /// release the primary button there.
-    pub fn press(&self, point: (i64, i64)) -> Result<()> {
+    /// Python's `native_signing.press`: jump straight to client pixel `(x, y)`, then
+    /// press and release the primary button there and return at once. Unlike
+    /// [`click`](Self::click), it neither arrives from beside the target nor pauses
+    /// after the release, so it suits a board that already follows the pointer.
+    pub fn press_directly(&self, point: (i64, i64)) -> Result<()> {
         self.move_pointer(point)?;
         xdotool(&[
             "sleep",

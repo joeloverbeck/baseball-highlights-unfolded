@@ -13,6 +13,7 @@ pub mod frame_check;
 pub mod glove;
 pub mod market;
 pub mod order;
+pub mod pillow;
 pub mod seat;
 pub mod signing;
 pub mod source;
