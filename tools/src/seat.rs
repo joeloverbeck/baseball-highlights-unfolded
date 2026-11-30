@@ -360,6 +360,18 @@ pub fn python_json(text: &str) -> Result<String> {
     Ok(out)
 }
 
+/// `json.dumps(members, indent=2)` with the members in Python's order, plus its
+/// trailing newline.
+pub fn python_indented(members: &[(&str, Value)]) -> Result<String> {
+    let mut text = String::from("{\n");
+    for (index, (key, value)) in members.iter().enumerate() {
+        let value = serde_json::to_string_pretty(value)?.replace('\n', "\n  ");
+        let separator = if index + 1 < members.len() { "," } else { "" };
+        text += &format!("  {}: {value}{separator}\n", json!(key));
+    }
+    Ok(text + "}\n")
+}
+
 fn python_string(out: &mut String, text: &str) {
     out.push('"');
     for character in text.chars() {

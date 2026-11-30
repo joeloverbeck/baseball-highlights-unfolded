@@ -9,7 +9,7 @@
 //! help, the face-down piles and the $2 expiry. The colours, bands, pile midpoints
 //! and thresholds are that route's; nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, FIXTURE, MODE, Run, position, quit_all},
+    buy_round::{self, FIXTURE, MODE, Run, TITLE, position, quit_all},
     checks::{GOLD, Part, round},
     desktop::{self, Desktop},
     market::{FOCUS, FRAME, FaceBox, PAPER, SIZES, annotation, card_boxes, row_runs},
@@ -1060,11 +1060,12 @@ impl Route<'_> {
         let recovery = evidence.join(format!("{seat}-recovered.json"));
         let source = save.to_str().context("The save's path is not text")?;
         let mode = [MODE[0], "--recover-from", source];
-        let desktop = self.0.launch_with(
+        let desktop = self.0.launch_in(
+            &mode,
+            TITLE,
             &recovery,
             &evidence.join(format!("{seat}-recovery.log")),
             seat,
-            &mode,
         )?;
         desktop.resize_sync(size)?;
         let rest = desktop.capture_when(

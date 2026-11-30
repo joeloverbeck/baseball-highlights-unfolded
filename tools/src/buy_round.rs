@@ -40,20 +40,20 @@ pub struct Run<'a> {
 impl Run<'_> {
     /// Launch the window for `seat` on `save` at the display's origin, its log in `log`.
     pub fn launch(&self, save: &Path, log: &Path, seat: &str) -> Result<Desktop> {
-        self.launch_with(save, log, seat, MODE)
+        self.launch_in(MODE, TITLE, save, log, seat)
     }
 
-    /// [`launch`](Self::launch) with the launch arguments `mode`, such as
-    /// `--review-buy-round --recover-from <save>`.
-    pub fn launch_with(
+    /// [`launch`](Self::launch) in the review mode `mode`, whose window is `title`.
+    pub fn launch_in(
         &self,
+        mode: &[&str],
+        title: &str,
         save: &Path,
         log: &Path,
         seat: &str,
-        mode: &[&str],
     ) -> Result<Desktop> {
         Desktop::launch(
-            Launch::new(self.executable, save, log, TITLE)
+            Launch::new(self.executable, save, log, title)
                 .mode(mode)
                 .seat(seat)
                 .assets(self.assets)
@@ -65,11 +65,23 @@ impl Run<'_> {
     /// exchanges in the run's `manager-transcript.jsonl` and each seat's standard
     /// error in `<team>-agent.log`.
     pub fn open_seats(&self, save: &Path, teams: &[&str]) -> Result<Vec<ManagerSeat>> {
-        let transcript = Transcript::create(&self.evidence.join("manager-transcript.jsonl"))?;
+        self.open_seats_in(MODE, "manager-transcript.jsonl", save, teams)
+    }
+
+    /// [`open_seats`](Self::open_seats) with the launch arguments `mode`, their
+    /// exchanges in the run's `transcript`.
+    pub fn open_seats_in(
+        &self,
+        mode: &[&str],
+        transcript: &str,
+        save: &Path,
+        teams: &[&str],
+    ) -> Result<Vec<ManagerSeat>> {
+        let transcript = Transcript::create(&self.evidence.join(transcript))?;
         teams
             .iter()
             .map(|&team| {
-                let command = seat::command(self.executable, save, team, MODE, self.assets);
+                let command = seat::command(self.executable, save, team, mode, self.assets);
                 let log = self.evidence.join(format!("{team}-agent.log"));
                 ManagerSeat::open(command, team, &log, &transcript)
             })
