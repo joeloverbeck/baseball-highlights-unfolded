@@ -133,6 +133,8 @@ fn runs_row(home: Seat) -> [(RunsEntry, f32); 3] {
     }
 }
 
+/// Mid-game read-only inspections reuse this header with live, possibly
+/// two-digit, runs: see `reading` in `Layout::for_view`.
 fn header(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
@@ -489,6 +491,9 @@ fn price(root: &mut ChildSpawnerCommands, badge: Rect, s: f32, cost: u8) {
     .with_children(|badge| text(badge, format!("${cost}"), 15. * s, SELECTED));
 }
 
+/// Draws the opening hand and its inspections. Later game-one positions (pinch
+/// hit, extra inning, extra pair, runner choice) also draw their Buy Row, On Deck
+/// and Dugout inspections here: see `reading` in `Layout::for_view`.
 pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
     layout: Layout,

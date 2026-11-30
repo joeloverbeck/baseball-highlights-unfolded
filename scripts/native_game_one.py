@@ -34,6 +34,8 @@ DISABLED = (38, 58, 61)
 PANEL = (23, 50, 56)
 BACKGROUND = (16, 38, 43)
 PRICE = (40, 67, 71)
+# The opening header bar in src/tabletop/field/opening.rs.
+HEADER = (12, 32, 36)
 POINTED = (167, 214, 201)
 SAVE_CHOICES = {"visitor-save-on-deck", "visitor-save-lineup", "decline-visitor-save"}
 SAVE_CASES = {
@@ -273,6 +275,59 @@ class OpeningDesk:
             y = 152 + (y - 152) * f
         return self._at(face_left + offset, y)
 
+    def runs_row(self):
+        """The header's runs row box: 340 units from x 288, spread with the client (#97)."""
+        left = 288 * self.span / 1080
+        return (round(left * self.scale), round(self.top + 19 * self.scale),
+                round((left + 340) * self.scale), round(self.top + 47 * self.scale))
+
+
+def check_home_marker(image, home, name):
+    """The opening header's Home marker follows its club's runs, clear of both scores (#97).
+
+    The runs row reads as ink runs: two per score ("SF", "0"), then the pennant and
+    **Home** label. Bright score ink is pale (blue 160 or more); bright marker ink is
+    gold. A run holding both means a score and the marker overlap.
+    """
+    desk = OpeningDesk(image.size)
+    left, top, right, bottom = desk.runs_row()
+    unit = desk.scale
+
+    def column(x):
+        pale = gold = 0
+        ink = False
+        for y in range(top, bottom):
+            pixel = image.getpixel((x, y))
+            ink = ink or sum(abs(a - b) for a, b in zip(pixel, HEADER)) > 60
+            if max(pixel) > 200:
+                pale, gold = (pale + 1, gold) if pixel[2] >= 160 else (pale, gold + 1)
+        return ink, pale, gold
+
+    runs = []
+    for x in range(left, right):
+        ink, pale, gold = column(x)
+        if not ink:
+            continue
+        if runs and x - runs[-1]["right"] < 5 * unit:
+            run = runs[-1]
+            run["right"], run["pale"], run["gold"] = x, run["pale"] + pale, run["gold"] + gold
+        else:
+            runs.append({"left": x, "right": x, "pale": pale, "gold": gold})
+    shown = [(round((r["left"] - left) / unit), round((r["right"] - left) / unit),
+              "gold" if r["gold"] else "pale") for r in runs]
+    where = f"{name}: runs row ink {shown} (units from the row's left edge)"
+    require(all(not (r["pale"] and r["gold"]) for r in runs), f"A score overlaps the Home marker. {where}")
+    marker = [i for i, r in enumerate(runs) if r["gold"]]
+    require(len(marker) == 2 and marker[1] == marker[0] + 1 and len(runs) == 6,
+            f"Expected both scores and one pennant and Home label. {where}")
+    pennant, label = marker
+    require(pennant == (2 if home == "sf" else 4), f"The Home marker must follow {home.upper()}'s runs. {where}")
+    require(runs[pennant]["left"] - runs[pennant - 1]["right"] >= 6 * unit,
+            f"The pennant must clear its club's runs. {where}")
+    if label + 1 < len(runs):
+        require(runs[label + 1]["left"] - runs[label]["right"] >= 12 * unit,
+                f"A visible gap must separate Home from the next score. {where}")
+
 
 # The alternating paper of the symbol-help rows in src/tabletop/card_help.rs.
 HELP_ROW_PAPERS = ((248, 238, 217), (237, 220, 186))
@@ -352,12 +407,13 @@ def check_fresh_desktop(executable, assets, root):
             return (image.getpixel(desk.readings(42, 537)) == PANEL
                     and image.getpixel(desk.footer(713, 669)) == DISABLED)
 
-        capture_when(bounds, root / "fresh-desktop.png", opening_rendered)
+        fresh = capture_when(bounds, root / "fresh-desktop.png", opening_rendered)
+        check_home_marker(fresh, "ny", "Seed-0 fresh desktop")
         close(game, window)
     return position(save)
 
 
-def replay_desktop(executable, assets, root, size, visitor_index, reserve_index, expected):
+def replay_desktop(executable, assets, root, size, visitor_index, reserve_index, expected, home):
     from PIL import ImageChops
 
     root.mkdir()
@@ -393,7 +449,8 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
     with open_seat(reserve_index, "reserve") as (game, window, _):
         bounds = resize(window)
         require(save.read_bytes() == expected.initial, "Opening must preserve the exact starting record")
-        capture(bounds, "opening-disabled", set_on_deck, DISABLED)
+        opening = capture(bounds, "opening-disabled", set_on_deck, DISABLED)
+        check_home_marker(opening, home, f"{width} × {height} opening")
         before = file_digest(save)
         move(window, desk.hand(441, 222))
         read = capture(bounds, "hover-without-selection", help_paper, PAPER)
@@ -1060,6 +1117,23 @@ def open_extra_window(exits, executable, assets, root, save, size, seat, x=0, *,
     return game, window, bounds
 
 
+def check_reading_header(save, window, bounds, size, root):
+    """At 10–10, SF's Dugout inspection draws the opening header with two-digit runs (#97)."""
+    before = file_digest(save)
+    width, field, at = extra_desk(size)
+    hand_left = 30 + field + 26
+    nav = min((width - hand_left - 46) // 4, 149)
+    xdotool("windowraise", window, "windowfocus", "--sync", window)
+    capture_when(bounds, root / "sf-10-10.png", extra_ticket_ready)
+    click(window, at(hand_left + 2 * (nav + 8) + nav / 2, 166))
+    inspection = capture_when(bounds, root / "sf-dugout-10-10.png",
+                              lambda image: image.getpixel(OpeningDesk(image.size)._at(10, 30)) == HEADER)
+    check_home_marker(inspection, "ny", "SF Dugout at 10–10")
+    click(window, OpeningDesk(size).footer(971, 682))
+    capture_when(bounds, root / "after-sf-dugout-10-10.png", extra_ticket_ready)
+    require(file_digest(save) == before, "Reading SF's Dugout changed the 10–10 save")
+
+
 def extra_pixel(image, x, y):
     return image.getpixel(design_point(image.size, x, y))
 
@@ -1188,6 +1262,7 @@ def late_extra_desktop(executable, assets, root, size, checkpoint, case):
                                         x=index * (size[0] + 32))
                 for index, seat in enumerate(("sf", "ny"))
             }
+            check_reading_header(save, *windows["sf"][1:], size, root)
             step = 0
             for cards in FINISH_PAIRS:
                 if cards == (1, 60):
@@ -1251,7 +1326,8 @@ def play_game_one(executable, assets, root):
                     "The fresh desktop deal must match the seed-0 manager position")
     # The opening desk runs before regulation so a later case cannot hide it.
     for size, seed, visitor in zip(SIZES, (0, 2, 2), (0, 1, 1)):
-        replay_desktop(executable, assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, traces[seed])
+        replay_desktop(executable, assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor,
+                       traces[seed], "ny" if seed == 0 else "sf")
     regulation = root / "regulation"
     regulation.mkdir()
     replay = regulation_managers(executable, assets, regulation, traces[0].initial)
@@ -1632,7 +1708,7 @@ def main():
         route.mkdir()
         trace = replay_managers(executable, assets, route, seed, 1 - visitor)
         for size in chosen:
-            replay_desktop(executable, assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, trace)
+            replay_desktop(executable, assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, trace, "sf")
     elif earned_buy:
         checkpoint = root / case
         width, height = size
