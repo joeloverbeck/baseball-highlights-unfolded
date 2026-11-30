@@ -136,8 +136,11 @@ def launch(executable, save, assets, log, seat=None, *, title=TITLE, args=(), or
 
 
 def click(window, point, button=1):
+    # A new board ignores the pointer until it moves, so arrive from beside the target.
+    x, y = point
     xdotool(
-        "mousemove", "--window", window, *point, "sleep", "0.15",
+        "mousemove", "--window", window, x - 3, y - 3, "sleep", "0.1",
+        "mousemove", "--window", window, x, y, "sleep", "0.15",
         "mousedown", button, "sleep", "0.2", "mouseup", button,
     )
     time.sleep(0.35)

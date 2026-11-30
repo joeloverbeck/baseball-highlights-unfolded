@@ -88,6 +88,8 @@ Run `scripts/native-buy-round --game-one` for both seeded Home assignments, priv
 
 For a single Visitor Save route, run `scripts/native-buy-round --game-one --save-case on-deck --size 1080x720`. The available cases are `decline`, `lineup`, `on-deck`, and `tie`.
 
+After an opening layout change, run `scripts/native-buy-round --game-one --opening --size 3756x2074` for the On Deck selection and help, the Buy Row, both Dugouts, My On Deck, the reserve and the Visitor opener in both seats. `--size` also accepts `1080x720`, `1280x800`, `3840x2160` and `3440x1440`.
+
 Run `scripts/native-buy-round --game-one --extra-inning` for the seed-61 first pair. It compares SF’s complete seat replies across NY’s three sealed commitment sources and checks reopening. The desktop replay captures both seats during Home’s pending Glove, checks the two projections for text spill, and matches the settled 3–2 save. Use `--size 1280x800` or `--size 3840x2160` for another client size.
 
 Run `scripts/native-buy-round --game-one --long-extra-inning recycle` to select a private card while the 7–7 refill is in motion. Use `pinch-hit` to verify a later blind draw from the reshuffled Dugout or `finish` to drive both seats from 10–10 to SF 16–14. Repeat the same case with `--replay-from EVIDENCE --size 3840x2160` to reuse the manager checkpoint at maximized size. The `finish` case keeps the earned result in `long-extra-finish/managers.json` within the printed evidence directory. Open a scratch copy to continue from that result. The `finish` replay also checks that each previous-pair thumbnail opens its own symbol help after the private hand disclosure clears.

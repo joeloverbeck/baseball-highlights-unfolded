@@ -1,3 +1,4 @@
 /local/
 /target/
 *.blend1
+__pycache__/

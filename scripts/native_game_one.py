@@ -24,6 +24,8 @@ from native_stadium import BOARD, action_span, check_park, faces_visible, geomet
 
 TITLE = "Baseball Highlights / Expert Game 1"
 SIZES = ((1080, 720), (1280, 800), (3840, 2160))
+# The owner's maximized client and an aspect wider than it, for focused cases.
+WIDE_SIZES = ((3756, 2074), (3440, 1440))
 STARTUP_TIMEOUT = 30
 PAPER = (248, 238, 217)
 GOLD = (255, 197, 125)
@@ -1125,6 +1127,9 @@ def play_game_one(executable, assets, root):
         if seed == 0:
             require(fresh_position == traces[seed].initial_position,
                     "The fresh desktop deal must match the seed-0 manager position")
+    # The opening desk runs before regulation so a later case cannot hide it.
+    for size, seed, visitor in zip(SIZES, (0, 2, 2), (0, 1, 1)):
+        replay_desktop(executable, assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, traces[seed])
     regulation = root / "regulation"
     regulation.mkdir()
     replay = regulation_managers(executable, assets, regulation, traces[0].initial)
@@ -1138,8 +1143,6 @@ def play_game_one(executable, assets, root):
         ("decline", replay[2]), ("lineup", replay[2]), ("on-deck", with_reserve), ("tie", tied),
     ):
         run_save_case(executable, assets, root / case, case, pending, SIZES)
-    for size, seed, visitor in zip(SIZES, (0, 2, 2), (0, 1, 1)):
-        replay_desktop(executable, assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, traces[seed])
 
 
 def earned_buy_managers(executable, assets, root, *, after_extras=False):
@@ -1429,11 +1432,13 @@ def earned_buy_desktop(executable, assets, root, size, manager_root, previous, *
 
 
 def main():
-    sizes = {f"{width}x{height}": (width, height) for width, height in SIZES}
+    sizes = {f"{width}x{height}": (width, height) for width, height in (*SIZES, *WIDE_SIZES)}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--executable", type=Path)
     focused = parser.add_mutually_exclusive_group()
+    focused.add_argument("--opening", action="store_true",
+                         help="Exercise the opening desk, its inspections and the Visitor opener")
     focused.add_argument("--save-case", choices=SAVE_CASES, help="Exercise one Visitor Save case")
     focused.add_argument("--extra-inning", action="store_true", help="Exercise the first extra pair")
     focused.add_argument("--long-extra-inning", choices=LATE_EXTRA_CASES,
@@ -1450,7 +1455,8 @@ def main():
     case = ("earned-buy-round-after-extras" if args.earned_buy_round_after_extras
             else "earned-buy-round" if args.earned_buy_round
             else f"long-extra-{args.long_extra_inning}" if args.long_extra_inning
-            else "extra-inning" if args.extra_inning else args.save_case)
+            else "extra-inning" if args.extra_inning
+            else "opening" if args.opening else args.save_case)
     if not case and (args.size or args.replay_from):
         parser.error("--size and --replay-from require a focused game-one case")
     size = sizes[args.size or "1080x720"]
@@ -1480,7 +1486,14 @@ def main():
         require(recorded == digests,
                 "Replay evidence requires the recorded executable and asset manifest. "
                 "Run the case without --replay-from to record fresh manager evidence.")
-    if earned_buy:
+    if args.opening:
+        require(not args.replay_from, "The opening case records fresh manager evidence")
+        seed, visitor = (0, 0) if size == SIZES[0] else (2, 1)
+        route = root / f"seed-{seed}"
+        route.mkdir()
+        trace = replay_managers(executable, assets, route, seed, 1 - visitor)
+        replay_desktop(executable, assets, root / f"{size[0]}x{size[1]}", size, visitor, 1 - visitor, trace)
+    elif earned_buy:
         checkpoint = root / case
         width, height = size
         client = f"{width}x{height}"
@@ -1530,7 +1543,8 @@ def main():
     if case:
         label = ("Earned Buy Round" if earned_buy
                  else f"Long extra inning {args.long_extra_inning}" if args.long_extra_inning
-                 else "Extra inning" if args.extra_inning else f"Visitor Save {case}")
+                 else "Extra inning" if args.extra_inning
+                 else "Opening desk" if args.opening else f"Visitor Save {case}")
         print(f"{label} matched the manager save at {size[0]}x{size[1]}.")
     else:
         print("Both manager seats and the minimum, default and maximized desktop clients agreed.")

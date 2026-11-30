@@ -39,6 +39,8 @@ pub(super) struct Layout {
 }
 
 /// The opening desk's horizontal plan in opening design units (#92, selected D).
+/// `OpeningDesk` in scripts/native_game_one.py reads the same plan independently
+/// for the native smokes; update it when these rules change.
 /// Spare width goes to the park column. Once the client is wide enough, the
 /// symbol help and club readings pair beneath the park so it can grow taller.
 #[derive(Clone, Copy, Debug, PartialEq)]
