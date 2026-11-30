@@ -85,46 +85,6 @@ pub fn controls(reply: &Value) -> impl Iterator<Item = &Value> {
     reply["table"]["controls"].as_array().into_iter().flatten()
 }
 
-/// The array `value` must be, which Python indexed without a default: `what` names
-/// it when it is not one.
-pub fn array<'a>(value: &'a Value, what: &str) -> Result<&'a [Value]> {
-    value
-        .as_array()
-        .map(Vec::as_slice)
-        .with_context(|| format!("The seat reported no {what} array"))
-}
-
-/// The value at `pointer` in a seat's reply or a save, which Python indexed without a
-/// default: missing, it fails, as Python's `KeyError` and `IndexError` did.
-pub fn at<'a>(reply: &'a Value, pointer: &str) -> Result<&'a Value> {
-    reply
-        .pointer(pointer)
-        .with_context(|| format!("The seat reported no {pointer}"))
-}
-
-/// Python's `value is None` for a member it indexed.
-pub fn is_none(reply: &Value, pointer: &str) -> Result<bool> {
-    Ok(at(reply, pointer)?.is_null())
-}
-
-/// A control's `position`, its first two numbers.
-pub fn position(control: &Value) -> Result<(f64, f64)> {
-    let axis = |index: usize| {
-        control["position"]
-            .get(index)
-            .and_then(Value::as_f64)
-            .with_context(|| format!("A control has no position: {control}"))
-    };
-    Ok((axis(0)?, axis(1)?))
-}
-
-/// A value as Python's f-string writes it: a string without its quotes.
-pub fn plain(value: &Value) -> String {
-    value
-        .as_str()
-        .map_or_else(|| value.to_string(), str::to_owned)
-}
-
 /// The controls a seat's reply lists, failing on a reply without them, as Python's
 /// `reply["table"]["controls"]` did.
 pub fn listed(reply: &Value) -> Result<&Vec<Value>> {

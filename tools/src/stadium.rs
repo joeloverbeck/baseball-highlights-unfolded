@@ -9,13 +9,14 @@
 //! is that route's independent reading of the selected 1920 × 1080 match study;
 //! nothing comes from the game's layout code.
 use crate::{
-    buy_round::{self, FIXTURE, HANDS, Hand, MODE, Run, purchase, quit_all},
+    buy_round::control_position,
+    buy_round::{self, FIXTURE, HANDS, Hand, MODE, Run, array, at, is_none, purchase, quit_all},
     checks::{Bounds, GOLD, Part, design_rect, first_failure, more_colours_than},
     checks::{pixel, round, same_within},
     desktop::{self, Geometry},
     market::{FOCUS, FRAME, FaceBox, row_runs},
     pillow::crop_resize,
-    seat::{self, Target, Transcript, array, at, is_none, named, position},
+    seat::{self, Target, Transcript, named},
     source::{Executable, evidence_directory},
     start_game::card_keys,
     wait::{TIMEOUT, wait_checked, wait_for},
@@ -401,7 +402,7 @@ fn hand_faces(reply: &Value, cards: &Hand) -> Result<Vec<(f64, f64)>> {
         faces.iter().all(Option::is_some),
         "Every opening card needs a reachable face"
     );
-    faces.into_iter().flatten().map(position).collect()
+    faces.into_iter().flatten().map(control_position).collect()
 }
 
 /// Python's `check_grid`: three aligned columns and two rows, in hand order.
@@ -511,7 +512,7 @@ pub fn check_public_threat(opening: &Value, response: &Value, waiting: &Value) -
                 .as_str()
                 .context("The opener's slot has no label")?;
             label.contains("Veteran Natural, SF In Play") && {
-                let (x, y) = position(slot)?;
+                let (x, y) = control_position(slot)?;
                 park_x < x && x < park_x + park_width / 2.0 && y > park_y + park_height
             }
         }

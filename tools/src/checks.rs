@@ -165,6 +165,21 @@ pub const REGISTRY: &[FrameCheck] = {
             parts: crate::signing::FINISH_BUTTONS,
         },
         FrameCheck {
+            name: "buy_round.opening",
+            python: "native_buy_round.smoke's opening.png lambda (red of (966, 628) > 230)",
+            parts: crate::default_round::OPENING,
+        },
+        FrameCheck {
+            name: "buy_round.finished",
+            python: "native_buy_round.smoke's closure completed_matchup",
+            parts: crate::default_round::FINISHED,
+        },
+        FrameCheck {
+            name: "buy_round.history",
+            python: "native_buy_round.smoke's history.png lambda (not completed_matchup)",
+            parts: crate::default_round::HISTORY,
+        },
+        FrameCheck {
             name: "stadium.rendered",
             python: "native_stadium.review_window's closure rendered",
             parts: stadium::RENDERED,
@@ -236,6 +251,7 @@ pub const REGISTRY: &[FrameCheck] = {
         },
     ]
 };
+
 pub fn find(name: &str) -> Option<&'static FrameCheck> {
     REGISTRY.iter().find(|check| check.name == name)
 }

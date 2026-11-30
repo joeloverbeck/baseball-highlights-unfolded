@@ -460,7 +460,7 @@ fn a_reading_python_indexed_fails_when_the_seat_leaves_it_out() {
         .remove("decision");
     assert_eq!(
         refused(&opening, &undecided),
-        "The seat reported no /observation/decision"
+        "The seat or save reported no /observation/decision"
     );
     let mut uninspected = observer.clone();
     uninspected["table"]
@@ -469,7 +469,7 @@ fn a_reading_python_indexed_fails_when_the_seat_leaves_it_out() {
         .remove("hand_inspection");
     assert_eq!(
         refused(&opening, &uninspected),
-        "The seat reported no /table/hand_inspection"
+        "The seat or save reported no /table/hand_inspection"
     );
     let mut unnamed = observer.clone();
     unnamed["table"]["controls"][0]
@@ -478,13 +478,13 @@ fn a_reading_python_indexed_fails_when_the_seat_leaves_it_out() {
         .remove("component");
     assert_eq!(
         refused(&opening, &unnamed),
-        "The seat reported no /component"
+        "The seat or save reported no /component"
     );
     let mut scoreless = opening.clone();
     scoreless["observation"]["field"]["diamonds"][1] = json!({});
     assert_eq!(
         refused(&scoreless, &observer),
-        "The seat reported no /score"
+        "The seat or save reported no /score"
     );
 }
 
@@ -573,7 +573,7 @@ fn a_viewport_unpacks_into_exactly_four_numbers() {
         stadium::check_public_threat(&opening, &response, &waiting)
             .unwrap_err()
             .to_string(),
-        "The seat reported no /observation/field"
+        "The seat or save reported no /observation/field"
     );
 }
 
