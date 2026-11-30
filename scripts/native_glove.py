@@ -62,12 +62,18 @@ def faces_visible(image):
 
 
 def capture_review(table, path, ready):
-    def frame_ready(image):
-        # The resized client can show both faces before painting the lower board.
-        lower_board = image.getpixel(design_point(image.size, 18, 1030))
-        return lower_board == BOARD and faces_visible(image) and stadium_rendered(image) and ready(image)
+    """Capture a regulation desk once `ready` holds.
 
-    return capture_when(table, path, frame_ready)
+    It also waits for the regulation lower board, both faces and the stadium, so
+    desks that draw none of them, such as the extra-inning desk, use `capture_when`.
+    """
+    # The resized client can show both faces before painting the lower board.
+    return capture_when(table, path, {
+        "lower board": lambda image: image.getpixel(design_point(image.size, 18, 1030)) == BOARD,
+        "both faces": faces_visible,
+        "stadium": stadium_rendered,
+        "ready": ready,
+    })
 
 
 def selection_is(image, selected, *, action_y=648):

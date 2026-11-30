@@ -74,7 +74,7 @@ Close and reopen the same save to resume. Add `--seat ny` in a second window to 
 
 ## Repository checks
 
-Run `scripts/check` for the Rust checks CI runs. It checks formatting, then tests the game rules, saves, original-card ledger and game-two fixture checksum. It then typechecks the Ubuntu app and runs the headless Scorebook input and extra-inning playback tests. It finishes by naming the commit it checked and whether that commit had uncommitted edits. With Python 3.10+ and Pillow installed, run `python3 -B -m unittest discover -s tests -p 'test_restore.py' -v` to check FigCraft study restoration.
+Run `scripts/check` for the checks CI runs. It compiles the Python smoke and test scripts, checks formatting, then tests the game rules, saves, original-card ledger and game-two fixture checksum. It then typechecks the Ubuntu app and runs the headless Scorebook input and extra-inning playback tests. It finishes by naming the commit it checked and whether that commit had uncommitted edits. With Python 3.10+ and Pillow installed, run `python3 -B -m unittest discover -s tests -p 'test_restore.py' -v` to check FigCraft study restoration.
 
 Before handing off a two-seat playtest, run the exact launcher command from outside the checkout. Verify the reported executable, two distinct seat windows, and a shared save seeded from the recorded starting position.
 
@@ -82,7 +82,9 @@ Run `scripts/native-buy-round` on Ubuntu with Xvfb, xauth, xdotool, Pillow with 
 
 If Xvfb reports `failed to bind listener` or `Cannot establish any listening sockets` inside an agent sandbox, retry the same smoke launcher with permission to access its isolated local X11 socket. Run it as your normal user. The sandbox can restrict socket access even when Xvfb is installed and available on PATH.
 
-Set `BASEBALL_NATIVE_TIMINGS=1` when investigating a slow native replay. The smoke output reports elapsed wall-clock time for manager readiness, windows, expected frames, and save checks, including waits that time out.
+Set `BASEBALL_NATIVE_TIMINGS=1` when investigating a slow native replay. The smoke output reports elapsed wall-clock time for manager readiness, windows, expected frames, and save checks, including waits that time out. A frame timeout names the first check the last frame failed, such as the regulation `lower board` that `capture_review` requires.
+
+Each smoke keeps its captures in the printed evidence directory. Before rerunning a smoke for a changed frame check, run the check on those captures with `python3 -B` and `scripts` on `sys.path`. It should accept the frames it targets and reject neighboring frames, such as the final Scorebook.
 
 Run `scripts/native-buy-round --game-one` for both seeded Home assignments, private setup, read-only inspections, regulation and the Visitor Save. It captures a rendered seed-0 opening, reopens NY’s pending Glove, and reaches the actual Save decision. It compares both manager seats with desktop clicks at 1080 × 720, 1280 × 800 and 3840 × 2160 for declining, drawing blind, using an On Deck Glove, and cycling a card in a 2–2 tie. The tie case checks that both seats reach the extra-inning commitment with **Commit from hand** and **Pinch hit** disabled; the other three cases check the final Scorebook. The Glove check detects projection text spilling below the hit boxes.
 
