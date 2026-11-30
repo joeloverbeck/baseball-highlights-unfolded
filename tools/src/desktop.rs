@@ -209,8 +209,20 @@ pub struct Desktop {
 
 impl Desktop {
     pub fn launch(launch: Launch<'_>) -> Result<Self> {
-        let (connection, _) = RustConnection::connect(None)
-            .context("Could not connect to the isolated X11 display")?;
+        // Xvfb resets when its last client leaves, as when the previous window closed;
+        // a connection made during the reset is dropped, so try again until it holds.
+        // Connecting before the game starts keeps the server up for the game.
+        let mut refused = None;
+        let connection = wait_for("the isolated X11 display", TIMEOUT, || {
+            Ok(RustConnection::connect(None)
+                .map_err(|error| refused = Some(error))
+                .ok()
+                .map(|(connection, _)| connection))
+        })
+        .map_err(|error| match refused.take() {
+            Some(cause) => anyhow!("Could not connect to the isolated X11 display: {cause}"),
+            None => error,
+        })?;
         let mut command = Command::new(launch.executable);
         command.arg("--save").arg(launch.save).args(launch.mode);
         if let Some(seat) = launch.seat {
