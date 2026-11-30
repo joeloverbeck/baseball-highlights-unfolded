@@ -1,11 +1,14 @@
 //! Waiting for an expected frame, with frames supplied by the test instead of X11.
-use baseball_tools::{checks::Part, wait::capture_when};
+use baseball_tools::{
+    checks::{GOLD, Part},
+    wait::{capture_when, wait_checked},
+};
 use image::{Rgb, RgbImage};
 use std::{cell::Cell, time::Duration};
 
 const PARTS: &[Part] = &[
     ("painted", |image| image.get_pixel(0, 0).0 != [0, 0, 0]),
-    ("gold", |image| image.get_pixel(1, 0).0 == [245, 199, 122]),
+    ("gold", |image| image.get_pixel(1, 0).0 == GOLD),
 ];
 
 fn frame(first: [u8; 3], second: [u8; 3]) -> RgbImage {
@@ -14,8 +17,6 @@ fn frame(first: [u8; 3], second: [u8; 3]) -> RgbImage {
     image.put_pixel(1, 0, Rgb(second));
     image
 }
-
-const GOLD: [u8; 3] = [245, 199, 122];
 
 #[test]
 fn a_frame_whose_checks_held_before_the_input_is_refused_at_once() {
@@ -89,4 +90,47 @@ fn the_first_frame_that_passes_every_check_is_kept() {
     assert_eq!(found, frames[1]);
     assert_eq!(grabs.get(), 2);
     assert_eq!(image::open(&path).unwrap().to_rgb8(), frames[1]);
+}
+
+#[test]
+fn a_checked_wait_keeps_its_description_and_names_the_part_that_last_failed() {
+    let probes = Cell::new(0);
+
+    let error = wait_checked(
+        "the help beside offer 1",
+        Duration::from_millis(400),
+        || {
+            probes.set(probes.get() + 1);
+            Ok(Err::<(), _>(if probes.get() == 1 {
+                "hover outline"
+            } else {
+                "help"
+            }))
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "Timed out waiting for the help beside offer 1 (last frame failed: help)"
+    );
+    assert!(probes.get() > 1);
+}
+
+#[test]
+fn a_checked_wait_returns_what_its_probe_found() {
+    let probes = Cell::new(0);
+
+    let found = wait_checked("the help beside offer 2", Duration::from_secs(5), || {
+        probes.set(probes.get() + 1);
+        Ok(if probes.get() < 3 {
+            Err("help")
+        } else {
+            Ok((480, 338))
+        })
+    })
+    .unwrap();
+
+    assert_eq!(found, (480, 338));
+    assert_eq!(probes.get(), 3);
 }

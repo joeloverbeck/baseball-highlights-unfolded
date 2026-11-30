@@ -3,7 +3,8 @@
 //! park in each frame by its clear sky, never from the game's layout code.
 use crate::{
     desktop::{Desktop, Launch, xdotool},
-    source, wait,
+    source::{self, evidence_directory},
+    wait,
 };
 use anyhow::{Result, anyhow, bail};
 use baseball_highlights_unfolded::{Action, Decision, Game, Seat};
@@ -14,7 +15,6 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-use tempfile::Builder;
 use unfolded_dev_tools::{digest, process::pause};
 use x11rb::{
     connection::Connection, protocol::xproto::ImageOrder, rust_connection::RustConnection,
@@ -311,10 +311,7 @@ fn review(binary: &Path, assets: Option<&Path>) -> Result<()> {
     {
         bail!("Run through scripts/native-stadium --camera for the isolated Xvfb display");
     }
-    let evidence = Builder::new()
-        .prefix("baseball-native-camera.")
-        .tempdir()?
-        .keep();
+    let evidence = evidence_directory("baseball-native-camera.")?;
     println!("Camera evidence in {}", evidence.display());
     let digest = || digest(binary).map(|hash| format!("{hash}  {}", binary.display()));
     let expected_build = digest()?;

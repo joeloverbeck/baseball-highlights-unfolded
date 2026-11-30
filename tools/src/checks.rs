@@ -9,6 +9,10 @@ use std::collections::HashSet;
 
 pub type Part = (&'static str, fn(&RgbImage) -> bool);
 
+/// The gold of the game's actions and of a hovered face's outline, as the Python
+/// routes read it.
+pub const GOLD: [u8; 3] = [245, 199, 122];
+
 pub struct FrameCheck {
     pub name: &'static str,
     /// The Python check this one replaces, for the migration record.

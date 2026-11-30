@@ -1,4 +1,4 @@
-//! The native smoke harness behind `scripts/native-buy-round --order`,
+//! The native smoke harness behind `scripts/native-buy-round --order` and `--market`,
 //! `scripts/native-stadium --camera` and `scripts/frame-check`.
 use baseball_tools::{camera, frame_check, market, order};
 use clap::{Parser, Subcommand};

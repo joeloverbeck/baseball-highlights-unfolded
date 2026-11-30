@@ -7,11 +7,12 @@
 //! unaffordable $7 offer without one, and one explicit purchase. The colours and the
 //! bands searched beneath a face are that route's; nothing comes from the game's layout.
 use crate::{
-    checks::{Part, pixel, round},
+    buy_round::{self, FIXTURE, MODE, TITLE},
+    checks::{GOLD, Part, first_failure, pixel, round},
     desktop::{self, Desktop, Launch},
-    seat::{self, ManagerSeat, Target, Transcript},
-    source::{Executable, root},
-    wait::{TIMEOUT, wait_for},
+    seat::{self, ManagerSeat, Transcript, controls},
+    source::{Executable, evidence_directory},
+    wait::{TIMEOUT, wait_checked, wait_for},
 };
 use anyhow::{Context, Result, ensure};
 use image::RgbImage;
@@ -27,16 +28,12 @@ use unfolded_dev_tools::{digest, process::pause};
 use unfolded_seat_protocol::{Request, Status};
 
 const LAUNCHER: &str = "scripts/native-buy-round --market";
-const FIXTURE: &str = "tests/fixtures/expert-game-two-start.json";
-const MODE: &[&str] = &["--review-buy-round"];
-const TITLE: &str = "Baseball Highlights / Expert Buy Round";
 pub const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 
 // These colours identify visible chrome on the ordinary window. Card content, help
 // and actions are found in the captured client rather than from seat pixels.
 pub const FRAME: [u8; 3] = [81, 107, 101];
 pub const FOCUS: [u8; 3] = [255, 242, 205];
-pub const GOLD: [u8; 3] = [245, 199, 122];
 pub const PAPER: [u8; 3] = [248, 238, 217];
 const HEADER: [u8; 3] = [26, 41, 33];
 const FOOTER: [u8; 3] = [21, 40, 47];
@@ -51,8 +48,19 @@ pub struct FaceBox {
 }
 
 impl FaceBox {
+    /// The face's middle column, `(left + right) // 2`.
+    pub fn center_x(self) -> i64 {
+        (self.left + self.right) / 2
+    }
+
+    /// The face's middle, where the route points at it.
     pub fn center(self) -> (i64, i64) {
-        ((self.left + self.right) / 2, (self.top + self.bottom) / 2)
+        (self.center_x(), (self.top + self.bottom) / 2)
+    }
+
+    /// The middle of its top edge, where its hover or focus outline is read.
+    pub fn top_center(self) -> (i64, i64) {
+        (self.center_x(), self.top)
     }
 }
 
@@ -155,11 +163,7 @@ pub struct Args {
 
 pub fn run(args: Args) -> Result<ExitCode> {
     desktop::check_display(LAUNCHER, SIZES[1])?;
-    let evidence = tempfile::Builder::new()
-        .prefix("baseball-native-market.")
-        .rand_bytes(8)
-        .tempdir()?
-        .keep();
+    let evidence = evidence_directory("baseball-native-market.")?;
     println!("Press Box evidence in {}", evidence.display());
     let executable = Executable::select(args.executable.as_deref(), None)?;
     executable.record(&evidence)?;
@@ -182,7 +186,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         format!(
             "{built}  {}\n{}  {FIXTURE}\n",
             executable.path.display(),
-            digest(&root().join(FIXTURE))?
+            digest(&buy_round::fixture())?
         ),
     )?;
     println!("Verified Press Box inspection through the manager seat and both X11 client sizes.");
@@ -202,34 +206,11 @@ fn marks(inspection: &Value) -> Vec<&str> {
         .collect()
 }
 
-fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> Result<()> {
-    let save = evidence.join("manager.json");
-    let fixture = root().join(FIXTURE);
-    fs::copy(&fixture, &save).with_context(|| format!("Cannot copy {}", fixture.display()))?;
-    let transcript = Transcript::create(&evidence.join("manager.jsonl"))?;
-    let command = seat::command(executable, &save, "sf", MODE, assets);
-    let mut sf = ManagerSeat::open(command, "sf", &evidence.join("sf-agent.log"), &transcript)?;
-    sf.activate(Target::Choice("buy-first-sf"))?;
-    let initial = sf.observe()?;
-    let before = fs::read(&save)?;
-    let revision = initial["revision"]
-        .as_u64()
-        .context("The seat's observation has no revision")?;
-    let key = |sf: &mut ManagerSeat, key: &str| {
-        sf.request(
-            &Request::Key {
-                key: key.to_owned(),
-                revision,
-                focused: None,
-            },
-            Status::Pressed,
-        )
-    };
-
-    let mut offers: Vec<&Value> = initial["table"]["controls"]
-        .as_array()
-        .into_iter()
-        .flatten()
+/// The Press Box row at rest, from a seat's observation: six reachable offers on
+/// one baseline at their printed prices. An offer without a position fails, as
+/// Python's `round(offer["position"][1])` did.
+pub fn offer_row(initial: &Value) -> Result<()> {
+    let mut offers: Vec<&Value> = controls(initial)
         .filter(|control| {
             control["component"]
                 .as_str()
@@ -241,10 +222,15 @@ fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
         offers.len() == 6 && offers.iter().all(|offer| offer["on_screen"] == true),
         "Each of the six offers must be reachable at rest"
     );
-    let baselines: BTreeSet<_> = offers
+    let baselines = offers
         .iter()
-        .map(|offer| offer["position"][1].as_f64().map(round))
-        .collect();
+        .map(|offer| {
+            offer["position"][1]
+                .as_f64()
+                .map(round)
+                .with_context(|| format!("Offer {} reports no position", text(offer, "/component")))
+        })
+        .collect::<Result<BTreeSet<_>>>()?;
     ensure!(
         baselines.len() == 1,
         "The six offers must stand on one baseline"
@@ -257,6 +243,32 @@ fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
         prices == ["7", "4", "6", "6", "4", "5"].map(Some),
         "The Press Box row must show each price before inspection"
     );
+    Ok(())
+}
+
+fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> Result<()> {
+    let save = evidence.join("manager.json");
+    let fixture = buy_round::fixture();
+    fs::copy(&fixture, &save).with_context(|| format!("Cannot copy {}", fixture.display()))?;
+    let transcript = Transcript::create(&evidence.join("manager.jsonl"))?;
+    let command = seat::command(executable, &save, "sf", MODE, assets);
+    let mut sf = ManagerSeat::open(command, "sf", &evidence.join("sf-agent.log"), &transcript)?;
+    sf.activate("buy-first-sf")?;
+    let initial = sf.observe()?;
+    let before = fs::read(&save)?;
+    let revision = seat::revision(&initial)?;
+    let key = |sf: &mut ManagerSeat, key: &str| {
+        sf.request(
+            &Request::Key {
+                key: key.to_owned(),
+                revision,
+                focused: None,
+            },
+            Status::Pressed,
+        )
+    };
+
+    offer_row(&initial)?;
 
     let first = key(&mut sf, "Tab")?;
     ensure!(
@@ -270,13 +282,9 @@ fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
     );
     ensure!(marks(reading) == ["A"], "Cano bears only the Average mark");
     ensure!(
-        first["table"]["controls"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .all(|control| !control["choice"]
-                .as_str()
-                .is_some_and(|choice| choice.starts_with("sign-"))),
+        controls(&first).all(|control| !control["choice"]
+            .as_str()
+            .is_some_and(|choice| choice.starts_with("sign-"))),
         "An unaffordable offer must have no signing action"
     );
 
@@ -349,12 +357,6 @@ fn review_manager(executable: &Path, assets: Option<&Path>, evidence: &Path) -> 
     sf.quit()
 }
 
-fn position(save: &Path) -> Result<Value> {
-    let record: Value = serde_json::from_slice(&fs::read(save)?)
-        .with_context(|| format!("Cannot read the save {}", save.display()))?;
-    Ok(record["payload"]["position"].clone())
-}
-
 fn review_window(
     executable: &Path,
     assets: Option<&Path>,
@@ -371,35 +373,45 @@ fn review_window(
             .assets(assets)
             .origin((0, 0)),
     )?;
-    desktop.resize(size)?;
+    desktop.resize_to(
+        size,
+        Some((0, 0)),
+        &format!("an actual {width} × {height} X11 client"),
+    )?;
     let frame = || desktop.frame(size);
     let corner = (i64::from(width) - 5, i64::from(height) - 5);
     let wait = |seconds: f64| pause(Duration::from_secs_f64(seconds));
     desktop.move_pointer(corner)?;
 
     // Wait for this view to render, then measure the two edges of its six complete faces.
-    let rest = desktop.capture_when(size, &evidence.join("at-rest.png"), RENDERED, None)?;
-    let boxes = card_boxes(&rest)
-        .filter(|boxes| boxes.len() == 6)
-        .context("Six framed faces must share one readable row")?;
+    let rest = wait_checked("the market to finish rendering", TIMEOUT, || {
+        let image = frame()?;
+        Ok(match first_failure(RENDERED, &image) {
+            Some(part) => Err(part),
+            None => Ok(image),
+        })
+    })?;
+    rest.save(evidence.join("at-rest.png"))?;
+    let boxes = card_boxes(&rest).context("Six framed faces must share one readable row")?;
     let before = fs::read(save)?;
 
-    let outline = |image: &RgbImage, card: FaceBox, colour| {
-        pixel(image, ((card.left + card.right) / 2, card.top)) == Some(colour)
+    // As in Python, each reading grabs its own frame.
+    let outline = |card: FaceBox, colour| -> Result<bool> {
+        Ok(pixel(&frame()?, card.top_center()) == Some(colour))
     };
-    let help_at = |image: &RgbImage, card| annotation(image, card, scale, PAPER, false);
-    let sign_at = |image: &RgbImage, card| annotation(image, card, scale, GOLD, true);
+    let help_at = |card| -> Result<_> { Ok(annotation(&frame()?, card, scale, PAPER, false)) };
+    let sign_at = |card| -> Result<_> { Ok(annotation(&frame()?, card, scale, GOLD, true)) };
 
     // Each face leads down across a non-committing gap to its own help and action.
     for (index, &card) in boxes.iter().enumerate() {
         let offer = index + 1;
-        let center = (card.left + card.right) / 2;
+        let center = card.center_x();
         desktop.move_pointer(card.center())?;
-        let help_point = wait_for(&format!("the help beside offer {offer}"), TIMEOUT, || {
-            let image = frame()?;
-            Ok(outline(&image, card, GOLD)
-                .then(|| help_at(&image, card))
-                .flatten())
+        let help_point = wait_checked(&format!("the help beside offer {offer}"), TIMEOUT, || {
+            if !outline(card, GOLD)? {
+                return Ok(Err("hover outline"));
+            }
+            Ok(help_at(card)?.ok_or("help"))
         })?;
         ensure!(
             !(card.left..=card.right).contains(&help_point.0),
@@ -409,12 +421,12 @@ fn review_window(
         desktop.move_pointer(gap)?;
         wait(0.4)?;
         ensure!(
-            help_at(&frame()?, card).is_some(),
+            help_at(card)?.is_some(),
             "Help closed in the gap beneath offer {offer}"
         );
         desktop.click(gap, 1)?;
         ensure!(
-            help_at(&frame()?, card).is_some() && fs::read(save)? == before,
+            help_at(card)?.is_some() && fs::read(save)? == before,
             "The connecting gap committed or closed offer {offer}"
         );
         desktop.move_pointer((center, help_point.1))?;
@@ -422,10 +434,10 @@ fn review_window(
         desktop.move_pointer(help_point)?;
         wait(0.4)?;
         ensure!(
-            help_at(&frame()?, card).is_some(),
+            help_at(card)?.is_some(),
             "Offer {offer} closed on travel into its help"
         );
-        let action = sign_at(&frame()?, card);
+        let action = sign_at(card)?;
         ensure!(
             action.is_some() == (index != 0),
             "Only the unaffordable $7 offer must lack a Sign control"
@@ -435,9 +447,8 @@ fn review_window(
             wait(0.35)?;
             desktop.move_pointer(action)?;
             wait(0.4)?;
-            let image = frame()?;
             ensure!(
-                help_at(&image, card).is_some() && sign_at(&image, card).is_some(),
+                help_at(card)?.is_some() && sign_at(card)?.is_some(),
                 "The Sign control lost its visible reading"
             );
         }
@@ -446,7 +457,7 @@ fn review_window(
             desktop.key(&["Escape"])?;
             wait(0.55)?;
             ensure!(
-                help_at(&frame()?, card).is_none(),
+                help_at(card)?.is_none(),
                 "Escape reopened the aid under the stationary pointer"
             );
         }
@@ -456,31 +467,43 @@ fn review_window(
     wait(0.35)?;
     desktop.key(&["Tab"])?;
     let (first, second) = (boxes[0], boxes[1]);
-    let until = |description: &str, holds: &dyn Fn(&RgbImage) -> bool| {
-        wait_for(description, TIMEOUT, || Ok(holds(&frame()?).then_some(())))
+    let focus_on = |card| outline(card, FOCUS);
+    let focused_with_help = |card| -> Result<Result<(), &'static str>> {
+        if !focus_on(card)? {
+            return Ok(Err("focus outline"));
+        }
+        Ok(help_at(card)?.map(drop).ok_or("help"))
     };
-    until("Tab focus on the left-edge offer", &|image| {
-        outline(image, first, FOCUS) && help_at(image, first).is_some()
+    wait_checked("Tab focus on the left-edge offer", TIMEOUT, || {
+        focused_with_help(first)
     })?;
     desktop.key(&["Tab", "Tab"])?;
-    until("Tab travel to the second offer", &|image| {
-        outline(image, second, FOCUS) && help_at(image, second).is_some()
+    wait_checked("Tab travel to the second offer", TIMEOUT, || {
+        focused_with_help(second)
     })?;
     desktop.key(&["Tab", "Tab"])?;
-    until("Tab focus on the actual Sign action", &|image| {
-        annotation(image, second, scale, FOCUS, true).is_some()
+    wait_for("Tab focus on the actual Sign action", TIMEOUT, || {
+        Ok(annotation(&frame()?, second, scale, FOCUS, true))
     })?;
     desktop.key(&["shift+Tab"])?;
-    until("reverse Tab focus on the same offer's help", &|image| {
-        annotation(image, second, scale, FOCUS, false).is_some()
-    })?;
+    wait_for(
+        "reverse Tab focus on the same offer's help",
+        TIMEOUT,
+        || Ok(annotation(&frame()?, second, scale, FOCUS, false)),
+    )?;
     desktop.key(&["Escape"])?;
-    until("Escape returning to the source face", &|image| {
-        outline(image, second, FOCUS) && help_at(image, second).is_none()
+    wait_checked("Escape returning to the source face", TIMEOUT, || {
+        if !focus_on(second)? {
+            return Ok(Err("focus outline"));
+        }
+        Ok(match help_at(second)? {
+            Some(_) => Err("help closed"),
+            None => Ok(()),
+        })
     })?;
     wait(0.45)?;
     ensure!(
-        help_at(&frame()?, second).is_none(),
+        help_at(second)?.is_none(),
         "Escape reopened the help while the source face held focus"
     );
     ensure!(
@@ -490,9 +513,7 @@ fn review_window(
 
     let foxx = boxes[4];
     desktop.move_pointer(foxx.center())?;
-    let action = wait_for("Foxx's explicit Sign action", TIMEOUT, || {
-        Ok(sign_at(&frame()?, foxx))
-    })?;
+    let action = wait_for("Foxx's explicit Sign action", TIMEOUT, || sign_at(foxx))?;
     desktop.click(action, 1)?;
     wait_for("the explicit Foxx purchase", TIMEOUT, || {
         Ok((fs::read(save)? != before).then_some(()))
@@ -504,7 +525,7 @@ fn review_window(
         "A stationary pointer could sign the replacement"
     );
     ensure!(
-        position(save)?["balances"] == json!([2, 7]),
+        buy_round::position(save)?["balances"] == json!([2, 7]),
         "Foxx should leave SF with $2"
     );
     frame()?.save(evidence.join("foxx-signed.png"))?;

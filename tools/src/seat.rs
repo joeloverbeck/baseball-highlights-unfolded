@@ -80,11 +80,16 @@ pub fn command(
     command
 }
 
-/// A control a seat presses, by its component or its choice.
-#[derive(Clone, Copy)]
-pub enum Target<'a> {
-    Component(&'a str),
-    Choice(&'a str),
+/// The controls a seat's reply lists in `table.controls`, or none.
+pub fn controls(reply: &Value) -> impl Iterator<Item = &Value> {
+    reply["table"]["controls"].as_array().into_iter().flatten()
+}
+
+/// The revision a seat's reply was observed at.
+pub fn revision(reply: &Value) -> Result<u64> {
+    reply["revision"]
+        .as_u64()
+        .context("The seat's observation has no revision")
 }
 
 /// One manager-seat process and its session. Not the rules library's `Seat`, the
@@ -207,37 +212,29 @@ impl ManagerSeat {
         }
     }
 
-    /// Python's `activate`: press `target`, which must be on screen in the settled
-    /// position, and return the observation that follows.
-    pub fn activate(&mut self, target: Target<'_>) -> Result<Value> {
+    /// Python's `activate` for a choice: press `choice`, which must be on screen in
+    /// the settled position, and return the observation that follows.
+    pub fn activate(&mut self, choice: &str) -> Result<Value> {
         let before = self.observe()?;
-        let (kind, name) = match target {
-            Target::Component(name) => ("component", name),
-            Target::Choice(name) => ("choice", name),
-        };
-        let reachable = before["table"]["controls"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|control| control[kind] == name)
+        let reachable = controls(&before)
+            .find(|control| control["choice"] == choice)
             .is_some_and(|control| control["on_screen"] == true);
-        ensure!(reachable, "{} cannot reach {kind} {name}", self.name);
-        let revision = before["revision"]
-            .as_u64()
-            .context("The seat's observation has no revision")?;
-        let (component, choice) = match target {
-            Target::Component(name) => (Some(name.to_owned()), None),
-            Target::Choice(name) => (None, Some(name.to_owned())),
-        };
-        let after = self.request(
+        ensure!(reachable, "{} cannot reach choice {choice}", self.name);
+        let after = self.choose(revision(&before)?, choice)?;
+        Ok(after["observation"].clone())
+    }
+
+    /// Send `activate` for `choice` at `revision` and require `activated`, without
+    /// [`activate`](Self::activate)'s reachability check.
+    pub fn choose(&mut self, revision: u64, choice: &str) -> Result<Value> {
+        self.request(
             &Request::Activate {
                 revision,
-                component,
-                choice,
+                component: None,
+                choice: Some(choice.to_owned()),
             },
             Status::Activated,
-        )?;
-        Ok(after["observation"].clone())
+        )
     }
 
     /// Observe the settled, current position: settle first if the seat is still moving.

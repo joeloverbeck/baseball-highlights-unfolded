@@ -3,14 +3,16 @@
 //! (81, 107, 101) runs of at least `width // 12` on two rows at least `height / 5`
 //! apart, the help paper (248, 238, 217) and the gold Sign action (245, 199, 122)
 //! in the bands `annotation` searches beneath a face.
-use baseball_tools::market::{FaceBox, annotation, card_boxes};
+use baseball_tools::{
+    checks::GOLD,
+    market::{FaceBox, PAPER, annotation, card_boxes, offer_row},
+};
 use image::{Rgb, RgbImage};
+use serde_json::{Value, json};
 use std::{fs, process::Command};
 
 const BACKGROUND: Rgb<u8> = Rgb([12, 32, 36]);
-const FRAME: Rgb<u8> = Rgb([81, 107, 101]);
-const PAPER: [u8; 3] = [248, 238, 217];
-const GOLD: [u8; 3] = [245, 199, 122];
+const FRAME: Rgb<u8> = Rgb(baseball_tools::market::FRAME);
 
 /// Six 120-pixel faces, 50 pixels apart from x = 100, framed on rows 100 and `bottom`.
 fn press_box(bottom: u32, faces: u32) -> RgbImage {
@@ -166,4 +168,48 @@ fn frame_check_grades_a_finished_render_by_its_header_and_footer() {
         )
     );
     assert_eq!(status, 0);
+}
+
+/// A seat observation whose Press Box offers stand at `positions`, priced as the
+/// fixture's row is: $7, $4, $6, $6, $4 and $5.
+fn press_box_reply(positions: [Value; 6]) -> Value {
+    let controls: Vec<_> = positions
+        .into_iter()
+        .zip(["7", "4", "6", "6", "4", "5"])
+        .enumerate()
+        .map(|(index, (position, price))| {
+            json!({
+                "component": format!("inspect-slot-{}", index + 1),
+                "choice": null,
+                "label": format!("Offer {} ${price}", index + 1),
+                "on_screen": true,
+                "position": position,
+            })
+        })
+        .collect();
+    json!({"table": {"controls": controls}})
+}
+
+#[test]
+fn six_offers_on_one_baseline_at_their_printed_prices_are_the_offer_row() {
+    let row = std::array::from_fn(|index| json!([100.0 + 150.0 * index as f64, 300.4]));
+    offer_row(&press_box_reply(row)).unwrap();
+
+    let mut raised = std::array::from_fn(|index| json!([100.0 + 150.0 * index as f64, 300.4]));
+    raised[2] = json!([400.0, 301.0]);
+    assert_eq!(
+        offer_row(&press_box_reply(raised)).unwrap_err().to_string(),
+        "The six offers must stand on one baseline"
+    );
+}
+
+#[test]
+fn an_offer_without_a_position_fails_instead_of_counting_as_a_baseline() {
+    // Six missing positions agree with one another, so only a refusal catches them.
+    assert_eq!(
+        offer_row(&press_box_reply(std::array::from_fn(|_| Value::Null)))
+            .unwrap_err()
+            .to_string(),
+        "Offer inspect-slot-1 reports no position"
+    );
 }

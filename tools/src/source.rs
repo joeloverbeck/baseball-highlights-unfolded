@@ -36,6 +36,16 @@ fn git(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
+/// A new evidence directory named `{prefix}` and eight random characters, as
+/// Python's `tempfile.mkdtemp(prefix=…)` made it, kept after the run.
+pub fn evidence_directory(prefix: &str) -> Result<PathBuf> {
+    Ok(tempfile::Builder::new()
+        .prefix(prefix)
+        .rand_bytes(8)
+        .tempdir()?
+        .keep())
+}
+
 /// The game a run launches and the `source.txt` line that names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Executable {
