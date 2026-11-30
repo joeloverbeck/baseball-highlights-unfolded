@@ -7,9 +7,9 @@ mod common;
 
 use baseball_tools::{
     checks::GOLD,
-    market::{FaceBox, PAPER, annotation, card_boxes, offer_row},
+    market::{Band, FaceBox, PAPER, annotation, card_boxes, offer_row},
 };
-use common::{built, grade};
+use common::{built, paint, verdicts};
 use image::{Rgb, RgbImage};
 use serde_json::{Value, json};
 
@@ -27,12 +27,6 @@ fn press_box(bottom: u32, faces: u32) -> RgbImage {
         }
     }
     image
-}
-
-fn paint(image: &mut RgbImage, y: u32, xs: std::ops::Range<u32>, colour: [u8; 3]) {
-    for x in xs {
-        image.put_pixel(x, y, Rgb(colour));
-    }
 }
 
 #[test]
@@ -66,27 +60,24 @@ fn six_faces_on_two_rows_far_enough_apart_are_the_offer_row() {
 fn help_and_sign_are_read_in_their_bands_beneath_a_face() {
     let mut image = press_box(300, 6);
     let face = card_boxes(&image).unwrap()[1];
-    assert_eq!(annotation(&image, face, 1.0, PAPER, false), None);
+    assert_eq!(annotation(&image, face, 1.0, PAPER, Band::HELP), None);
     // Help paper as wide as the face, beside it, 27 to 56 pixels below its bottom.
     paint(&mut image, 330, 420..540, PAPER);
     assert_eq!(
-        annotation(&image, face, 1.0, PAPER, false),
+        annotation(&image, face, 1.0, PAPER, Band::HELP),
         Some((480, 338))
     );
     // A Sign action at least half the face wide, within its columns, 51 to 90 below.
     paint(&mut image, 389, 260..320, GOLD);
-    assert_eq!(annotation(&image, face, 1.0, GOLD, true), Some((290, 397)));
+    assert_eq!(
+        annotation(&image, face, 1.0, GOLD, Band::ACTION),
+        Some((290, 397))
+    );
     // Outside the band, or narrower than half the face, it is not the action.
     let mut narrow = press_box(300, 6);
     paint(&mut narrow, 390, 260..300, GOLD);
     paint(&mut narrow, 340, 260..340, GOLD);
-    assert_eq!(annotation(&narrow, face, 1.0, GOLD, true), None);
-}
-
-/// `baseball-tools frame-check check --accept accept --reject reject`.
-fn check(check: &str, accept: &str, reject: &str) -> (i32, String) {
-    let (status, stdout, _) = grade(&[check, "--accept", accept, "--reject", reject]);
-    (status, stdout)
+    assert_eq!(annotation(&narrow, face, 1.0, GOLD, Band::ACTION), None);
 }
 
 #[test]
@@ -100,7 +91,7 @@ fn frame_check_grades_the_offer_row() {
         .save(scratch.path().join("five.png"))
         .unwrap();
 
-    let (status, stdout) = check(
+    let (status, stdout) = verdicts(
         "market.card_boxes",
         &format!("{base}/at-rest.png"),
         &format!("{base}/five.png"),
@@ -138,7 +129,7 @@ fn frame_check_grades_a_finished_render_by_its_header_and_footer() {
     headless.put_pixel(10, 20, BACKGROUND);
     headless.save(scratch.path().join("headless.png")).unwrap();
 
-    let (status, stdout) = check(
+    let (status, stdout) = verdicts(
         "market.rendered",
         &format!("{base}/[fp]*.png"),
         &format!("{base}/[hu]*.png"),

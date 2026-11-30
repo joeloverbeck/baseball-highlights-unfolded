@@ -4,45 +4,14 @@
 //! the opening, (36, 60, 64) at (51, 208) on the completed matchup, and, from
 //! `native_signing.py`, frame runs below 53 % of the height and the Finish paper
 //! (235, 214, 176) on row `round(76 × 1.111…)` = 84.
+mod common;
+
+use common::{built, paint, verdicts, window};
 use image::{Rgb, RgbImage};
-use std::{fs, process::Command};
-
-const BACKGROUND: Rgb<u8> = Rgb([12, 32, 36]);
-
-fn grade(check: &str, accept: &str, reject: &str) -> (i32, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
-        .args(["frame-check", check, "--accept", accept, "--reject", reject])
-        .output()
-        .unwrap();
-    (
-        output.status.code().unwrap(),
-        String::from_utf8(output.stdout).unwrap(),
-    )
-}
-
-fn evidence() -> tempfile::TempDir {
-    let scratch = tempfile::tempdir().unwrap();
-    fs::write(
-        scratch.path().join("source.txt"),
-        "commit 0123456789abcdef0123456789abcdef01234567\n",
-    )
-    .unwrap();
-    scratch
-}
-
-fn window() -> RgbImage {
-    RgbImage::from_pixel(1280, 800, BACKGROUND)
-}
-
-fn paint(image: &mut RgbImage, y: u32, xs: std::ops::Range<u32>, colour: [u8; 3]) {
-    for x in xs {
-        image.put_pixel(x, y, Rgb(colour));
-    }
-}
 
 #[test]
 fn the_opening_waits_for_a_lit_sf_first_button() {
-    let scratch = evidence();
+    let scratch = built();
     let base = scratch.path().display();
     let mut lit = window();
     lit.put_pixel(966, 628, Rgb([231, 0, 0]));
@@ -55,7 +24,7 @@ fn the_opening_waits_for_a_lit_sf_first_button() {
     below.put_pixel(966, 641, Rgb([255, 0, 0]));
     below.save(scratch.path().join("below.png")).unwrap();
 
-    let (status, stdout) = grade(
+    let (status, stdout) = verdicts(
         "buy_round.opening",
         &format!("{base}/lit.png"),
         &format!("{base}/[bd]*.png"),
@@ -75,7 +44,7 @@ fn the_opening_waits_for_a_lit_sf_first_button() {
 
 #[test]
 fn round_history_replaces_the_completed_matchup() {
-    let scratch = evidence();
+    let scratch = built();
     let base = scratch.path().display();
     let mut finished = window();
     finished.put_pixel(51, 208, Rgb([36, 60, 64]));
@@ -87,7 +56,7 @@ fn round_history_replaces_the_completed_matchup() {
     let finished_png = format!("{base}/finished.png");
     let history_png = format!("{base}/history.png");
     assert_eq!(
-        grade("buy_round.finished", &finished_png, &history_png),
+        verdicts("buy_round.finished", &finished_png, &history_png),
         (
             0,
             format!(
@@ -98,7 +67,7 @@ fn round_history_replaces_the_completed_matchup() {
         )
     );
     assert_eq!(
-        grade("buy_round.history", &history_png, &finished_png),
+        verdicts("buy_round.history", &history_png, &finished_png),
         (
             0,
             format!(
@@ -136,7 +105,7 @@ fn demotion_board(replenished: bool, buttons: u32) -> RgbImage {
 
 #[test]
 fn the_pending_demotion_and_its_finish_row_are_graded_at_the_routes_size() {
-    let scratch = evidence();
+    let scratch = built();
     let base = scratch.path().display();
     demotion_board(true, 2)
         .save(scratch.path().join("pending.png"))
@@ -150,7 +119,7 @@ fn the_pending_demotion_and_its_finish_row_are_graded_at_the_routes_size() {
     let pending = format!("{base}/pending.png");
 
     assert_eq!(
-        grade(
+        verdicts(
             "signing.pending_demotion",
             &pending,
             &format!("{base}/unreplenished.png")
@@ -165,7 +134,7 @@ fn the_pending_demotion_and_its_finish_row_are_graded_at_the_routes_size() {
         )
     );
     assert_eq!(
-        grade(
+        verdicts(
             "signing.finish_buttons",
             &pending,
             &format!("{base}/one-button.png")

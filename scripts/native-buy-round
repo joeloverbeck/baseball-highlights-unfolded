@@ -9,8 +9,6 @@ for dependency in Xvfb xvfb-run xauth xdotool; do
     fi
 done
 
-script=
-screen=1440x900x24
 deadline=10m
 
 # Run Rust harness route $1 on an isolated "$2"-sized X11 screen; the rest are its flags.
@@ -66,12 +64,9 @@ elif [ "${1-}" = --order ]; then
     shift
     # The Rust harness (#117) replaces scripts/native_purchase_order.py here.
     rust order 4096x2304 "$@"
-fi
-
-if [ -z "$script" ]; then
+else
     # The Rust harness (#118) replaces scripts/native_buy_round.py's route here.
-    exec timeout "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 $screen -dpi 96" \
-        cargo run --locked --quiet -p baseball-tools -- buy-round "$@"
+    rust buy-round 1440x900 "$@"
 fi
 
 exec timeout "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 $screen -dpi 96" \

@@ -8,16 +8,15 @@
 //! Finish row's buttons; the help and Sign action beneath each face measured on
 //! `sf-opening.png` and `ny-opening.png`; and Send to Minors beneath each face
 //! measured on `sf-pending.png` and `ny-pending.png`.
-use baseball_tools::{
-    checks::GOLD,
-    market::{PAPER, annotation, card_boxes},
-    signing::{demotion_action, finish_buttons},
-};
-use std::{env, path::Path};
+mod common;
 
-fn point(found: Option<(i64, i64)>) -> String {
-    found.map_or("None".to_owned(), |(x, y)| format!("({x}, {y})"))
-}
+use baseball_tools::{
+    checks::{GOLD, scale},
+    market::{Band, PAPER, annotation, card_boxes},
+    signing::finish_buttons,
+};
+use common::point;
+use std::{env, path::Path};
 
 #[test]
 #[ignore = "needs a retained default Buy Round evidence directory"]
@@ -45,8 +44,7 @@ fn retained_captures_print_the_routes_readings() {
     captures.sort();
     for capture in captures {
         let image = image::open(&capture).unwrap().to_rgb8();
-        let (width, height) = image.dimensions();
-        let scale = f64::min(f64::from(width) / 1080.0, f64::from(height) / 720.0);
+        let scale = scale(image.dimensions());
         let name = capture.file_name().unwrap().to_string_lossy();
         let finish: Vec<_> = finish_buttons(&image, scale)
             .into_iter()
@@ -58,8 +56,8 @@ fn retained_captures_print_the_routes_readings() {
                 println!(
                     "reading {name} {source} face {}: help {} sign {}",
                     index + 1,
-                    point(annotation(&image, face, scale, PAPER, false)),
-                    point(annotation(&image, face, scale, GOLD, true)),
+                    point(annotation(&image, face, scale, PAPER, Band::HELP)),
+                    point(annotation(&image, face, scale, GOLD, Band::ACTION)),
                 );
             }
         }
@@ -68,7 +66,7 @@ fn retained_captures_print_the_routes_readings() {
                 println!(
                     "reading {name} {source} face {}: send {}",
                     index + 1,
-                    point(demotion_action(&image, face, scale, GOLD)),
+                    point(annotation(&image, face, scale, GOLD, Band::DEMOTION)),
                 );
             }
         }

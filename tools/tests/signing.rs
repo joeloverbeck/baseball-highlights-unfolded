@@ -8,11 +8,10 @@ mod common;
 use baseball_tools::{
     buy_round::Team,
     checks::GOLD,
-    market::{FOCUS, FRAME, FaceBox, card_boxes},
+    market::{Band, FOCUS, FRAME, FaceBox, annotation, card_boxes},
     pillow::resize_bilinear,
     signing::{
-        FINISH, check_face_down, demotion_action, face_down_differences, finish_buttons,
-        secondary_offer_faces,
+        FINISH, check_face_down, face_down_differences, finish_buttons, secondary_offer_faces,
     },
 };
 use common::{built, grade};
@@ -71,8 +70,11 @@ fn send_to_minors_is_read_in_its_band_beneath_a_face() {
     let image = frame(520);
     let first = card_boxes(&image).unwrap()[0];
     assert_eq!(first, face(100, 100, 220, 300));
-    assert_eq!(demotion_action(&image, first, 1.0, GOLD), Some((155, 338)));
-    assert_eq!(demotion_action(&image, first, 1.0, FOCUS), None);
+    assert_eq!(
+        annotation(&image, first, 1.0, GOLD, Band::DEMOTION),
+        Some((155, 338))
+    );
+    assert_eq!(annotation(&image, first, 1.0, FOCUS, Band::DEMOTION), None);
 }
 
 #[test]

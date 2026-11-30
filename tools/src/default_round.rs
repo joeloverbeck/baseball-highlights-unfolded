@@ -9,21 +9,17 @@
 //! of the market and the demotion board come from `native_market.py` and
 //! `native_signing.py`. Nothing comes from the game's layout.
 use crate::{
-    buy_round::{MODE, TITLE, position},
-    checks::{GOLD, Part, pixel},
-    desktop::{self, Desktop, GAME_SIZE, Launch},
-    market::{CARD_BOXES, FaceBox, PAPER, annotation, card_boxes},
-    signing::{FINISH_BUTTONS, PENDING_DEMOTION, demotion_action, finish_buttons},
+    buy_round::{MODE, Run, TITLE, Team, at, last, list, payload, position},
+    checks::{GOLD, Part, pixel, scale},
+    desktop::{self, Desktop, GAME_SIZE},
+    market::{Band, CARD_BOXES, FaceBox, PAPER, annotation, card_boxes},
+    signing::{FINISH_BUTTONS, PENDING_DEMOTION, finish_buttons},
     source::{Executable, evidence_directory},
     wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::ExitCode,
-};
+use serde_json::json;
+use std::{fs, path::PathBuf, process::ExitCode};
 
 const LAUNCHER: &str = "scripts/native-buy-round";
 // Purchase order and completion use the ordinary launch at 96 DPI.
@@ -49,6 +45,9 @@ pub const HISTORY: &[Part] = &[("history over the matchup", |image| {
 })];
 
 #[derive(clap::Args)]
+#[command(
+    after_help = "Use scripts/native-buy-round --game-two to replay the opening on both interfaces."
+)]
 pub struct Args {
     /// Path to the audited owner-local collection
     #[arg(long)]
@@ -65,14 +64,12 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let executable = Executable::select(args.executable.as_deref(), None)?;
     executable.record(&evidence)?;
     Smoke {
-        executable: &executable.path,
-        assets: args.assets.as_deref(),
         save: evidence.join("series.json"),
-        evidence: &evidence,
-        scale: f64::min(
-            f64::from(GAME_SIZE.0) / 1080.0,
-            f64::from(GAME_SIZE.1) / 720.0,
-        ),
+        run: Run {
+            executable: &executable.path,
+            assets: args.assets.as_deref(),
+            evidence,
+        },
     }
     .run()?;
     println!(
@@ -81,60 +78,43 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `value` at `pointer`, failing when it is missing, as Python's `KeyError` and
-/// `IndexError` did.
-fn at<'a>(value: &'a Value, pointer: &str) -> Result<&'a Value> {
-    value
-        .pointer(pointer)
-        .with_context(|| format!("The save reported no {pointer}"))
+/// What `read_offer` waits for beneath the face it presses.
+#[derive(Clone, Copy)]
+enum Offer {
+    /// The offer's help, on `PAPER`.
+    Help,
+    /// Its Sign action, in `GOLD`.
+    Sign,
 }
 
-fn list<'a>(value: &'a Value, pointer: &str) -> Result<&'a Vec<Value>> {
-    at(value, pointer)?
-        .as_array()
-        .with_context(|| format!("The save reported no list at {pointer}"))
-}
-
-/// The identity of the last card in the list at `pointer`, Python's `[-1]["identity"]`.
-fn last_identity<'a>(value: &'a Value, pointer: &str) -> Result<&'a Value> {
-    let card = list(value, pointer)?
-        .last()
-        .with_context(|| format!("The save reported an empty {pointer}"))?;
-    at(card, "/identity")
-}
-
-/// The save's `payload`, Python's `record(save)`.
-fn record(save: &Path) -> Result<Value> {
-    let mut record: Value = serde_json::from_slice(&fs::read(save)?)
-        .with_context(|| format!("Cannot read the save {}", save.display()))?;
-    record
-        .get_mut("payload")
-        .map(Value::take)
-        .context("The save reported no /payload")
+impl Offer {
+    /// The run's colour, its band and the part a timeout names.
+    fn reading(self) -> ([u8; 3], Band, &'static str) {
+        match self {
+            Self::Help => (PAPER, Band::HELP, "help"),
+            Self::Sign => (GOLD, Band::ACTION, "Sign action"),
+        }
+    }
 }
 
 struct Smoke<'a> {
-    executable: &'a Path,
-    assets: Option<&'a Path>,
-    evidence: &'a Path,
+    run: Run<'a>,
     save: PathBuf,
-    scale: f64,
 }
 
 impl Smoke<'_> {
-    fn launch(&self, log: &str, seat: Option<&str>) -> Result<Desktop> {
-        let log = self.evidence.join(log);
-        let launch = Launch::new(self.executable, &self.save, &log, TITLE)
-            .mode(MODE)
-            .assets(self.assets);
+    /// Python's `launch(…, seat=…)`: no window move, and a seat only for NY.
+    fn launch(&self, log: &str, seat: Option<Team>) -> Result<Desktop> {
+        let log = self.run.evidence.join(log);
+        let launch = self.run.game(MODE, TITLE, &self.save, &log);
         Desktop::launch(match seat {
-            Some(seat) => launch.seat(seat),
+            Some(team) => launch.seat(team.name()),
             None => launch,
         })
     }
 
     fn png(&self, name: &str) -> PathBuf {
-        self.evidence.join(format!("{name}.png"))
+        self.run.evidence.join(format!("{name}.png"))
     }
 
     fn bytes(&self) -> Result<Vec<u8>> {
@@ -153,18 +133,16 @@ impl Smoke<'_> {
         card_boxes(&frame).context("Six framed faces must share one readable row")
     }
 
-    /// Press `face`, then wait for its help (`PAPER`) or Sign action (`GOLD`,
-    /// `action`) and return where it is.
+    /// Press `face`, then wait for `offer` beneath it and return where it is.
     fn read_offer(
         &self,
         desktop: &Desktop,
         face: FaceBox,
         name: &str,
-        colour: [u8; 3],
-        action: bool,
+        offer: Offer,
     ) -> Result<(i64, i64)> {
-        let read = |image: &_| annotation(image, face, self.scale, colour, action);
-        let part = if action { "Sign action" } else { "help" };
+        let (colour, band, part) = offer.reading();
+        let read = |image: &_| annotation(image, face, scale(GAME_SIZE), colour, band);
         desktop.press_directly(face.center())?;
         let frame = desktop.capture_until(GAME_SIZE, &self.png(name), |image| {
             read(image).is_none().then_some(part)
@@ -177,12 +155,13 @@ impl Smoke<'_> {
         card_boxes(&frame).context("Six framed faces must share one readable row")
     }
 
-    /// Demote the second In Play face, require `expected` to reach the Minor Leagues,
-    /// then finish buying.
-    fn demote_and_pass(&self, desktop: &Desktop, seat: &str, expected: &str) -> Result<()> {
+    /// Demote `team`'s second In Play face, require `expected` to reach its Minor
+    /// Leagues, then finish buying.
+    fn demote_and_pass(&self, desktop: &Desktop, team: Team, expected: &str) -> Result<()> {
+        let seat = team.name();
         let face = self.pending_faces(desktop, &format!("{seat}-pending"))?[1];
         desktop.press_directly(face.center())?;
-        let send = |image: &_| demotion_action(image, face, self.scale, GOLD);
+        let send = |image: &_| annotation(image, face, scale(GAME_SIZE), GOLD, Band::DEMOTION);
         let frame =
             desktop.capture_until(GAME_SIZE, &self.png(&format!("{seat}-demotion")), |image| {
                 send(image).is_none().then_some("Send to Minors")
@@ -194,12 +173,9 @@ impl Smoke<'_> {
             &format!("{seat} to finish its demotion"),
         )?;
         let position = position(&self.save)?;
-        let club = at(
-            &position,
-            if seat == "sf" { "/clubs/0" } else { "/clubs/1" },
-        )?;
+        let club = at(&position, &format!("/clubs/{}", team.index()))?;
         ensure!(
-            *last_identity(club, "/minor_leagues")? == expected,
+            *at(last(club, "/minor_leagues")?, "/identity")? == expected,
             "The selected card was not demoted"
         );
         ensure!(
@@ -212,7 +188,7 @@ impl Smoke<'_> {
             FINISH_BUTTONS,
             None,
         )?;
-        let finish = *finish_buttons(&frame, self.scale)
+        let finish = *finish_buttons(&frame, scale(GAME_SIZE))
             .first()
             .context("No Finish buying button")?;
         desktop.press_directly(finish)
@@ -220,7 +196,7 @@ impl Smoke<'_> {
 
     fn run(&self) -> Result<()> {
         let desktop = self.launch("first.log", None)?;
-        let series = at(&record(&self.save)?, "/series")?.clone();
+        let series = at(&payload(&self.save)?, "/series")?.clone();
         let before = position(&self.save)?;
         ensure!(
             *at(&before, "/phase")? == "Order" && *at(&before, "/balances")? == json!([6, 7]),
@@ -228,11 +204,11 @@ impl Smoke<'_> {
         );
         desktop.capture_when(GAME_SIZE, &self.png("opening"), OPENING, None)?;
         desktop.click(SF_FIRST, 1)?;
-        self.wait_until("/buyer", "san_francisco", "SF to buy first")?;
+        self.wait_until("/buyer", Team::Sf.buyer(), "SF to buy first")?;
         let offers = self.market_faces(&desktop, "sf-opening")?;
         let initial = self.bytes()?;
-        self.read_offer(&desktop, offers[1], "rizzuto", PAPER, false)?;
-        let sign_foxx = self.read_offer(&desktop, offers[4], "foxx", GOLD, true)?;
+        self.read_offer(&desktop, offers[1], "rizzuto", Offer::Help)?;
+        let sign_foxx = self.read_offer(&desktop, offers[4], "foxx", Offer::Sign)?;
         ensure!(
             self.bytes()? == initial,
             "Inspection changed the saved series"
@@ -251,7 +227,7 @@ impl Smoke<'_> {
             "Expected $2 and Mickey Maris in slot 5"
         );
         ensure!(
-            *last_identity(&after, "/clubs/0/lineup")? == "FA-065",
+            *at(last(&after, "/clubs/0/lineup")?, "/identity")? == "FA-065",
             "Foxx did not top SF's Lineup"
         );
         self.pending_faces(&desktop, "refill")?;
@@ -264,16 +240,16 @@ impl Smoke<'_> {
             "The resumed save differs from the pending demotion"
         );
         ensure!(
-            *at(&record(&self.save)?, "/series")? == series,
+            *at(&payload(&self.save)?, "/series")? == series,
             "Resumed a different series"
         );
-        self.demote_and_pass(&desktop, "sf", "ST-004")?;
-        self.wait_until("/buyer", "new_york", "NY to take over")?;
+        self.demote_and_pass(&desktop, Team::Sf, "ST-004")?;
+        self.wait_until("/buyer", Team::Ny.buyer(), "NY to take over")?;
         desktop.close()?;
 
-        let desktop = self.launch("ny.log", Some("ny"))?;
+        let desktop = self.launch("ny.log", Some(Team::Ny))?;
         let offers = self.market_faces(&desktop, "ny-opening")?;
-        let sign_maris = self.read_offer(&desktop, offers[4], "maris", GOLD, true)?;
+        let sign_maris = self.read_offer(&desktop, offers[4], "maris", Offer::Sign)?;
         desktop.press_directly(sign_maris)?;
         self.wait_until("/phase", "Demotion", "Maris to sign")?;
         let signed = position(&self.save)?;
@@ -283,10 +259,10 @@ impl Smoke<'_> {
             "NY must spend $7 and reveal Babe Bench in slot 5"
         );
         ensure!(
-            *last_identity(&signed, "/clubs/1/lineup")? == "FA-067",
+            *at(last(&signed, "/clubs/1/lineup")?, "/identity")? == "FA-067",
             "Maris did not top NY's Lineup"
         );
-        self.demote_and_pass(&desktop, "ny", "ST-056")?;
+        self.demote_and_pass(&desktop, Team::Ny, "ST-056")?;
         self.wait_until("/phase", "Complete", "both managers to finish")?;
         let complete = position(&self.save)?;
         ensure!(

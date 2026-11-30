@@ -5,15 +5,14 @@
 //! `BASEBALL_MARKET_EVIDENCE=DIR cargo test -p baseball-tools --test market_captures
 //! -- --ignored --nocapture` prints one `reading` line per capture and offer: the
 //! hover and focus outlines, help, Sign, focused help and focused Sign.
+mod common;
+
 use baseball_tools::{
     checks::{GOLD, pixel, scale},
-    market::{FOCUS, PAPER, annotation, card_boxes},
+    market::{Band, FOCUS, PAPER, annotation, card_boxes},
 };
+use common::point;
 use std::{env, path::Path};
-
-fn point(found: Option<(i64, i64)>) -> String {
-    found.map_or("None".to_owned(), |(x, y)| format!("({x}, {y})"))
-}
 
 #[test]
 #[ignore = "needs a retained --market evidence directory"]
@@ -36,17 +35,17 @@ fn retained_captures_print_the_routes_readings() {
             let name = capture.file_name().unwrap().to_string_lossy();
             for (index, &card) in boxes.iter().enumerate() {
                 let outline = |colour| pixel(&image, card.top_center()) == Some(colour);
-                let read = |colour, action| point(annotation(&image, card, scale, colour, action));
+                let read = |colour, band| point(annotation(&image, card, scale, colour, band));
                 println!(
                     "reading {size}/{name} offer {}: hover {} focus {} help {} sign {} \
                      focused-help {} focused-sign {}",
                     index + 1,
                     if outline(GOLD) { "True" } else { "False" },
                     if outline(FOCUS) { "True" } else { "False" },
-                    read(PAPER, false),
-                    read(GOLD, true),
-                    read(FOCUS, false),
-                    read(FOCUS, true),
+                    read(PAPER, Band::HELP),
+                    read(GOLD, Band::ACTION),
+                    read(FOCUS, Band::HELP),
+                    read(FOCUS, Band::ACTION),
                 );
             }
         }

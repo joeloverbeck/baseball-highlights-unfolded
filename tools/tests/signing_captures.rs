@@ -9,21 +9,20 @@
 //! beneath its slot-five face and Send to Minors (gold and focused) beneath its first
 //! two demotion faces, and each seat's face-down differences. Then the motion of each
 //! demotion and the recovered SF Scorecard rows.
+mod common;
+
 use baseball_tools::{
     buy_round::Team,
     checks::{GOLD, scale},
-    market::{FOCUS, FaceBox, annotation, card_boxes},
+    market::{Band, FOCUS, FaceBox, annotation, card_boxes},
     signing::{
-        demotion_action, face_down_differences, faces_kept, finish_buttons, moved, scorecard_rows,
+        face_down_differences, faces_kept, finish_buttons, moved, scorecard_rows,
         secondary_offer_faces,
     },
 };
+use common::point;
 use image::RgbImage;
 use std::{env, path::Path};
-
-fn point(found: Option<(i64, i64)>) -> String {
-    found.map_or("None".to_owned(), |(x, y)| format!("({x}, {y})"))
-}
 
 fn faces(found: Option<Vec<FaceBox>>) -> String {
     found.map_or("None".to_owned(), |faces| {
@@ -78,14 +77,14 @@ fn retained_captures_print_the_routes_readings() {
                 let seat = team.name();
                 println!(
                     "sign {seat} {name}: gold {} focus {}",
-                    point(annotation(&image, sign_face, scale, GOLD, true)),
-                    point(annotation(&image, sign_face, scale, FOCUS, true)),
+                    point(annotation(&image, sign_face, scale, GOLD, Band::ACTION)),
+                    point(annotation(&image, sign_face, scale, FOCUS, Band::ACTION)),
                 );
                 for (index, face) in pending.iter().take(2).enumerate() {
                     println!(
                         "demote {seat} {name} face {index}: gold {} focus {}",
-                        point(demotion_action(&image, *face, scale, GOLD)),
-                        point(demotion_action(&image, *face, scale, FOCUS)),
+                        point(annotation(&image, *face, scale, GOLD, Band::DEMOTION)),
+                        point(annotation(&image, *face, scale, FOCUS, Band::DEMOTION)),
                     );
                 }
                 if card_boxes(&image).is_some() {
@@ -108,7 +107,7 @@ fn retained_captures_print_the_routes_readings() {
         let face = card_boxes(&rest).unwrap()[0];
         println!(
             "scorecard {size} action: {}",
-            point(demotion_action(&help, face, scale, GOLD))
+            point(annotation(&help, face, scale, GOLD, Band::DEMOTION))
         );
         for (shown, top) in scorecard_rows(&help, face, scale)
             .into_iter()

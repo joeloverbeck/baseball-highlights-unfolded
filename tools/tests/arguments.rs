@@ -60,6 +60,18 @@ fn the_default_buy_round_takes_only_the_python_routes_flags() {
 }
 
 #[test]
+fn the_default_buy_round_help_closes_with_the_python_routes_epilog() {
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args(["buy-round", "--help"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(String::from_utf8(output.stdout).unwrap().ends_with(
+        "\nUse scripts/native-buy-round --game-two to replay the opening on both interfaces.\n"
+    ));
+}
+
+#[test]
 fn signing_takes_only_the_python_routes_flags() {
     assert!(refuse(&["signing", "--seats-only"]).contains("unexpected argument '--seats-only'"));
     assert!(refuse(&["signing", "--executable"]).contains("a value is required for '--executable"));
