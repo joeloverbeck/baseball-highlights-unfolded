@@ -84,7 +84,7 @@ If Xvfb reports `failed to bind listener` or `Cannot establish any listening soc
 
 Set `BASEBALL_NATIVE_TIMINGS=1` when investigating a slow native replay. The smoke output reports elapsed wall-clock time for manager readiness, windows, expected frames, and save checks, including waits that time out.
 
-Run `scripts/native-buy-round --game-one` for both seeded Home assignments, private setup, read-only inspections, regulation and the Visitor Save. It captures a rendered seed-0 opening, reopens NY’s pending Glove, and reaches the actual Save decision. It compares both manager seats with desktop clicks at 1080 × 720, 1280 × 800 and 3840 × 2160 for declining, drawing blind, using an On Deck Glove, and cycling a card in a 2–2 tie. The Glove check detects projection text spilling below the hit boxes.
+Run `scripts/native-buy-round --game-one` for both seeded Home assignments, private setup, read-only inspections, regulation and the Visitor Save. It captures a rendered seed-0 opening, reopens NY’s pending Glove, and reaches the actual Save decision. It compares both manager seats with desktop clicks at 1080 × 720, 1280 × 800 and 3840 × 2160 for declining, drawing blind, using an On Deck Glove, and cycling a card in a 2–2 tie. The tie case checks that both seats reach the extra-inning commitment with **Commit from hand** and **Pinch hit** disabled; the other three cases check the final Scorebook. The Glove check detects projection text spilling below the hit boxes.
 
 For a single Visitor Save route, run `scripts/native-buy-round --game-one --save-case on-deck --size 1080x720`. The available cases are `decline`, `lineup`, `on-deck`, and `tie`.
 
