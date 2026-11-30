@@ -1,0 +1,3 @@
+# Subagent launches in Codex
+
+Before launching, relaunching or resuming any subagent, present each job, recommended GPT-6.2 Sol model and effort, and explain effects on evidence. Ask for both settings for each agent together and wait. Recommend Astra only when warranted. For Astra, list named agents and efforts, then request the entire reply `Confirm Astra for this batch` without punctuation in its own code block. Wait for it. Explicitly pass the chosen model and effort. Start fresh with a concise brief if settings differ or a fork would inherit them. Continue inline if the client cannot set both. Report a launch only after success. Each later Astra batch needs fresh confirmation.
