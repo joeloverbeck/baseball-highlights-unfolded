@@ -1,103 +1,52 @@
-//! Focused X11 replay of the Harbor Arcade framing accepted in #80.
+//! `scripts/native-stadium --camera`: focused X11 replay of the Harbor Arcade framing
+//! accepted in #80. It sets up its two positions with the rules library and finds the
+//! park in each frame by its clear sky, never from the game's layout code.
+use crate::{
+    desktop::{Desktop, Launch, xdotool},
+    source, wait,
+};
+use anyhow::{Result, anyhow, bail};
 use baseball_highlights_unfolded::{Action, Decision, Game, Seat};
 use image::{Rgb, RgbImage, imageops};
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+    process::ExitCode,
+    time::Duration,
 };
 use tempfile::Builder;
+use unfolded_dev_tools::{digest, process::pause};
 use x11rb::{
-    connection::Connection,
-    protocol::xproto::{ConnectionExt, ImageFormat, ImageOrder},
-    rust_connection::RustConnection,
+    connection::Connection, protocol::xproto::ImageOrder, rust_connection::RustConnection,
 };
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-const COMPACT: (u16, u16) = (1080, 720);
-const WIDE: (u16, u16) = (3756, 2074);
+const TITLE: &str = "Baseball Highlights / Expert Game 1";
+const COMPACT: (u32, u32) = (1080, 720);
+const WIDE: (u32, u32) = (3756, 2074);
 const SKY: [u8; 3] = [42, 74, 83];
+const TIMEOUT: Duration = Duration::from_secs(15);
 
-fn output(command: &mut Command) -> Result<String> {
-    let output = command.output()?;
-    if !output.status.success() {
-        return Err(format!("{command:?}: {}", String::from_utf8_lossy(&output.stderr)).into());
-    }
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+#[derive(clap::Args)]
+pub struct Args {
+    /// An already built desktop binary to test instead of building one
+    #[arg(long)]
+    binary: Option<PathBuf>,
+    /// The audited owner-local art collection
+    #[arg(long)]
+    assets: Option<PathBuf>,
 }
 
-fn xdotool(args: &[&str]) -> Result<String> {
-    output(Command::new("xdotool").args(args))
-}
-
-fn wait_for<T>(description: &str, mut probe: impl FnMut() -> Result<Option<T>>) -> Result<T> {
-    let start = Instant::now();
-    let result = loop {
-        match probe() {
-            Ok(Some(value)) => break Ok(value),
-            Ok(None) if start.elapsed() < Duration::from_secs(15) => {
-                thread::sleep(Duration::from_millis(150));
-            }
-            Ok(None) => break Err(format!("Timed out waiting for {description}").into()),
-            Err(error) => break Err(error),
-        }
+pub fn run(args: Args) -> Result<ExitCode> {
+    let binary = match args.binary {
+        Some(path) => path.canonicalize()?,
+        None => source::build()?,
     };
-    if env::var("BASEBALL_NATIVE_TIMINGS").as_deref() == Ok("1") {
-        println!(
-            "Waited {:.3} s for {description}",
-            start.elapsed().as_secs_f32()
-        );
-    }
-    result
+    review(&binary, args.assets.as_deref())?;
+    Ok(ExitCode::SUCCESS)
 }
 
-struct Desktop(Child);
-
-impl Drop for Desktop {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-}
-
-impl Desktop {
-    fn open(binary: &Path, assets: Option<&Path>, save: &Path, log: &Path) -> Result<(Self, u32)> {
-        let mut command = Command::new(binary);
-        command.args(["--seat", "sf", "--save"]).arg(save);
-        if let Some(assets) = assets {
-            command.arg("--assets").arg(assets);
-        }
-        let stdout = fs::File::create(log)?;
-        let mut desktop = Self(
-            command
-                .env_remove("WAYLAND_DISPLAY")
-                .stdout(Stdio::from(stdout.try_clone()?))
-                .stderr(Stdio::from(stdout))
-                .spawn()?,
-        );
-        let pid = desktop.0.id().to_string();
-        let window: u32 = wait_for(&format!("game window. See {}", log.display()), || {
-            if let Some(status) = desktop.0.try_wait()? {
-                return Err(format!("Game exited with {status}. See {}", log.display()).into());
-            }
-            let result = Command::new("xdotool")
-                .args(["search", "--onlyvisible", "--all", "--pid", &pid])
-                .args(["--name", "^Baseball Highlights / Expert Game 1$"])
-                .output()?;
-            if result.status.success() {
-                Ok(Some(String::from_utf8(result.stdout)?.trim().parse()?))
-            } else {
-                Ok(None)
-            }
-        })?;
-        xdotool(&["windowfocus", "--sync", &window.to_string()])?;
-        Ok((desktop, window))
-    }
+fn wait_for<T>(description: &str, probe: impl FnMut() -> Result<Option<T>>) -> Result<T> {
+    wait::wait_for(description, TIMEOUT, probe)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -186,44 +135,22 @@ fn outline(frame: &RgbImage) -> Option<Bounds> {
 }
 
 struct View<'a> {
-    display: &'a RustConnection,
-    window: u32,
-    size: (u16, u16),
+    desktop: &'a Desktop,
+    size: (u32, u32),
     evidence: &'a Path,
 }
 
 impl View<'_> {
     fn frame(&self) -> Result<RgbImage> {
-        let (width, height) = self.size;
-        let reply = self
-            .display
-            .get_image(
-                ImageFormat::Z_PIXMAP,
-                self.window,
-                0,
-                0,
-                width,
-                height,
-                u32::MAX,
-            )?
-            .reply()?;
-        if reply.depth != 24 || reply.data.len() != usize::from(width) * usize::from(height) * 4 {
-            return Err("Expected a 24-bit Xvfb view with 32-bit pixels".into());
-        }
-        let pixels = reply
-            .data
-            .chunks_exact(4)
-            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0]]);
-        RgbImage::from_raw(u32::from(width), u32::from(height), pixels.collect())
-            .ok_or_else(|| "Incomplete X11 window capture".into())
+        self.desktop.frame(self.size)
     }
 
     fn capture(&self, name: &str, park: Bounds) -> Result<Bounds> {
-        thread::sleep(Duration::from_millis(400));
+        pause(Duration::from_millis(400))?;
         let frame = park.crop(&self.frame()?);
         let path = self.evidence.join(format!("{name}.png"));
         frame.save(&path)?;
-        let shape = outline(&frame).ok_or("No stadium outline")?;
+        let shape = outline(&frame).ok_or_else(|| anyhow!("No stadium outline"))?;
         let margins = [
             shape.left,
             shape.top,
@@ -240,11 +167,10 @@ impl View<'_> {
                 .into_iter()
                 .any(|margin| margin < (frame.height() / 100).max(2))
         {
-            return Err(format!(
+            bail!(
                 "The park must fill the view with clearance at every edge. See {}",
                 path.display()
-            )
-            .into());
+            );
         }
         Ok(shape)
     }
@@ -280,19 +206,8 @@ fn closest(keys: &[&str]) -> Result<()> {
 }
 
 fn check_view(view: &View<'_>) -> Result<()> {
-    let (width, height) = view.size;
-    let window = view.window.to_string();
-    xdotool(&[
-        "windowsize",
-        "--sync",
-        &window,
-        &width.to_string(),
-        &height.to_string(),
-    ])?;
-    let geometry = view.display.get_geometry(view.window)?.reply()?;
-    if (geometry.width, geometry.height) != view.size {
-        return Err(format!("Expected a {width} × {height} X11 client").into());
-    }
+    let window = view.desktop.window.to_string();
+    view.desktop.resize(view.size)?;
     home()?;
     // A resize can expose a partly drawn frame, so accept the viewport only
     // when two consecutive frames agree on it.
@@ -324,11 +239,10 @@ fn check_view(view: &View<'_>) -> Result<()> {
             let shift =
                 i64::from(bounds.left + bounds.right) - i64::from(centered.left + centered.right);
             if direction * shift * 100 < i64::from(park.width()) * 7 {
-                return Err(format!(
+                bail!(
                     "The {suffix} orbit must move the {label} framing. See {}",
                     view.evidence.display()
-                )
-                .into());
+                );
             }
             if must_center {
                 check_center(park, bounds, view.evidence)?;
@@ -339,11 +253,10 @@ fn check_view(view: &View<'_>) -> Result<()> {
     let shallow = check_limit("Down", "shallow", true)?;
     let steep = check_limit("Up", "steep", false)?;
     if shallow.width() * 100 < initial.width() * 110 || steep.width() * 100 > shallow.width() * 95 {
-        return Err(format!(
+        bail!(
             "Closest shallow zoom must enlarge Home and pull back as tilt rises. See {}",
             view.evidence.display()
-        )
-        .into());
+        );
     }
 
     closest(&["Down"])?;
@@ -368,11 +281,10 @@ fn check_view(view: &View<'_>) -> Result<()> {
         .max()
         .unwrap();
         if max_edge_shift > (park.height() / 100).max(2) {
-            return Err(format!(
+            bail!(
                 "{label} must reproduce its reference framing. See {}",
                 view.evidence.display()
-            )
-            .into());
+            );
         }
     }
     Ok(())
@@ -380,11 +292,10 @@ fn check_view(view: &View<'_>) -> Result<()> {
 
 fn check_center(park: Bounds, shape: Bounds, evidence: &Path) -> Result<()> {
     if shape.top.abs_diff(park.height() - shape.bottom) * 100 > park.height() * 4 {
-        return Err(format!(
+        bail!(
             "Shallow close zoom must stay vertically centered. See {}",
             evidence.display()
-        )
-        .into());
+        );
     }
     Ok(())
 }
@@ -395,19 +306,17 @@ fn review(binary: &Path, assets: Option<&Path>) -> Result<()> {
     let screen = &config.roots[screen];
     if config.image_byte_order != ImageOrder::LSB_FIRST
         || screen.root_depth != 24
-        || screen.width_in_pixels < WIDE.0
-        || screen.height_in_pixels < WIDE.1
+        || u32::from(screen.width_in_pixels) < WIDE.0
+        || u32::from(screen.height_in_pixels) < WIDE.1
     {
-        return Err(
-            "Run through scripts/native-stadium --camera for the isolated Xvfb display".into(),
-        );
+        bail!("Run through scripts/native-stadium --camera for the isolated Xvfb display");
     }
     let evidence = Builder::new()
         .prefix("baseball-native-camera.")
         .tempdir()?
         .keep();
     println!("Camera evidence in {}", evidence.display());
-    let digest = || output(Command::new("sha256sum").arg(binary));
+    let digest = || digest(binary).map(|hash| format!("{hash}  {}", binary.display()));
     let expected_build = digest()?;
     fs::write(
         evidence.join("inputs.sha256"),
@@ -423,11 +332,11 @@ fn review(binary: &Path, assets: Option<&Path>) -> Result<()> {
     }
     let visitor = game.observe(Seat::SanFrancisco);
     let Some(Decision::PlayCard { hand, .. }) = &visitor.decision else {
-        return Err("Expected SF to open the seeded Expert match".into());
+        bail!("Expected SF to open the seeded Expert match");
     };
     let card = hand
         .first()
-        .ok_or("The Visitor must have an opening hand")?
+        .ok_or_else(|| anyhow!("The Visitor must have an opening hand"))?
         .card;
     game.submit(visitor.submission(Action::PlayCard { card }))?;
     for (label, save, sizes) in [
@@ -435,57 +344,29 @@ fn review(binary: &Path, assets: Option<&Path>) -> Result<()> {
         ("regulation", regulation, &[COMPACT, WIDE][..]),
     ] {
         let before = fs::read(&save)?;
-        let (_desktop, window) = Desktop::open(
-            binary,
-            assets,
-            &save,
-            &evidence.join(format!("{label}.log")),
+        let log = evidence.join(format!("{label}.log"));
+        let desktop = Desktop::launch(
+            Launch::new(binary, &save, &log, TITLE)
+                .seat("sf")
+                .assets(assets)
+                .startup(TIMEOUT),
         )?;
         for &size in sizes {
             let directory = evidence.join(format!("{label}-{}x{}", size.0, size.1));
             fs::create_dir(&directory)?;
             check_view(&View {
-                display: &display,
-                window,
+                desktop: &desktop,
                 size,
                 evidence: &directory,
             })?;
         }
         if fs::read(&save)? != before {
-            return Err(format!("Camera controls changed the {label} save").into());
+            bail!("Camera controls changed the {label} save");
         }
     }
     if digest()? != expected_build {
-        return Err("The executable changed during verification".into());
+        bail!("The executable changed during verification");
     }
     println!("Harbor Arcade framing passed on the On Deck desk and in regulation.");
     Ok(())
-}
-
-fn main() -> Result<()> {
-    let (mut binary, mut assets) = (None, None);
-    let mut args = env::args_os().skip(1);
-    while let Some(arg) = args.next() {
-        let path = match arg.to_str() {
-            Some("--binary") => &mut binary,
-            Some("--assets") => &mut assets,
-            Some("--help" | "-h") => {
-                println!(
-                    "Usage: scripts/native-stadium --camera [--binary PATH] [--assets DIRECTORY]"
-                );
-                return Ok(());
-            }
-            _ => return Err(format!("Unknown argument {arg:?}. Use --help.").into()),
-        };
-        *path = Some(PathBuf::from(args.next().ok_or("Expected a path")?));
-    }
-    let binary = match binary {
-        Some(path) => path.canonicalize()?,
-        None => PathBuf::from(output(Command::new("python3").args([
-            "-B",
-            "-c",
-            "import sys; sys.path.insert(0, 'scripts'); from build_game import build; print(build())",
-        ]))?),
-    };
-    review(&binary, assets.as_deref())
 }

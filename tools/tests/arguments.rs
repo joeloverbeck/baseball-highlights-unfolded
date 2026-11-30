@@ -1,0 +1,47 @@
+//! Each route takes the Python route's flags and refuses anything else before it
+//! builds, launches or writes evidence, with argparse's exit status 2.
+use std::process::Command;
+
+fn refuse(args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args(args)
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{args:?}");
+    assert!(output.stdout.is_empty(), "{args:?}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn order_takes_only_the_python_routes_flags() {
+    assert!(refuse(&["order", "--size", "1080x720"]).contains("unexpected argument '--size'"));
+    assert!(refuse(&["order", "--executable"]).contains("a value is required for '--executable"));
+    assert!(refuse(&["order", "--seats-only", "extra"]).contains("unexpected argument 'extra'"));
+}
+
+#[test]
+fn the_camera_takes_a_binary_and_a_collection() {
+    assert!(
+        refuse(&["camera", "--executable", "x"]).contains("unexpected argument '--executable'")
+    );
+}
+
+#[test]
+fn an_unknown_route_is_refused() {
+    assert!(refuse(&["--game-one"]).contains("unexpected argument '--game-one'"));
+}
+
+#[test]
+fn without_a_display_the_order_route_says_how_to_launch() {
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args(["order", "--executable", "/bin/true"])
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Launch through scripts/native-buy-round --order to start the isolated display.\n"
+    );
+}

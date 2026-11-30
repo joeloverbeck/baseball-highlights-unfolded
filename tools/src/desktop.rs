@@ -1,0 +1,399 @@
+//! The ordinary desktop game on the isolated X11 display: launch, find the window
+//! by process, xdotool input, capture through the shared client-window reader and
+//! close through the window manager's close request.
+use crate::{
+    checks::Part,
+    wait::{self, TIMEOUT, wait_for},
+};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use image::RgbImage;
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use unfolded_dev_tools::{
+    process::{Completion, OwnedChild, check_interrupt, pause},
+    window_capture,
+};
+use x11rb::{
+    connection::Connection,
+    protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask, Window},
+    rust_connection::RustConnection,
+};
+
+/// The window every launch opens before a route resizes it.
+pub const GAME_SIZE: (u32, u32) = (1280, 800);
+
+/// Run xdotool, as the Python harness did, refusing a call that takes over five seconds.
+pub fn xdotool(args: &[&str]) -> Result<String> {
+    let output = run(Command::new("xdotool").args(args), Duration::from_secs(5))?;
+    if !output.status.success() {
+        bail!(
+            "xdotool {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+fn run(command: &mut Command, timeout: Duration) -> Result<Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Cannot run {command:?}"))?;
+    let deadline = Instant::now() + timeout;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("{command:?} timed out after {} s", timeout.as_secs());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(child.wait_with_output()?)
+}
+
+/// Refuse to run without the isolated display, or on one smaller than `minimum`.
+pub fn check_display(launcher: &str, minimum: (u32, u32)) -> Result<()> {
+    let display = std::env::var("DISPLAY")
+        .ok()
+        .filter(|display| !display.is_empty())
+        .ok_or_else(|| anyhow!("Launch through {launcher} to start the isolated display."))?;
+    let reach = || -> Result<(RustConnection, (u32, u32))> {
+        let (connection, screen) = RustConnection::connect(Some(&display))?;
+        let root = &connection.setup().roots[screen];
+        let size = (
+            u32::from(root.width_in_pixels),
+            u32::from(root.height_in_pixels),
+        );
+        window_capture::capture(&connection, root.root, 1, 1)?;
+        Ok((connection, size))
+    };
+    let (_, (width, height)) = reach().map_err(|error| {
+        anyhow!("Could not capture the X11 display for {launcher} ({display}): {error:#}")
+    })?;
+    ensure!(
+        width >= minimum.0 && height >= minimum.1,
+        "{launcher} requires a display of at least {}x{}, found {width}x{height} on {display}.",
+        minimum.0,
+        minimum.1
+    );
+    Ok(())
+}
+
+/// The name of the Vulkan adapter the game's log reports, checked against
+/// `WGPU_ADAPTER_NAME` when that is set.
+pub fn vulkan_adapter(log: &Path) -> Result<String> {
+    let text = std::fs::read_to_string(log)?;
+    let marker = "AdapterInfo { name: \"";
+    let name = text
+        .lines()
+        .flat_map(|line| {
+            line.match_indices(marker)
+                .map(move |(at, _)| &line[at + marker.len()..])
+        })
+        .find_map(|rest| {
+            let (name, after) = rest.split_once('"')?;
+            (!name.is_empty() && after.contains("backend: Vulkan")).then_some(name)
+        })
+        .ok_or_else(|| {
+            anyhow!(
+                "Game did not report a Vulkan adapter. See {}",
+                log.display()
+            )
+        })?;
+    if let Ok(requested) = std::env::var("WGPU_ADAPTER_NAME")
+        && !requested.is_empty()
+        && !name.to_lowercase().contains(&requested.to_lowercase())
+    {
+        bail!(
+            "Requested {requested}, game used {name}. See {}",
+            log.display()
+        );
+    }
+    Ok(name.to_owned())
+}
+
+/// How a route launches the desktop game: Python's `launch()` and its defaults. The
+/// default Buy Round route launches with no seat and no window move, so both stay
+/// optional.
+pub struct Launch<'a> {
+    executable: &'a Path,
+    save: &'a Path,
+    log: &'a Path,
+    title: &'a str,
+    mode: &'a [&'a str],
+    seat: Option<&'a str>,
+    assets: Option<&'a Path>,
+    origin: Option<(i32, i32)>,
+    startup: Duration,
+}
+
+impl<'a> Launch<'a> {
+    /// `executable --save save`, its output in `log`, found by the exact window
+    /// `title` (an xdotool name pattern without its anchors) within Python's 12 s.
+    pub fn new(executable: &'a Path, save: &'a Path, log: &'a Path, title: &'a str) -> Self {
+        Self {
+            executable,
+            save,
+            log,
+            title,
+            mode: &[],
+            seat: None,
+            assets: None,
+            origin: None,
+            startup: TIMEOUT,
+        }
+    }
+
+    /// The launch mode, such as `--review-buy-round`.
+    pub fn mode(self, mode: &'a [&'a str]) -> Self {
+        Self { mode, ..self }
+    }
+
+    /// The manager the window plays for, `--seat`.
+    pub fn seat(self, seat: &'a str) -> Self {
+        Self {
+            seat: Some(seat),
+            ..self
+        }
+    }
+
+    /// The owner-local art collection, `--assets`, when one is given.
+    pub fn assets(self, assets: Option<&'a Path>) -> Self {
+        Self { assets, ..self }
+    }
+
+    /// Move the window here and require it to be there.
+    pub fn origin(self, origin: (i32, i32)) -> Self {
+        Self {
+            origin: Some(origin),
+            ..self
+        }
+    }
+
+    /// How long the window may take to appear.
+    pub fn startup(self, startup: Duration) -> Self {
+        Self { startup, ..self }
+    }
+}
+
+/// A running desktop game and its verified window. Dropping it ends the game's
+/// process group.
+pub struct Desktop {
+    connection: RustConnection,
+    pub window: Window,
+    log: PathBuf,
+    game: OwnedChild,
+}
+
+impl Desktop {
+    pub fn launch(launch: Launch<'_>) -> Result<Self> {
+        let (connection, _) = RustConnection::connect(None)
+            .context("Could not connect to the isolated X11 display")?;
+        let mut command = Command::new(launch.executable);
+        command.arg("--save").arg(launch.save).args(launch.mode);
+        if let Some(seat) = launch.seat {
+            command.args(["--seat", seat]);
+        }
+        if let Some(assets) = launch.assets {
+            command.arg("--assets").arg(assets);
+        }
+        let output = File::create(launch.log)?;
+        command
+            .env_remove("WAYLAND_DISPLAY")
+            .env("RUST_LOG", "info")
+            .stdin(Stdio::null())
+            .stdout(output.try_clone()?)
+            .stderr(output);
+        let mut game = OwnedChild::spawn(&mut command).context("Cannot start the game")?;
+        drop(command);
+        let log = launch.log.display();
+        let pid = game.id().to_string();
+        let title = format!("^{}$", launch.title);
+        let window = wait_for(
+            &format!("the game window. See {log}"),
+            launch.startup,
+            || {
+                if let Completion::Exited(status) = game.wait(Duration::ZERO)? {
+                    bail!("Game exited with {status}. See {log}");
+                }
+                let found = run(
+                    Command::new("xdotool").args([
+                        "search",
+                        "--onlyvisible",
+                        "--all",
+                        "--pid",
+                        &pid,
+                        "--name",
+                        &title,
+                    ]),
+                    Duration::from_secs(5),
+                )?;
+                Ok(found
+                    .status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&found.stdout).trim().to_owned()))
+            },
+        )?;
+        println!(
+            "Vulkan adapter ({}) {}",
+            launch.log.file_stem().unwrap_or_default().display(),
+            vulkan_adapter(launch.log)?
+        );
+        if let Some((x, y)) = launch.origin {
+            xdotool(&[
+                "windowmove",
+                "--sync",
+                &window,
+                &x.to_string(),
+                &y.to_string(),
+            ])?;
+        }
+        xdotool(&["windowraise", &window, "windowfocus", "--sync", &window])?;
+        let geometry = xdotool(&["getwindowgeometry", "--shell", &window])?;
+        let field = |key: &str| -> Result<i32> {
+            geometry
+                .lines()
+                .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+                .context("xdotool did not report the window geometry")?
+                .parse()
+                .context("xdotool reported an invalid window geometry")
+        };
+        let (x, y, width, height) = (field("X")?, field("Y")?, field("WIDTH")?, field("HEIGHT")?);
+        ensure!(
+            (width, height) == (GAME_SIZE.0 as i32, GAME_SIZE.1 as i32),
+            "Expected the default 1280x800 window, found {width}x{height}"
+        );
+        if let Some(origin) = launch.origin {
+            ensure!(
+                (x, y) == origin,
+                "Expected window {window} at {origin:?}, found {:?}. See {log}",
+                (x, y)
+            );
+        }
+        Ok(Self {
+            connection,
+            window: window.parse().context("xdotool named an invalid window")?,
+            log: launch.log.to_owned(),
+            game,
+        })
+    }
+
+    /// Resize the client and wait until X11 reports the new size.
+    pub fn resize(&self, (width, height): (u32, u32)) -> Result<()> {
+        let window = self.window.to_string();
+        xdotool(&[
+            "windowsize",
+            "--sync",
+            &window,
+            &width.to_string(),
+            &height.to_string(),
+        ])?;
+        wait_for(
+            &format!("an actual {width} × {height} client"),
+            TIMEOUT,
+            || {
+                let geometry = self.connection.get_geometry(self.window)?.reply()?;
+                Ok((u32::from(geometry.width), u32::from(geometry.height)) == (width, height))
+                    .map(|done| done.then_some(()))
+            },
+        )
+    }
+
+    /// The client's pixels from its origin, `width × height`.
+    pub fn frame(&self, (width, height): (u32, u32)) -> Result<RgbImage> {
+        let frame = window_capture::capture(
+            &self.connection,
+            self.window,
+            u16::try_from(width)?,
+            u16::try_from(height)?,
+        )?;
+        RgbImage::from_raw(width, height, frame.into_rgb()).context("Incomplete X11 capture")
+    }
+
+    /// Capture the client until every part of `parts` holds; see [`wait::capture_when`].
+    pub fn capture_when(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        parts: &[Part],
+        before: Option<&RgbImage>,
+    ) -> Result<RgbImage> {
+        wait::capture_when(path, parts, before, TIMEOUT, || self.frame(size))
+    }
+
+    /// Click at client pixel `(x, y)`. A new board ignores the pointer until it moves,
+    /// so arrive from beside the target.
+    pub fn click(&self, (x, y): (i64, i64), button: u8) -> Result<()> {
+        let window = self.window.to_string();
+        let (near_x, near_y, x, y, button) = (
+            (x - 3).to_string(),
+            (y - 3).to_string(),
+            x.to_string(),
+            y.to_string(),
+            button.to_string(),
+        );
+        xdotool(&[
+            "mousemove",
+            "--window",
+            &window,
+            &near_x,
+            &near_y,
+            "sleep",
+            "0.1",
+            "mousemove",
+            "--window",
+            &window,
+            &x,
+            &y,
+            "sleep",
+            "0.15",
+            "mousedown",
+            &button,
+            "sleep",
+            "0.2",
+            "mouseup",
+            &button,
+        ])?;
+        pause(Duration::from_millis(350))
+    }
+
+    /// Press keys on the focused window, as `xdotool key` names them.
+    pub fn key(&self, keys: &[&str]) -> Result<()> {
+        let mut args = vec!["key"];
+        args.extend(keys);
+        xdotool(&args).map(drop)
+    }
+
+    /// Ask the game to close as a window manager would, with `WM_DELETE_WINDOW`, and
+    /// require it to exit successfully within eight seconds.
+    pub fn close(mut self) -> Result<()> {
+        let atom = |name: &[u8]| -> Result<u32> {
+            Ok(self.connection.intern_atom(false, name)?.reply()?.atom)
+        };
+        let (protocols, delete) = (atom(b"WM_PROTOCOLS")?, atom(b"WM_DELETE_WINDOW")?);
+        let message = ClientMessageEvent::new(32, self.window, protocols, [delete, 0, 0, 0, 0]);
+        self.connection
+            .send_event(false, self.window, EventMask::NO_EVENT, message)
+            .map_err(anyhow::Error::from)
+            .and_then(|cookie| Ok(cookie.check()?))
+            .context("Could not send the window close message")?;
+        self.connection.flush()?;
+        match self.game.wait(Duration::from_secs(8))? {
+            Completion::Exited(status) if status.success() => Ok(()),
+            Completion::Exited(_) => bail!("Game did not exit successfully after the window close"),
+            Completion::TimedOut => bail!(
+                "Game did not exit within 8 s of the window close. See {}",
+                self.log.display()
+            ),
+            Completion::Interrupted => check_interrupt(),
+        }
+    }
+}
