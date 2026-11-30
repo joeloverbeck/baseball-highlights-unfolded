@@ -24,8 +24,8 @@ rust() {
 
 if [ "${1-}" = --game-two ]; then
     shift
-    script=scripts/native_game_two.py
-    screen=4096x2304x24
+    # The Rust harness (#119) replaces scripts/native_game_two.py's route here.
+    rust game-two 4096x2304 "$@"
 elif [ "${1-}" = --runner-targets ]; then
     shift
     script=scripts/native_runner_targets.py

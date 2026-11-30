@@ -165,6 +165,32 @@ pub const REGISTRY: &[FrameCheck] = {
             parts: crate::signing::FINISH_BUTTONS,
         },
         FrameCheck {
+            name: "glove.selection_none",
+            python: "native_glove.selection_is(image, None)",
+            parts: glove::SELECTION_NONE,
+        },
+        FrameCheck {
+            name: "glove.selection_1",
+            python: "native_glove.selection_is(image, 1)",
+            parts: glove::SELECTION_OF[0],
+        },
+        FrameCheck {
+            name: "glove.selection_2",
+            python: "native_glove.selection_is(image, 2)",
+            parts: glove::SELECTION_OF[1],
+        },
+        FrameCheck {
+            name: "order.observer_ready",
+            python: "native_purchase_order.order_ready(image, chooser=False)",
+            parts: crate::order::OBSERVER_READY,
+        },
+        FrameCheck {
+            name: "game_two.committed",
+            python: "native_game_two.replay_desktop's committed lambda \
+                     (field_frame_ready, native_glove.no_choices and pawn_at(image, 1))",
+            parts: crate::game_two::COMMITTED,
+        },
+        FrameCheck {
             name: "buy_round.opening",
             python: "native_buy_round.smoke's opening.png lambda (red of (966, 628) > 230)",
             parts: crate::default_round::OPENING,

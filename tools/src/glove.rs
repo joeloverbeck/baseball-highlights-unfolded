@@ -34,7 +34,8 @@ const LAUNCHER: &str = "scripts/native-glove";
 const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 const COMMIT: &str = "commit-glove-target";
 
-const PAPER: [u8; 3] = [235, 214, 176];
+/// The Glove outcome cards' paper.
+const OUTCOME_PAPER: [u8; 3] = [235, 214, 176];
 const BOARD: [u8; 3] = [21, 40, 47];
 const HELP: [[u8; 3]; 2] = [[248, 238, 217], [237, 220, 186]];
 const PANEL: [u8; 3] = [32, 56, 62];
@@ -63,13 +64,13 @@ pub fn study(size: (u32, u32), (left, top, right, bottom): Study) -> Bounds {
 }
 
 /// A hit box SF can cancel with Glove: Python's `box`, 1 or 2.
-#[derive(Clone, Copy, PartialEq)]
-struct HitBox(u8);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitBox(u8);
 
 impl HitBox {
-    const BOTH: [Self; 2] = [Self(1), Self(2)];
+    pub const BOTH: [Self; 2] = [Self(1), Self(2)];
 
-    fn number(self) -> u8 {
+    pub fn number(self) -> u8 {
         self.0
     }
 
@@ -90,7 +91,7 @@ impl HitBox {
 
     /// Its outcome card, or its Use Glove action with `commit`: Python's
     /// `choice_point`.
-    fn point(self, size: (u32, u32), commit: bool) -> (i64, i64) {
+    pub fn point(self, size: (u32, u32), commit: bool) -> (i64, i64) {
         design_point(
             size,
             1310.0 + self.offset(),
@@ -99,13 +100,13 @@ impl HitBox {
     }
 
     /// The manager-seat component that previews it.
-    fn component(self) -> String {
+    pub fn component(self) -> String {
         format!("glove-hit-box-{}", self.0)
     }
 }
 
 /// The pixel at match-study point `(x, y)`.
-fn at(image: &RgbImage, x: f64, y: f64) -> Option<[u8; 3]> {
+fn study_pixel(image: &RgbImage, x: f64, y: f64) -> Option<[u8; 3]> {
     pixel(image, design_point(image.dimensions(), x, y))
 }
 
@@ -122,10 +123,10 @@ fn faces_visible(image: &RgbImage) -> bool {
         .all(|x| border_at(image, x, 806.0, &[FRAME, FOCUS, GOLD]))
 }
 
-fn no_choices(image: &RgbImage) -> bool {
+pub fn no_choices(image: &RgbImage) -> bool {
     [1140.0, 1532.0]
         .into_iter()
-        .all(|x| at(image, x, 366.0) != Some(PAPER))
+        .all(|x| study_pixel(image, x, 366.0) != Some(OUTCOME_PAPER))
 }
 
 /// The park's art is drawn: its box, shrunk to 32 × 16 as Pillow shrinks it, has
@@ -138,17 +139,17 @@ fn stadium_rendered(image: &RgbImage) -> bool {
 
 /// Both outcome cards on paper, box `selected` (or neither) stroked and its action
 /// gold, the other's action the panel's.
-fn selection_is(image: &RgbImage, selected: Option<HitBox>) -> bool {
+pub fn selection_is(image: &RgbImage, selected: Option<HitBox>) -> bool {
     HitBox::BOTH.into_iter().all(|card| {
         let (chosen, delta) = (selected == Some(card), card.offset());
-        at(image, 1140.0 + delta, 357.0) == Some(PAPER)
+        study_pixel(image, 1140.0 + delta, 357.0) == Some(OUTCOME_PAPER)
             && border_at(
                 image,
                 1310.0 + delta,
                 348.0,
-                &[if chosen { GOLD } else { PAPER }],
+                &[if chosen { GOLD } else { OUTCOME_PAPER }],
             )
-            && at(image, 1140.0 + delta, 648.0) == Some(if chosen { GOLD } else { PANEL })
+            && study_pixel(image, 1140.0 + delta, 648.0) == Some(if chosen { GOLD } else { PANEL })
     })
 }
 
@@ -173,7 +174,7 @@ pub fn pawn_at(image: &RgbImage, base: usize) -> bool {
 }
 
 fn help_at(image: &RgbImage, x: f64, y: f64) -> bool {
-    at(image, x, y).is_some_and(|colour| HELP.contains(&colour))
+    study_pixel(image, x, y).is_some_and(|colour| HELP.contains(&colour))
 }
 
 fn keyboard<const TARGET: u8>(image: &RgbImage) -> bool {
@@ -199,7 +200,7 @@ macro_rules! review {
     ($ready:expr) => {
         &[
             ("lower board", |image| {
-                at(image, 18.0, 1030.0) == Some(BOARD)
+                study_pixel(image, 18.0, 1030.0) == Some(BOARD)
             }),
             ("both faces", faces_visible),
             ("stadium", stadium_rendered),
@@ -220,6 +221,19 @@ pub const BATTER_HELP: &[Part] =
     review!(|image| { border_at(image, 974.0, 800.0, &[FOCUS]) && help_at(image, 1055.0, 265.0) });
 pub const BATTER_DISMISSED: &[Part] = review!(|image| !help_at(image, 1055.0, 265.0));
 pub const DEFENDER_HELP: &[Part] = review!(|image| help_at(image, 506.0, 266.0));
+/// Python's bare `selection_is(image, None)`, which the game-two route waits on
+/// without `capture_review`'s other parts.
+pub const SELECTION_NONE: &[Part] = &[("selection", selection::<0>)];
+/// `SELECTION_OF[n - 1]`: Python's bare `selection_is(image, n)`.
+pub const SELECTION_OF: [&[Part]; 2] = [
+    &[("selection", selection::<1>)],
+    &[("selection", selection::<2>)],
+];
+
+/// The parts of Python's bare `selection_is(image, selected)`.
+pub fn selection_shown(selected: Option<HitBox>) -> &'static [Part] {
+    selected.map_or(SELECTION_NONE, |selected| SELECTION_OF[selected.index()])
+}
 /// `KEYBOARD[n - 1]`: keyboard focus on box `n`.
 pub const KEYBOARD: [&[Part]; 2] = [review!(keyboard::<1>), review!(keyboard::<2>)];
 /// `FOCUS_MOVED[n - 1]`: box `n` selected and focus moved on to the next control.

@@ -99,7 +99,7 @@ fn point(text: &str) -> Result<(i64, i64), String> {
 /// fit the frame and centred vertically, across the frame's whole width.
 pub fn header(image: &RgbImage) -> RgbImage {
     let (width, height) = image.dimensions();
-    let scale = (f64::from(width) / 1080.0).min(f64::from(height) / 720.0);
+    let scale = crate::checks::scale((width, height));
     let top = round((f64::from(height) - 720.0 * scale) / 2.0);
     let strip = round(56.0 * scale);
     imageops::crop_imm(image, 0, top as u32, width, strip as u32).to_image()
