@@ -1,0 +1,84 @@
+//! Polling waits. With `BASEBALL_NATIVE_TIMINGS=1` each reports how long it took,
+//! including a wait that timed out, as `Waited 2.203 s for …`.
+use crate::checks::{Part, first_failure};
+use anyhow::{Result, bail};
+use image::RgbImage;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+use unfolded_dev_tools::process::{check_interrupt, pause};
+
+/// The Python harness's default wait.
+pub const TIMEOUT: Duration = Duration::from_secs(12);
+const POLL: Duration = Duration::from_millis(150);
+
+/// Run `wait`, then report its elapsed time when timings are on, whatever it returned.
+pub fn timed<T>(description: &str, wait: impl FnOnce() -> Result<T>) -> Result<T> {
+    let started = Instant::now();
+    let result = wait();
+    if std::env::var("BASEBALL_NATIVE_TIMINGS").as_deref() == Ok("1") {
+        println!(
+            "Waited {:.3} s for {description}",
+            started.elapsed().as_secs_f64()
+        );
+    }
+    result
+}
+
+/// Poll `probe` until it finds something or `timeout` passes. An interrupt ends it.
+pub fn wait_for<T>(
+    description: &str,
+    timeout: Duration,
+    mut probe: impl FnMut() -> Result<Option<T>>,
+) -> Result<T> {
+    timed(description, || {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            check_interrupt()?;
+            if let Some(found) = probe()? {
+                return Ok(found);
+            }
+            pause(POLL)?;
+        }
+        bail!("Timed out waiting for {description}")
+    })
+}
+
+/// Grab frames until one passes every part of `parts`, and keep the last frame
+/// grabbed at `path`, whether or not the wait succeeded. A timeout names the first
+/// part the last frame failed.
+///
+/// After an input, pass `before`, a frame grabbed just before it. The parts must fail
+/// on that frame, or a stale frame could pass them without showing the input.
+pub fn capture_when(
+    path: &Path,
+    parts: &[Part],
+    before: Option<&RgbImage>,
+    timeout: Duration,
+    mut grab: impl FnMut() -> Result<RgbImage>,
+) -> Result<RgbImage> {
+    if before.is_some_and(|before| first_failure(parts, before).is_none()) {
+        bail!(
+            "The checks for {} already held before the input, so they cannot show it",
+            path.display()
+        );
+    }
+    let mut latest = None;
+    let mut failed = None;
+    let description = format!("the expected frame. See {}", path.display());
+    let result = wait_for(&description, timeout, || {
+        let frame = grab()?;
+        failed = first_failure(parts, &frame);
+        let found = failed.is_none().then(|| frame.clone());
+        latest = Some(frame);
+        Ok(found)
+    });
+    if let Some(frame) = &latest {
+        frame.save(path)?;
+    }
+    result.map_err(|error| {
+        let failed = failed.unwrap_or("None");
+        anyhow::anyhow!("{error} (last frame failed: {failed})")
+    })
+}

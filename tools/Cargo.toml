@@ -1,0 +1,21 @@
+[package]
+name = "baseball-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.0"
+publish = false
+license = "MIT"
+
+# The native smoke harness (#115). It may use the rules library to set up seeded
+# positions, never the game's layout, presentation or tabletop code for what it checks.
+[dependencies]
+anyhow = "1"
+baseball-highlights-unfolded = { path = "..", default-features = false }
+clap = { version = "4", features = ["derive"] }
+glob = "0.3"
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+serde_json = "1"
+tempfile = "3"
+unfolded-dev-tools = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "07a8c46b7c6f6eb72f5fdde244ef31efd08fa2bb" }
+unfolded-seat-protocol = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "07a8c46b7c6f6eb72f5fdde244ef31efd08fa2bb" }
+x11rb = "0.13.2"

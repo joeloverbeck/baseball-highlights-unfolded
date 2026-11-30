@@ -1,0 +1,326 @@
+//! A manager seat: the game run windowless with `--agent-seat`, one long session over
+//! its standard input and output. It prints `ready`, then answers one line for each
+//! request line, and ends with `quit` → `bye` and a zero exit status. Requests and
+//! statuses are spelled with `unfolded-seat-protocol`; the shared seat client is
+//! socket-only and serves one call per connection, so the pipe client is local (#116).
+//!
+//! Every exchange goes to the transcript with its seat, before its status is checked,
+//! formatted as Python's `json.dumps` wrote it so the transcripts of both harnesses
+//! compare line for line.
+use crate::wait::timed;
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    fmt::Write as _,
+    fs::File,
+    io::{self, BufRead, BufReader, PipeWriter, Write},
+    path::{Path, PathBuf},
+    process::Command,
+    rc::Rc,
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    thread,
+    time::{Duration, Instant},
+};
+use unfolded_dev_tools::process::{Completion, OwnedChild, check_interrupt};
+use unfolded_seat_protocol::{Request, Status};
+
+/// How long a seat may take to answer before it counts as stopped.
+const ANSWER: Duration = Duration::from_secs(120);
+
+/// One `manager-transcript.jsonl`, shared by the seats of a run.
+#[derive(Clone)]
+pub struct Transcript(Rc<RefCell<(File, PathBuf)>>);
+
+impl Transcript {
+    pub fn create(path: &Path) -> Result<Self> {
+        let file =
+            File::create(path).with_context(|| format!("Cannot write {}", path.display()))?;
+        Ok(Self(Rc::new(RefCell::new((file, path.to_owned())))))
+    }
+
+    fn record(&self, seat: &str, request: Option<&str>, response: &str) -> Result<()> {
+        let mut line = format!(
+            "{{\"seat\": {}, \"request\": ",
+            python_json(&json!(seat).to_string())?
+        );
+        line += &request.map_or(Ok("null".to_owned()), python_json)?;
+        line += ", \"response\": ";
+        line += &python_json(response)?;
+        line += "}\n";
+        let mut transcript = self.0.borrow_mut();
+        transcript.0.write_all(line.as_bytes())?;
+        transcript.0.flush()?;
+        Ok(())
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.borrow().1.clone()
+    }
+}
+
+/// The game's manager-seat command for `seat`, as the Python harness launched it.
+pub fn command(
+    executable: &Path,
+    save: &Path,
+    seat: &str,
+    mode: &[&str],
+    assets: Option<&Path>,
+) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .arg("--save")
+        .arg(save)
+        .args(["--agent-seat", seat])
+        .args(mode)
+        .env("RUST_LOG", "info");
+    if let Some(assets) = assets {
+        command.arg("--assets").arg(assets);
+    }
+    command
+}
+
+pub struct Seat {
+    name: String,
+    log: PathBuf,
+    transcript: Transcript,
+    input: PipeWriter,
+    answers: Receiver<io::Result<String>>,
+    process: OwnedChild,
+}
+
+impl Seat {
+    /// Start `command` as seat `name`, its standard error in `log`, and wait for `ready`.
+    pub fn open(
+        mut command: Command,
+        name: &str,
+        log: &Path,
+        transcript: &Transcript,
+    ) -> Result<Self> {
+        let (input_reader, input) = io::pipe()?;
+        let (output, output_writer) = io::pipe()?;
+        command
+            .stdin(input_reader)
+            .stdout(output_writer)
+            .stderr(File::create(log).with_context(|| format!("Cannot write {}", log.display()))?);
+        let process = OwnedChild::spawn(&mut command)
+            .with_context(|| format!("Cannot start the {name} manager seat"))?;
+        // The command holds the child's ends of both pipes until it is dropped.
+        drop(command);
+        let (send, answers) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut seat = Self {
+            name: name.to_owned(),
+            log: log.to_owned(),
+            transcript: transcript.clone(),
+            input,
+            answers,
+            process,
+        };
+        timed(
+            &format!("{name} manager seat readiness. See {}", log.display()),
+            || seat.receive(None, Status::Ready),
+        )?;
+        Ok(seat)
+    }
+
+    fn receive(&mut self, request: Option<&str>, status: Status) -> Result<Value> {
+        let stopped = || {
+            anyhow!(
+                "{} manager seat stopped responding. See {}",
+                self.name,
+                self.log.display()
+            )
+        };
+        let deadline = Instant::now() + ANSWER;
+        let line = loop {
+            check_interrupt()?;
+            match self.answers.recv_timeout(Duration::from_millis(50)) {
+                Ok(line) => break line.map_err(|_| stopped())?,
+                Err(RecvTimeoutError::Disconnected) => return Err(stopped()),
+                Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                    return Err(stopped());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        };
+        let reply: Value = serde_json::from_str(&line).with_context(|| {
+            format!(
+                "{} manager seat wrote {line:?}. See {}",
+                self.name,
+                self.log.display()
+            )
+        })?;
+        self.transcript.record(&self.name, request, &line)?;
+        let received = reply["status"].as_str().unwrap_or("nothing");
+        if reply["ok"] != true || received != status.name() {
+            bail!(
+                "{} manager seat expected {status}, received {received}. {} See {} and {}",
+                self.name,
+                reply["error"].as_str().unwrap_or(""),
+                self.log.display(),
+                self.transcript.path().display()
+            );
+        }
+        Ok(reply)
+    }
+
+    /// Send `request` and require a reply with `status`.
+    pub fn request(&mut self, request: &Request, status: Status) -> Result<Value> {
+        let line = request.to_string();
+        writeln!(self.input, "{line}")
+            .and_then(|()| self.input.flush())
+            .map_err(|_| {
+                anyhow!(
+                    "{} manager seat stopped responding. See {}",
+                    self.name,
+                    self.log.display()
+                )
+            })?;
+        self.receive(Some(&line), status)
+    }
+
+    /// End the session: `quit` → `bye`, then a zero exit status within five seconds.
+    pub fn quit(mut self) -> Result<()> {
+        self.request(&Request::Quit {}, Status::Bye)?;
+        let failed = || {
+            anyhow!(
+                "{} manager seat failed at exit. See {}",
+                self.name,
+                self.log.display()
+            )
+        };
+        match self.process.wait(Duration::from_secs(5))? {
+            Completion::Exited(status) if status.success() => Ok(()),
+            Completion::Interrupted => check_interrupt(),
+            _ => Err(failed()),
+        }
+    }
+
+    /// Observe the settled, current position: settle first if the seat is still moving.
+    pub fn observe(&mut self) -> Result<Value> {
+        let mut reply = self.request(&Request::Observe {}, Status::Observed)?;
+        if reply["settled"] != true {
+            self.request(&Request::Settle { steps: None }, Status::Settled)?;
+            reply = self.request(&Request::Observe {}, Status::Observed)?;
+        }
+        ensure!(
+            reply["settled"] == true && !truthy(&reply["table"]["refresh_error"]),
+            "Could not observe the settled, current position"
+        );
+        Ok(reply)
+    }
+}
+
+/// Python's truth value of a decoded JSON value.
+pub fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(members) => !members.is_empty(),
+    }
+}
+
+/// One JSON text rewritten as Python's `json.dumps(json.loads(text))` writes it:
+/// members in their order, `", "` and `": "` between them, every character outside
+/// printable ASCII escaped, and numbers as Python reads and prints them.
+pub fn python_json(text: &str) -> Result<String> {
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    let mut rest = text.trim();
+    while let Some(first) = rest.chars().next() {
+        match first {
+            ' ' | '\t' | '\n' | '\r' => rest = &rest[1..],
+            ',' | ':' => {
+                out.push(first);
+                out.push(' ');
+                rest = &rest[1..];
+            }
+            '{' | '}' | '[' | ']' => {
+                out.push(first);
+                rest = &rest[1..];
+            }
+            '"' => {
+                let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+                let string = stream.next().context("Unterminated JSON string")??;
+                python_string(&mut out, &string);
+                rest = &rest[stream.byte_offset()..];
+            }
+            _ => {
+                let end = rest
+                    .find([',', ':', '}', ']', ' ', '\t', '\n', '\r'])
+                    .unwrap_or(rest.len());
+                let token = &rest[..end];
+                match token {
+                    "true" | "false" | "null" => out.push_str(token),
+                    "-0" => out.push('0'),
+                    _ if token.contains(['.', 'e', 'E']) => {
+                        out.push_str(&python_float(
+                            token
+                                .parse()
+                                .with_context(|| format!("Invalid JSON number {token}"))?,
+                        ));
+                    }
+                    _ => {
+                        token
+                            .parse::<i128>()
+                            .with_context(|| format!("Invalid JSON number {token}"))?;
+                        out.push_str(token);
+                    }
+                }
+                rest = &rest[end..];
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn python_string(out: &mut String, text: &str) {
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            ' '..='~' => out.push(character),
+            _ => {
+                let mut units = [0; 2];
+                for unit in character.encode_utf16(&mut units) {
+                    write!(out, "\\u{unit:04x}").unwrap();
+                }
+            }
+        }
+    }
+    out.push('"');
+}
+
+/// Python's `repr` of a float: the shortest round-trip digits, with an exponent below
+/// 1e-4 and from 1e16, written as `e-05` or `e+16`.
+fn python_float(value: f64) -> String {
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
+    }
+    let text = format!("{value:?}");
+    match text.split_once('e') {
+        None => text,
+        Some((mantissa, exponent)) => {
+            let (sign, digits) = match exponent.strip_prefix('-') {
+                Some(digits) => ('-', digits),
+                None => ('+', exponent),
+            };
+            format!("{mantissa}e{sign}{digits:0>2}")
+        }
+    }
+}

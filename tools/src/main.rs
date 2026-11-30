@@ -1,0 +1,43 @@
+//! The native smoke harness behind `scripts/native-buy-round --order`,
+//! `scripts/native-stadium --camera` and `scripts/frame-check`.
+use baseball_tools::{camera, frame_check, order};
+use clap::{Parser, Subcommand};
+use std::process::ExitCode;
+use unfolded_dev_tools::process;
+
+#[derive(Parser)]
+#[command(name = "baseball-tools")]
+struct Cli {
+    #[command(subcommand)]
+    command: Route,
+}
+
+#[derive(Subcommand)]
+enum Route {
+    /// Check public purchase-order information and the only available actions.
+    Order(order::Args),
+    /// Focused X11 replay of the Harbor Arcade framing accepted in #80.
+    Camera(camera::Args),
+    /// Grade a smoke's frame check against retained captures before rerunning the smoke.
+    FrameCheck(frame_check::Args),
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    if let Err(error) = process::install_interrupt_handler() {
+        eprintln!("{error:#}");
+        return ExitCode::FAILURE;
+    }
+    let result = match cli.command {
+        Route::Order(args) => order::run(args),
+        Route::Camera(args) => camera::run(args),
+        Route::FrameCheck(args) => frame_check::run(args),
+    };
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("{error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}

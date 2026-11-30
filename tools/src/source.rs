@@ -1,0 +1,164 @@
+//! Where a run's game came from: a fresh build of this checkout, a supplied
+//! executable or one retained in earlier evidence. `source.txt` names it in the
+//! wording `scripts/build_game.py` and the Python routes used, so the grader can
+//! trace any capture to the commit that built it.
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+use std::{
+    collections::HashSet,
+    fs,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+/// The checkout this harness belongs to.
+pub fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the tools crate lives inside the checkout")
+        .to_owned()
+}
+
+fn git(args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root())
+        .output()
+        .context("Cannot run git")?;
+    if !output.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+/// The game a run launches and the `source.txt` line that names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Executable {
+    pub path: PathBuf,
+    pub origin: String,
+}
+
+impl Executable {
+    /// `--executable PATH` as given, or a fresh build of this checkout. The commit is
+    /// read before the build so that an edit during the build shows as uncommitted.
+    pub fn select(supplied: Option<&Path>) -> Result<Self> {
+        if let Some(path) = supplied {
+            let path = path
+                .canonicalize()
+                .with_context(|| format!("Cannot find the executable {}", path.display()))?;
+            return Ok(Self {
+                origin: format!("supplied executable {}", path.display()),
+                path,
+            });
+        }
+        let edited = !git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty();
+        let origin = format!(
+            "commit {}{}",
+            git(&["rev-parse", "HEAD"])?,
+            if edited {
+                " with uncommitted edits"
+            } else {
+                ""
+            }
+        );
+        Ok(Self {
+            path: build()?,
+            origin,
+        })
+    }
+
+    /// Write `source.txt` into the evidence root and say where the game came from.
+    pub fn record(&self, evidence: &Path) -> Result<()> {
+        fs::write(evidence.join("source.txt"), format!("{}\n", self.origin))?;
+        println!("Built from {}", self.origin);
+        Ok(())
+    }
+}
+
+/// Build the ordinary Ubuntu game with Cargo and return its executable. Diagnostics
+/// go to standard error; Cargo's progress stays on the terminal.
+pub fn build() -> Result<PathBuf> {
+    let mut cargo = Command::new("cargo")
+        .args([
+            "build",
+            "--locked",
+            "--bin",
+            "baseball-highlights-unfolded",
+            "--message-format=json-render-diagnostics",
+        ])
+        .current_dir(root())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("Cannot run Cargo")?;
+    let mut executable = None;
+    for line in BufReader::new(cargo.stdout.take().expect("piped")).lines() {
+        let message: Value = serde_json::from_str(&line?)?;
+        match message["reason"].as_str() {
+            Some("compiler-message") => {
+                if let Some(rendered) = message["message"]["rendered"].as_str() {
+                    eprint!("{rendered}");
+                }
+            }
+            Some("compiler-artifact")
+                if message["target"]["name"] == "baseball-highlights-unfolded" =>
+            {
+                executable = message["executable"].as_str().map(PathBuf::from);
+            }
+            _ => {}
+        }
+    }
+    match (cargo.wait()?.success(), executable) {
+        (true, Some(executable)) => Ok(executable),
+        _ => bail!("Cargo failed to build the ordinary Ubuntu game"),
+    }
+}
+
+/// The commit a run's `source.txt` names, following runs that reused another run's
+/// executable.
+pub fn evidence_commit(directory: &Path) -> Option<String> {
+    let mut seen = HashSet::new();
+    let mut directory = directory.to_owned();
+    loop {
+        let source = directory.join("source.txt");
+        if !seen.insert(directory.clone()) || !source.is_file() {
+            return None;
+        }
+        let text = fs::read_to_string(&source).ok()?;
+        let text = text.trim();
+        if let Some(rest) = text.strip_prefix("commit ") {
+            return rest.split_whitespace().next().map(str::to_owned);
+        } else if let Some(path) = text.strip_prefix("supplied executable ") {
+            directory = Path::new(path).parent()?.to_owned();
+        } else if let Some(path) = text.strip_prefix("executable retained in ") {
+            directory = PathBuf::from(path);
+        } else {
+            return None;
+        }
+    }
+}
+
+/// The commit that built a capture: that of the nearest enclosing run with a
+/// `source.txt`.
+pub fn built_from(capture: &Path) -> Option<String> {
+    capture
+        .ancestors()
+        .skip(1)
+        .find(|directory| directory.join("source.txt").is_file())
+        .and_then(evidence_commit)
+}
+
+/// Whether `commit` descends from `since` in this checkout. An unknown commit does not.
+pub fn descends(commit: &str, since: &str) -> bool {
+    Command::new("git")
+        .args(["merge-base", "--is-ancestor", since, commit])
+        .current_dir(root())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}

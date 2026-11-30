@@ -1,5 +1,6 @@
 #!/bin/sh
-# Grade a smoke frame check on retained captures; see scripts/frame_check.py.
+# Grade a smoke frame check on retained captures; see tools/src/frame_check.rs.
 set -eu
 
-exec python3 -B "$(dirname -- "$0")/frame_check.py" "$@"
+exec cargo run --locked --quiet --manifest-path "$(dirname -- "$0")/../Cargo.toml" \
+    -p baseball-tools -- frame-check "$@"
