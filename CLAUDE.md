@@ -9,7 +9,7 @@ Adopted modules: `fidelity.md`, `agency-simulation.md`, `integration.md`, `longi
 
 ### Mandatory reading
 
-Reasonable doubt fires a trigger. Read the core's Modules table for applicability. A missing triggered module MUST be adopted under `ADOPT-1` before substantive dependent work. Read each applicable module's rules. Founding, material reorientation, adoption/reconciliation, and constitutional amendment require the complete adopted text: core and all adopted modules, plus any newly applicable module.
+`scripts/rules ID...` prints rules from the core and modules. Reasonable doubt fires a trigger. Read the core's Modules table for applicability. A missing triggered module MUST be adopted under `ADOPT-1` before substantive dependent work. Read each applicable module's rules. Founding, material reorientation, adoption/reconciliation, and constitutional amendment require the complete adopted text: core and all adopted modules, plus any newly applicable module.
 
 An exact quotation of a current-revision rule in a brief naming that revision satisfies the recipient's reading of that rule. Paraphrase, memory and earlier reading for another decision do not. The recipient reads anything else its own work triggers.
 
@@ -49,6 +49,8 @@ If required text cannot be located or read, substantive work is unauthorized. Pr
 Start with README.md, docs/foundation and the active GitHub issue. Use the eight approved starter proxies in docs/foundation/content.md and preserve each logical card identity. Check the card ledger when touching content. Before every spec inspect all four sibling games and the shared library, following docs/foundation/engineering.md. Use docs/foundation/design.md for new visuals.
 
 In Codex, read [subagent launches](docs/agents/subagents.md) before launching, relaunching or resuming any subagent.
+
+Jon's standing choice for publication (2026-11-30): activating an issue authorizes pushing its topic branch and opening its PR. After CI passes on the reviewed head, it also authorizes merging with a merge commit, pulling `main` and closing the issue with an acceptance comment.
 
 Jon's standing choice for `/code-review` in Claude Code (2026-11-30): the Standards reviewer runs on Opus 5.5 at its usual effort, and the Spec reviewer on Opus 5.5 at high effort.
 

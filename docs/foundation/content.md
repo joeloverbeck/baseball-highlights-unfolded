@@ -14,7 +14,7 @@ In the first Ubuntu handoff for private visual review, give the absolute folder,
 
 For a working directory at `art/.card-crops/`, open a sheet with `doc_open(path="art/.card-crops/sheet.jpg")`. After running `image.crop` with the measured pixel bounds, export with `doc_save(path=".card-crops/card.png")`. The output lands at `art/.card-crops/card.png`.
 
-Stage with `scripts/stage-card-crops final SOURCE REVIEW EXPORTS OUTPUT`. The helper compares the exported printed IDs against the required faces loaded by the Expert and Glove paths. `REVIEW` contains the private source mappings and crop provenance. Use `probe` for a partial package that fills the other required faces from the original collection.
+Stage with `scripts/stage-card-crops final SOURCE REVIEW EXPORTS OUTPUT`. The helper compares the exported printed IDs against the required faces loaded by the Expert and Glove paths. `REVIEW` contains the private source mappings and crop provenance. Use `probe` for a partial package that fills the other required faces from the original collection. To regression-check a staging change, rebuild REVIEW and EXPORTS for an earlier batch from its staged `provenance.json`, its staged faces and the original catalog, then stage it again; the printed digest must equal that collection's audited manifest digest in `src/assets.rs`.
 
 ## Original set admission
 

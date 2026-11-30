@@ -1,0 +1,23 @@
+#!/bin/sh
+# Print the text of constitution rules by ID, from the core and adopted modules.
+# Usage: scripts/rules PURP-3 WORK-1 ...
+set -eu
+
+[ "$#" -gt 0 ] || { echo "usage: scripts/rules RULE-ID..." >&2; exit 2; }
+cd -- "$(dirname -- "$0")/../docs/principles"
+status=0
+for id in "$@"; do
+    text=$(awk -v heading="### $id " '
+        FNR == 1 && found { exit }
+        index($0, heading) == 1 { found = 1; print; next }
+        found && /^#{2,3} / { exit }
+        found { print }
+    ' ./*.md)
+    if [ -z "$text" ]; then
+        echo "No rule $id in docs/principles." >&2
+        status=1
+    else
+        printf '%s\n\n' "$text"
+    fi
+done
+exit "$status"

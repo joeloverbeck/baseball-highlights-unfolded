@@ -74,7 +74,7 @@ Close and reopen the same save to resume. Add `--seat ny` in a second window to 
 
 ## Repository checks
 
-Run `scripts/check` for the checks CI runs. It compiles the Python scripts, checks formatting, then tests the game rules, saves, original-card ledger and game-two fixture checksum. It then typechecks the Ubuntu app and runs the headless Scorebook input and extra-inning playback tests. It finishes by naming the commit it checked and whether that commit had uncommitted edits.
+Run `scripts/check` for the checks CI runs. It refuses new Python files, compiles the remaining Python scripts, checks formatting, then tests the game rules, saves, original-card ledger and game-two fixture checksum. It then typechecks the Ubuntu app and runs the headless Scorebook input and extra-inning playback tests. It finishes by naming the commit it checked and whether that commit had uncommitted edits.
 
 Before handing off a two-seat playtest, run the exact launcher command from outside the checkout. Verify the reported executable, two distinct seat windows, and a shared save seeded from the recorded starting position.
 
