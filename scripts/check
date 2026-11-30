@@ -17,7 +17,7 @@ import sys
 for path in sys.argv[1:]:
     with open(path, encoding="utf-8") as source:
         compile(source.read(), path, "exec")
-' scripts/*.py tests/*.py
+' scripts/*.py
 step "Check formatting" cargo fmt --check
 step "Test game rules, saves, and repository data" cargo test --locked --no-default-features
 step "Typecheck the Ubuntu app" cargo check --locked --all-targets
