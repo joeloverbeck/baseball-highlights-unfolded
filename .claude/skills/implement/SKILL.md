@@ -20,7 +20,7 @@ For animated transitions, read the [decision and motion rules](../../../docs/fou
 
 Before changing a native decision layout, open the selected frame and any accompanying interactive study from the [design foundation](../../../docs/foundation/design.md). Record what each affected seat can see and do, including pointer and keyboard inspection, how it dismisses help, and which actions stay available. For card decisions, keep printed information on the face, mark selection on the card, reuse the approved symbol tooltip for explanations, and give the primary action a stable control. Follow the foundation's alternatives workflow for a new layout. Exercise the selected interactions in the same real position at minimum size, including the widest label or price and pointer travel from inspection to action, before replaying the other sizes.
 
-Call the Skill tool with "tdd" where possible, at pre-agreed seams.
+Call the Skill tool with "tdd" where possible.
 
 Run typechecking regularly, single test files regularly, and `scripts/check` on the commit you hand off. Run a native sweep from a committed tree, or pass `--executable`, so `source.txt` names the tested commit. For desktop changes, choose the native route before running the smoke. Start with the affected decision, the most demanding window sizes, and one neighboring decision the change could disturb. Expand to the broader matrix when the change reaches those behaviors or the approved spec calls for it. Use [native wait timings](../../../README.md#repository-checks) to localize a stall. Before exact review, complete the affected routes at the sizes in the approved spec, including default and minimum, and include the most demanding rendered position in the review brief.
 
