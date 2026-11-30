@@ -9,8 +9,11 @@
 //! 2 at (957, 395), the batter's focus at (548, 506), the batter's help at (593, 205),
 //! the defender's at (285, 206), and the runners on first and second at (366, 364)
 //! and (313, 326).
+mod common;
+
+use common::{built, grade, save};
 use image::{Rgb, RgbImage};
-use std::{fs, path::Path, process::Command};
+use std::path::Path;
 
 const BOARD: Rgb<u8> = Rgb([21, 40, 47]);
 const PAPER: Rgb<u8> = Rgb([235, 214, 176]);
@@ -79,39 +82,15 @@ fn pawn(image: &mut RgbImage, (x, y): (u32, u32)) {
     fill(image, (x - 5, y - 5), (x + 6, y + 6), Rgb([20, 80, 200]));
 }
 
-struct Evidence(tempfile::TempDir);
-
-impl Evidence {
-    fn new() -> Self {
-        let scratch = tempfile::tempdir().unwrap();
-        fs::write(
-            scratch.path().join("source.txt"),
-            "commit 0123456789abcdef0123456789abcdef01234567\n",
-        )
-        .unwrap();
-        Self(scratch)
-    }
-
-    fn save(&self, name: &str, image: &RgbImage) -> String {
-        let path = self.0.path().join(name);
-        image.save(&path).unwrap();
-        path.display().to_string()
-    }
-}
-
-/// Grade one capture against `check`, expecting `verdict` and, for a rejection, the
-/// named part; return the line printed.
-fn grade(check: &str, capture: &str, verdict: &str, failed: Option<&str>) {
+/// Grade one capture against `check` and require `verdict` and, for a rejection,
+/// the named part that `failed`.
+fn expect(check: &str, capture: &str, verdict: &str, failed: Option<&str>) {
     let flag = if verdict == "accept" {
         "--accept"
     } else {
         "--reject"
     };
-    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
-        .args(["frame-check", check, flag, capture])
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    let (status, stdout, _) = grade(&[check, flag, capture]);
     let reason = failed.map_or(String::new(), |part| format!(" (failed: {part})"));
     assert_eq!(
         stdout,
@@ -119,81 +98,81 @@ fn grade(check: &str, capture: &str, verdict: &str, failed: Option<&str>) {
         "{check} on {}",
         Path::new(capture).display()
     );
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(status, 0);
 }
 
 #[test]
 fn the_pending_desk_offers_both_outcomes_with_neither_selected() {
-    let evidence = Evidence::new();
-    let capture = evidence.save("sf-pending.png", &pending());
+    let evidence = built();
+    let capture = save(evidence.path(), "sf-pending.png", &pending());
 
-    grade("glove.pending", &capture, "accept", None);
-    grade("glove.selected_1", &capture, "reject", Some("ready"));
-    grade("glove.ny_pending", &capture, "reject", Some("ready"));
-    grade("glove.no_choices", &capture, "reject", Some("no choices"));
-    grade("glove.faces_visible", &capture, "accept", None);
-    grade("glove.stadium_rendered", &capture, "accept", None);
+    expect("glove.pending", &capture, "accept", None);
+    expect("glove.selected_1", &capture, "reject", Some("ready"));
+    expect("glove.ny_pending", &capture, "reject", Some("ready"));
+    expect("glove.no_choices", &capture, "reject", Some("no choices"));
+    expect("glove.faces_visible", &capture, "accept", None);
+    expect("glove.stadium_rendered", &capture, "accept", None);
 }
 
 #[test]
 fn a_preview_strokes_its_box_and_lights_its_action() {
-    let evidence = Evidence::new();
-    let second = evidence.save("sf-preview-1.png", &previewed(2));
+    let evidence = built();
+    let second = save(evidence.path(), "sf-preview-1.png", &previewed(2));
 
-    grade("glove.selected_2", &second, "accept", None);
-    grade("glove.selected_1", &second, "reject", Some("ready"));
-    grade("glove.pending", &second, "reject", Some("ready"));
+    expect("glove.selected_2", &second, "accept", None);
+    expect("glove.selected_1", &second, "reject", Some("ready"));
+    expect("glove.pending", &second, "reject", Some("ready"));
 
     let mut moved = previewed(2);
     moved.put_pixel(957, 397, FOCUS);
-    let moved = evidence.save("sf-selected-with-focus-moved.png", &moved);
-    grade("glove.focus_moved_2", &moved, "accept", None);
-    grade("glove.focus_moved_1", &moved, "reject", Some("ready"));
+    let moved = save(evidence.path(), "sf-selected-with-focus-moved.png", &moved);
+    expect("glove.focus_moved_2", &moved, "accept", None);
+    expect("glove.focus_moved_1", &moved, "reject", Some("ready"));
 }
 
 #[test]
 fn keyboard_focus_and_help_are_read_at_their_own_points() {
-    let evidence = Evidence::new();
+    let evidence = built();
     let mut focused = pending();
     focused.put_pixel(737, 247, FOCUS);
-    let focused = evidence.save("sf-keyboard-box-1.png", &focused);
-    grade("glove.keyboard_box_1", &focused, "accept", None);
-    grade("glove.keyboard_box_2", &focused, "reject", Some("ready"));
+    let focused = save(evidence.path(), "sf-keyboard-box-1.png", &focused);
+    expect("glove.keyboard_box_1", &focused, "accept", None);
+    expect("glove.keyboard_box_2", &focused, "reject", Some("ready"));
 
     let mut help = pending();
     help.put_pixel(548, 508, FOCUS);
     help.put_pixel(593, 205, HELP);
-    let help = evidence.save("sf-batter-help.png", &help);
-    grade("glove.batter_help", &help, "accept", None);
-    grade("glove.batter_dismissed", &help, "reject", Some("ready"));
-    grade("glove.defender_help", &help, "reject", Some("ready"));
+    let help = save(evidence.path(), "sf-batter-help.png", &help);
+    expect("glove.batter_help", &help, "accept", None);
+    expect("glove.batter_dismissed", &help, "reject", Some("ready"));
+    expect("glove.defender_help", &help, "reject", Some("ready"));
 }
 
 #[test]
 fn the_resolved_desk_needs_the_park_and_the_right_runners() {
-    let evidence = Evidence::new();
+    let evidence = built();
     let mut single = resolved();
     pawn(&mut single, (366, 364));
-    let single = evidence.save("sf-resolved.png", &single);
-    grade("glove.resolved_2", &single, "accept", None);
-    grade("glove.resolved_1", &single, "reject", Some("ready"));
-    grade("glove.ny_pending", &single, "accept", None);
+    let single = save(evidence.path(), "sf-resolved.png", &single);
+    expect("glove.resolved_2", &single, "accept", None);
+    expect("glove.resolved_1", &single, "reject", Some("ready"));
+    expect("glove.ny_pending", &single, "accept", None);
 
     let mut stranded = resolved();
     pawn(&mut stranded, (313, 326));
-    let stranded = evidence.save("stranded.png", &stranded);
-    grade("glove.resolved_1", &stranded, "reject", Some("ready"));
+    let stranded = save(evidence.path(), "stranded.png", &stranded);
+    expect("glove.resolved_1", &stranded, "reject", Some("ready"));
 
     let mut empty = resolved();
     fill(&mut empty, (22, 143), (604, 483), BOARD);
-    let empty = evidence.save("empty-park.png", &empty);
-    grade("glove.resolved_1", &empty, "reject", Some("stadium"));
-    grade("glove.stadium_rendered", &empty, "reject", Some("stadium"));
+    let empty = save(evidence.path(), "empty-park.png", &empty);
+    expect("glove.resolved_1", &empty, "reject", Some("stadium"));
+    expect("glove.stadium_rendered", &empty, "reject", Some("stadium"));
 
     let mut unpainted = resolved();
     unpainted.put_pixel(10, 636, PANEL);
-    let unpainted = evidence.save("unpainted.png", &unpainted);
-    grade(
+    let unpainted = save(evidence.path(), "unpainted.png", &unpainted);
+    expect(
         "glove.resolved_1",
         &unpainted,
         "reject",

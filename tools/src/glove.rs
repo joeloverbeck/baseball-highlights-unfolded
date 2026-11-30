@@ -9,17 +9,20 @@
 //! keyboard travel, the primary Use Glove click and the resolved stadium. Its points
 //! are the selected 1920 × 1080 match study's, as `design_point` scales them.
 use crate::{
-    checks::{Bounds, GOLD, Part, crop_resize, design_point, design_rect, pixel, same_within},
-    desktop::{self, Desktop, Launch},
-    seat::{self, ManagerSeat, Target, Transcript, truthy},
-    source::{Executable, evidence_directory, root},
+    buy_round::{self, Run, quit_all},
+    checks::{
+        Bounds, GOLD, Part, crop_resize, design_point, design_rect, more_colours_than, pixel,
+        same_within,
+    },
+    desktop::{self, Desktop},
+    seat::{self, ManagerSeat, Target, named, python_indented, truthy},
+    source::{Executable, evidence_directory},
     wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, bail, ensure};
 use image::RgbImage;
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -29,7 +32,6 @@ use unfolded_seat_protocol::{Request, Status};
 
 const LAUNCHER: &str = "scripts/native-glove";
 const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
-const FIXTURE: &str = "tests/fixtures/expert-game-two-start.json";
 const COMMIT: &str = "commit-glove-target";
 
 const PAPER: [u8; 3] = [235, 214, 176];
@@ -45,6 +47,62 @@ const BASE_POINTS: [(f64, f64); 4] = [
     (461.0, 550.0),
     (556.0, 629.0),
 ];
+
+/// A match-study box, `(left, top, right, bottom)`, as Python's `design_rect` takes it.
+pub type Study = (f64, f64, f64, f64);
+/// What a native preview must leave alone: the stadium, score and runners.
+pub const LIVE: Study = (0.0, 0.0, 1073.0, 1040.0);
+/// The park, which must not move while the Glove resolves.
+pub const PARK: Study = (42.0, 158.0, 1070.0, 440.0);
+/// The rendered stadium, which both seats must see alike once SF commits.
+pub const STADIUM: Study = (39.0, 155.0, 1073.0, 758.0);
+
+/// The client box of `study` at `size`.
+pub fn study(size: (u32, u32), (left, top, right, bottom): Study) -> Bounds {
+    design_rect(size, left, top, right, bottom)
+}
+
+/// A hit box SF can cancel with Glove: Python's `box`, 1 or 2.
+#[derive(Clone, Copy, PartialEq)]
+struct HitBox(u8);
+
+impl HitBox {
+    const BOTH: [Self; 2] = [Self(1), Self(2)];
+
+    fn number(self) -> u8 {
+        self.0
+    }
+
+    /// Its place in anything listed box by box: 0 or 1.
+    fn index(self) -> usize {
+        usize::from(self.0 - 1)
+    }
+
+    /// The box SF lets stand.
+    fn other(self) -> Self {
+        Self(3 - self.0)
+    }
+
+    /// How far right of box 1's its column lies in the match study.
+    fn offset(self) -> f64 {
+        f64::from(self.0 - 1) * 392.0
+    }
+
+    /// Its outcome card, or its Use Glove action with `commit`: Python's
+    /// `choice_point`.
+    fn point(self, size: (u32, u32), commit: bool) -> (i64, i64) {
+        design_point(
+            size,
+            1310.0 + self.offset(),
+            if commit { 632.0 } else { 470.0 },
+        )
+    }
+
+    /// The manager-seat component that previews it.
+    fn component(self) -> String {
+        format!("glove-hit-box-{}", self.0)
+    }
+}
 
 /// The pixel at match-study point `(x, y)`.
 fn at(image: &RgbImage, x: f64, y: f64) -> Option<[u8; 3]> {
@@ -71,21 +129,18 @@ fn no_choices(image: &RgbImage) -> bool {
 }
 
 /// The park's art is drawn: its box, shrunk to 32 × 16 as Pillow shrinks it, has
-/// more than 16 colours. Python's `native_stadium.harbor_rendered`.
+/// more than 16 colours. Python's `native_stadium.harbor_rendered`,
+/// `image.crop(park).resize((32, 16)).getcolors(16) is None`.
 fn stadium_rendered(image: &RgbImage) -> bool {
-    let park = design_rect(image.dimensions(), 39.0, 155.0, 1073.0, 758.0);
-    let colours: HashSet<_> = crop_resize(image, park, (32, 16))
-        .pixels()
-        .map(|pixel| pixel.0)
-        .collect();
-    colours.len() > 16
+    let park = study(image.dimensions(), STADIUM);
+    more_colours_than(&crop_resize(image, park, (32, 16)), (0, 0), (32, 16), 16)
 }
 
-/// Both outcome cards on paper, box `selected` (or neither, 0) stroked and its
-/// action gold, the other's action the panel's.
-fn selection_is(image: &RgbImage, selected: u8) -> bool {
-    [(1, 0.0), (2, 392.0)].into_iter().all(|(card, delta)| {
-        let chosen = selected == card;
+/// Both outcome cards on paper, box `selected` (or neither) stroked and its action
+/// gold, the other's action the panel's.
+fn selection_is(image: &RgbImage, selected: Option<HitBox>) -> bool {
+    HitBox::BOTH.into_iter().all(|card| {
+        let (chosen, delta) = (selected == Some(card), card.offset());
         at(image, 1140.0 + delta, 357.0) == Some(PAPER)
             && border_at(
                 image,
@@ -97,13 +152,14 @@ fn selection_is(image: &RgbImage, selected: u8) -> bool {
     })
 }
 
+/// [`selection_is`] for box `SELECTED`, or neither for 0.
 fn selection<const SELECTED: u8>(image: &RgbImage) -> bool {
-    selection_is(image, SELECTED)
+    selection_is(image, (SELECTED > 0).then_some(HitBox(SELECTED)))
 }
 
 /// A blue pawn on `base`: at least 20 of the 11 × 11 pixels around the base,
-/// raised 2.2 study pixels, are clearly blue.
-fn pawn_at(image: &RgbImage, base: usize) -> bool {
+/// raised 2.2 study pixels, are clearly blue. Python's `pawn_at`.
+pub fn pawn_at(image: &RgbImage, base: usize) -> bool {
     let (x, y) = BASE_POINTS[base - 1];
     let (x, y) = design_point(image.dimensions(), x, y - 2.2);
     let blue = (y - 5..y + 6)
@@ -121,17 +177,12 @@ fn help_at(image: &RgbImage, x: f64, y: f64) -> bool {
 }
 
 fn keyboard<const TARGET: u8>(image: &RgbImage) -> bool {
-    border_at(
-        image,
-        1310.0 + f64::from(TARGET - 1) * 392.0,
-        342.0,
-        &[FOCUS],
-    )
+    border_at(image, 1310.0 + HitBox(TARGET).offset(), 342.0, &[FOCUS])
 }
 
 fn focus_moved<const BOX: u8>(image: &RgbImage) -> bool {
     let next = if BOX == 1 { 342.0 } else { 603.0 };
-    selection_is(image, BOX) && border_at(image, 1702.0, next, &[FOCUS])
+    selection_is(image, Some(HitBox(BOX))) && border_at(image, 1702.0, next, &[FOCUS])
 }
 
 fn resolved<const BOX: u8>(image: &RgbImage) -> bool {
@@ -161,12 +212,10 @@ pub const NO_CHOICES: &[Part] = &[("no choices", no_choices)];
 pub const FACES_VISIBLE: &[Part] = &[("both faces", faces_visible)];
 pub const STADIUM_RENDERED: &[Part] = &[("stadium", stadium_rendered)];
 pub const NY_PENDING: &[Part] = review!(no_choices);
-/// `SELECTED[n]`: box `n` previewed, or neither for 0.
-pub const SELECTED: [&[Part]; 3] = [
-    review!(selection::<0>),
-    review!(selection::<1>),
-    review!(selection::<2>),
-];
+/// Both outcomes offered, neither previewed.
+pub const PENDING: &[Part] = review!(selection::<0>);
+/// `SELECTED[n - 1]`: box `n` previewed.
+pub const SELECTED: [&[Part]; 2] = [review!(selection::<1>), review!(selection::<2>)];
 pub const BATTER_HELP: &[Part] =
     review!(|image| { border_at(image, 974.0, 800.0, &[FOCUS]) && help_at(image, 1055.0, 265.0) });
 pub const BATTER_DISMISSED: &[Part] = review!(|image| !help_at(image, 1055.0, 265.0));
@@ -177,12 +226,6 @@ pub const KEYBOARD: [&[Part]; 2] = [review!(keyboard::<1>), review!(keyboard::<2
 pub const FOCUS_MOVED: [&[Part]; 2] = [review!(focus_moved::<1>), review!(focus_moved::<2>)];
 /// `RESOLVED[n - 1]`: box `n` cancelled, the stadium drawn with the right runners.
 pub const RESOLVED: [&[Part]; 2] = [review!(resolved::<1>), review!(resolved::<2>)];
-
-/// Box `target`'s outcome card, or its Use Glove action with `commit`.
-fn choice_point(size: (u32, u32), target: u8, commit: bool) -> (i64, i64) {
-    let x = 1310.0 + f64::from(target - 1) * 392.0;
-    design_point(size, x, if commit { 632.0 } else { 470.0 })
-}
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -212,18 +255,18 @@ impl Fixture {
     }
 
     /// The launch mode, as Python's `launch_args` completes it: a position that
-    /// names no review mode runs in `--review-buy-round`.
-    fn mode(self) -> &'static str {
+    /// names no review mode runs in the Buy Round's.
+    fn mode(self) -> &'static [&'static str] {
         match self {
-            Self::Practice => "--review-glove",
-            Self::GameTwo => "--review-buy-round",
+            Self::Practice => &["--review-glove"],
+            Self::GameTwo => buy_round::MODE,
         }
     }
 
     fn title(self) -> &'static str {
         match self {
             Self::Practice => "Baseball Highlights / Glove Review",
-            Self::GameTwo => "Baseball Highlights / Expert Buy Round",
+            Self::GameTwo => buy_round::TITLE,
         }
     }
 
@@ -281,22 +324,28 @@ pub fn run(args: Args) -> Result<ExitCode> {
     )?;
     let assets = args.assets.as_deref();
     for fixture in [Fixture::Practice, Fixture::GameTwo] {
-        let directory = evidence.join(fixture.name());
-        fs::create_dir(&directory)?;
-        let pending = prepare_pending(game, assets, &directory, fixture)?;
-        for target in [1, 2] {
+        let setup = Run {
+            executable: game,
+            assets,
+            evidence: evidence.join(fixture.name()),
+        };
+        fs::create_dir(&setup.evidence)?;
+        let pending = prepare_pending(&setup, fixture)?;
+        for target in HitBox::BOTH {
             let branch = Branch {
-                executable: game,
-                assets,
-                evidence: directory.join(format!("box-{target}")),
+                run: Run {
+                    executable: game,
+                    assets,
+                    evidence: setup.evidence.join(format!("box-{}", target.number())),
+                },
                 fixture,
                 target,
                 pending: &pending,
             };
-            fs::create_dir(&branch.evidence)?;
+            fs::create_dir(&branch.run.evidence)?;
             let committed = branch.check_seats()?;
             for size in SIZES {
-                let desktop = branch.evidence.join(format!("{}x{}", size.0, size.1));
+                let desktop = branch.run.evidence.join(format!("{}x{}", size.0, size.1));
                 fs::create_dir(&desktop)?;
                 branch.review_desktop(&desktop, size, &committed)?;
             }
@@ -304,26 +353,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
     }
     println!("Both Glove fixtures, both outcomes, both seats, reopen and recovery passed");
     Ok(ExitCode::SUCCESS)
-}
-
-fn open_seat(
-    executable: &Path,
-    save: &Path,
-    assets: Option<&Path>,
-    evidence: &Path,
-    transcript: &Transcript,
-    name: &str,
-    mode: &[&str],
-) -> Result<ManagerSeat> {
-    let command = seat::command(executable, save, name, mode, assets);
-    let log = evidence.join(format!("{name}-agent.log"));
-    ManagerSeat::open(command, name, &log, transcript)
-}
-
-/// The on-screen control whose `kind` (`component` or `choice`) is `name`: Python's
-/// `control(reply, kind, name)`.
-fn control<'a>(reply: &'a Value, kind: &str, name: &str) -> Option<&'a Value> {
-    seat::controls(reply).find(|item| item[kind] == name && truthy(&item["on_screen"]))
 }
 
 /// A value as Python's f-string writes it: a string without its quotes.
@@ -376,62 +405,36 @@ fn play(seat: &mut ManagerSeat, identity: &str) -> Result<()> {
 }
 
 /// Open the fixture at SF's pending Glove decision and return that save.
-fn prepare_pending(
-    executable: &Path,
-    assets: Option<&Path>,
-    evidence: &Path,
-    fixture: Fixture,
-) -> Result<Vec<u8>> {
-    let save = evidence.join("pending-source.json");
-    let mode = [fixture.mode()];
-    if fixture == Fixture::GameTwo {
-        let path = root().join(FIXTURE);
-        fs::copy(&path, &save).with_context(|| format!("Cannot read {}", path.display()))?;
-    }
-    let transcript = Transcript::create(&evidence.join("manager-setup.jsonl"))?;
-    let mut sf = open_seat(
-        executable,
-        &save,
-        assets,
-        evidence,
-        &transcript,
-        "sf",
-        &mode,
-    )?;
-    let mut ny = None;
-    if fixture == Fixture::GameTwo {
-        let mut seat = open_seat(
-            executable,
-            &save,
-            assets,
-            evidence,
-            &transcript,
-            "ny",
-            &mode,
-        )?;
+fn prepare_pending(run: &Run, fixture: Fixture) -> Result<Vec<u8>> {
+    let save = run.evidence.join("pending-source.json");
+    let teams: &[&str] = match fixture {
+        Fixture::Practice => &["sf"],
+        Fixture::GameTwo => {
+            let path = buy_round::fixture();
+            fs::copy(&path, &save).with_context(|| format!("Cannot read {}", path.display()))?;
+            &["sf", "ny"]
+        }
+    };
+    let mut seats = run.open_seats_in(fixture.mode(), "manager-setup.jsonl", &save, teams)?;
+    if let [sf, ny] = &mut seats[..] {
         sf.activate(Target::Choice("buy-first-sf"))?;
-        purchase(&mut sf, "FA-065", "ST-004", "FA-067")?;
-        purchase(&mut seat, "FA-067", "ST-056", "FA-068")?;
+        purchase(sf, "FA-065", "ST-004", "FA-067")?;
+        purchase(ny, "FA-067", "ST-056", "FA-068")?;
         sf.activate(Target::Choice("start-game-two"))?;
-        play(&mut sf, "ST-013")?;
-        play(&mut seat, "FA-067")?;
-        play(&mut sf, "FA-065")?;
-        ny = Some(seat);
+        play(sf, "ST-013")?;
+        play(ny, "FA-067")?;
+        play(sf, "FA-065")?;
     }
     ensure!(
-        truthy(&sf.observe()?["observation"]["field"]["glove_pending"]),
+        truthy(&seats[0].observe()?["observation"]["field"]["glove_pending"]),
         "The fixture must open at a pending Glove decision"
     );
-    // The Python harness closed its seats in reverse order of opening.
-    if let Some(ny) = ny {
-        ny.quit()?;
-    }
-    sf.quit()?;
+    quit_all(seats)?;
     Ok(fs::read(&save)?)
 }
 
 /// Require `commit-glove-target` at `revision` to be refused for `reason`.
-fn refused(seat: &mut ManagerSeat, revision: u64, reason: &str) -> Result<()> {
+fn expect_refused(seat: &mut ManagerSeat, revision: u64, reason: &str) -> Result<()> {
     match seat.press(revision, Target::Choice(COMMIT)) {
         Ok(_) => bail!("{COMMIT} took effect when it should have been refused"),
         Err(error) => {
@@ -447,50 +450,34 @@ fn refused(seat: &mut ManagerSeat, revision: u64, reason: &str) -> Result<()> {
 
 /// One outcome SF cancels from one fixture's pending Glove.
 struct Branch<'a> {
-    executable: &'a Path,
-    assets: Option<&'a Path>,
-    evidence: PathBuf,
+    run: Run<'a>,
     fixture: Fixture,
-    /// The hit box SF cancels, 1 or 2.
-    target: u8,
+    target: HitBox,
     pending: &'a [u8],
 }
 
 impl Branch<'_> {
-    fn seat(
-        &self,
-        save: &Path,
-        transcript: &Transcript,
-        name: &str,
-        mode: &[&str],
-    ) -> Result<ManagerSeat> {
-        open_seat(
-            self.executable,
-            save,
-            self.assets,
-            &self.evidence,
-            transcript,
-            name,
-            mode,
-        )
-    }
-
     /// Check the pending Glove and commit this branch through the manager seats;
     /// return the committed save.
     fn check_seats(&self) -> Result<Vec<u8>> {
-        let (fixture, target) = (self.fixture, self.target);
-        let save = self.evidence.join("manager.json");
+        let (run, fixture, target) = (&self.run, self.fixture, self.target);
+        let save = run.evidence.join("manager.json");
         fs::write(&save, self.pending)?;
         let unchanged = || -> Result<bool> { Ok(fs::read(&save)? == self.pending) };
-        let mode = [fixture.mode()];
-        let transcript = Transcript::create(&self.evidence.join("manager.jsonl"))?;
-        let mut sf = self.seat(&save, &transcript, "sf", &mode)?;
-        let mut ny = self.seat(&save, &transcript, "ny", &mode)?;
+        let mode = fixture.mode();
+        let mut seats = run.open_seats_in(mode, "manager.jsonl", &save, &["sf", "ny"])?;
+        let [sf, ny] = &mut seats[..] else {
+            unreachable!("two seats opened")
+        };
         let (start, observer) = (sf.observe()?, ny.observe()?);
         let (view, other) = (&start["observation"], &observer["observation"]);
         let revision = seat::revision(&start)?;
+        // Python's `other["decision"]` raised on a missing member.
+        let decision = other
+            .get("decision")
+            .context("NY's observation has no decision")?;
         ensure!(
-            view["field"] == other["field"] && other["decision"].is_null(),
+            view["field"] == other["field"] && decision.is_null(),
             "NY must see the same public field and wait for SF"
         );
         ensure!(
@@ -503,17 +490,18 @@ impl Branch<'_> {
             "The public Glove matchup must preserve hand privacy"
         );
         ensure!(
-            control(&start, "choice", COMMIT).is_none(),
+            named(&start, Target::Choice(COMMIT)).is_none(),
             "Use Glove must wait for a selected outcome"
         );
         ensure!(
-            control(&observer, "component", "glove-hit-box-1").is_none()
-                && control(&observer, "component", "glove-hit-box-2").is_none(),
+            HitBox::BOTH
+                .iter()
+                .all(|box_| named(&observer, Target::Component(&box_.component())).is_none()),
             "NY must have no Glove outcome control"
         );
 
         let defender = fixture.defender();
-        for (seat, initial) in [(&mut sf, &start), (&mut ny, &observer)] {
+        for (seat, initial) in [(&mut *sf, &start), (&mut *ny, &observer)] {
             for (component, name, team, marks) in [
                 (
                     "inspect-glove-batter",
@@ -528,7 +516,7 @@ impl Branch<'_> {
                     fixture.defender_marks(),
                 ),
             ] {
-                let face = control(initial, "component", component);
+                let face = named(initial, Target::Component(component));
                 ensure!(
                     face.and_then(|face| face["label"].as_str())
                         .is_some_and(|label| label.contains(name)),
@@ -593,12 +581,12 @@ impl Branch<'_> {
         }
 
         let projected = fixture.projected();
-        for (box_, hit) in [(1, "single"), (2, "home run")] {
-            let action = format!("glove-hit-box-{box_}");
-            let label = control(&start, "component", &action)
+        for (box_, hit) in HitBox::BOTH.into_iter().zip(["single", "home run"]) {
+            let action = box_.component();
+            let label = named(&start, Target::Component(&action))
                 .and_then(|option| option["label"].as_str())
                 .unwrap_or("");
-            let (landing, survives, occupancy) = if box_ == 1 {
+            let (landing, survives, occupancy) = if box_ == HitBox(1) {
                 ("Mickey Maris scores.", "home run", "Bases empty")
             } else {
                 (
@@ -613,14 +601,15 @@ impl Branch<'_> {
                 landing.to_owned(),
                 format!(
                     "Projected  NY {}  /  SF {}",
-                    projected[box_ - 1],
+                    projected[box_.index()],
                     fixture.sf_score()
                 ),
                 occupancy.to_owned(),
             ];
             ensure!(
                 words.iter().all(|word| label.contains(word.as_str())),
-                "Preview {box_} should explain this exact projection: {label}"
+                "Preview {} should explain this exact projection: {label}",
+                box_.number()
             );
             if fixture.practice() {
                 ensure!(
@@ -638,16 +627,13 @@ impl Branch<'_> {
                 "The preview changed the live state"
             );
             ensure!(
-                control(&preview, "choice", COMMIT).is_some(),
+                named(&preview, Target::Choice(COMMIT)).is_some(),
                 "A preview must offer a separate Use Glove action"
             );
         }
 
         // Re-select the branch, then commit exactly once with its original revision.
-        sf.press(
-            revision,
-            Target::Component(&format!("glove-hit-box-{target}")),
-        )?;
+        sf.press(revision, Target::Component(&target.component()))?;
         ensure!(
             ny.observe()?["observation"] == *other,
             "SF's preview changed NY's view"
@@ -660,8 +646,15 @@ impl Branch<'_> {
             *field == seen["observation"]["field"] && !truthy(&field["glove_pending"]),
             "Both seats must see the same resolved field"
         );
-        let diamonds = &field["diamonds"];
-        let bases: Vec<Value> = diamonds[1]["bases"]
+        // Python's `sf_diamond, ny_diamond = field["diamonds"]` needs exactly two.
+        let [sf_diamond, ny_diamond] = field["diamonds"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        else {
+            bail!("The resolved field must hold exactly two diamonds");
+        };
+        let bases: Vec<Value> = ny_diamond["bases"]
             .as_array()
             .map(|bases| {
                 bases
@@ -676,14 +669,14 @@ impl Branch<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        let maris = if target == 1 {
+        let maris = if target == HitBox(1) {
             Value::Null
         } else {
             json!("FA-067")
         };
         ensure!(
-            diamonds[0]["score"] == fixture.sf_score()
-                && diamonds[1]["score"] == projected[usize::from(target) - 1]
+            sf_diamond["score"] == fixture.sf_score()
+                && ny_diamond["score"] == projected[target.index()]
                 && bases == [maris, Value::Null, Value::Null],
             "The selected branch produced the wrong runs or bases"
         );
@@ -716,7 +709,7 @@ impl Branch<'_> {
                     &json!("hit_resolved"),
                     &json!("threats_placed")
                 ]
-                && numbers == [&json!(target), &json!(3 - target)],
+                && numbers == [&json!(target.number()), &json!(target.other().number())],
             "The scorecard must identify one cancellation and the surviving hit"
         );
         let status: Vec<&str> = seen["table"]["stadium"]["recent_plays"]
@@ -740,42 +733,41 @@ impl Branch<'_> {
             "The viewport moved after resolution"
         );
         let committed_bytes = fs::read(&save)?;
-        refused(&mut sf, revision, "revision")?;
+        expect_refused(sf, revision, "revision")?;
         ensure!(
             fs::read(&save)? == committed_bytes && committed_bytes != self.pending,
             "A stale activation changed the save"
         );
-        refused(&mut ny, seat::revision(&committed)?, "unavailable")?;
-        ny.quit()?;
-        sf.quit()?;
+        expect_refused(ny, seat::revision(&committed)?, "unavailable")?;
+        quit_all(seats)?;
 
-        let transcript = Transcript::create(&self.evidence.join("manager-reopen.jsonl"))?;
-        let mut reopened = self.seat(&save, &transcript, "sf", &mode)?;
+        let mut seats = run.open_seats_in(mode, "manager-reopen.jsonl", &save, &["sf"])?;
+        let reopened = &mut seats[0];
         let result = reopened.observe()?;
         ensure!(
             result["observation"] == last,
             "Reopen lost the committed field"
         );
-        refused(&mut reopened, seat::revision(&result)?, "unavailable")?;
+        expect_refused(reopened, seat::revision(&result)?, "unavailable")?;
         ensure!(
             fs::read(&save)? == committed_bytes,
             "Repeated activation changed the save"
         );
-        reopened.quit()?;
+        quit_all(seats)?;
 
-        let recovered = self.evidence.join("recovered.json");
-        let transcript = Transcript::create(&self.evidence.join("manager-recover.jsonl"))?;
+        let recovered = run.evidence.join("recovered.json");
         let source = save.to_str().context("The save path is not Unicode")?;
-        let recover = [fixture.mode(), "--recover-from", source];
-        let mut recovery = self.seat(&recovered, &transcript, "sf", &recover)?;
-        let restored = recovery.observe()?;
+        let recover = [mode, &["--recover-from", source]].concat();
+        let mut seats =
+            run.open_seats_in(&recover, "manager-recover.jsonl", &recovered, &["sf"])?;
+        let restored = seats[0].observe()?;
         ensure!(
             restored["observation"] == *view
                 && restored["revision"] == revision
-                && control(&restored, "choice", COMMIT).is_none(),
+                && named(&restored, Target::Choice(COMMIT)).is_none(),
             "Recovery must reopen the same pending choice with previews cleared"
         );
-        recovery.quit()?;
+        quit_all(seats)?;
         ensure!(
             fs::read(&save)? == committed_bytes,
             "Recovery changed the original committed save"
@@ -783,7 +775,8 @@ impl Branch<'_> {
         Ok(committed_bytes)
     }
 
-    /// Launch `seat`'s window on `save` at `size`, its log `{stage}-{seat}.log`.
+    /// Launch `seat`'s window on `save`, its log `{stage}-{seat}.log`, then size it
+    /// to `size` and focus it: Python's `desktop_window`.
     fn window(
         &self,
         evidence: &Path,
@@ -793,14 +786,8 @@ impl Branch<'_> {
         stage: &str,
     ) -> Result<Desktop> {
         let log = evidence.join(format!("{stage}-{seat}.log"));
-        let mode = [self.fixture.mode()];
-        let desktop = Desktop::launch(
-            Launch::new(self.executable, save, &log, self.fixture.title())
-                .mode(&mode)
-                .seat(seat)
-                .assets(self.assets)
-                .origin((0, 0)),
-        )?;
+        let (mode, title) = (self.fixture.mode(), self.fixture.title());
+        let desktop = self.run.launch_in(mode, title, save, &log, seat)?;
         let (width, height) = size;
         let description = format!("an actual {width} × {height} X11 client");
         desktop.resize_to(size, Some((0, 0)), &description)?;
@@ -817,8 +804,7 @@ impl Branch<'_> {
         let capture = |desktop: &Desktop, name: &str, parts: &[Part]| {
             desktop.capture_when(size, &evidence.join(name), parts, None)
         };
-        let commit = choice_point(size, target, true);
-        let study = |left, top, right, bottom| design_rect(size, left, top, right, bottom);
+        let commit = target.point(size, true);
 
         let ny = self.window(evidence, &save, "ny", size, "pending")?;
         capture(&ny, "ny-pending.png", NY_PENDING)?;
@@ -830,7 +816,7 @@ impl Branch<'_> {
         ny.close()?;
 
         let sf = self.window(evidence, &save, "sf", size, "pending")?;
-        let opening = capture(&sf, "sf-pending.png", SELECTED[0])?;
+        let opening = capture(&sf, "sf-pending.png", PENDING)?;
         ensure!(
             pawn_at(&opening, 2) == self.fixture.practice(),
             "The initial second-base runner is incorrect"
@@ -842,11 +828,11 @@ impl Branch<'_> {
         sf.click(design_point(size, 138.0, 913.0), 1)?;
         capture(&sf, "sf-defender-help.png", DEFENDER_HELP)?;
         sf.focus()?;
-        let live: Bounds = study(0.0, 0.0, 1073.0, 1040.0);
-        for (step, selected) in [target, 3 - target, target].into_iter().enumerate() {
-            sf.click(choice_point(size, selected, false), 1)?;
+        let live = study(size, LIVE);
+        for (step, selected) in [target, target.other(), target].into_iter().enumerate() {
+            sf.click(selected.point(size, false), 1)?;
             let name = format!("sf-preview-{}.png", step + 1);
-            let image = capture(&sf, &name, SELECTED[usize::from(selected)])?;
+            let image = capture(&sf, &name, SELECTED[selected.index()])?;
             ensure!(
                 same_within(&opening, &image, live),
                 "A native preview changed the stadium, score or runners"
@@ -859,22 +845,22 @@ impl Branch<'_> {
         sf.close()?;
 
         let sf = self.window(evidence, &save, "sf", size, "reopen")?;
-        capture(&sf, "sf-reopened-pending.png", SELECTED[0])?;
+        capture(&sf, "sf-reopened-pending.png", PENDING)?;
         ensure!(
             saved()? == pending,
             "The pending Glove changed after reopening"
         );
-        for focused in (target..=2).rev() {
+        for focused in (target.number()..=2).rev().map(HitBox) {
             sf.key(&["shift+Tab"])?;
-            let name = format!("sf-keyboard-box-{focused}.png");
-            capture(&sf, &name, KEYBOARD[usize::from(focused) - 1])?;
+            let name = format!("sf-keyboard-box-{}.png", focused.number());
+            capture(&sf, &name, KEYBOARD[focused.index()])?;
         }
         sf.key(&["Return"])?;
-        capture(&sf, "sf-selected.png", SELECTED[usize::from(target)])?;
+        capture(&sf, "sf-selected.png", SELECTED[target.index()])?;
         ensure!(saved()? == pending, "Keyboard preview committed Glove");
         sf.key(&["Tab"])?;
-        let index = usize::from(target) - 1;
-        capture(&sf, "sf-selected-with-focus-moved.png", FOCUS_MOVED[index])?;
+        let moved = FOCUS_MOVED[target.index()];
+        capture(&sf, "sf-selected-with-focus-moved.png", moved)?;
         ensure!(
             saved()? == pending,
             "Traveling away from the selection changed Glove"
@@ -894,16 +880,16 @@ impl Branch<'_> {
             saved()? == committed,
             "A repeated native click changed the save"
         );
-        let after = capture(&sf, "sf-resolved.png", RESOLVED[index])?;
+        let after = capture(&sf, "sf-resolved.png", RESOLVED[target.index()])?;
         ensure!(
-            same_within(&opening, &after, study(42.0, 158.0, 1070.0, 440.0)),
+            same_within(&opening, &after, study(size, PARK)),
             "The native stadium moved while resolving the Glove"
         );
         sf.close()?;
 
         let ny = self.window(evidence, &save, "ny", size, "resolved")?;
-        let observer = capture(&ny, "ny-resolved.png", RESOLVED[index])?;
-        let stadium = study(39.0, 155.0, 1073.0, 758.0);
+        let observer = capture(&ny, "ny-resolved.png", RESOLVED[target.index()])?;
+        let stadium = study(size, STADIUM);
         ensure!(
             same_within(&after, &observer, stadium),
             "NY saw a different rendered stadium after the commitment"
@@ -923,26 +909,14 @@ impl Branch<'_> {
             ("defender", point(design_point(size, 138.0, 913.0))),
             (
                 "outcomes",
-                json!([1, 2].map(|box_| point(choice_point(size, box_, false)))),
+                json!(HitBox::BOTH.map(|box_| point(box_.point(size, false)))),
             ),
             (
                 "use_glove",
-                json!([1, 2].map(|box_| point(choice_point(size, box_, true)))),
+                json!(HitBox::BOTH.map(|box_| point(box_.point(size, true)))),
             ),
         ];
         fs::write(evidence.join("geometry.json"), python_indented(&geometry)?)?;
         Ok(())
     }
-}
-
-/// `json.dumps(members, indent=2)` with the members in Python's order, plus its
-/// trailing newline.
-fn python_indented(members: &[(&str, Value)]) -> Result<String> {
-    let mut text = String::from("{\n");
-    for (index, (key, value)) in members.iter().enumerate() {
-        let value = serde_json::to_string_pretty(value)?.replace('\n', "\n  ");
-        let separator = if index + 1 < members.len() { "," } else { "" };
-        text += &format!("  {}: {value}{separator}\n", json!(key));
-    }
-    Ok(text + "}\n")
 }

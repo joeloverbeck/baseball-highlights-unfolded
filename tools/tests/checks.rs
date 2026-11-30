@@ -1,7 +1,7 @@
 //! The pixel arithmetic the frame checks share reproduces Pillow's. The expected
 //! pixels below are Pillow 12.1.1's own output for the same synthetic images,
 //! `image.crop(box).resize(size)` with its default bicubic filter.
-use baseball_tools::checks::crop_resize;
+use baseball_tools::checks::{crop_resize, same_within};
 use image::{Rgb, RgbImage};
 
 fn pixels(image: &RgbImage) -> Vec<[u8; 3]> {
@@ -100,4 +100,29 @@ fn hard_edges_round_as_pillow_rounds_them() {
         pixels(&crop_resize(&image, (1, 1, 49, 29), (7, 4))),
         expected
     );
+}
+
+/// Python's `not ImageChops.difference(a.crop(box), b.crop(box)).getbbox()`: any
+/// difference in any channel inside the box, however small, is a difference, and
+/// the box's right and bottom edges are outside it, as in Pillow's `crop`.
+#[test]
+fn same_within_holds_only_for_exactly_equal_pixels_inside_the_box() {
+    let opening = RgbImage::from_fn(40, 30, |x, y| Rgb([x as u8 * 6, y as u8 * 8, 90]));
+    let bounds = (5, 4, 25, 20);
+    assert!(same_within(&opening, &opening.clone(), bounds));
+
+    for channel in 0..3 {
+        let mut nudged = opening.clone();
+        nudged.get_pixel_mut(24, 19).0[channel] += 1;
+        assert!(
+            !same_within(&opening, &nudged, bounds),
+            "a one-step change in channel {channel} at the box's last pixel"
+        );
+    }
+
+    let mut outside = opening.clone();
+    for (x, y) in [(25, 10), (10, 20), (4, 10), (10, 3)] {
+        outside.put_pixel(x, y, Rgb([255, 255, 255]));
+    }
+    assert!(same_within(&opening, &outside, bounds));
 }
