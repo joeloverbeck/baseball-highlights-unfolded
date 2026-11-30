@@ -54,5 +54,10 @@ test = true
 [profile.dev]
 debug = 0
 
+# The smoke harness grades every 3840 × 2160 frame it waits for, including Pillow's
+# bicubic shrink of the park; unoptimised, that alone took about 0.7 s a frame.
+[profile.dev.package.baseball-tools]
+opt-level = 3
+
 [patch.crates-io]
 wgpu-hal = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "57ae9265a301195a28abbeed5b14b09f1540bc79" }
