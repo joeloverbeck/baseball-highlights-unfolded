@@ -4,17 +4,13 @@ For the current maximized-window redesign, use the [2026-11-28 interview and des
 
 Prepared for a narrower design/interaction spec under Baseball issue #3. The parent owns two complete competitive Expert games, agent seats, chat and save recovery. This round supplies design alternatives and reproducible decision examples. The owner selected the [combined study](COMBINED.md) for the subsequent spec. The browser review is a fixture that advances between recorded states. Native play, a complete rules engine and live providers require separate evidence.
 
-## Review and restore
+## Review
 
 On the owner machine open art/manager-review/review.html in the Baseball checkout. Press Box prioritizes the field with a persistent decision panel; Scorebook puts card evidence and projected consequences into columns; Dugout Rail gives the six-card market the most space and shows targets below a low field view. The selected study combines the high Press Box camera, the Scorebook comparison and the Dugout Rail player art. Open combined.html for its Glove, scouting and refill views. The comparison uses two independently selectable snapshots and supports a guided purchase, choice of demotion, game-two transition and both targets. The roster arithmetic and the example New York reply are fixed.
 
-The local six-frame manager-decisions.figcraft includes private card images. This branch carries the original park designs, FigCraft layer data and a local restoration recipe. With Pillow installed, run from this branch:
+The local manager-decisions.figcraft and combined.figcraft documents include private card images. Commit 28f83d2540df8b5b8f90bda1e91dffeac6418093 retired the recipe that rebuilt them from the private collection; recover `restore.py`, `layout.json` and `combined-layout.json` from its parent.
 
-```sh
-python3 art/manager-review/restore.py "$HOME/Pictures/Baseball Highlights: 2045 Resources"
-```
-
-Restore prints the path to each rebuilt document. If the original differs, use the adjacent `.restored.figcraft` copy to inspect the rebuild. If that copy also contains edits, restore uses the next available numbered name. Identical rebuilds reuse the existing file. Open the printed path in FigCraft. Export top-level frame IDs 2/24 (Press Box), 61/85 (Scorebook) and 131/150 (Dugout Rail) to 0-glove.png/0-buy.png, 1-glove.png/1-buy.png and 2-glove.png/2-buy.png respectively, in the same directory as review.html. In each pair the first frame is the Glove scene. Rendered frames stay private. For the selected study, open combined.figcraft and export frames 2, 31 and 83 as combined-glove.png, combined-market.png and combined-refill.png respectively beside combined.html. Each ballpark is also editable in the corresponding park-N.vectorcraft file.
+The review pages show private frames exported from those documents. In FigCraft, export top-level frame IDs 2/24 (Press Box), 61/85 (Scorebook) and 131/150 (Dugout Rail) to 0-glove.png/0-buy.png, 1-glove.png/1-buy.png and 2-glove.png/2-buy.png respectively, in the same directory as review.html. In each pair the first frame is the Glove scene. Rendered frames stay private. For the selected study, open combined.figcraft and export frames 2, 31 and 83 as combined-glove.png, combined-market.png and combined-refill.png respectively beside combined.html. Each ballpark is also editable in the corresponding park-N.vectorcraft file.
 
 ## Fixture and expected observations
 

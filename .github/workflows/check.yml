@@ -8,18 +8,6 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install Pillow
-        run: |
-          python3 -m venv "$RUNNER_TEMP/check-env"
-          "$RUNNER_TEMP/check-env/bin/pip" install Pillow
-      - name: Check FigCraft study restore
-        run: |
-          "$RUNNER_TEMP/check-env/bin/python" -B -m unittest discover -s tests -p 'test_restore.py' -v
-
   rust:
     runs-on: ubuntu-latest
     steps:
