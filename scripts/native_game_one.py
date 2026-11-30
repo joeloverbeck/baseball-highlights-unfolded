@@ -790,11 +790,16 @@ def visitor_save_desktop(executable, assets, root, size, pending, source, expect
             require(save.read_bytes() == glove, "Selecting a Save target changed the save")
             click(window, at(1702, 720))
             wait_for(lambda: save.read_bytes() == final, "Use Glove")
-        outcome_point = at(1142, 580 if tied else 363)
-        capture("visitor-final", lambda image: image.getpixel(outcome_point) == SCOREBOOK_PAPER)
+        # A tie opens the extra-inning commitment instead of the final Scorebook.
+        def outcome(image):
+            if tied:
+                return extra_commitment_opened(image)
+            return image.getpixel(at(1142, 363)) == SCOREBOOK_PAPER
+        label = "extra-commitment" if tied else "final"
+        capture(f"visitor-{label}", outcome)
     with open_seat("ny", "home-reopened") as (_, window, _):
         resize(window)
-        capture("home-final", lambda image: image.getpixel(outcome_point) == SCOREBOOK_PAPER)
+        capture(f"home-{label}", outcome)
         require(save.read_bytes() == final, "Reopening the result changed the save")
 
 
@@ -1086,6 +1091,16 @@ def extra_skip_color(image):
 
 def extra_ticket_ready(image):
     return extra_commit_color(image) == DISABLED
+
+
+def extra_pinch_color(image):
+    width, _, at = extra_desk(image.size)
+    return image.getpixel(at(width - 410, 666))
+
+
+def extra_commitment_opened(image):
+    """The unselected extra-inning desk: both commitment controls shown and disabled."""
+    return extra_ticket_ready(image) and extra_pinch_color(image) == DISABLED
 
 
 def extra_face_point(size, slot):
