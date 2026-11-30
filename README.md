@@ -120,7 +120,7 @@ Run `scripts/native-buy-round --start-game` to inspect both public Dugouts from 
 
 Run `scripts/native-stadium` to replay the Visitor opener through both manager seats and the ordinary X11 app at 1080 × 720, 1280 × 800 and 3840 × 2160. The route checks the exact physical card, private hands, keyboard inspection, slow pointer travel across all six card gaps and the anchored stadium. It compares the base regions before and during hand help. It saves captures, the measured geometry, the manager transcript and the executable digest in the printed evidence directory.
 
-Run `scripts/native-stadium --camera` for close zoom, centering, clearance at both orbit limits, pitch changes, and Home in the ordinary Expert app. It reopens a seed-0 On Deck decision at 1080 × 720 and a live match at 1080 × 720 and 3756 × 2074. Add `--binary PATH` to use an existing desktop build or `--assets DIRECTORY` for another audited collection. The command prints the local directory with captures and does its work on scratch saves.
+Run `scripts/native-stadium --camera` for close zoom, centering, clearance at both orbit limits, pitch changes, and Home in the ordinary Expert app. It reopens a seed-0 On Deck decision and a live match, each at 1080 × 720 and 3756 × 2074. Add `--binary PATH` to use an existing desktop build or `--assets DIRECTORY` for another audited collection. The command prints the local directory with captures and does its work on scratch saves.
 
 Run `scripts/native-glove` with the same prerequisites to exercise both Glove commitments from the game-two and practice positions at both client sizes. It checks preview switching, the NY observer and reopening and recovering the pending SF choice.
 

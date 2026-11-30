@@ -100,7 +100,7 @@ impl Desktop {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Bounds {
     left: u32,
     top: u32,
@@ -294,13 +294,19 @@ fn check_view(view: &View<'_>) -> Result<()> {
         return Err(format!("Expected a {width} × {height} X11 client").into());
     }
     home()?;
+    // A resize can expose a partly drawn frame, so accept the viewport only
+    // when two consecutive frames agree on it.
+    let mut previous = None;
     let park = wait_for("rendered Home stadium", || {
         let frame = view.frame()?;
-        Ok(viewport(&frame).filter(|park| {
+        let found = viewport(&frame).filter(|park| {
             outline(&park.crop(&frame)).is_some_and(|shape| {
                 shape.width() >= park.width() / 2 && shape.height() < park.height()
             })
-        }))
+        });
+        let stable = found.filter(|park| previous == Some(*park));
+        previous = found;
+        Ok(stable)
     })?;
     let x = ((park.left + park.right) / 2).to_string();
     let y = ((park.top + park.bottom) / 2).to_string();
@@ -425,7 +431,7 @@ fn review(binary: &Path, assets: Option<&Path>) -> Result<()> {
         .card;
     game.submit(visitor.submission(Action::PlayCard { card }))?;
     for (label, save, sizes) in [
-        ("on-deck", opening, &[COMPACT][..]),
+        ("on-deck", opening, &[COMPACT, WIDE][..]),
         ("regulation", regulation, &[COMPACT, WIDE][..]),
     ] {
         let before = fs::read(&save)?;

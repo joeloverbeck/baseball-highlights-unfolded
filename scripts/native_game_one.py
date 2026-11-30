@@ -180,11 +180,90 @@ def replay_managers(executable, assets, root, seed, reserve_index):
     return OpeningReplay(initial_position, initial, pending_digest, file_digest(save))
 
 
-def opening_point(size, x, y):
-    width, height = size
-    scale = min(width / 1080, height / 720)
-    return (round((width - 1080 * scale) / 2 + x * scale),
-            round((height - 720 * scale) / 2 + y * scale))
+class OpeningDesk:
+    """An independent reading of the selected opening desk (#92, D) in window pixels.
+
+    Arguments are positions on the approved 1080 x 720 opening design. Each helper
+    keeps a point in its own region as spare width goes to the park column. At
+    1080 x 720 every helper returns the approved position.
+    """
+
+    def __init__(self, size):
+        width, height = size
+        self.scale = min(width / 1080, height / 720)
+        self.top = (height - 720 * self.scale) / 2
+        self.left = (width - 1080 * self.scale) / 2
+        self.span = max(width / self.scale, 1080)
+        face = (self.span - 19 - 40 - 18 - 584) / 640
+        if face >= 0.95:
+            self.face = min(face, 1)
+            self.column = self.span - 77 - 640 * self.face
+            park = min(self.column * 168 / 290, 630 - 108 - 153 - 14)
+            self.readings_at = (19 + self.column - 280, 108 + park + 14, 280)
+            self.help_top = 108 + park + 14
+            gap = 40
+        else:
+            self.face = 1
+            self.column = 290 + self.span - 1080
+            self.readings_at = (18, 464, self.column + 4)
+            self.help_top = 108 + min(self.column * 168 / 290, 199) + 19
+            gap = 46
+        self.cards_x = 19 + self.column + gap
+        self.rail_left = self.cards_x - 16
+        # Rail columns narrow beside a wide park; their faces keep the hand's size.
+        self.rail_column = min(232, (self.span - 18 - self.rail_left + 10) / 3 - 10)
+
+    def _at(self, x, y):
+        return round(x * self.scale), round(self.top + y * self.scale)
+
+    def symbol_help(self, x, below_top):
+        """A point on top-row symbol help, `below_top` units under its upper edge."""
+        return self._at(x, self.help_top + below_top)
+
+    def footer(self, x, y):
+        """Footer actions right of 680 keep their distance from the right edge."""
+        return self._at(x + self.span - 1080 if x >= 680 else x, y)
+
+    def hand(self, x, y):
+        """A point on the three-by-two hand grid, or on an inspected face beside the park."""
+        return self._at(self.cards_x + (x - 355) * self.face, 109 + (y - 109) * self.face)
+
+    def readings(self, x, y):
+        """A point in the club readings panel and its four inspection buttons."""
+        left, top, width = self.readings_at
+        button = (width - 34) / 2
+        column, offset = (1, x - 167) if x >= 163 else (0, x - 29)
+        return self._at(left + 11 + column * (button + 8) + offset * button / 130, top + y - 464)
+
+    def buy_row(self, x, y):
+        """The read-only Buy Row keeps its approved offers centred on the 1080 canvas."""
+        return round(self.left + x * self.scale), round(self.top + y * self.scale)
+
+    def buy_rail(self, x, y):
+        """The Buy Row's deck, readings and help rail ends with Back to hand once wider than 1080."""
+        extra = self.span - 1080
+        return self._at(x + extra + min(extra, 1), y)
+
+    def pinch_rail(self, x, y):
+        """A point on the pinch-hit rail beside the park.
+
+        Approved columns are 232 units wide, 242 apart, with a 174-unit face 29 units in.
+        Points keep their offset from the face's left edge; points on the face scale with it.
+        Symbol help from y 510 starts two units in from the rail.
+        """
+        f = self.face
+        if y >= 510:
+            return self._at(self.rail_left + (x - 339), y)
+        column = min(2, max(0, int((x - 339) // 242)))
+        offset = x - (339 + 242 * column + 29)
+        if 0 <= offset:
+            offset *= f
+        face_left = self.rail_left + column * (self.rail_column + 10) + (self.rail_column - 174 * f) / 2
+        if y > 394:
+            y -= 242 * (1 - f)
+        elif y > 152:
+            y = 152 + (y - 152) * f
+        return self._at(face_left + offset, y)
 
 
 def check_fresh_desktop(executable, assets, root):
@@ -196,8 +275,9 @@ def check_fresh_desktop(executable, assets, root):
         def opening_rendered(image):
             if (status := game.poll()) is not None:
                 raise RuntimeError(f"Game exited with status {status}. See {log}")
-            return (image.getpixel(opening_point(image.size, 42, 537)) == PANEL
-                    and image.getpixel(opening_point(image.size, 713, 669)) == DISABLED)
+            desk = OpeningDesk(image.size)
+            return (image.getpixel(desk.readings(42, 537)) == PANEL
+                    and image.getpixel(desk.footer(713, 669)) == DISABLED)
 
         capture_when(bounds, root / "fresh-desktop.png", opening_rendered)
         close(game, window)
@@ -211,7 +291,7 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
     width, height = size
     seats = ("sf", "ny")
     scale = min(width / 1080, height / 720)
-    point = partial(opening_point, size)
+    desk = OpeningDesk(size)
 
     def open_seat(index, label):
         return launch(executable, save, assets, root / f"{label}.log", seats[index],
@@ -223,22 +303,26 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
         wait_for(lambda: client_bounds(window) == bounds, f"{size} opening client")
         return bounds
 
-    def capture(bounds, name, x, y, color):
-        target = point(x, y)
+    def capture(bounds, name, target, color):
         return capture_when(bounds, root / f"{name}.png",
                             lambda image: image.getpixel(target) == color)
 
-    def move(window, x, y):
-        xdotool("mousemove", "--window", window, *point(x, y), "sleep", "0.14")
+    def move(window, target):
+        xdotool("mousemove", "--window", window, *target, "sleep", "0.14")
+
+    set_on_deck = desk.footer(713, 669)
+    # Hand help and the chosen face's outline, read on the hand grid.
+    help_paper = desk.symbol_help(305, 10)
+    chosen_outline = desk.hand(815, 230)
 
     with open_seat(reserve_index, "reserve") as (game, window, _):
         bounds = resize(window)
         require(save.read_bytes() == expected.initial, "Opening must preserve the exact starting record")
-        capture(bounds, "opening-disabled", 713, 669, DISABLED)
+        capture(bounds, "opening-disabled", set_on_deck, DISABLED)
         before = file_digest(save)
-        move(window, 441, 222)
-        read = capture(bounds, "hover-without-selection", 305, 305, PAPER)
-        require(read.getpixel(point(713, 669)) == DISABLED,
+        move(window, desk.hand(441, 222))
+        read = capture(bounds, "hover-without-selection", help_paper, PAPER)
+        require(read.getpixel(set_on_deck) == DISABLED,
                 "Hover must leave Set On Deck disabled")
         if size == SIZES[0]:
             # The first three Tab stops are the top three faces. Enter selects
@@ -247,19 +331,20 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
                 xdotool("key", "--clearmodifiers", "Tab", "sleep", "0.14")
             xdotool("key", "--clearmodifiers", "Return")
         else:
-            click(window, point(908, 228))
-        selected = capture(bounds, "opening-selected", 713, 669, GOLD)
-        require(selected.getpixel(point(815, 230)) == GOLD, "The chosen face needs a visible outline")
-        move(window, 441, 222)
-        read = capture(bounds, "selection-with-other-hover", 305, 305, PAPER)
-        require(read.getpixel(point(815, 230)) == GOLD and read.getpixel(point(713, 669)) == GOLD,
+            click(window, desk.hand(908, 228))
+        selected = capture(bounds, "opening-selected", set_on_deck, GOLD)
+        require(selected.getpixel(chosen_outline) == GOLD, "The chosen face needs a visible outline")
+        move(window, desk.hand(441, 222))
+        read = capture(bounds, "selection-with-other-hover", help_paper, PAPER)
+        require(read.getpixel(chosen_outline) == GOLD and read.getpixel(set_on_deck) == GOLD,
                 "Reading another card must leave the selection and footer action visible")
-        move(window, 440, 659)
-        capture(bounds, "selection-without-hover", 305, 305, BACKGROUND)
+        move(window, desk.footer(440, 659))
+        capture(bounds, "selection-without-hover", help_paper, BACKGROUND)
 
-        click(window, point(94, 543))
-        capture(bounds, "buy-row", 829, 95, PANEL)
-        move(window, 672, 501)
+        click(window, desk.readings(94, 543))
+        point = desk.buy_row
+        capture(bounds, "buy-row", desk.buy_rail(829, 95), PANEL)
+        move(window, point(672, 501))
         outline_start, outline_y = point(767, 386)
         price_left, _ = point(774, 386)
 
@@ -268,49 +353,50 @@ def replay_desktop(executable, assets, root, size, visitor_index, reserve_index,
                     if image.getpixel((x, outline_y)) == POINTED]
 
         market = capture_when(bounds, root / "lower-row-buy-help.png",
-                              lambda image: image.getpixel(point(1052, 342)) == PAPER and outline_pixels(image))
+                              lambda image: image.getpixel(desk.buy_rail(1052, 342)) == PAPER and outline_pixels(image))
         for badge_y in (111, 386):
             start, row = point(774, badge_y)
-            end, _ = point(818, badge_y)
+            end, _ = desk.buy_rail(818, badge_y)
             pixels = [x for x in range(start, end) if market.getpixel((x, row)) == PRICE]
             require(pixels and end - max(pixels) - 1 >= round(12 * scale) - 1,
                     "The price badge must clear the deck panel and the lower-row tooltip")
         require(price_left - max(outline_pixels(market)) - 1 >= round(2 * scale) - 1,
                 "The price badge must also clear the hovered face's outline")
-        click(window, point(967, 681))
-        capture(bounds, "after-market-selection", 713, 669, GOLD)
+        back = desk.footer(967, 681)
+        click(window, back)
+        capture(bounds, "after-market-selection", set_on_deck, GOLD)
         for x, name in ((94, "sf-dugout"), (233, "ny-dugout")):
-            click(window, point(x, 580))
-            capture(bounds, name, 888, 669, PANEL)
-            click(window, point(967, 681))
+            click(window, desk.readings(x, 580))
+            capture(bounds, name, desk.footer(888, 669), PANEL)
+            click(window, back)
         require(file_digest(save) == before, "Selection and public inspections must keep the same save")
-        click(window, point(779, 681))
+        click(window, desk.footer(779, 681))
         wait_for(lambda: file_digest(save) == expected.pending_digest, "the exact reserved card and replacement")
         close(game, window)
 
     with open_seat(reserve_index, "reserved-reopened") as (game, window, _):
         bounds = resize(window)
-        capture(bounds, "reserved-hand-reopened", 42, 537, PANEL)
-        click(window, point(232, 543))
-        capture(bounds, "my-on-deck", 888, 669, PANEL)
+        capture(bounds, "reserved-hand-reopened", desk.readings(42, 537), PANEL)
+        click(window, desk.readings(232, 543))
+        capture(bounds, "my-on-deck", desk.footer(888, 669), PANEL)
         require(file_digest(save) == expected.pending_digest, "My On Deck inspection changed the pending save")
         close(game, window)
 
     with open_seat(1 - reserve_index, "keep-reopened") as (game, window, _):
         bounds = resize(window)
-        capture(bounds, "other-manager-reopened", 713, 669, DISABLED)
-        click(window, point(232, 543))
-        observer = capture(bounds, "other-on-deck-empty", 888, 669, PANEL)
-        require(observer.getpixel(point(470, 260)) == BACKGROUND, "An opponent's On Deck face must stay private")
-        click(window, point(967, 681))
-        click(window, point(967, 681))
+        capture(bounds, "other-manager-reopened", set_on_deck, DISABLED)
+        click(window, desk.readings(232, 543))
+        observer = capture(bounds, "other-on-deck-empty", desk.footer(888, 669), PANEL)
+        require(observer.getpixel(desk.hand(470, 260)) == BACKGROUND, "An opponent's On Deck face must stay private")
+        click(window, desk.footer(967, 681))
+        click(window, desk.footer(967, 681))
         wait_for(lambda: file_digest(save) == expected.opener_digest, "the exact Visitor opener")
         close(game, window)
 
     with open_seat(visitor_index, "visitor") as (game, window, _):
         bounds = resize(window)
-        capture(bounds, "visitor-opener", 42, 537, PANEL)
-        capture(bounds, "play-awaits-selection", 713, 669, DISABLED)
+        capture(bounds, "visitor-opener", desk.readings(42, 537), PANEL)
+        capture(bounds, "play-awaits-selection", set_on_deck, DISABLED)
         close(game, window)
 
 
@@ -409,12 +495,7 @@ def regulation_desktop(executable, assets, root, size, replay):
     save.write_bytes(opener)
     width, height = size
     scale, park, faces = geometry(size)
-    opening_scale = min(width / 1080, height / 720)
-    opening_offset = ((width - 1080 * opening_scale) / 2, (height - 720 * opening_scale) / 2)
-
-    def opening_point(x, y):
-        return tuple(round(origin + coordinate * opening_scale)
-                     for origin, coordinate in zip(opening_offset, (x, y)))
+    desk = OpeningDesk(size)
 
     with ExitStack() as exits:
         def open_seat(seat, suffix=""):
@@ -447,8 +528,8 @@ def regulation_desktop(executable, assets, root, size, replay):
                 hand = club["hand"]
                 index = next(i for i, card in enumerate(hand) if card["identity"] == identity)
                 if step == 1:
-                    picture("visitor-opener", lambda image: image.getpixel(opening_point(42, 537)) == PANEL)
-                    point = opening_point(442 + 233 * (index % 3), 230 if index < 3 else 498)
+                    picture("visitor-opener", lambda image: image.getpixel(desk.readings(42, 537)) == PANEL)
+                    point = desk.hand(442 + 233 * (index % 3), 230 if index < 3 else 498)
                 else:
                     face = faces[index]
                     rendered = picture("hand", lambda image: faces_visible(image, faces[:len(hand)], scale)
@@ -458,8 +539,8 @@ def regulation_desktop(executable, assets, root, size, replay):
                     point = ((face[0] + face[2]) // 2, (face[1] + face[3]) // 2)
             elif entry.name.startswith("play-ST-"):
                 if step == 2:
-                    picture("visitor-play", lambda image: image.getpixel(opening_point(713, 669)) == GOLD)
-                    point = opening_point(780, 682)
+                    picture("visitor-play", lambda image: image.getpixel(desk.footer(713, 669)) == GOLD)
+                    point = desk.footer(780, 682)
                 else:
                     rendered = picture("play", lambda image: action_span(image, face, scale))
                     start, end = action_span(rendered, face, scale)

@@ -8,7 +8,8 @@ from pathlib import Path
 import tempfile
 
 from native_buy_round import GAME_SIZE, build, capture_when, check_display, click, launch, require, wait_for, xdotool
-from native_game_one import GOLD, PANEL, POINTED, SIZES, STARTUP_TIMEOUT, TITLE, activate, names, read_piles
+from native_game_one import (GOLD, PANEL, POINTED, SIZES, STARTUP_TIMEOUT, TITLE, OpeningDesk, activate, names,
+                             read_piles)
 from native_game_two import file_digest, manager, observe
 from native_glove import FOCUS, GOLD as CONTROL_GOLD, design_point, focus
 from native_market import client_bounds, move
@@ -91,12 +92,6 @@ def manager_choice(executable, assets, evidence, pending, seat, outgoing, choice
     return committed
 
 
-def opener_point(size, x, y):
-    scale = min(size[0] / 1080, size[1] / 720)
-    return (round((size[0] - 1080 * scale) / 2 + x * scale),
-            round((size[1] - 720 * scale) / 2 + y * scale))
-
-
 def desktop_choice(executable, assets, evidence, size, pending, seat, choice, expected):
     save = evidence / "desktop.json"
     save.write_bytes(pending)
@@ -107,12 +102,16 @@ def desktop_choice(executable, assets, evidence, size, pending, seat, choice, ex
         wait_for(lambda: client_bounds(window) == bounds, "pinch-hit client size")
         focus(window)
         if seat == "sf":
-            at = partial(opener_point, size)
-            hand, ready, options = (442, 230), ((349, 230), GOLD), (970, 682)
-            border, face, help_at = (360, 225, 367, 255), (696, 240), (780, 533)
-            on_deck_border, hover_color = (601, 225, 609, 255), POINTED
-            back, back_fill = (939, 682), (843, 681)
-            action = (454 if choice == "play-normally" else 696, 432)
+            # Points are already window pixels on the opening desk's regions.
+            desk = OpeningDesk(size)
+            at = lambda x, y: (x, y)
+            hand, ready, options = desk.hand(442, 230), (desk.hand(349, 230), GOLD), desk.footer(970, 682)
+            border = (*desk.pinch_rail(360, 225), *desk.pinch_rail(367, 255))
+            face, help_at = desk.pinch_rail(696, 240), desk.pinch_rail(780, 533)
+            on_deck_border = (*desk.pinch_rail(601, 225), *desk.pinch_rail(609, 255))
+            hover_color = POINTED
+            back, back_fill = desk.pinch_rail(939, 682), desk.pinch_rail(843, 681)
+            action = desk.pinch_rail(454 if choice == "play-normally" else 696, 432)
         else:
             at = partial(design_point, size)
             hand, ready, options = (1480, 410), ((1539, 596), CONTROL_GOLD), (1565, 601)
