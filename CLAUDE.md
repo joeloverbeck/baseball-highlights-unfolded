@@ -48,7 +48,7 @@ If required text cannot be located or read, substantive work is unauthorized. Pr
 
 Start with README.md, docs/foundation and the active GitHub issue. Use the eight approved starter proxies in docs/foundation/content.md and preserve each logical card identity. Check the card ledger when touching content. Before every spec inspect all four sibling games and the shared library, following docs/foundation/engineering.md. Use docs/foundation/design.md for new visuals.
 
-In Codex, before launching, relaunching or resuming any subagent, present each job, recommended GPT-6.2 Sol model and effort, and explain effects on evidence. Ask for both settings for each agent together and wait. Recommend Astra only when warranted. For Astra, list named agents and efforts, then request the entire reply `Confirm Astra for this batch` without punctuation in its own code block. Wait for it. Explicitly pass the chosen model and effort. Start fresh with a concise brief if settings differ or a fork would inherit them. Continue inline if the client cannot set both. Report a launch only after success. Each later Astra batch needs fresh confirmation.
+In Codex, read [subagent launches](docs/agents/subagents.md) before launching, relaunching or resuming any subagent.
 
 Jon's standing choice for `/code-review` in Claude Code (2026-11-30): the Standards reviewer runs on Opus 5.5 at its usual effort, and the Spec reviewer on Opus 5.5 at high effort.
 

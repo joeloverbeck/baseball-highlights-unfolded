@@ -6,7 +6,7 @@ If the library already provides the behavior, consume its immutable revision. If
 
 ## Implementation languages
 
-Use Rust for application code, automated tests, and maintained repository tools. Use Bash for command orchestration. Use shader languages where GPU work calls for them. Keep existing Python workflows available until their replacements preserve the behavior and evidence they provide. Until then, a Python smoke may gain the helpers a change truly needs.
+Use Rust for application code, automated tests, and maintained repository tools. Use Bash for command orchestration. Use shader languages where GPU work calls for them. Keep existing Python workflows available until their replacements preserve the behavior and evidence they provide, or the owner retires them. Until then, a Python smoke may gain the helpers a change truly needs.
 
 <!-- Language and test migration decision consulted GOV-1, AUTH-1/2, ADOPT-1/2, WORK-1/2/3/5, EVID-3/4/5/6, REP-2, AGENT-5, and OPS-1/4. -->
 
