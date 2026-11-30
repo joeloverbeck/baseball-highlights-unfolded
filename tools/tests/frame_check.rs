@@ -2,14 +2,11 @@
 //! does: the same lines, the same exit status and the same `source.txt` tracing.
 //! The pictures are synthetic 1080 × 720 frames painted at the points Python's
 //! `native_purchase_order.order_ready(image, chooser=True)` samples.
-use image::{Rgb, RgbImage};
-use std::{
-    fs,
-    path::Path,
-    process::{Command, Output},
-};
+mod common;
 
-const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+use common::{COMMIT, grade, traced};
+use image::{Rgb, RgbImage};
+use std::fs;
 
 /// A purchase-order page as the chooser sees it at 1080 × 720: the ledger at
 /// (30, 529), a many-coloured offer face over (329..351, 184..205) and both
@@ -37,35 +34,10 @@ fn observer_page() -> RgbImage {
     image
 }
 
-fn run(source: Option<&str>, root: &Path) -> std::path::PathBuf {
-    fs::create_dir_all(root).unwrap();
-    if let Some(text) = source {
-        fs::write(root.join("source.txt"), format!("{text}\n")).unwrap();
-    }
-    root.to_owned()
-}
-
-fn grade(args: &[&str]) -> (i32, String, String) {
-    let Output {
-        status,
-        stdout,
-        stderr,
-    } = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
-        .arg("frame-check")
-        .args(args)
-        .output()
-        .unwrap();
-    (
-        status.code().unwrap(),
-        String::from_utf8(stdout).unwrap(),
-        String::from_utf8(stderr).unwrap(),
-    )
-}
-
 #[test]
 fn a_check_that_accepts_its_frames_and_rejects_its_neighbours_holds() {
     let scratch = tempfile::tempdir().unwrap();
-    let built = run(
+    let built = traced(
         Some(&format!("commit {COMMIT}")),
         &scratch.path().join("built"),
     );
@@ -95,7 +67,7 @@ fn a_check_that_accepts_its_frames_and_rejects_its_neighbours_holds() {
 #[test]
 fn a_wrong_verdict_is_counted_and_fails() {
     let scratch = tempfile::tempdir().unwrap();
-    let built = run(
+    let built = traced(
         Some(&format!("commit {COMMIT} with uncommitted edits")),
         &scratch.path().join("built"),
     );
@@ -125,23 +97,23 @@ fn a_wrong_verdict_is_counted_and_fails() {
 #[test]
 fn captures_are_traced_through_supplied_and_retained_executables() {
     let scratch = tempfile::tempdir().unwrap();
-    let first = run(
+    let first = traced(
         Some(&format!("commit {COMMIT}")),
         &scratch.path().join("first"),
     );
-    let supplied = run(
+    let supplied = traced(
         Some(&format!(
             "supplied executable {}",
             first.join("baseball-highlights-unfolded").display()
         )),
         &scratch.path().join("supplied"),
     );
-    let retained = run(
+    let retained = traced(
         Some(&format!("executable retained in {}", supplied.display())),
         &scratch.path().join("retained"),
     );
-    let unknown = run(None, &scratch.path().join("unknown"));
-    let looped = run(None, &scratch.path().join("looped"));
+    let unknown = traced(None, &scratch.path().join("unknown"));
+    let looped = traced(None, &scratch.path().join("looped"));
     fs::write(
         looped.join("source.txt"),
         format!("executable retained in {}\n", looped.display()),

@@ -1,7 +1,7 @@
 //! The manager-seat client over a child's standard input and output, against scripted
 //! seats. The transcript lines are what Python's `json.dumps` wrote for the same
 //! replies in `scripts/native_game_two.py`'s `manager`.
-use baseball_tools::seat::{ManagerSeat, Transcript};
+use baseball_tools::seat::{ManagerSeat, Target, Transcript};
 use std::{fs, path::Path, process::Command};
 use unfolded_seat_protocol::{Request, Status};
 
@@ -136,4 +136,62 @@ read line; printf '%s\n' '{{"ok":true,"status":"bye"}}'; exit 3"#
         error.to_string(),
         format!("sf manager seat failed at exit. See {}", log.display())
     );
+}
+
+#[test]
+fn activate_refuses_a_control_that_is_off_screen_or_missing_without_pressing_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("manager-transcript.jsonl");
+    let transcript = Transcript::create(&path).unwrap();
+    let observed = r#"{"ok":true,"status":"observed","revision":4,"settled":true,"table":{"controls":[{"component":null,"choice":"start-game-two","on_screen":false},{"component":"open-dugout-sf","choice":null,"on_screen":true}]}}"#;
+    let script = format!(
+        "{READY}\nread line; printf '%s\\n' '{observed}'\nread line; printf '%s\\n' '{observed}'\nsleep 30"
+    );
+    let log = scratch.path().join("sf-agent.log");
+    let mut seat = ManagerSeat::open(scripted(&script), "sf", &log, &transcript).unwrap();
+
+    let off_screen = seat.activate(Target::Choice("start-game-two")).unwrap_err();
+    // A choice of that name is no component of that name.
+    let missing = seat
+        .activate(Target::Component("start-game-two"))
+        .unwrap_err();
+
+    assert_eq!(
+        off_screen.to_string(),
+        "sf cannot reach choice start-game-two"
+    );
+    assert_eq!(
+        missing.to_string(),
+        "sf cannot reach component start-game-two"
+    );
+    // Each refusal observed and sent nothing else.
+    let requests: Vec<_> = lines(&path)
+        .iter()
+        .skip(1)
+        .map(|line| line.contains(r#""request": {"op": "observe"}"#))
+        .collect();
+    assert_eq!(requests, [true, true]);
+}
+
+#[test]
+fn activate_refuses_when_the_first_control_of_that_name_is_off_screen() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("manager-transcript.jsonl");
+    let transcript = Transcript::create(&path).unwrap();
+    // Python's `activate` takes the first control named `pass`, then requires it on
+    // screen; a later on-screen `pass` does not make it reachable.
+    let observed = r#"{"ok":true,"status":"observed","revision":4,"settled":true,"table":{"controls":[{"component":null,"choice":"pass","on_screen":false},{"component":null,"choice":"pass","on_screen":true}]}}"#;
+    let script = format!(
+        r#"{READY}
+read line; printf '%s\n' '{observed}'
+read line; printf '%s\n' '{{"ok":true,"status":"activated","observation":{{}}}}'
+sleep 30"#
+    );
+    let log = scratch.path().join("sf-agent.log");
+    let mut seat = ManagerSeat::open(scripted(&script), "sf", &log, &transcript).unwrap();
+
+    let error = seat.activate(Target::Choice("pass")).unwrap_err();
+
+    assert_eq!(error.to_string(), "sf cannot reach choice pass");
+    assert_eq!(lines(&path).len(), 2, "activate pressed the second control");
 }
