@@ -80,6 +80,13 @@ pub fn command(
     command
 }
 
+/// A control a seat presses, by its component or its choice.
+#[derive(Clone, Copy)]
+pub enum Target<'a> {
+    Component(&'a str),
+    Choice(&'a str),
+}
+
 /// One manager-seat process and its session. Not the rules library's `Seat`, the
 /// team a manager plays.
 pub struct ManagerSeat {
@@ -198,6 +205,39 @@ impl ManagerSeat {
             Completion::Interrupted => check_interrupt(),
             _ => Err(failed()),
         }
+    }
+
+    /// Python's `activate`: press `target`, which must be on screen in the settled
+    /// position, and return the observation that follows.
+    pub fn activate(&mut self, target: Target<'_>) -> Result<Value> {
+        let before = self.observe()?;
+        let (kind, name) = match target {
+            Target::Component(name) => ("component", name),
+            Target::Choice(name) => ("choice", name),
+        };
+        let reachable = before["table"]["controls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|control| control[kind] == name)
+            .is_some_and(|control| control["on_screen"] == true);
+        ensure!(reachable, "{} cannot reach {kind} {name}", self.name);
+        let revision = before["revision"]
+            .as_u64()
+            .context("The seat's observation has no revision")?;
+        let (component, choice) = match target {
+            Target::Component(name) => (Some(name.to_owned()), None),
+            Target::Choice(name) => (None, Some(name.to_owned())),
+        };
+        let after = self.request(
+            &Request::Activate {
+                revision,
+                component,
+                choice,
+            },
+            Status::Activated,
+        )?;
+        Ok(after["observation"].clone())
     }
 
     /// Observe the settled, current position: settle first if the seat is still moving.

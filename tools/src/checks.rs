@@ -16,11 +16,23 @@ pub struct FrameCheck {
     pub parts: &'static [Part],
 }
 
-pub const REGISTRY: &[FrameCheck] = &[FrameCheck {
-    name: "order.chooser_ready",
-    python: "native_purchase_order.order_ready(image, chooser=True)",
-    parts: crate::order::CHOOSER_READY,
-}];
+pub const REGISTRY: &[FrameCheck] = &[
+    FrameCheck {
+        name: "order.chooser_ready",
+        python: "native_purchase_order.order_ready(image, chooser=True)",
+        parts: crate::order::CHOOSER_READY,
+    },
+    FrameCheck {
+        name: "market.card_boxes",
+        python: "native_market.card_boxes",
+        parts: crate::market::CARD_BOXES,
+    },
+    FrameCheck {
+        name: "market.rendered",
+        python: "native_market.review_window's closure rendered",
+        parts: crate::market::RENDERED,
+    },
+];
 
 pub fn find(name: &str) -> Option<&'static FrameCheck> {
     REGISTRY.iter().find(|check| check.name == name)

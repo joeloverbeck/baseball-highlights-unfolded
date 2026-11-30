@@ -365,6 +365,19 @@ impl Desktop {
         pause(Duration::from_millis(350))
     }
 
+    /// Move the pointer to client pixel `(x, y)` without pressing, as Python's `move`.
+    pub fn move_pointer(&self, (x, y): (i64, i64)) -> Result<()> {
+        let window = self.window.to_string();
+        xdotool(&[
+            "mousemove",
+            "--window",
+            &window,
+            &x.to_string(),
+            &y.to_string(),
+        ])
+        .map(drop)
+    }
+
     /// Press keys on the focused window, as `xdotool key` names them.
     pub fn key(&self, keys: &[&str]) -> Result<()> {
         let mut args = vec!["key"];
