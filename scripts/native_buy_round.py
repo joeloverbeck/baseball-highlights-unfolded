@@ -186,7 +186,7 @@ def close(game, window):
         raise RuntimeError("Game did not exit successfully after the window close")
 
 
-def capture_when(table, path, ready, *, settled=None):
+def capture_when(table, path, ready, *, settled=None, before=None):
     """Capture `table` once `ready(image)` holds.
 
     `ready` may instead map names to checks that must all hold, in order. A timeout
@@ -194,8 +194,13 @@ def capture_when(table, path, ready, *, settled=None):
 
     A single grab can catch a frame still being drawn. Pass `settled=True`, or a
     box within the capture, to also require that region to match the previous grab.
+
+    After an input, pass `before`, a frame grabbed just before it. The checks must
+    fail on that frame, or a stale frame could pass them without showing the input.
     """
     checks = ready if isinstance(ready, dict) else {"ready": ready}
+    if before is not None and all(check(before) for check in checks.values()):
+        raise RuntimeError(f"The checks for {path} already held before the input, so they cannot show it")
     latest = None
     previous = None
     failed = None
