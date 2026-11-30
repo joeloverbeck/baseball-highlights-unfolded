@@ -9,6 +9,9 @@ for dependency in Xvfb xvfb-run xauth xdotool; do
     fi
 done
 
-# The Rust harness (#126) replaces scripts/native_capture.py here.
+# The Rust harness (#126) replaces scripts/native_capture.py here. Build it, then run
+# its binary directly: under `cargo run` the game would inherit Cargo's LD_LIBRARY_PATH,
+# which delays its first frame at 3840 x 2160 and changes what a settled capture shows.
+cargo build --locked --quiet -p baseball-tools
 exec timeout 10m xvfb-run -a -e /dev/stderr -s '-screen 0 4096x2304x24 -dpi 96' \
-    cargo run --locked --quiet -p baseball-tools -- capture "$@"
+    "${CARGO_TARGET_DIR:-target}/debug/baseball-tools" capture "$@"
