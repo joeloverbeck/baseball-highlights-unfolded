@@ -1,10 +1,16 @@
 //! The Expert Buy Round that the `scripts/native-buy-round` routes open, and the save
-//! reading they share: Python's `native_game_two.FIXTURE` and
-//! `native_buy_round.position`.
-use crate::source::root;
-use anyhow::{Context, Result};
+//! reading and seat handling they share: Python's `native_game_two.FIXTURE` and
+//! `manager`, and `native_buy_round.position`.
+use crate::{
+    desktop::{self, Desktop, Launch},
+    seat::{self, ManagerSeat, Transcript},
+    source::{Executable, evidence_directory, root},
+    wait::{TIMEOUT, wait_for},
+};
+use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{fs, path::Path, path::PathBuf};
+use unfolded_dev_tools::digest;
 
 /// The seeded start of game two's Buy Round, relative to the checkout.
 pub const FIXTURE: &str = "tests/fixtures/expert-game-two-start.json";
@@ -12,6 +18,41 @@ pub const FIXTURE: &str = "tests/fixtures/expert-game-two-start.json";
 pub const MODE: &[&str] = &["--review-buy-round"];
 /// The window title of that mode.
 pub const TITLE: &str = "Baseball Highlights / Expert Buy Round";
+/// The client sizes the window routes review, smallest first.
+pub const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
+
+/// One of the two teams, as the seats and the save name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Team {
+    Sf,
+    Ny,
+}
+
+impl Team {
+    /// The seat's name: `--agent-seat`, `--seat`, evidence files and choices.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sf => "sf",
+            Self::Ny => "ny",
+        }
+    }
+
+    /// How an observation and the save name the team, as a buyer or a roster.
+    pub fn buyer(self) -> &'static str {
+        match self {
+            Self::Sf => "san_francisco",
+            Self::Ny => "new_york",
+        }
+    }
+
+    /// The team's place in the save's `clubs` and the observation's `rosters`.
+    pub fn index(self) -> usize {
+        match self {
+            Self::Sf => 0,
+            Self::Ny => 1,
+        }
+    }
+}
 
 /// The fixture's path in this checkout.
 pub fn fixture() -> PathBuf {
@@ -23,4 +64,131 @@ pub fn position(save: &Path) -> Result<Value> {
     let mut record: Value = serde_json::from_slice(&fs::read(save)?)
         .with_context(|| format!("Cannot read the save {}", save.display()))?;
     Ok(record["payload"]["position"].take())
+}
+
+/// Wait until `save` holds a position other than `from`, and return it: Python's
+/// `wait_for(lambda: (current if (current := position(save)) != from else None), …)`.
+pub fn new_position(save: &Path, from: &Value, description: &str) -> Result<Value> {
+    wait_for(description, TIMEOUT, || {
+        let current = position(save)?;
+        Ok((current != *from).then_some(current))
+    })
+}
+
+/// The frame of a route that replays the fixture: check the display, make the
+/// evidence directory named `prefix…` and announce it as `label`'s, select and
+/// record the game, run `body`, and then require the same game and write
+/// `inputs.sha256`.
+pub fn replay(
+    launcher: &str,
+    prefix: &str,
+    label: &str,
+    executable: Option<&Path>,
+    assets: Option<&Path>,
+    body: impl FnOnce(&Run) -> Result<()>,
+) -> Result<()> {
+    desktop::check_display(launcher, SIZES[1])?;
+    let evidence = evidence_directory(prefix)?;
+    println!("{label} evidence in {}", evidence.display());
+    let executable = Executable::select(executable, None)?;
+    executable.record(&evidence)?;
+    let built = digest(&executable.path)?;
+    body(&Run {
+        executable: &executable.path,
+        assets,
+        evidence: evidence.clone(),
+    })?;
+    ensure!(
+        digest(&executable.path)? == built,
+        "The executable changed during the replay"
+    );
+    fs::write(
+        evidence.join("inputs.sha256"),
+        format!(
+            "{built}  {}\n{}  {FIXTURE}\n",
+            executable.path.display(),
+            digest(&fixture())?
+        ),
+    )?;
+    Ok(())
+}
+
+/// One run of a route: the game it launches, the art it passes and the directory its
+/// evidence goes to.
+pub struct Run<'a> {
+    pub executable: &'a Path,
+    pub assets: Option<&'a Path>,
+    pub evidence: PathBuf,
+}
+
+impl Run<'_> {
+    /// Launch the window for `seat` on `save` at the display's origin, its log in `log`.
+    pub fn launch(&self, save: &Path, log: &Path, seat: &str) -> Result<Desktop> {
+        self.launch_in(MODE, TITLE, save, log, seat)
+    }
+
+    /// [`launch`](Self::launch) in the review mode `mode`, whose window is `title`.
+    pub fn launch_in(
+        &self,
+        mode: &[&str],
+        title: &str,
+        save: &Path,
+        log: &Path,
+        seat: &str,
+    ) -> Result<Desktop> {
+        Desktop::launch(
+            Launch::new(self.executable, save, log, title)
+                .mode(mode)
+                .seat(seat)
+                .assets(self.assets)
+                .origin((0, 0)),
+        )
+    }
+
+    /// Open a manager seat on `save` for each of `teams`, in order, with their
+    /// exchanges in the run's `manager-transcript.jsonl` and each seat's standard
+    /// error in `<team>-agent.log`.
+    pub fn open_seats(&self, save: &Path, teams: &[&str]) -> Result<Vec<ManagerSeat>> {
+        self.open_seats_in(MODE, "manager-transcript.jsonl", save, teams)
+    }
+
+    /// [`open_seats`](Self::open_seats) with the launch arguments `mode`, their
+    /// exchanges in the run's `transcript`.
+    pub fn open_seats_in(
+        &self,
+        mode: &[&str],
+        transcript: &str,
+        save: &Path,
+        teams: &[&str],
+    ) -> Result<Vec<ManagerSeat>> {
+        let transcript = Transcript::create(&self.evidence.join(transcript))?;
+        teams
+            .iter()
+            .map(|&team| self.open_seat_in(mode, &transcript, &self.evidence, save, team))
+            .collect()
+    }
+
+    /// One manager seat for `team` on `save` with the launch arguments `mode`, its
+    /// exchanges in `transcript`, which seats in other directories may share, and its
+    /// standard error in `<team>-agent.log` under `directory`.
+    pub fn open_seat_in(
+        &self,
+        mode: &[&str],
+        transcript: &Transcript,
+        directory: &Path,
+        save: &Path,
+        team: &str,
+    ) -> Result<ManagerSeat> {
+        let command = seat::command(self.executable, save, team, mode, self.assets);
+        let log = directory.join(format!("{team}-agent.log"));
+        ManagerSeat::open(command, team, &log, transcript)
+    }
+}
+
+/// End `seats` in reverse order of opening, as the Python harness's `ExitStack` did.
+pub fn quit_all(mut seats: Vec<ManagerSeat>) -> Result<()> {
+    while let Some(seat) = seats.pop() {
+        seat.quit()?;
+    }
+    Ok(())
 }

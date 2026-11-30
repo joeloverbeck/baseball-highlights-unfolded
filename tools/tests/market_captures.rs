@@ -6,7 +6,7 @@
 //! -- --ignored --nocapture` prints one `reading` line per capture and offer: the
 //! hover and focus outlines, help, Sign, focused help and focused Sign.
 use baseball_tools::{
-    checks::{GOLD, pixel},
+    checks::{GOLD, pixel, scale},
     market::{FOCUS, PAPER, annotation, card_boxes},
 };
 use std::{env, path::Path};
@@ -32,8 +32,7 @@ fn retained_captures_print_the_routes_readings() {
         captures.sort();
         for capture in captures {
             let image = image::open(&capture).unwrap().to_rgb8();
-            let (width, height) = image.dimensions();
-            let scale = f64::min(f64::from(width) / 1080.0, f64::from(height) / 720.0);
+            let scale = scale(image.dimensions());
             let name = capture.file_name().unwrap().to_string_lossy();
             for (index, &card) in boxes.iter().enumerate() {
                 let outline = |colour| pixel(&image, card.top_center()) == Some(colour);

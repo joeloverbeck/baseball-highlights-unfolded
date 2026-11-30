@@ -1,6 +1,11 @@
-//! The native smoke harness behind `scripts/native-buy-round` with no flag, `--order`
-//! and `--market`, `scripts/native-stadium --camera` and `scripts/frame-check`.
-use baseball_tools::{camera, default_round, frame_check, market, order};
+//! The native smoke harness behind `scripts/native-buy-round` with no flag, `--order`,
+//! `--market`, `--signing` and `--start-game`, `scripts/native-stadium --camera`,
+//! `scripts/native-glove`, `scripts/native-capture`, `scripts/play-two-seats` and
+//! `scripts/frame-check`.
+use baseball_tools::{
+    camera, capture, default_round, frame_check, glove, market, order, play_two_seats, signing,
+    start_game,
+};
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 use unfolded_dev_tools::process;
@@ -20,8 +25,18 @@ enum Route {
     Order(order::Args),
     /// Verify Press Box offer reading through the manager seat and X11.
     Market(market::Args),
+    /// Verify signing, demotion and the buying handoff through both manager interfaces.
+    Signing(signing::Args),
+    /// Inspect both public Dugouts and start Game 2 from the completed Expert Buy Round.
+    StartGame(start_game::Args),
     /// Focused X11 replay of the Harbor Arcade framing accepted in #80.
     Camera(camera::Args),
+    /// Verify both Glove fixtures through the manager seats and ordinary X11 window.
+    Glove(glove::Args),
+    /// Open a seeded deal or a copy of a save in the ordinary desktop app and capture it.
+    Capture(capture::Args),
+    /// Open both manager seats for the Expert playthrough.
+    PlayTwoSeats(play_two_seats::Args),
     /// Grade a smoke's frame check against retained captures before rerunning the smoke.
     FrameCheck(frame_check::Args),
 }
@@ -36,7 +51,12 @@ fn main() -> ExitCode {
         Route::BuyRound(args) => default_round::run(args),
         Route::Order(args) => order::run(args),
         Route::Market(args) => market::run(args),
+        Route::Signing(args) => signing::run(args),
+        Route::StartGame(args) => start_game::run(args),
         Route::Camera(args) => camera::run(args),
+        Route::Glove(args) => glove::run(args),
+        Route::Capture(args) => capture::run(args),
+        Route::PlayTwoSeats(args) => play_two_seats::run(args),
         Route::FrameCheck(args) => frame_check::run(args),
     };
     match result {

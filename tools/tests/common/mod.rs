@@ -1,0 +1,67 @@
+//! What the harness tests share: evidence directories traced to a commit,
+//! `baseball-tools frame-check` itself, and the lock around tests that write
+//! executables and run them.
+// Each test crate uses only some of these.
+#![allow(dead_code)]
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::{Mutex, MutexGuard},
+};
+
+/// Hold this from writing an executable until it has run, and while starting any
+/// other process in the same test binary (docs/foundation/engineering.md). A process
+/// forked by another test thread while a script is still open for writing would make
+/// running it fail with "Text file busy".
+pub fn scripts() -> MutexGuard<'static, ()> {
+    static SCRIPTS: Mutex<()> = Mutex::new(());
+    SCRIPTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The commit a synthetic evidence directory was built from.
+pub const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// Create the evidence directory `root`, with `source` as its `source.txt` line when
+/// given, and return it.
+pub fn traced(source: Option<&str>, root: &Path) -> PathBuf {
+    fs::create_dir_all(root).unwrap();
+    if let Some(text) = source {
+        fs::write(root.join("source.txt"), format!("{text}\n")).unwrap();
+    }
+    root.to_owned()
+}
+
+/// A fresh evidence directory built from [`COMMIT`].
+pub fn built() -> tempfile::TempDir {
+    let scratch = tempfile::tempdir().unwrap();
+    traced(Some(&format!("commit {COMMIT}")), scratch.path());
+    scratch
+}
+
+/// Save `image` as `name` in the evidence directory `root` and return its path.
+pub fn save(root: &Path, name: &str, image: &image::RgbImage) -> String {
+    let path = root.join(name);
+    image.save(&path).unwrap();
+    path.display().to_string()
+}
+
+/// Run `baseball-tools frame-check` with `args`: its exit status, output and errors.
+pub fn grade(args: &[&str]) -> (i32, String, String) {
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .arg("frame-check")
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        status.code().unwrap(),
+        String::from_utf8(stdout).unwrap(),
+        String::from_utf8(stderr).unwrap(),
+    )
+}

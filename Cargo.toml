@@ -54,5 +54,17 @@ test = true
 [profile.dev]
 debug = 0
 
+# The native smoke harness and its shared capture crate are optimised in dev builds
+# (README, "Repository checks"). The smokes grade every 3840 x 2160 frame they wait
+# for, including Pillow's bicubic shrink of the park, which alone took about 0.7 s a
+# frame unoptimised (#123). And a settled capture must land where Python's did, which
+# needs frame grabs as fast as Pillow's: a debug grab of a 3840 x 2160 client takes
+# about 0.46 s, an optimised one about 0.1 s (#126). The game links neither crate.
+[profile.dev.package.baseball-tools]
+opt-level = 3
+
+[profile.dev.package.unfolded-dev-tools]
+opt-level = 3
+
 [patch.crates-io]
 wgpu-hal = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "57ae9265a301195a28abbeed5b14b09f1540bc79" }

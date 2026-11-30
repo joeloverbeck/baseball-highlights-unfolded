@@ -52,7 +52,7 @@ Each new decision rotates the active save into its `.previous` record. If the ex
 
 ## Follow the signings into game two
 
-Use the recorded starting position to repeat the same deals in two Ubuntu windows. With Python 3 and `xdotool` installed, run this from the checkout.
+Use the recorded starting position to repeat the same deals in two Ubuntu windows. With `xdotool` installed, run this from the checkout.
 
 ```sh
 scripts/play-two-seats
@@ -75,6 +75,8 @@ Close and reopen the same save to resume. Add `--seat ny` in a second window to 
 ## Repository checks
 
 Run `scripts/check` for the checks CI runs. It refuses new Python files, compiles the remaining Python scripts, checks formatting, then tests the game rules, saves, original-card ledger and game-two fixture checksum. It then typechecks the Ubuntu app and runs the headless Scorebook input and extra-inning playback tests. Last, it tests the native smoke harness in `tools/` without a display, cards or a GPU. It finishes by naming the commit it checked and whether that commit had uncommitted edits.
+
+Every wrapper that runs the native smoke harness in `tools/` (`scripts/native-buy-round --order`, `--market` and `--start-game`, `scripts/native-stadium --camera`, `scripts/native-glove`, `scripts/native-capture`, `scripts/play-two-seats` and `scripts/frame-check`) launches it the same way, through `scripts/harness.sh`. It builds `baseball-tools`, then runs the binary at the path Cargo reports, never under `cargo run`: Cargo's `LD_LIBRARY_PATH` would reach the game and delay its first frame, which changes what a settled capture shows. The build finishes before the wrapper's `timeout` starts, so each route's deadline measures only the run. Cargo builds the harness and its capture crate optimised (`opt-level = 3`) even in the dev profile: the smokes grade every 3840 × 2160 frame they wait for, and their frame grabs must keep pace with the Python harness's for a settled capture to land where Python's did.
 
 Before handing off a two-seat playtest, run the exact launcher command from outside the checkout. Verify the reported executable, two distinct seat windows, and a shared save seeded from the recorded starting position.
 
@@ -128,7 +130,7 @@ Run `scripts/native-stadium` to replay the Visitor opener through both manager s
 
 Run `scripts/native-stadium --camera` for close zoom, centering, clearance at both orbit limits, pitch changes, and Home in the ordinary Expert app. It reopens a seed-0 On Deck decision and a live match, each at 1080 × 720 and 3756 × 2074. Add `--binary PATH` to use an existing desktop build or `--assets DIRECTORY` for another audited collection. The command prints the local directory with captures and does its work on scratch saves.
 
-Run `scripts/native-glove` with the same prerequisites to exercise both Glove commitments from the game-two and practice positions at both client sizes. It checks preview switching, the NY observer and reopening and recovering the pending SF choice.
+Run `scripts/native-glove` with the same prerequisites to exercise both Glove commitments from the game-two and practice positions at both client sizes. It checks preview switching, the NY observer and reopening and recovering the pending SF choice. Its `source.txt` names the commit it built, or the executable passed with `--executable PATH`, and `scripts/frame-check` grades its desk captures with the `glove.*` checks.
 
 For a position no route reaches, run `scripts/native-capture --seed N` or `--save FILE` with `--size` for each client size. It captures the settled window in a printed evidence directory, on a scratch copy of the save. Add `--click X,Y` in client pixels with a single `--size`, and `--crop header` for header strips without card faces. Pass `--executable PATH` to reuse a tested build.
 

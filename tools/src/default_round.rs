@@ -165,7 +165,7 @@ impl Smoke<'_> {
     ) -> Result<(i64, i64)> {
         let read = |image: &_| annotation(image, face, self.scale, colour, action);
         let part = if action { "Sign action" } else { "help" };
-        desktop.press(face.center())?;
+        desktop.press_directly(face.center())?;
         let frame = desktop.capture_until(GAME_SIZE, &self.png(name), |image| {
             read(image).is_none().then_some(part)
         })?;
@@ -181,13 +181,13 @@ impl Smoke<'_> {
     /// then finish buying.
     fn demote_and_pass(&self, desktop: &Desktop, seat: &str, expected: &str) -> Result<()> {
         let face = self.pending_faces(desktop, &format!("{seat}-pending"))?[1];
-        desktop.press(face.center())?;
+        desktop.press_directly(face.center())?;
         let send = |image: &_| demotion_action(image, face, self.scale, GOLD);
         let frame =
             desktop.capture_until(GAME_SIZE, &self.png(&format!("{seat}-demotion")), |image| {
                 send(image).is_none().then_some("Send to Minors")
             })?;
-        desktop.press(send(&frame).context("No Send to Minors beneath the face")?)?;
+        desktop.press_directly(send(&frame).context("No Send to Minors beneath the face")?)?;
         self.wait_until(
             "/phase",
             "Shopping",
@@ -215,7 +215,7 @@ impl Smoke<'_> {
         let finish = *finish_buttons(&frame, self.scale)
             .first()
             .context("No Finish buying button")?;
-        desktop.press(finish)
+        desktop.press_directly(finish)
     }
 
     fn run(&self) -> Result<()> {
@@ -242,7 +242,7 @@ impl Smoke<'_> {
             self.bytes()? == initial,
             "Secondary click changed the saved series"
         );
-        desktop.press(sign_foxx)?;
+        desktop.press_directly(sign_foxx)?;
         self.wait_until("/phase", "Demotion", "Foxx to sign")?;
         let after = position(&self.save)?;
         ensure!(
@@ -274,7 +274,7 @@ impl Smoke<'_> {
         let desktop = self.launch("ny.log", Some("ny"))?;
         let offers = self.market_faces(&desktop, "ny-opening")?;
         let sign_maris = self.read_offer(&desktop, offers[4], "maris", GOLD, true)?;
-        desktop.press(sign_maris)?;
+        desktop.press_directly(sign_maris)?;
         self.wait_until("/phase", "Demotion", "Maris to sign")?;
         let signed = position(&self.save)?;
         ensure!(

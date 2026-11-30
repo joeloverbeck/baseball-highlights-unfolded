@@ -21,6 +21,29 @@ fn order_takes_only_the_python_routes_flags() {
 }
 
 #[test]
+fn start_game_takes_only_the_python_routes_flags() {
+    assert!(refuse(&["start-game", "--size", "1080x720"]).contains("unexpected argument '--size'"));
+    assert!(refuse(&["start-game", "--assets"]).contains("a value is required for '--assets"));
+    assert!(
+        refuse(&["start-game", "--seats-only", "extra"]).contains("unexpected argument 'extra'")
+    );
+}
+
+#[test]
+fn without_a_display_the_start_game_route_says_how_to_launch() {
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args(["start-game", "--executable", "/bin/true"])
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Launch through scripts/native-buy-round --start-game to start the isolated display.\n"
+    );
+}
+
+#[test]
 fn market_takes_only_the_python_routes_flags() {
     assert!(refuse(&["market", "--seats-only"]).contains("unexpected argument '--seats-only'"));
     assert!(refuse(&["market", "--assets"]).contains("a value is required for '--assets"));
@@ -37,9 +60,50 @@ fn the_default_buy_round_takes_only_the_python_routes_flags() {
 }
 
 #[test]
+fn signing_takes_only_the_python_routes_flags() {
+    assert!(refuse(&["signing", "--seats-only"]).contains("unexpected argument '--seats-only'"));
+    assert!(refuse(&["signing", "--executable"]).contains("a value is required for '--executable"));
+    assert!(refuse(&["signing", "extra"]).contains("unexpected argument 'extra'"));
+}
+
+#[test]
 fn the_camera_takes_a_binary_and_a_collection() {
     assert!(
         refuse(&["camera", "--executable", "x"]).contains("unexpected argument '--executable'")
+    );
+}
+
+#[test]
+fn glove_takes_a_collection_and_an_executable_or_binary() {
+    assert!(refuse(&["glove", "--seats-only"]).contains("unexpected argument '--seats-only'"));
+    assert!(refuse(&["glove", "--binary"]).contains("a value is required for '--executable"));
+    assert!(refuse(&["glove", "--assets"]).contains("a value is required for '--assets"));
+}
+
+/// Python's Glove route names its evidence before it looks for the display.
+#[test]
+fn without_a_display_the_glove_route_says_how_to_launch() {
+    let scratch = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args(["glove", "--binary", "/bin/true"])
+        .env_remove("DISPLAY")
+        .env("TMPDIR", scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let evidence = stdout
+        .strip_prefix("Native Glove evidence in ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .unwrap();
+    let prefix = scratch.path().join("baseball-native-glove.");
+    assert!(
+        evidence.starts_with(&*prefix.to_string_lossy()),
+        "{evidence}"
+    );
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Launch through scripts/native-glove to start the isolated display.\n"
     );
 }
 
@@ -62,7 +126,7 @@ fn without_a_display(route: &str) -> String {
 
 #[test]
 fn without_a_display_each_route_says_how_to_launch() {
-    for route in ["order", "market"] {
+    for route in ["order", "market", "signing"] {
         assert_eq!(
             without_a_display(route),
             format!(

@@ -85,6 +85,14 @@ pub fn controls(reply: &Value) -> impl Iterator<Item = &Value> {
     reply["table"]["controls"].as_array().into_iter().flatten()
 }
 
+/// The controls a seat's reply lists, failing on a reply without them, as Python's
+/// `reply["table"]["controls"]` did.
+pub fn listed(reply: &Value) -> Result<&Vec<Value>> {
+    reply["table"]["controls"]
+        .as_array()
+        .context("The seat's reply lists no controls")
+}
+
 /// The revision a seat's reply was observed at.
 pub fn revision(reply: &Value) -> Result<u64> {
     reply["revision"]
@@ -100,14 +108,80 @@ pub enum Target<'a> {
 }
 
 impl<'a> Target<'a> {
-    /// The control member that names this target, and the name.
-    fn member(self) -> (&'static str, &'a str) {
+    /// The control member that names this target: `component` or `choice`.
+    fn member(self) -> &'static str {
         match self {
-            Self::Component(name) => ("component", name),
-            Self::Choice(name) => ("choice", name),
+            Self::Component(_) => "component",
+            Self::Choice(_) => "choice",
+        }
+    }
+
+    /// The name the control lists under [`member`](Self::member).
+    fn name(self) -> &'a str {
+        match self {
+            Self::Component(name) | Self::Choice(name) => name,
+        }
+    }
+
+    /// The control's `component` and `choice`, the other one null.
+    fn members(self) -> (Option<&'a str>, Option<&'a str>) {
+        match self {
+            Self::Component(name) => (Some(name), None),
+            Self::Choice(name) => (None, Some(name)),
+        }
+    }
+
+    /// The `activate` request that presses this target at `revision`.
+    fn request(self, revision: u64) -> Request {
+        let (component, choice) = self.members();
+        Request::Activate {
+            revision,
+            component: component.map(str::to_owned),
+            choice: choice.map(str::to_owned),
         }
     }
 }
+
+/// Python's `native_signing.control`: the first control whose component and choice
+/// are exactly `target`'s, the other member null, on screen or not. It fails where
+/// Python's subscripts did: on a reply without controls, or on a control without a
+/// member that is read. As in Python's `and`, a control with another component is
+/// not read further.
+pub fn exact<'a>(reply: &'a Value, target: Target<'_>) -> Result<Option<&'a Value>> {
+    let member = |control: &'a Value, name: &str| {
+        control
+            .get(name)
+            .with_context(|| format!("A control the seat listed has no {name}"))
+    };
+    let (component, choice) = target.members();
+    for control in listed(reply)? {
+        if *member(control, "component")? == json!(component)
+            && *member(control, "choice")? == json!(choice)
+        {
+            return Ok(Some(control));
+        }
+    }
+    Ok(None)
+}
+
+/// Python's `named`: the first control `reply` lists on screen for `target`.
+pub fn named<'a>(reply: &'a Value, target: Target<'_>) -> Option<&'a Value> {
+    controls(reply)
+        .find(|control| control[target.member()] == target.name() && control["on_screen"] == true)
+}
+
+/// A seat's answer that was not the status asked for, such as `refused`; Python's
+/// `RuntimeError` from `receive`.
+#[derive(Debug)]
+pub struct Refusal(String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
 
 /// One manager-seat process and its session. Not the rules library's `Seat`, the
 /// team a manager plays.
@@ -192,13 +266,14 @@ impl ManagerSeat {
         self.transcript.record(&self.name, request, &line)?;
         let received = reply["status"].as_str().unwrap_or("nothing");
         if reply["ok"] != true || received != status.name() {
-            bail!(
+            return Err(Refusal(format!(
                 "{} manager seat expected {status}, received {received}. {} See {} and {}",
                 self.name,
                 reply["error"].as_str().unwrap_or(""),
                 self.log.display(),
                 self.transcript.path().display()
-            );
+            ))
+            .into());
         }
         Ok(reply)
     }
@@ -233,11 +308,16 @@ impl ManagerSeat {
     /// position, and return the observation that follows.
     pub fn activate(&mut self, target: Target<'_>) -> Result<Value> {
         let before = self.observe()?;
-        let (member, name) = target.member();
-        let reachable = controls(&before)
-            .find(|control| control[member] == name)
-            .is_some_and(|control| control["on_screen"] == true);
-        ensure!(reachable, "{} cannot reach {member} {name}", self.name);
+        // The first control with that name, which must be on screen; unlike `named`,
+        // a later on-screen control of the same name does not make it reachable.
+        let control = controls(&before).find(|control| control[target.member()] == target.name());
+        ensure!(
+            control.is_some_and(|control| truthy(&control["on_screen"])),
+            "{} cannot reach {} {}",
+            self.name,
+            target.member(),
+            target.name()
+        );
         let after = self.press(revision(&before)?, target)?;
         Ok(after["observation"].clone())
     }
@@ -245,15 +325,36 @@ impl ManagerSeat {
     /// Send `activate` for `target` at `revision` and require `activated`, without
     /// [`activate`](Self::activate)'s reachability check.
     pub fn press(&mut self, revision: u64, target: Target<'_>) -> Result<Value> {
-        let (member, name) = target.member();
-        let named = |wanted| (member == wanted).then(|| name.to_owned());
-        self.request(
-            &Request::Activate {
-                revision,
-                component: named("component"),
-                choice: named("choice"),
+        self.request(&target.request(revision), Status::Activated)
+    }
+
+    /// Python's `native_signing.refuse`: activating `choice` at `revision` must be
+    /// refused with an answer that contains `message`. Only a refusal counts, as
+    /// Python caught only the `RuntimeError` of an unexpected status; any other
+    /// failure, such as an unreadable answer, fails as itself.
+    pub fn refuse(&mut self, revision: u64, choice: &str, message: &str) -> Result<()> {
+        match self.press(revision, Target::Choice(choice)) {
+            Ok(_) => bail!("The manager incorrectly activated {choice}."),
+            Err(error) => match error.downcast_ref::<Refusal>() {
+                Some(refusal) => {
+                    ensure!(refusal.0.contains(message), "{refusal}");
+                    Ok(())
+                }
+                None => Err(error),
             },
-            Status::Activated,
+        }
+    }
+
+    /// Send `key` at `revision`, naming the `focused` control when given, and
+    /// require `pressed`.
+    pub fn key(&mut self, revision: u64, key: &str, focused: Option<&str>) -> Result<Value> {
+        self.request(
+            &Request::Key {
+                key: key.to_owned(),
+                revision,
+                focused: focused.map(str::to_owned),
+            },
+            Status::Pressed,
         )
     }
 
@@ -335,6 +436,18 @@ pub fn python_json(text: &str) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+/// `json.dumps(members, indent=2)` with the members in Python's order, plus its
+/// trailing newline.
+pub fn python_indented(members: &[(&str, Value)]) -> Result<String> {
+    let mut text = String::from("{\n");
+    for (index, (key, value)) in members.iter().enumerate() {
+        let value = serde_json::to_string_pretty(value)?.replace('\n', "\n  ");
+        let separator = if index + 1 < members.len() { "," } else { "" };
+        text += &format!("  {}: {value}{separator}\n", json!(key));
+    }
+    Ok(text + "}\n")
 }
 
 fn python_string(out: &mut String, text: &str) {
