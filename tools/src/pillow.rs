@@ -4,6 +4,15 @@
 //! `ImageStat` readings go through.
 use image::RgbImage;
 
+/// Pillow's `getpixel`: a negative coordinate counts from the far edge, and a point
+/// off the frame fails, as its `IndexError` did.
+pub fn getpixel(image: &RgbImage, (x, y): (i64, i64)) -> anyhow::Result<[u8; 3]> {
+    let (width, height) = image.dimensions();
+    let wrap = |value: i64, extent: u32| value + if value < 0 { i64::from(extent) } else { 0 };
+    crate::checks::pixel(image, (wrap(x, width), wrap(y, height)))
+        .ok_or_else(|| anyhow::anyhow!("image index out of range"))
+}
+
 /// Pillow's `image.crop(box)`, black outside the frame.
 pub fn crop(image: &RgbImage, (left, top, right, bottom): (i64, i64, i64, i64)) -> RgbImage {
     let width = u32::try_from(right - left).unwrap_or(0);

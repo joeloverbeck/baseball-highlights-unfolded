@@ -7,9 +7,10 @@
 //! review, never from the game's layout code.
 use crate::{
     buy_round::{self, Inputs, Replay, Run, Team, Wording, at, list, plain, quit_all},
-    checks::{Bounds, Part, first_failure, pixel, round, same_within},
+    checks::{Bounds, Part, first_failure, round, same_within},
     desktop::{Desktop, GAME_SIZE},
     market::{HELP_ROWS, PAPER},
+    pillow::getpixel,
     seat::{ManagerSeat, Target, Transcript, listed, revision, truthy},
     stadium::SIZES,
     wait::{TIMEOUT, wait_for},
@@ -794,14 +795,6 @@ impl OpeningDesk {
     }
 }
 
-/// Pillow's `getpixel`: a negative coordinate counts from the far edge, and a point
-/// off the frame fails, as its `IndexError` did.
-pub fn at_point(image: &RgbImage, (x, y): (i64, i64)) -> Result<[u8; 3]> {
-    let (width, height) = image.dimensions();
-    let wrap = |value: i64, extent: u32| value + if value < 0 { i64::from(extent) } else { 0 };
-    pixel(image, (wrap(x, width), wrap(y, height))).context("image index out of range")
-}
-
 /// The columns `xs` of row `y` whose colour `matches`.
 fn columns(
     image: &RgbImage,
@@ -811,7 +804,7 @@ fn columns(
 ) -> Result<Vec<i64>> {
     let mut found = Vec::new();
     for x in xs {
-        if matches(at_point(image, (x, y))?) {
+        if matches(getpixel(image, (x, y))?) {
             found.push(x);
         }
     }
@@ -824,7 +817,7 @@ pub type Place = fn(&OpeningDesk) -> (i64, i64);
 /// Whether the frame shows `colour` at `place`. A predicate has no error to give, so
 /// a point off the frame never matches: a wait times out and a reading fails.
 fn shows(image: &RgbImage, place: Place, colour: [u8; 3]) -> bool {
-    at_point(image, place(&OpeningDesk::new(image.dimensions()))).is_ok_and(|seen| seen == colour)
+    getpixel(image, place(&OpeningDesk::new(image.dimensions()))).is_ok_and(|seen| seen == colour)
 }
 
 const SET_ON_DECK: Place = |desk| desk.footer(713, 669);
@@ -962,7 +955,7 @@ pub fn check_home_marker(image: &RgbImage, home: Team, name: &str) -> Result<()>
     for x in left..right {
         let (mut ink, mut pale, mut gold) = (false, 0, 0);
         for y in top..bottom {
-            let colour = at_point(image, (x, y))?;
+            let colour = getpixel(image, (x, y))?;
             let distance: i32 = (0..3)
                 .map(|i| (i32::from(colour[i]) - i32::from(HEADER[i])).abs())
                 .sum();
@@ -1044,7 +1037,7 @@ pub fn buy_help_rows(image: &RgbImage, desk: &OpeningDesk) -> Result<Vec<HelpRow
     let (_, end) = desk.buy_rail(823, BUY_HELP_SPAN.1);
     let mut rows: Vec<HelpRow> = Vec::new();
     for y in start..end {
-        let paper = at_point(image, (x, y))?;
+        let paper = getpixel(image, (x, y))?;
         if !HELP_ROWS.contains(&paper) {
             continue;
         }

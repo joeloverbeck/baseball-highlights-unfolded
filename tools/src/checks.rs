@@ -12,6 +12,9 @@ pub type Part = (&'static str, fn(&RgbImage) -> bool);
 /// The gold of the game's actions and of a hovered face's outline, as the Python
 /// routes read it.
 pub const GOLD: [u8; 3] = [245, 199, 122];
+/// The paper of a control that [`GOLD`] marks when chosen: the Glove outcome cards,
+/// the Finish buying buttons and the runner rows (Python's `native_glove.PAPER`).
+pub const CONTROL_PAPER: [u8; 3] = [235, 214, 176];
 
 pub struct FrameCheck {
     pub name: &'static str,
@@ -21,7 +24,7 @@ pub struct FrameCheck {
 }
 
 pub const REGISTRY: &[FrameCheck] = {
-    use crate::{game_one, glove, pinch_hit, stadium};
+    use crate::{game_one, glove, pinch_hit, runner_targets, stadium};
     &[
         FrameCheck {
             name: "order.chooser_ready",
@@ -389,6 +392,36 @@ pub const REGISTRY: &[FrameCheck] = {
             name: "pinch_hit.on_deck_help_ny",
             python: "native_pinch_hit.desktop_choice's on_deck_help, NY",
             parts: pinch_hit::ON_DECK_HELP[1],
+        },
+        FrameCheck {
+            name: "runner_targets.one_clear",
+            python: "native_runner_targets.desktop_result's visible: one base, none selected",
+            parts: runner_targets::ONE_CLEAR,
+        },
+        FrameCheck {
+            name: "runner_targets.one_first",
+            python: "native_runner_targets.desktop_result's visible: one base, first selected",
+            parts: runner_targets::ONE_FIRST,
+        },
+        FrameCheck {
+            name: "runner_targets.two_clear",
+            python: "native_runner_targets.desktop_result's visible: two bases, none selected",
+            parts: runner_targets::TWO_CLEAR,
+        },
+        FrameCheck {
+            name: "runner_targets.two_first",
+            python: "native_runner_targets.desktop_result's visible: two bases, first selected",
+            parts: runner_targets::TWO_FIRST,
+        },
+        FrameCheck {
+            name: "runner_targets.two_second",
+            python: "native_runner_targets.desktop_result's visible: two bases, second selected",
+            parts: runner_targets::TWO_SECOND,
+        },
+        FrameCheck {
+            name: "runner_targets.two_both",
+            python: "native_runner_targets.desktop_result's visible: two bases, both selected",
+            parts: runner_targets::TWO_BOTH,
         },
     ]
 };

@@ -10,11 +10,10 @@ use crate::{
     checks::{GOLD as CONTROL_GOLD, Part, design_point, more_colours_than},
     desktop::{Desktop, GAME_SIZE},
     game_one::{
-        GOLD, OpeningDesk, PANEL, POINTED, STARTUP_TIMEOUT, TITLE, activate, at_point, names,
-        read_piles,
+        GOLD, OpeningDesk, PANEL, POINTED, STARTUP_TIMEOUT, TITLE, activate, names, read_piles,
     },
     market::{FOCUS, PAPER},
-    pillow::crop,
+    pillow::{crop, getpixel},
     seat::{Target, Transcript, truthy},
     stadium::SIZES,
     wait::{TIMEOUT, wait_for},
@@ -473,7 +472,7 @@ impl Rail {
     pub fn on_deck_help(&self, image: &RgbImage) -> Result<bool> {
         Ok(Self::outline_has(image, self.on_deck, self.hover_colour)?
             && !Self::outline_has(image, self.outgoing, FOCUS)?
-            && at_point(image, self.help)? == PAPER)
+            && getpixel(image, self.help)? == PAPER)
     }
 }
 
@@ -492,7 +491,7 @@ fn hand<const NY: bool>(image: &RgbImage) -> bool {
 
 fn selected<const NY: bool>(image: &RgbImage) -> bool {
     let rail = rail::<NY>(image);
-    at_point(image, rail.ready).is_ok_and(|seen| seen == rail.ready_colour)
+    getpixel(image, rail.ready).is_ok_and(|seen| seen == rail.ready_colour)
 }
 
 fn outgoing_gold<const NY: bool>(image: &RgbImage) -> bool {
@@ -500,7 +499,7 @@ fn outgoing_gold<const NY: bool>(image: &RgbImage) -> bool {
 }
 
 fn back_fill<const NY: bool>(image: &RgbImage) -> bool {
-    at_point(image, rail::<NY>(image).back_fill).is_ok_and(|seen| seen == PANEL)
+    getpixel(image, rail::<NY>(image).back_fill).is_ok_and(|seen| seen == PANEL)
 }
 
 fn outgoing_focus<const NY: bool>(image: &RgbImage) -> bool {
@@ -517,7 +516,7 @@ fn outgoing_unfocused<const NY: bool>(image: &RgbImage) -> bool {
 }
 
 fn help_paper<const NY: bool>(image: &RgbImage) -> bool {
-    at_point(image, rail::<NY>(image).help).is_ok_and(|seen| seen == PAPER)
+    getpixel(image, rail::<NY>(image).help).is_ok_and(|seen| seen == PAPER)
 }
 
 /// A check's parts for SF, then NY.

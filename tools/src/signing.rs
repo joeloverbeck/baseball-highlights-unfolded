@@ -13,7 +13,7 @@ use crate::{
         self, MODE, Replay, Run, SIZES, TITLE, Team, at, last, list, new_position, number,
         position, quit_all, text,
     },
-    checks::{Bounds, GOLD, Part, round, same_within, scale},
+    checks::{Bounds, CONTROL_PAPER, GOLD, Part, round, same_within, scale},
     desktop::Desktop,
     market::{Band, FOCUS, FRAME, FaceBox, PAPER, annotation, card_boxes, row_runs},
     pillow::{mean_difference, resize_bilinear},
@@ -34,8 +34,6 @@ use unfolded_dev_tools::process::pause;
 
 const LAUNCHER: &str = "scripts/native-buy-round --signing";
 
-/// The paper of the Finish buying and Round history buttons.
-pub const FINISH: [u8; 3] = [235, 214, 176];
 /// The second Scorecard row of a demotion's help; the first is [`PAPER`].
 pub const SCORECARD: [u8; 3] = [237, 220, 186];
 
@@ -80,7 +78,7 @@ pub fn finish_buttons(image: &RgbImage, scale: f64) -> Vec<(i64, i64)> {
     row_runs(
         image,
         round(76.0 * scale),
-        FINISH,
+        CONTROL_PAPER,
         round(40.0 * scale),
         None,
     )

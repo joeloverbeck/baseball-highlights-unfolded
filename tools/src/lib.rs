@@ -22,6 +22,7 @@ pub mod order;
 pub mod pillow;
 pub mod pinch_hit;
 pub mod play_two_seats;
+pub mod runner_targets;
 pub mod seat;
 pub mod signing;
 pub mod source;
