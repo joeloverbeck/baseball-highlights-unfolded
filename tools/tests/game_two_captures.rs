@@ -82,7 +82,7 @@ fn retained_captures_print_the_routes_readings() {
             let spans: Vec<_> = hand
                 .iter()
                 .map(|&face| {
-                    action_span(&image, face, stadium_scale)
+                    action_span(&image, face, stadium_scale, GOLD)
                         .map_or("-".to_owned(), |(start, end)| format!("{start},{end}"))
                 })
                 .collect();

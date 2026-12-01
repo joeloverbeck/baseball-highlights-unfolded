@@ -1,9 +1,9 @@
 //! The Expert Buy Round that the `scripts/native-buy-round` routes open, and the save
-//! reading and seat handling they share: Python's `native_game_two.FIXTURE` and
-//! `manager`, and `native_buy_round.position`.
+//! reading and seat handling they share: Python's `native_game_two.FIXTURE`, `manager`
+//! and `purchase`, `native_game_start.HANDS` and `native_buy_round.position`.
 use crate::{
     desktop::{self, Desktop, Launch},
-    seat::{self, ManagerSeat, Transcript},
+    seat::{self, ManagerSeat, Target, Transcript},
     source::{Executable, evidence_directory, root},
     wait::{TIMEOUT, wait_for},
 };
@@ -54,6 +54,29 @@ impl Team {
     }
 }
 
+/// A drawn hand's six cards, by identity and instance.
+pub type Hand = [(&'static str, u64); 6];
+
+/// SF's and NY's Game 2 hands once both [`purchase`] as every route does.
+pub const HANDS: [Hand; 2] = [
+    [
+        ("FA-065", 28),
+        ("ST-013", 98),
+        ("ST-009", 104),
+        ("ST-003", 91),
+        ("ST-012", 14),
+        ("ST-006", 19),
+    ],
+    [
+        ("FA-067", 5),
+        ("ST-054", 53),
+        ("ST-049", 20),
+        ("ST-048", 18),
+        ("ST-046", 25),
+        ("ST-052", 12),
+    ],
+];
+
 /// The fixture's path in this checkout.
 pub fn fixture() -> PathBuf {
     root().join(FIXTURE)
@@ -91,6 +114,38 @@ pub fn last<'a>(value: &'a Value, pointer: &str) -> Result<&'a Value> {
     list(value, pointer)?
         .last()
         .with_context(|| format!("The seat or save reported an empty {pointer}"))
+}
+
+/// The array `value` must be, which Python indexed without a default: `what` names
+/// it when it is not one.
+pub fn array<'a>(value: &'a Value, what: &str) -> Result<&'a [Value]> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .with_context(|| format!("The seat reported no {what} array"))
+}
+
+/// Python's `value is None` for a member it indexed.
+pub fn is_none(reply: &Value, pointer: &str) -> Result<bool> {
+    Ok(at(reply, pointer)?.is_null())
+}
+
+/// A control's `position`, its first two numbers.
+pub fn control_position(control: &Value) -> Result<(f64, f64)> {
+    let axis = |index: usize| {
+        control["position"]
+            .get(index)
+            .and_then(Value::as_f64)
+            .with_context(|| format!("A control has no position: {control}"))
+    };
+    Ok((axis(0)?, axis(1)?))
+}
+
+/// A value as Python's f-string writes it: a string without its quotes.
+pub fn plain(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
 }
 
 /// Wait until `save` holds a position other than `from`, and return it: Python's
@@ -226,4 +281,37 @@ pub fn quit_all(mut seats: Vec<ManagerSeat>) -> Result<()> {
         seat.quit()?;
     }
     Ok(())
+}
+
+/// Python's `native_game_two.purchase`: through `choose`, which activates a control
+/// and returns the observation that follows, sign `identity` from slot five, which
+/// must reveal `replacement`, demote `demotion` and pass. Returns the last observation.
+pub fn purchase(
+    mut choose: impl FnMut(Target<&str>) -> Result<Value>,
+    identity: &str,
+    demotion: &str,
+    replacement: &str,
+) -> Result<Value> {
+    let market = choose(Target::Component("inspect-slot-5"))?;
+    let card = at(&market, "/offers/4/player/card")?.clone();
+    ensure!(
+        *at(&card, "/identity")? == identity,
+        "Expected {identity} in slot five"
+    );
+    let sign = format!("sign-5-{}", plain(at(&card, "/instance")?));
+    let signed = choose(Target::Choice(&sign))?;
+    let event = last(&signed, "/events")?;
+    ensure!(
+        *at(event, "/card")? == card
+            && *at(&signed, "/offers/4/player/card/identity")? == replacement,
+        "Expected to sign {identity} and reveal {replacement}"
+    );
+    let demoted = list(&signed, "/decision/eligible")?
+        .iter()
+        .find(|card| card["identity"] == demotion)
+        .with_context(|| format!("{demotion} is missing from the eligible demotions"))?;
+    let demote = format!("demote-{demotion}-{}", plain(at(demoted, "/instance")?));
+    choose(Target::Component(&format!("inspect-{demotion}")))?;
+    choose(Target::Choice(&demote))?;
+    choose(Target::Choice("pass"))
 }

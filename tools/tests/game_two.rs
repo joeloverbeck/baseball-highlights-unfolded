@@ -173,12 +173,12 @@ fn a_play_action_spans_its_gold_rows_a_fifth_across() {
         image.put_pixel(660, y, Rgb(GOLD));
     }
     image.put_pixel(661, 386, Rgb(GOLD));
-    assert_eq!(action_span(&image, first, 0.5625), Some((390, 396)));
+    assert_eq!(action_span(&image, first, 0.5625, GOLD), Some((390, 396)));
     image.put_pixel(660, 385, Rgb(GOLD));
     image.put_pixel(660, 405, Rgb(GOLD));
     image.put_pixel(660, 406, Rgb(GOLD));
-    assert_eq!(action_span(&image, first, 0.5625), Some((385, 406)));
-    assert_eq!(action_span(&board(), first, 0.5625), None);
+    assert_eq!(action_span(&image, first, 0.5625, GOLD), Some((385, 406)));
+    assert_eq!(action_span(&board(), first, 0.5625, GOLD), None);
 }
 
 /// A park drawn within (22, 143, 604, 483) on the board, in many colours.

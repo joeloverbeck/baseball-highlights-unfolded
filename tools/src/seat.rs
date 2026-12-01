@@ -351,14 +351,20 @@ impl ManagerSeat {
     /// Python caught only the `RuntimeError` of an unexpected status; any other
     /// failure, such as an unreadable answer, fails as itself.
     pub fn refuse(&mut self, revision: u64, choice: &str, message: &str) -> Result<()> {
+        let refusal = self.refusal(revision, choice)?;
+        ensure!(refusal.contains(message), "{refusal}");
+        Ok(())
+    }
+
+    /// The text of the refusal that activating `choice` at `revision` must meet, for a
+    /// route that reads it otherwise than [`refuse`](Self::refuse), as Glove's
+    /// casefolded reason does.
+    pub fn refusal(&mut self, revision: u64, choice: &str) -> Result<String> {
         match self.press(revision, Target::Choice(choice)) {
             Ok(_) => bail!("The manager incorrectly activated {choice}."),
-            Err(error) => match error.downcast_ref::<Refusal>() {
-                Some(refusal) => {
-                    ensure!(refusal.0.contains(message), "{refusal}");
-                    Ok(())
-                }
-                None => Err(error),
+            Err(error) => match error.downcast::<Refusal>() {
+                Ok(Refusal(text)) => Ok(text),
+                Err(error) => Err(error),
             },
         }
     }

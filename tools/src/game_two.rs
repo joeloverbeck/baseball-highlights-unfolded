@@ -10,7 +10,9 @@
 //! final saves byte for byte. Its colours, fractions and bands are that route's and
 //! its imports'; nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, FIXTURE, MODE, Run, SIZES, TITLE, Team, at, last, list, position},
+    buy_round::{
+        self, FIXTURE, MODE, Run, SIZES, TITLE, Team, at, list, plain, position, purchase,
+    },
     checks::{Bounds, GOLD, Part, pixel, point, same_within, scale},
     desktop::{self, Desktop},
     glove::{HitBox, no_choices, pawn_at, selection_shown},
@@ -116,13 +118,6 @@ fn ascii(text: &str) -> String {
     crate::seat::python_json(&Value::from(text).to_string()).expect("a JSON string")
 }
 
-/// A value as Python's f-string writes it: a string without its quotes.
-fn plain(value: &Value) -> String {
-    value
-        .as_str()
-        .map_or_else(|| value.to_string(), str::to_owned)
-}
-
 fn smoke(executable: &Path, assets: Option<&Path>, evidence: &Path) -> Result<()> {
     let fixture = buy_round::fixture();
     let starting = fs::read(&fixture).with_context(|| format!("Cannot read {FIXTURE}"))?;
@@ -208,40 +203,6 @@ impl Chooser<'_> {
         Ok(observation)
     }
 
-    /// Python's `purchase`: sign `identity` from slot five, which reveals
-    /// `replacement`, demote `demotion` and pass.
-    fn purchase(
-        &mut self,
-        trace: &mut Vec<Click>,
-        identity: &str,
-        demotion: &str,
-        replacement: &str,
-    ) -> Result<Value> {
-        let market = self.choose(trace, Target::Component("inspect-slot-5"))?;
-        let card = at(&market, "/offers/4/player/card")?.clone();
-        ensure!(
-            *at(&card, "/identity")? == identity,
-            "Expected {identity} in slot five"
-        );
-        let sign = format!("sign-5-{}", plain(at(&card, "/instance")?));
-        let signed = self.choose(trace, Target::Choice(&sign))?;
-        let event = last(&signed, "/events")?;
-        ensure!(
-            *at(event, "/card")? == card
-                && *at(&signed, "/offers/4/player/card/identity")? == replacement,
-            "Expected to sign {identity} and reveal {replacement}"
-        );
-        let eligible = list(&signed, "/decision/eligible")?;
-        let demoted = eligible
-            .iter()
-            .find(|card| card["identity"] == demotion)
-            .with_context(|| format!("{demotion} is missing from the eligible demotions"))?;
-        let demote = format!("demote-{demotion}-{}", plain(at(demoted, "/instance")?));
-        self.choose(trace, Target::Component(&format!("inspect-{demotion}")))?;
-        self.choose(trace, Target::Choice(&demote))?;
-        self.choose(trace, Target::Choice("pass"))
-    }
-
     /// Python's `play`: inspect `identity` in the hand, then play it.
     fn play(&mut self, trace: &mut Vec<Click>, identity: &str) -> Result<Value> {
         self.choose(trace, Target::Component(&format!("inspect-{identity}")))?;
@@ -282,8 +243,18 @@ fn replay_managers(
     );
     sf.choose(trace, Target::Choice("buy-first-sf"))?;
     sf.choose(trace, Target::Component("inspect-slot-2"))?;
-    sf.purchase(trace, "FA-065", "ST-004", "FA-067")?;
-    let closed = ny.purchase(trace, "FA-067", "ST-056", "FA-068")?;
+    purchase(
+        |target| sf.choose(trace, target),
+        "FA-065",
+        "ST-004",
+        "FA-067",
+    )?;
+    let closed = purchase(
+        |target| ny.choose(trace, target),
+        "FA-067",
+        "ST-056",
+        "FA-068",
+    )?;
     let active: Vec<&Value> = list(&closed, "/rosters")?
         .iter()
         .map(|club| at(club, "/active"))
@@ -862,11 +833,12 @@ impl Window<'_> {
             return Ok(face.center());
         }
         let render = self.capture_until(desktop, &named(&format!("{seat}-play")), |image| {
-            action_span(image, face, stadium.scale)
+            action_span(image, face, stadium.scale, GOLD)
                 .is_none()
                 .then_some("play action")
         })?;
-        let (start, end) = action_span(&render, face, stadium.scale).context("the play action")?;
+        let (start, end) =
+            action_span(&render, face, stadium.scale, GOLD).context("the play action")?;
         Ok((face.center().0, (start + end) / 2))
     }
 }
