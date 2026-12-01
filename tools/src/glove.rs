@@ -2,7 +2,7 @@
 //! through the manager seats and the ordinary X11 window at 1080 × 720 and
 //! 3840 × 2160, for each of the two outcomes SF can cancel.
 //!
-//! Ported from `scripts/native_glove.py`, which defines what is checked: public
+//! Ported from `scripts/native_glove.py`, which defined what is checked: public
 //! inspection and hand privacy, each preview's projection, one commitment through
 //! the seat, stale and wrong-seat refusals, reopening and recovery, and on the
 //! desktop the observer's refusal, help, previews that leave the live desk alone,

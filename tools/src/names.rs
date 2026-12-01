@@ -2,7 +2,7 @@
 //! the two Rookie Naturals in turn, through the manager seat and then the ordinary
 //! X11 window, and reopen the save as that same physical instance.
 //!
-//! Ported from `scripts/native_names.py`, which defines what is checked: the seat's
+//! Ported from `scripts/native_names.py`, which defined what is checked: the seat's
 //! labels name players without collector numbers, the two starters are distinct and
 //! apart, inspecting one changes nothing, demoting one removes exactly it, and the
 //! window's presses reproduce each of the seat's saves byte for byte. The window

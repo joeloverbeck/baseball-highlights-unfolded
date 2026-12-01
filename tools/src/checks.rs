@@ -2,7 +2,7 @@
 //! `scripts/frame-check` grades by name. A check is a list of named parts that must
 //! all hold, in order, so a timeout or a rejection names the first part that failed.
 //!
-//! Each entry records the Python check it replaces. The helpers reproduce Pillow's
+//! Each entry records the Python check it replaced. The helpers reproduce Pillow's
 //! and Python's arithmetic exactly, including `round`'s ties to even.
 use image::RgbImage;
 
@@ -17,7 +17,7 @@ pub const CONTROL_PAPER: [u8; 3] = [235, 214, 176];
 
 pub struct FrameCheck {
     pub name: &'static str,
-    /// The Python check this one replaces, for the migration record.
+    /// The Python check this one replaced, for the migration record.
     pub python: &'static str,
     pub parts: &'static [Part],
 }

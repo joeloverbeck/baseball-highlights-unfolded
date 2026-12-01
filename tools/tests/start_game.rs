@@ -1,6 +1,6 @@
 //! `scripts/native-buy-round --start-game`'s frame checks, graded through
 //! `baseball-tools frame-check`. The frames are synthetic 1080 × 720 pictures painted
-//! at the points `scripts/native_game_start.py`'s closures sample:
+//! at the points `scripts/native_game_start.py`'s closures sampled:
 //! `club_panel` (36, 60, 64) at (43, 187), `gold` at (464, 490) and `dugout_faces`
 //! at x 145, 342, 540, 738 and 935 on y 324.
 mod common;

@@ -2,7 +2,7 @@
 //! through both manager interfaces, the seats and the ordinary X11 window at
 //! 1080 × 720 and 3840 × 2160.
 //!
-//! Ported from `scripts/native_signing.py`, which defines what is checked: Foxx's
+//! Ported from `scripts/native_signing.py`, which defined what is checked: Foxx's
 //! signing and Maris's refill, the exact demotion by pointer and keyboard, the
 //! refusals of a waiting seat, an ineligible card, a repeated demotion and a stale
 //! signing, the round history, recovery of a pending demotion with its Scorecard

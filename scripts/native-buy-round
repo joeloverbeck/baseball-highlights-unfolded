@@ -24,15 +24,15 @@ rust() {
 
 if [ "${1-}" = --game-two ]; then
     shift
-    # The Rust harness (#119) replaces scripts/native_game_two.py's route here.
+    # The Rust harness (#119) replaced scripts/native_game_two.py's route here.
     rust game-two 4096x2304 "$@"
 elif [ "${1-}" = --runner-targets ]; then
     shift
-    # The Rust harness (#132) replaces scripts/native_runner_targets.py here.
+    # The Rust harness (#132) replaced scripts/native_runner_targets.py here.
     rust runner-targets 4096x2304 "$@"
 elif [ "${1-}" = --pinch-hit ]; then
     shift
-    # The Rust harness (#133) replaces scripts/native_pinch_hit.py here.
+    # The Rust harness (#133) replaced scripts/native_pinch_hit.py here.
     rust pinch-hit 4096x2304 "$@"
 elif [ "${1-}" = --game-one ]; then
     shift
@@ -42,19 +42,19 @@ elif [ "${1-}" = --game-one ]; then
         # The finish's two windows stand side by side.
         case $argument in --long-extra-inning | --long-extra-inning=*) screen=8192x2304 ;; esac
     done
-    # The Rust harness (#127–#131) replaces scripts/native_game_one.py here.
+    # The Rust harness (#127–#131) replaced scripts/native_game_one.py here.
     rust game-one "$screen" "$@"
 elif [ "${1-}" = --signing ]; then
     shift
-    # The Rust harness (#121) replaces scripts/native_signing.py's route here.
+    # The Rust harness (#121) replaced scripts/native_signing.py's route here.
     rust signing 3840x2160 "$@"
 elif [ "${1-}" = --market ]; then
     shift
-    # The Rust harness (#120) replaces scripts/native_market.py's route here.
+    # The Rust harness (#120) replaced scripts/native_market.py's route here.
     rust market 3840x2160 "$@"
 elif [ "${1-}" = --full-market ]; then
     shift
-    # The Rust harness (#122) replaces scripts/native_full_market.py here.
+    # The Rust harness (#122) replaced scripts/native_full_market.py here.
     rust full-market 3840x2160 "$@"
 elif [ "${1-}" = --names ]; then
     shift
@@ -63,13 +63,13 @@ elif [ "${1-}" = --names ]; then
     rust names 1440x900 "$@"
 elif [ "${1-}" = --start-game ]; then
     shift
-    # The Rust harness (#124) replaces scripts/native_game_start.py here.
+    # The Rust harness (#124) replaced scripts/native_game_start.py here.
     rust start-game 3840x2160 "$@"
 elif [ "${1-}" = --order ]; then
     shift
-    # The Rust harness (#117) replaces scripts/native_purchase_order.py here.
+    # The Rust harness (#117) replaced scripts/native_purchase_order.py here.
     rust order 4096x2304 "$@"
 else
-    # The Rust harness (#118) replaces scripts/native_buy_round.py's route here.
+    # The Rust harness (#118) replaced scripts/native_buy_round.py's route here.
     rust buy-round 1440x900 "$@"
 fi

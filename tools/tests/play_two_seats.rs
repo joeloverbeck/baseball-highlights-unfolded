@@ -1,6 +1,6 @@
 //! `scripts/play-two-seats` in Rust, against a scripted xdotool and game on `PATH`:
 //! the launches, titles, window placement, exit statuses and cleanup of
-//! `scripts/play-two-seats`'s Python, which defines them.
+//! `scripts/play-two-seats`'s Python, which defined them.
 //!
 //! Every test holds [`common::scripts`] while it runs anything, since the fakes are
 //! scripts it writes and the tool then runs.

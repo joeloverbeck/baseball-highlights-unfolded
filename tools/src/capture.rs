@@ -7,7 +7,7 @@
 //! never written; the app runs on a scratch copy and the copy must stay unchanged
 //! unless `--allow-change` is given.
 //!
-//! Ported from `scripts/native_capture.py`, which defines what it does.
+//! Ported from `scripts/native_capture.py`, which defined what it does.
 use crate::{
     checks::{Part, more_colours_than, round, scale},
     desktop::{self, Desktop, Launch},
