@@ -1,6 +1,7 @@
 //! `--long-extra-inning`: the 7–7 refill, a later blind pinch hit and the 16–14
 //! finish.
 use super::*;
+use std::time::Instant;
 
 /// `--long-extra-inning`'s cases: the 7–7 refill, a later blind pinch hit and the
 /// 16–14 finish.
@@ -34,6 +35,72 @@ const FINISH_PAIRS: [[Extra; 2]; 7] = [
 ];
 /// The finish's save digest after each manager choice, in a checkpoint.
 pub(super) const CHOICES: &str = "choices.json";
+
+/// The shortest the blind pinch hit's recycle runs when nothing ends it, in game
+/// seconds. Its sequence opens with SF's two Dugout cards collected to the Lineup
+/// (the game's `COLLECT`, 0.72 s), then their full shuffle (`card_shuffle::duration`
+/// of two cards, 1.3 s) and its settle (`SETTLE`, 0.24 s). Deals follow, so the
+/// whole motion is longer. Bevy clamps each frame's step to 0.25 s and the game sets
+/// no speed, so a game second never takes less than a wall second.
+const RECYCLE_AT_LEAST: Duration = Duration::from_millis(720 + 1300 + 240);
+
+/// Click Commit from hand at `point`, then wait until `save` holds `committed`.
+/// Returns when the last read of the earlier save began. The game writes the save
+/// before its revision changes and only then starts the motion, so this moment comes
+/// before the recycle starts.
+fn commit(window: &Window, save: &Path, committed: &[u8], point: (i64, i64)) -> Result<Instant> {
+    let mut unsaved = Instant::now();
+    window.desktop.click(point, 1)?;
+    wait::wait_for("recycle matches manager save", TIMEOUT, || {
+        let read = Instant::now();
+        let saved = fs::read(save)? == committed;
+        if !saved {
+            unsaved = read;
+        }
+        Ok(saved.then_some(()))
+    })?;
+    Ok(unsaved)
+}
+
+/// Press Space during the blind pinch hit's recycle, then capture `settled`. The
+/// frame grabbed just before Space must still show the motion. The settled frame
+/// must be grabbed within [`RECYCLE_AT_LEAST`] of `unsaved`, a moment before the
+/// motion started, because only Space could end the recycle that soon.
+fn skip_recycle(window: &Window, unsaved: Instant) -> Result<()> {
+    let path = window.path("settled");
+    let before = window.desktop.frame(window.size)?;
+    let id = window.desktop.window.to_string();
+    window.desktop.key(&["--window", &id, "space"])?;
+    let mut grabbed = Instant::now();
+    let settled = wait::capture_when(
+        &path,
+        PINCH_HIT_SETTLED,
+        Some(&before),
+        false,
+        TIMEOUT,
+        || {
+            let frame = window.desktop.frame(window.size);
+            grabbed = Instant::now();
+            frame
+        },
+    );
+    // Kept for `scripts/frame-check` to reject, after the wait so that saving a large
+    // frame does not count against the recycle.
+    before.save(wait::before_path(&path))?;
+    settled?;
+    let elapsed = grabbed - unsaved;
+    println!(
+        "Space settled the recycle {:.3} s after the commit was saved; left alone it runs at least {:.3} s",
+        elapsed.as_secs_f64(),
+        RECYCLE_AT_LEAST.as_secs_f64()
+    );
+    ensure!(
+        elapsed < RECYCLE_AT_LEAST,
+        "The recycle settled {:.3} s after the commit was saved, too late to show that Space ended it",
+        elapsed.as_secs_f64()
+    );
+    Ok(())
+}
 
 /// `--long-extra-inning case`: its manager checkpoint, fresh or copied from
 /// `earlier`, then the desktop at `size`.
@@ -263,22 +330,20 @@ fn late_extra_desktop(
             .desktop
             .click(desk.at(desk.width - 338.0, 678.0), 1)?;
         window.capture("blind-pinch-hit", BLIND_PINCH_HIT)?;
-        window.desktop.click(design_point(size, 1753.0, 741.0), 1)?;
-        wait::for_save(&save, &committed, "recycle matches manager save")?;
+        let unsaved = commit(
+            &window,
+            &save,
+            &committed,
+            design_point(size, 1753.0, 741.0),
+        )?;
         window.capture("in-progress", RECYCLE_IN_PROGRESS)?;
         if recycle {
             // The legal ticket works while the face-down packets are moving.
             select_extra(&window, &save, team, extra!("ST-059"), "")?;
+            window.capture("settled", RECYCLE_SETTLED)?;
         } else {
-            let id = window.desktop.window.to_string();
-            window.desktop.key(&["--window", &id, "space"])?;
+            skip_recycle(&window, unsaved)?;
         }
-        let settled = if recycle {
-            RECYCLE_SETTLED
-        } else {
-            PINCH_HIT_SETTLED
-        };
-        window.capture("settled", settled)?;
         window.desktop.close()?;
     }
     ensure!(
