@@ -15,7 +15,7 @@ use crate::{
     },
     market::{FOCUS, PAPER},
     pillow::crop,
-    seat::{ManagerSeat, Target, Transcript, truthy},
+    seat::{Target, Transcript, truthy},
     stadium::SIZES,
     wait::{TIMEOUT, wait_for},
 };
@@ -52,6 +52,11 @@ const WORDING: Wording = Wording {
     changed: "The executable and collection manifest must stay fixed throughout the PH replay",
 };
 
+const PASSED: &str = "Normal play, On Deck and blind Lineup passed. Both desktop substitutions \
+                      matched the manager saves.";
+const REPLAYED: &str = "NY's 1080x720 replay verified On Deck hover and return to hand. The \
+                        Lineup choice matched the manager save.";
+
 pub fn run(args: Args) -> Result<ExitCode> {
     let earlier = args.replay_from.as_deref();
     let default = PathBuf::from("local/issue-43/assets");
@@ -63,26 +68,16 @@ pub fn run(args: Args) -> Result<ExitCode> {
         executable: args.executable.as_deref(),
         assets: args.assets.as_deref(),
     };
-    let minimum = if earlier.is_some() {
-        GAME_SIZE
-    } else {
-        SIZES[2]
-    };
     let inputs = Inputs::Retained(&manifest, earlier, &WORDING);
+    let (minimum, passed) = match earlier {
+        Some(_) => (GAME_SIZE, REPLAYED),
+        None => (SIZES[2], PASSED),
+    };
     buy_round::replay_on(replay, minimum, inputs, |run| match earlier {
         Some(evidence) => replay_from(run, evidence),
         None => replay_all(run),
     })?;
-    println!(
-        "{}",
-        if earlier.is_some() {
-            "NY's 1080x720 replay verified On Deck hover and return to hand. The Lineup choice \
-             matched the manager save."
-        } else {
-            "Normal play, On Deck and blind Lineup passed. Both desktop substitutions matched \
-             the manager saves."
-        }
-    );
+    println!("{passed}");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -525,39 +520,27 @@ fn help_paper<const NY: bool>(image: &RgbImage) -> bool {
     at_point(image, rail::<NY>(image).help).is_ok_and(|seen| seen == PAPER)
 }
 
-/// Each check for SF, then NY. `hand_ready`: the hand shows more than 50 colours.
-pub const HAND: [&[Part]; 2] = [&[("hand", hand::<false>)], &[("hand", hand::<true>)]];
+/// A check's parts for SF, then NY.
+macro_rules! seats {
+    ($($name:literal: $part:ident),+) => {
+        [&[$(($name, $part::<false>)),+], &[$(($name, $part::<true>)),+]]
+    };
+}
+
+/// `hand_ready`: the hand shows more than 50 colours.
+pub const HAND: [&[Part]; 2] = seats!("hand": hand);
 /// The selected face's ready point: `selected.png` and `returned.png`.
-pub const SELECTED: [&[Part]; 2] = [
-    &[("selected", selected::<false>)],
-    &[("selected", selected::<true>)],
-];
+pub const SELECTED: [&[Part]; 2] = seats!("selected": selected);
 /// `rail_ready`.
-pub const RAIL: [&[Part]; 2] = [
-    &[
-        ("outgoing outline gold", outgoing_gold::<false>),
-        ("Back to hand panel", back_fill::<false>),
-    ],
-    &[
-        ("outgoing outline gold", outgoing_gold::<true>),
-        ("Back to hand panel", back_fill::<true>),
-    ],
-];
+pub const RAIL: [&[Part]; 2] = seats!(
+    "outgoing outline gold": outgoing_gold,
+    "Back to hand panel": back_fill
+);
 /// `keyboard-focus.png`: the outgoing outline has keyboard focus.
-pub const KEYBOARD_FOCUS: [&[Part]; 2] = [
-    &[("outgoing focus", outgoing_focus::<false>)],
-    &[("outgoing focus", outgoing_focus::<true>)],
-];
+pub const KEYBOARD_FOCUS: [&[Part]; 2] = seats!("outgoing focus": outgoing_focus);
 /// `on_deck_help`.
-pub const ON_DECK_HELP: [&[Part]; 2] = [
-    &[
-        ("On Deck outline", on_deck_outline::<false>),
-        ("outgoing unfocused", outgoing_unfocused::<false>),
-        ("help paper", help_paper::<false>),
-    ],
-    &[
-        ("On Deck outline", on_deck_outline::<true>),
-        ("outgoing unfocused", outgoing_unfocused::<true>),
-        ("help paper", help_paper::<true>),
-    ],
-];
+pub const ON_DECK_HELP: [&[Part]; 2] = seats!(
+    "On Deck outline": on_deck_outline,
+    "outgoing unfocused": outgoing_unfocused,
+    "help paper": help_paper
+);
