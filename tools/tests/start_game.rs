@@ -3,6 +3,7 @@
 //! at the points `scripts/native_game_start.py`'s closures sampled:
 //! `club_panel` (36, 60, 64) at (43, 187), `gold` at (464, 490) and `dugout_faces`
 //! at x 145, 342, 540, 738 and 935 on y 324.
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use baseball_tools::start_game::card_keys;

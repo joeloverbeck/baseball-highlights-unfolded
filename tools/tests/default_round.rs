@@ -4,6 +4,7 @@
 //! the opening, (36, 60, 64) at (51, 208) on the completed matchup, and, from
 //! `native_signing.py`, frame runs below 53 % of the height and the Finish paper
 //! (235, 214, 176) on row `round(76 × 1.111…)` = 84.
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use common::{built, holds, paint, verdicts, window};

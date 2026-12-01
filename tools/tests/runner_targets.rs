@@ -1,5 +1,6 @@
 //! The runner-targets route's frame checks and caption comparison, against points
 //! that `scripts/native_runner_targets.py`'s `design_point` and `design_rect` gave.
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use baseball_tools::runner_targets::caption_kept;

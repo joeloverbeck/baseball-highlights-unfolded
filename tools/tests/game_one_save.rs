@@ -4,6 +4,7 @@
 //! `native_glove.design_point((1080, 720), x, y)` for the match study, Python's
 //! `extra_desk`, `extra_face_point` and `OpeningDesk` for the others. Expected
 //! messages are Python's for the same frames.
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use baseball_tools::game_one::{

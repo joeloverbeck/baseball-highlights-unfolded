@@ -2,6 +2,7 @@
 //! executable or one retained in earlier evidence. `source.txt` names it in the
 //! wording `scripts/build_game.py` and the Python routes used, so the grader can
 //! trace any capture to the commit that built it.
+//! That Python file is readable at commit `ca9a65f`.
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
@@ -39,10 +40,27 @@ fn git(args: &[&str]) -> Result<String> {
 /// The owner-local art collection `assets`, by default `local/issue-43/assets`, made
 /// absolute. Its manifest is the `SHA256SUMS` inside it.
 pub fn collection(assets: Option<&Path>) -> Result<PathBuf> {
-    let assets = assets.unwrap_or(Path::new("local/issue-43/assets"));
+    let assets = assets.map_or_else(|| owner_local(COLLECTION), Path::to_path_buf);
     Ok(assets
         .canonicalize()
-        .or_else(|_| std::path::absolute(assets))?)
+        .or_else(|_| std::path::absolute(&assets))?)
+}
+
+/// The default owner-local art collection, relative to the checkout.
+pub const COLLECTION: &str = "local/issue-43/assets";
+
+/// An owner-local default `path` as given when it exists here. A linked worktree has
+/// no `local/`, so there it falls back to the main checkout's copy.
+pub fn owner_local(path: &str) -> PathBuf {
+    let here = PathBuf::from(path);
+    if here.exists() {
+        return here;
+    }
+    git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .ok()
+        .and_then(|common| Some(Path::new(&common).parent()?.join(path)))
+        .filter(|main| main.exists())
+        .unwrap_or(here)
 }
 
 /// A new evidence directory named `{prefix}` and eight random characters, as

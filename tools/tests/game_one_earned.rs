@@ -4,6 +4,7 @@
 //! part is `ready`. The frames are synthetic 1080 × 720 clients painted at the pixels
 //! Python's `design_point`, `point`, `row_runs`, `demotion_faces` and
 //! `secondary_offer_faces` read, and the verdicts are what Python's lambdas give.
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use common::{FRAME, PAPER, expect, fill};

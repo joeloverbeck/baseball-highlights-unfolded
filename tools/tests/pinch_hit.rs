@@ -2,6 +2,7 @@
 //! `scripts/native_pinch_hit.py`'s `desktop_choice`. Every expected point below is
 //! what Python's own tables print at that size: SF's from `native_game_one`'s
 //! `OpeningDesk`, NY's from `native_glove.design_point` on the 1920 × 1080 study.
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use baseball_tools::{

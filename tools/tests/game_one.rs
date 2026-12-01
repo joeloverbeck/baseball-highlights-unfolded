@@ -3,6 +3,7 @@
 //! returns at each client size, and the maximized desk is the accepted review's
 //! (`art/manager-review/wide-layout/REVIEW.md`, D): a 1691 × 980 park and 501 × 697
 //! faces.
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use common::verdict;
