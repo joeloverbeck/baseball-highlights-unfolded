@@ -1401,7 +1401,8 @@ pub fn regulation_managers(
             activate(seat, Target::Component(&format!("inspect-{identity}")))?;
             let view = activate(seat, Target::Choice(&format!("set-on-deck-{identity}")))?;
             let on_deck = format!("/observation/rosters/{}/on_deck", team.index());
-            reserved[team.index()] = Some(at(&view, &on_deck)?.clone());
+            let card = at(&view, &on_deck)?;
+            reserved[team.index()] = (!card.is_null()).then(|| card.clone());
         } else {
             activate(seat, Target::Choice("keep-six"))?;
         }
@@ -1721,7 +1722,12 @@ pub fn visitor_save_managers(
     };
     let visitor = at(&sf.observe()?, "/observation")?.clone();
     let home = at(&ny.observe()?, "/observation")?.clone();
-    let reserved = at(&visitor, "/rosters/0")?.get("on_deck").cloned();
+    // Python's `.get`: a missing or null face is None.
+    let on_deck = |view: &Value, index: usize| -> Result<Option<Value>> {
+        let found = at(view, &format!("/rosters/{index}"))?.get("on_deck");
+        Ok(found.filter(|card| !card.is_null()).cloned())
+    };
+    let reserved = on_deck(&visitor, 0)?;
     ensure!(
         at(&home, "/rosters/0")?.get("on_deck").is_none() && at(&home, "/decision")?.is_null(),
         "Home may not see Visitor's reserved face or choose a Save"
@@ -1736,8 +1742,7 @@ pub fn visitor_save_managers(
         );
     }
     read_piles(sf, &save, &visitor, reserved.as_ref())?;
-    let home_reserved = at(&home, "/rosters/1")?.get("on_deck");
-    read_piles(ny, &save, &home, home_reserved)?;
+    read_piles(ny, &save, &home, on_deck(&home, 1)?.as_ref())?;
     if let Some(reserved) = reserved.as_ref().filter(|card| truthy(card)) {
         let reading = activate(sf, Target::Component("inspect-save-on-deck"))?;
         ensure!(
