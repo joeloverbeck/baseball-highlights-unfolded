@@ -1,7 +1,7 @@
 //! Waiting for an expected frame, with frames supplied by the test instead of X11.
 use baseball_tools::{
     checks::{GOLD, Part},
-    wait::{capture_until, capture_when, wait_checked},
+    wait::{before_path, capture_until, capture_when, wait_checked},
 };
 use image::{Rgb, RgbImage};
 use std::{cell::Cell, time::Duration};
@@ -46,6 +46,39 @@ fn a_frame_whose_checks_held_before_the_input_is_refused_at_once() {
     );
     assert_eq!(grabs.get(), 0);
     assert!(!path.exists());
+}
+
+#[test]
+fn a_frame_that_shows_the_input_passes_when_the_frame_before_it_failed() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("sf-dugout.png");
+    // Still the frame before the input, then the input's result.
+    let frames = [frame([9, 9, 9], [26, 41, 33]), frame([9, 9, 9], GOLD)];
+    let grabs = Cell::new(0);
+
+    let found = capture_when(
+        &path,
+        PARTS,
+        Some(&frames[0]),
+        false,
+        Duration::from_secs(5),
+        || {
+            grabs.set(grabs.get() + 1);
+            Ok(frames[(grabs.get() - 1).min(1)].clone())
+        },
+    )
+    .unwrap();
+
+    assert_eq!(found, frames[1]);
+    assert_eq!(grabs.get(), 2);
+}
+
+#[test]
+fn the_frame_before_an_input_is_kept_beside_its_capture() {
+    assert_eq!(
+        before_path(std::path::Path::new("/evidence/1080x720-sf-sf-dugout.png")),
+        std::path::Path::new("/evidence/1080x720-sf-sf-dugout-before.png")
+    );
 }
 
 #[test]

@@ -484,6 +484,30 @@ impl Desktop {
         wait::capture_when(path, parts, before, false, TIMEOUT, || self.frame(size))
     }
 
+    /// Grab the frame, keep it beside `path` as `…-before.png`, run `input`, then
+    /// [`capture_when`](Self::capture_when) with that frame as `before`: checks that
+    /// already held before the input cannot show it.
+    pub fn capture_after(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        parts: &[Part],
+        input: impl FnOnce() -> Result<()>,
+    ) -> Result<RgbImage> {
+        let before = self.before_input(size, path)?;
+        input()?;
+        self.capture_when(size, path, parts, Some(&before))
+    }
+
+    /// Grab the frame before an input whose result will be captured at `path`, and
+    /// keep it beside that capture as `…-before.png`, for `scripts/frame-check` to
+    /// reject.
+    pub fn before_input(&self, size: (u32, u32), path: &Path) -> Result<RgbImage> {
+        let frame = self.frame(size)?;
+        frame.save(wait::before_path(path))?;
+        Ok(frame)
+    }
+
     /// [`capture_when`](Self::capture_when) that fails at once once the game has
     /// exited, as game one's `opening_rendered` polled the game with every frame.
     pub fn capture_running(

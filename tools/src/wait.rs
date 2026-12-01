@@ -85,6 +85,13 @@ pub fn capture_when(
     })
 }
 
+/// Where the frame grabbed before the input captured at `path` is kept:
+/// `sf-dugout.png`'s is `sf-dugout-before.png`.
+pub fn before_path(path: &Path) -> std::path::PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!("{stem}-before.png"))
+}
+
 /// [`capture_when`] for a check that is not a named frame check, such as a reading
 /// beside a face measured on an earlier frame: `check` returns the name of the part
 /// a frame fails, or nothing when the frame passes.
