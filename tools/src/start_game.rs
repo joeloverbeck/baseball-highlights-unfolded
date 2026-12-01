@@ -334,19 +334,25 @@ fn exercise_native(run: &Run, size: (u32, u32), expected: &str) -> Result<()> {
             format!("{report}\n"),
         )?;
         ensure!(got == size, "Client did not acquire {size:?} bounds");
-        let capture = |name: &str, parts: &[Part]| {
-            let path = evidence.join(format!("{label}-{team}-{name}.png"));
-            desktop.capture_when(size, &path, parts, None)
+        let path = |name: &str| evidence.join(format!("{label}-{team}-{name}.png"));
+        // After an input that should change the display, the wait is given the frame
+        // grabbed just before it, kept as `…-before-….png`, and refuses checks that
+        // already held on it. The passive and still-waiting captures expect no change.
+        let capture = |name: &str, parts: &[Part], before: Option<&RgbImage>| {
+            desktop.capture_when(size, &path(name), parts, before)
         };
+        let grab = |name: &str| desktop.capture_until(size, &path(name), |_| None);
         capture(
             "matchup",
             if team == "sf" { MATCHUP_SF } else { MATCHUP_NY },
+            None,
         )?;
         for (pile, x) in [("sf", 0.19), ("ny", 0.81)] {
+            let unopened = grab(&format!("{pile}-before-open"))?;
             desktop.click(at(x, 0.72), 1)?;
-            let initial = capture(&format!("{pile}-dugout"), DUGOUT_FACES)?;
+            let initial = capture(&format!("{pile}-dugout"), DUGOUT_FACES, Some(&unopened))?;
             desktop.click(at(0.86, 0.47), 1)?;
-            let passive = capture(&format!("{pile}-passive"), DUGOUT_FACES)?;
+            let passive = capture(&format!("{pile}-passive"), DUGOUT_FACES, None)?;
             ensure!(
                 passive == initial,
                 "Hover or click changed the five-card Dugout display"
@@ -355,17 +361,19 @@ fn exercise_native(run: &Run, size: (u32, u32), expected: &str) -> Result<()> {
                 digest(&save)? == before,
                 "Native public viewing changed the save"
             );
+            let open = grab(&format!("{pile}-before-close"))?;
             desktop.click(at(0.50, 0.87), 1)?;
-            capture(&format!("{pile}-closed"), CLUB_PANEL)?;
+            capture(&format!("{pile}-closed"), CLUB_PANEL, Some(&open))?;
         }
+        let waiting = grab("before-start")?;
         desktop.click(at(0.50, 0.68), 1)?;
         if team == "ny" {
-            capture("still-waiting", CLUB_PANEL)?;
+            capture("still-waiting", CLUB_PANEL, None)?;
             ensure!(digest(&save)? == before, "NY activated SF's Start Game 2");
         } else {
             wait::for_digest(&save, expected, "the same Game 2 as the manager replay")?;
             desktop.click(at(0.50, 0.68), 1)?;
-            capture("started", STARTED)?;
+            capture("started", STARTED, Some(&waiting))?;
             ensure!(
                 digest(&save)? == expected,
                 "Starting twice changed the committed save"
