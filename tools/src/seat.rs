@@ -462,6 +462,12 @@ pub fn truthy(value: &Value) -> bool {
 /// One JSON text rewritten as Python's `json.dumps(json.loads(text))` writes it:
 /// members in their order, `", "` and `": "` between them, every character outside
 /// printable ASCII escaped, and numbers as Python reads and prints them.
+///
+/// It stays, rather than serde_json's compact text, because text is read byte for
+/// byte: game one's Save leak check searches the observation for `"identity": "…"`
+/// as Python wrote it, the `controls.json` that game two writes keeps Python's escaping, and
+/// `tools/tests/seat.rs` asserts each transcript line. Python defined the format
+/// (`scripts/native_*.py`, readable at commit `ca9a65f`).
 pub fn python_json(text: &str) -> Result<String> {
     let mut out = String::with_capacity(text.len() + text.len() / 8);
     let mut rest = text.trim();

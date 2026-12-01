@@ -87,18 +87,9 @@ fn each_runner_check_accepts_its_frame_and_names_the_failed_part() {
     ];
     for (check, accept, reject, failed) in cases {
         let scratch = common::built();
-        let accept = common::save(scratch.path(), "accept.png", &accept);
-        let reject = common::save(scratch.path(), "reject.png", &reject);
-        let (status, stdout) = common::verdicts(check, &accept, &reject);
-        assert_eq!(
-            stdout,
-            format!(
-                "ok       accept {accept}\nok       reject {reject} (failed: {failed})\n\
-                 Frame check holds for {check}.\n"
-            ),
-            "{check}"
-        );
-        assert_eq!(status, 0, "{check}");
+        common::save(scratch.path(), "accept.png", &accept);
+        common::save(scratch.path(), "reject.png", &reject);
+        common::holds(scratch.path(), check, "accept.png", "reject.png", failed);
     }
 }
 
@@ -107,7 +98,7 @@ fn each_runner_check_accepts_its_frame_and_names_the_failed_part() {
 /// outside it does not.
 #[test]
 fn the_caption_comparison_rejects_any_changed_pixel_in_its_box() {
-    let initial = painted((1080, 720), &[]);
+    let initial = painted::<u32>((1080, 720), &[]);
     assert!(caption_kept(&initial, &initial));
     for (point, kept) in [
         ((698, 302), false),
@@ -120,7 +111,7 @@ fn the_caption_comparison_rejects_any_changed_pixel_in_its_box() {
         let frame = painted((1080, 720), &[(point, GOLD)]);
         assert_eq!(caption_kept(&frame, &initial), kept, "{point:?}");
     }
-    let wide = painted((3840, 2160), &[]);
+    let wide = painted::<u32>((3840, 2160), &[]);
     let changed = painted((3840, 2160), &[((3731, 963), GOLD)]);
     assert!(!caption_kept(&changed, &wide));
     let outside = painted((3840, 2160), &[((3732, 963), GOLD)]);

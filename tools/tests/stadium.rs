@@ -10,10 +10,9 @@ use baseball_tools::{
     market::{FOCUS, FRAME},
     stadium::{self, Geometry},
 };
-use common::{built, grade};
+use common::{built, grades, holds};
 use image::{Rgb, RgbImage};
 use serde_json::{Value, json};
-use std::path::Path;
 
 const BOARD: Rgb<u8> = Rgb(stadium::BOARD);
 /// Python's `geometry((1080, 720))`: the park, then the six faces.
@@ -93,26 +92,6 @@ fn evidence(frames: &[(&str, RgbImage)]) -> tempfile::TempDir {
         frame.save(scratch.path().join(name)).unwrap();
     }
     scratch
-}
-
-fn holds(root: &Path, check: &str, accept: &str, reject: &str, failed: &str) {
-    let base = root.display();
-    let (status, stdout, _) = grade(&[
-        check,
-        "--accept",
-        &format!("{base}/{accept}"),
-        "--reject",
-        &format!("{base}/{reject}"),
-    ]);
-    assert_eq!(
-        stdout,
-        format!(
-            "ok       accept {base}/{accept}\n\
-             ok       reject {base}/{reject} (failed: {failed})\n\
-             Frame check holds for {check}.\n"
-        )
-    );
-    assert_eq!(status, 0);
 }
 
 #[test]
@@ -603,14 +582,7 @@ fn a_park_sample_off_the_frame_fails_the_route_and_the_check_alike() {
     );
     let scratch = evidence(&[("small.png", image)]);
     let small = format!("{}/small.png", scratch.path().display());
-    let (status, stdout, _) = grade(&["stadium.park", "--reject", &small]);
-    assert_eq!(
-        stdout,
-        format!(
-            "ok       reject {small} (failed: board outside)\nFrame check holds for stadium.park.\n"
-        )
-    );
-    assert_eq!(status, 0);
+    grades("stadium.park", &small, "reject", Some("board outside"));
 }
 
 #[test]

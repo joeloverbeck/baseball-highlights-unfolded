@@ -8,6 +8,7 @@ use baseball_tools::{
     buy_round::Team,
     pinch_hit::{self, ON_DECK_HELP, RAIL, Rail},
 };
+use common::painted;
 use image::{Rgb, RgbImage};
 
 type Point = (i64, i64);
@@ -163,20 +164,11 @@ const FOCUS: [u8; 3] = [255, 242, 205];
 const PANEL: [u8; 3] = [23, 50, 56];
 const PAPER: [u8; 3] = [248, 238, 217];
 
-/// A 1080 × 720 frame of board colour with `colour` at each of `points`.
-fn painted(points: &[(Point, [u8; 3])]) -> RgbImage {
-    let mut image = RgbImage::from_pixel(1080, 720, Rgb(BOARD));
-    for &((x, y), colour) in points {
-        image.put_pixel(x as u32, y as u32, Rgb(colour));
-    }
-    image
-}
-
 /// A 1080 × 720 frame with 50 colours besides the board in rows `width` wide from
 /// `left_top`, one more than `getcolors(50)` lists. One pixel further right, the
 /// last column leaves a sample box that wide.
 fn many_colours((left, top): Point, width: i64) -> RgbImage {
-    let mut image = painted(&[]);
+    let mut image = painted::<i64>((1080, 720), &[]);
     for i in 0..50 {
         image.put_pixel(
             (left + i % width) as u32,
@@ -240,11 +232,12 @@ fn each_pinch_hit_check_accepts_its_frame_and_names_the_failed_part() {
         let (first, last) = seat.outgoing;
         let (deck_first, deck_last) = seat.on_deck;
         let ((x, y), width) = seat.sample;
-        let rail = |gold: Point, fill| painted(&[(gold, GOLD), (seat.back_fill, fill)]);
+        let rail =
+            |gold: Point, fill| painted((1080, 720), &[(gold, GOLD), (seat.back_fill, fill)]);
         let help = |hover: Point, focus: Option<Point>, paper| {
             let mut points = vec![(hover, seat.hover), (seat.help, paper)];
             points.extend(focus.map(|point| (point, FOCUS)));
-            painted(&points)
+            painted((1080, 720), &points)
         };
         let inside = (deck_first, seat.row);
         let cases = [
@@ -256,8 +249,8 @@ fn each_pinch_hit_check_accepts_its_frame_and_names_the_failed_part() {
             ),
             (
                 "selected",
-                painted(&[seat.ready]),
-                painted(&[(seat.ready.0, PANEL)]),
+                painted((1080, 720), &[seat.ready]),
+                painted((1080, 720), &[(seat.ready.0, PANEL)]),
                 "selected",
             ),
             (
@@ -274,8 +267,8 @@ fn each_pinch_hit_check_accepts_its_frame_and_names_the_failed_part() {
             ),
             (
                 "keyboard_focus",
-                painted(&[((last - 1, seat.row), FOCUS)]),
-                painted(&[((first, seat.bottom), FOCUS)]),
+                painted((1080, 720), &[((last - 1, seat.row), FOCUS)]),
+                painted((1080, 720), &[((first, seat.bottom), FOCUS)]),
                 "outgoing focus",
             ),
             (
@@ -300,18 +293,9 @@ fn each_pinch_hit_check_accepts_its_frame_and_names_the_failed_part() {
         for (name, accept, reject, failed) in cases {
             let check = format!("pinch_hit.{name}_{}", seat.check);
             let scratch = common::built();
-            let accept = common::save(scratch.path(), "accept.png", &accept);
-            let reject = common::save(scratch.path(), "reject.png", &reject);
-            let (status, stdout) = common::verdicts(&check, &accept, &reject);
-            assert_eq!(
-                stdout,
-                format!(
-                    "ok       accept {accept}\nok       reject {reject} (failed: {failed})\n\
-                     Frame check holds for {check}.\n"
-                ),
-                "{check}"
-            );
-            assert_eq!(status, 0, "{check}");
+            common::save(scratch.path(), "accept.png", &accept);
+            common::save(scratch.path(), "reject.png", &reject);
+            common::holds(scratch.path(), &check, "accept.png", "reject.png", failed);
         }
     }
 }
@@ -358,15 +342,12 @@ fn an_outline_of_more_than_256_colours_fails_as_pythons_getcolors_did() {
 
     let scratch = common::built();
     let reject = common::save(scratch.path(), "reject.png", &image);
-    let (status, stdout, _) = common::grade(&["pinch_hit.on_deck_help_sf", "--reject", &reject]);
-    assert_eq!(
-        stdout,
-        format!(
-            "ok       reject {reject} (failed: On Deck outline)\n\
-             Frame check holds for pinch_hit.on_deck_help_sf.\n"
-        )
+    common::grades(
+        "pinch_hit.on_deck_help_sf",
+        &reject,
+        "reject",
+        Some("On Deck outline"),
     );
-    assert_eq!(status, 0);
 }
 
 /// Python's `rail_ready` raised on NY's 3840 × 2160 frame whose outgoing outline still

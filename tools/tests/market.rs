@@ -9,7 +9,7 @@ use baseball_tools::{
     checks::GOLD,
     market::{Band, FaceBox, PAPER, annotation, card_boxes, offer_row},
 };
-use common::{built, paint, verdicts};
+use common::{built, holds, paint, verdicts};
 use image::{Rgb, RgbImage};
 use serde_json::{Value, json};
 
@@ -83,7 +83,6 @@ fn help_and_sign_are_read_in_their_bands_beneath_a_face() {
 #[test]
 fn frame_check_grades_the_offer_row() {
     let scratch = built();
-    let base = scratch.path().display();
     press_box(300, 6)
         .save(scratch.path().join("at-rest.png"))
         .unwrap();
@@ -91,21 +90,14 @@ fn frame_check_grades_the_offer_row() {
         .save(scratch.path().join("five.png"))
         .unwrap();
 
-    let (status, stdout) = verdicts(
-        "market.card_boxes",
-        &format!("{base}/at-rest.png"),
-        &format!("{base}/five.png"),
+    let check = "market.card_boxes";
+    holds(
+        scratch.path(),
+        check,
+        "at-rest.png",
+        "five.png",
+        "six framed faces",
     );
-
-    assert_eq!(
-        stdout,
-        format!(
-            "ok       accept {base}/at-rest.png\n\
-             ok       reject {base}/five.png (failed: six framed faces)\n\
-             Frame check holds for market.card_boxes.\n"
-        )
-    );
-    assert_eq!(status, 0);
 }
 
 #[test]
