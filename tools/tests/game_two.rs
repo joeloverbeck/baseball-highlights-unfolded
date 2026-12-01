@@ -4,8 +4,8 @@
 mod common;
 
 use baseball_tools::{
-    buy_round::Team,
-    game_two::{Click, Control, controls_json},
+    buy_round::{Click, Team},
+    game_two::{Control, controls_json},
     glove::HitBox,
     market::FaceBox,
     seat::Target,

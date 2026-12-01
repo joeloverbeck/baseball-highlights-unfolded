@@ -9,6 +9,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use image::RgbImage;
 use std::{
     fs::File,
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     thread,
@@ -40,23 +41,53 @@ pub fn xdotool(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
-fn run(command: &mut Command, timeout: Duration) -> Result<Output> {
+/// Run `command` to completion with its output captured, refusing a run that takes
+/// longer than `timeout`, as Python's `subprocess.run(…, timeout=…)`. Both pipes are
+/// read while it runs, so a command that writes more than a pipe holds still ends.
+pub fn run(command: &mut Command, timeout: Duration) -> Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("Cannot run {command:?}"))?;
-    let deadline = Instant::now() + timeout;
-    while child.try_wait()?.is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("{command:?} timed out after {} s", timeout.as_secs());
-        }
-        thread::sleep(Duration::from_millis(5));
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    thread::scope(|scope| {
+        let stdout = scope.spawn(|| drain(stdout));
+        let stderr = scope.spawn(|| drain(stderr));
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("{command:?} timed out after {} s", timeout.as_secs());
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let read = |reader: thread::ScopedJoinHandle<'_, std::io::Result<Vec<u8>>>| {
+            reader
+                .join()
+                .map_err(|_| anyhow!("Reading {command:?}'s output panicked"))?
+                .with_context(|| format!("Cannot read {command:?}'s output"))
+        };
+        Ok(Output {
+            status,
+            stdout: read(stdout)?,
+            stderr: read(stderr)?,
+        })
+    })
+}
+
+/// Everything `pipe` holds until it closes.
+fn drain(pipe: Option<impl Read>) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut bytes)?;
     }
-    Ok(child.wait_with_output()?)
+    Ok(bytes)
 }
 
 /// A window's geometry as `xdotool getwindowgeometry --shell` reports it.

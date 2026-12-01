@@ -34,6 +34,19 @@ pub fn resize_bilinear(
     resample(&cropped, whole, size, Filter::Bilinear)
 }
 
+/// `sum(ImageStat.Stat(ImageChops.difference(a, b)).mean) / 3`: the mean absolute
+/// difference of two images of one size, averaged over the three bands.
+pub fn mean_difference(a: &RgbImage, b: &RgbImage) -> f64 {
+    let mut sums = [0u64; 3];
+    for (a, b) in a.pixels().zip(b.pixels()) {
+        for band in 0..3 {
+            sums[band] += u64::from(a.0[band].abs_diff(b.0[band]));
+        }
+    }
+    let count = f64::from(a.width() * a.height());
+    python_sum(&sums.map(|sum| sum as f64 / count)) / 3.0
+}
+
 /// Python's `sum` of floats, which compensates its rounding (Neumaier) since 3.12.
 pub fn python_sum(values: &[f64]) -> f64 {
     let (mut total, mut compensation) = (0.0_f64, 0.0_f64);

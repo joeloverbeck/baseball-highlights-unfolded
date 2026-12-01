@@ -520,6 +520,7 @@ dependencies = [
  "anyhow",
  "baseball-highlights-unfolded",
  "clap",
+ "csv",
  "glob",
  "image",
  "serde_json",
