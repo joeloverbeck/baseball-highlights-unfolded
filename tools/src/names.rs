@@ -17,7 +17,7 @@ use crate::{
     run::{self, Inputs, Replay, Run},
     seat::{self, Target, Transcript, truthy},
     signing::PENDING_DEMOTION,
-    wait::{self, TIMEOUT, wait_for},
+    wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, ensure};
 use image::RgbImage;
@@ -218,10 +218,10 @@ fn choose_starter(run: &Run, evidence: &Path, card: &Value) -> Result<()> {
     let mut unpressed = None;
     let after_press = |name: &str, parts: &[Part], before: Option<RgbImage>| {
         let path = path(name);
-        if let Some(before) = &before {
-            before.save(wait::before_path(&path))?;
+        match before {
+            Some(before) => desktop.capture_from(GAME_SIZE, &path, parts, &before),
+            None => desktop.capture_when(GAME_SIZE, &path, parts, None),
         }
-        desktop.capture_when(GAME_SIZE, &path, parts, before.as_ref())
     };
     for entry in &trace {
         let before = fs::read(&desktop_save)?;

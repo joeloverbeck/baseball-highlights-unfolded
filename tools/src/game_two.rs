@@ -23,7 +23,7 @@ use crate::{
     source::{Executable, evidence_directory},
     stadium::{self, BOARD, action_span, check_park, faces_visible},
     start_game::{CLUB_PANEL, DUGOUT_FACES},
-    wait::{self, TIMEOUT, wait_for},
+    wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, bail, ensure};
 use image::RgbImage;
@@ -424,7 +424,7 @@ struct Measured {
     /// The frame before the last press, when that press only inspected a card in
     /// this step's window: the Sign, Send to Minors or play action it revealed must
     /// not already show there.
-    inspected: Option<RgbImage>,
+    before_inspection: Option<RgbImage>,
 }
 
 /// The first named part of `checks` that `image` fails, for a wait on several
@@ -482,9 +482,7 @@ impl Window<'_> {
         parts: &[Part],
         before: &RgbImage,
     ) -> Result<RgbImage> {
-        let path = self.run.evidence.join(name);
-        before.save(wait::before_path(&path))?;
-        desktop.capture_when(self.size, &path, parts, Some(before))
+        desktop.capture_from(self.size, &self.run.evidence.join(name), parts, before)
     }
 
     /// Capture until `check` finds no failing part; after an input, `before` is the
@@ -497,11 +495,10 @@ impl Window<'_> {
         check: impl FnMut(&RgbImage) -> Option<&'static str>,
     ) -> Result<RgbImage> {
         let path = self.run.evidence.join(name);
-        if let Some(before) = before {
-            before.save(wait::before_path(&path))?;
+        match before {
+            Some(before) => desktop.capture_until_from(self.size, &path, before, check),
+            None => desktop.capture_until(self.size, &path, check),
         }
-        let grab = || desktop.frame(self.size);
-        wait::capture_until(&path, before, false, TIMEOUT, grab, check)
     }
 
     fn close_all(windows: &mut Windows) -> Result<()> {
@@ -555,7 +552,7 @@ impl Window<'_> {
             desktop.raise()?;
             let named = |name: &str| format!("{step:02}-{name}.png");
             let before = digest(self.save)?;
-            measured.inspected = inspected
+            measured.before_inspection = inspected
                 .take()
                 .filter(|(team, _)| *team == entry.seat)
                 .map(|(_, frame)| frame);
@@ -700,7 +697,7 @@ impl Window<'_> {
         measured: &mut Measured,
         stadium: &stadium::Geometry,
     ) -> Result<(i64, i64)> {
-        let inspected = measured.inspected.take();
+        let inspected = measured.before_inspection.take();
         let inspected = inspected.as_ref();
         let (size, seat) = (self.size, entry.seat.name());
         let scale = scale(size);

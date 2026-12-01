@@ -17,7 +17,7 @@ use crate::{
     pillow::{mean_difference, resize_bilinear},
     run::{self, Replay, Run, quit_all},
     seat::{self, ManagerSeat, Target, Transcript, exact, truthy},
-    wait::{self, TIMEOUT, checked_after, found_after, wait_for},
+    wait::{TIMEOUT, checked_after, found_after, wait_for},
 };
 use anyhow::{Context, Result, ensure};
 use image::RgbImage;
@@ -489,11 +489,9 @@ fn check_demotion_scorecard(
 ) -> Result<()> {
     let scale = scale(size);
     let face = card_boxes(rest).context("The recovered demotion shows no faces")?[0];
-    let before = desktop.frame(size)?;
-    desktop.move_pointer(face.center())?;
     let path = evidence.join("sf-recovered-scorecard.png");
-    let grab = || desktop.frame(size);
-    let help_frame = wait::capture_until(&path, Some(&before), false, TIMEOUT, grab, |image| {
+    let hover = || desktop.move_pointer(face.center());
+    let help_frame = desktop.capture_until_after(size, &path, hover, |image| {
         annotation(image, face, scale, GOLD, Band::DEMOTION)
             .is_none()
             .then_some("action")

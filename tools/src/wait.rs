@@ -4,7 +4,7 @@ use crate::checks::{Part, first_failure};
 use anyhow::{Result, anyhow, bail};
 use image::RgbImage;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use unfolded_dev_tools::process::{check_interrupt, pause};
@@ -120,7 +120,7 @@ pub fn capture_when(
 
 /// Where the frame grabbed before the input captured at `path` is kept:
 /// `sf-dugout.png`'s is `sf-dugout-before.png`.
-pub fn before_path(path: &Path) -> std::path::PathBuf {
+pub fn before_path(path: &Path) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     path.with_file_name(format!("{stem}-before.png"))
 }
