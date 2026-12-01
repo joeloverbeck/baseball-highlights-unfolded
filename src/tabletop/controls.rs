@@ -31,10 +31,15 @@ pub(super) enum Selection {
 
 #[derive(Resource, Default)]
 pub struct Interface {
+    /// The open inspection page: the buy row, On Deck, a Dugout or the history.
     pub(super) selection: Option<Selection>,
     pub(super) runner_bases: [bool; 3],
     pub(super) glove_target: Option<card_focus::Target>,
+    /// The card selected in a private hand before Commit from hand: the opening hand
+    /// or an extra-inning hand (`Input::SelectOpeningCard`). Selecting one ends card
+    /// motion.
     pub(super) opening_card: Option<card_focus::Target>,
+    /// The hand card whose pinch-hit options are open.
     pub(super) pinch_card: Option<card_focus::Target>,
     pub(super) error: Option<String>,
 }
