@@ -865,13 +865,14 @@ pub(super) fn visitor_save_desktop(
     window.desktop.click(at(case.source.x(), 743.0), 1)?;
     let next = checkpoint.glove.as_ref().unwrap_or(committed);
     wait::for_save(&save, next, case.source.choice())?;
-    if let Some(glove) = &checkpoint.glove {
-        SAVE_GLOVE.choose(&window, &save, glove, committed)?;
-    }
-    capture_result(&window, "visitor", Team::Sf, &save, case, committed)?;
+    let before = (checkpoint.glove.as_ref())
+        .map(|glove| SAVE_GLOVE.choose(&window, &save, glove, committed))
+        .transpose()?;
+    let before = before.as_ref();
+    capture_result(&window, "visitor", Team::Sf, &save, case, committed, before)?;
     drop(window);
     let window = open(Team::Ny, "home-reopened")?;
-    capture_result(&window, "home", Team::Ny, &save, case, committed)?;
+    capture_result(&window, "home", Team::Ny, &save, case, committed, None)?;
     ensure!(
         fs::read(&save)? == *committed,
         "Reopening the result changed the save"
@@ -881,7 +882,9 @@ pub(super) fn visitor_save_desktop(
 
 /// The Save's result in `team`'s window: the final Scorebook, or after a tie the
 /// extra-inning commitment, where selecting each card offers Pinch hit only for a
-/// PH-marked card and leaves the save alone.
+/// PH-marked card and leaves the save alone. `before`, when the Save ended with Use
+/// Glove in this window, is the frame grabbed just before that click, which the
+/// final Scorebook's capture refuses (#157).
 fn capture_result(
     window: &Window,
     label: &str,
@@ -889,11 +892,20 @@ fn capture_result(
     save: &Path,
     case: &SaveCase,
     committed: &[u8],
+    before: Option<&RgbImage>,
 ) -> Result<()> {
     if !case.extra_inning() {
-        window.capture(&format!("{label}-final"), SAVE_FINAL)?;
+        let name = format!("{label}-final");
+        match before {
+            Some(before) => window.capture_from(&name, SAVE_FINAL, before)?,
+            None => window.capture(&name, SAVE_FINAL)?,
+        };
         return Ok(());
     }
+    ensure!(
+        before.is_none(),
+        "A Use Glove Save cannot tie, so {label} has no extra-inning commitment after it"
+    );
     // The extra-inning desk lacks the regulation features capture_review waits for.
     window.capture(
         &format!("{label}-extra-commitment"),
@@ -999,9 +1011,14 @@ fn targets<const ROW: u16, const BOX: usize>(image: &RgbImage) -> bool {
     glove::selection_at(image, selected, f64::from(ROW))
 }
 
-/// The final Scorebook's paper at match-study (1142, 363).
+/// The final Scorebook's paper: the San Francisco row at match-study (1142, 363) and
+/// again at (1506, 363), and the In Play revenue box at (1140, 803). The Glove
+/// targets' paper also covers (1142, 363), but the targets part at x 1506, and the
+/// Glove desks show their action row or recent plays at (1140, 803) (#157).
 fn final_scorebook(image: &RgbImage) -> bool {
-    glove::study_pixel(image, 1142.0, 363.0) == Some(SCOREBOOK_PAPER)
+    [(1142.0, 363.0), (1506.0, 363.0), (1140.0, 803.0)]
+        .into_iter()
+        .all(|(x, y)| glove::study_pixel(image, x, y) == Some(SCOREBOOK_PAPER))
 }
 
 /// `glove-pending`: both Save targets offered, neither selected.
@@ -1069,13 +1086,15 @@ pub(super) const EXTRA_GLOVE: GloveSteps = GloveSteps {
 impl GloveSteps {
     /// Capture both targets and check their projections, select the target and
     /// require that `save` still holds `held`, then confirm and wait for `settled`.
+    /// Returns the frame grabbed just before the confirmation, for the capture of the
+    /// Scorebook it settles to refuse (#157).
     pub(super) fn choose(
         &self,
         window: &Window,
         save: &Path,
         held: &[u8],
         settled: &[u8],
-    ) -> Result<()> {
+    ) -> Result<RgbImage> {
         let [(pending, unselected), (selected, chosen)] = self.captures;
         let [changed, settling] = self.messages;
         check_save_projections(&window.capture(pending, unselected)?, self.floor)?;
@@ -1084,8 +1103,10 @@ impl GloveSteps {
         window.capture(selected, chosen)?;
         ensure!(fs::read(save)? == held, "{changed}");
         let (x, y) = self.confirm;
+        let before = window.desktop.frame(window.size)?;
         window.desktop.click(design_point(window.size, x, y), 1)?;
-        wait::for_save(save, settled, settling)
+        wait::for_save(save, settled, settling)?;
+        Ok(before)
     }
 }
 

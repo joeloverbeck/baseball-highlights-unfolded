@@ -180,6 +180,19 @@ pub fn targets(action: u32) -> image::RgbImage {
     image
 }
 
+/// The final Scorebook's paper points: the San Francisco row at match-study
+/// (1142, 363), the same row at (1506, 363) where the two Glove targets part, and
+/// the In Play revenue box at (1140, 803), where the Glove desks show their action
+/// row or recent plays.
+pub const SCOREBOOK_POINTS: [(u32, u32); 3] = [(642, 260), (847, 260), (641, 508)];
+
+/// Paint the final Scorebook's [`SCOREBOOK_POINTS`] on paper.
+pub fn paint_scorebook(image: &mut image::RgbImage) {
+    for (x, y) in SCOREBOOK_POINTS {
+        image.put_pixel(x, y, PAPER);
+    }
+}
+
 /// Grade `image` against `check` with `verdict` and require it, naming the part
 /// that `failed` for a rejection.
 pub fn expect(check: &str, image: &image::RgbImage, verdict: &str, failed: Option<&str>) {
