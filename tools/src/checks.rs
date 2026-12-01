@@ -2,6 +2,10 @@
 //! `scripts/frame-check` grades by name. A check is a list of named parts that must
 //! all hold, in order, so a timeout or a rejection names the first part that failed.
 //!
+//! A registered check's constant can gate several routes: `--game-two` waits on
+//! `start_game::DUGOUT_FACES`. Before changing a check, grep its constant across
+//! `tools/src`, then grade and rerun every route that uses it.
+//!
 //! Python's checks defined these (the `scripts/native_*.py` files, readable at
 //! commit `ca9a65f`). The helpers reproduce Pillow's and Python's arithmetic
 //! exactly, including `round`'s ties to even.
