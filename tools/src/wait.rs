@@ -117,7 +117,23 @@ pub fn capture_until(
         Ok(found)
     });
     if let Some(frame) = &latest {
-        frame.save(path)?;
+        save(frame, path)?;
     }
     result
+}
+
+/// Write `frame` as a PNG with fast compression and the Sub filter. The `png` crate
+/// is not optimised in dev builds, where its default adaptive filter takes about
+/// 1.4 s on a 3840 × 2160 frame and Sub about 0.3 s (Pillow's save: about 0.4 s).
+/// Over a game-one route's 3840 × 2160 captures that difference alone passed the
+/// wrapper's deadline (#128). The pixels are the same either way.
+fn save(frame: &RgbImage, path: &Path) -> Result<()> {
+    use image::{
+        ExtendedColorType, ImageEncoder,
+        codecs::png::{CompressionType, FilterType, PngEncoder},
+    };
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let encoder = PngEncoder::new_with_quality(file, CompressionType::Fast, FilterType::Sub);
+    let (width, height) = frame.dimensions();
+    Ok(encoder.write_image(frame, width, height, ExtendedColorType::Rgb8)?)
 }
