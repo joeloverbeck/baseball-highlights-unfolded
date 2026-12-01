@@ -74,11 +74,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let root = evidence_directory("baseball-native-runner-targets-")?;
     println!("Runner target evidence {}", root.display());
     executable.record(&root)?;
-    // Only a worktree's fallback to the main checkout's collection reaches the game.
-    let assets = args.assets.clone().or_else(|| {
-        let local = source::owner_local(source::COLLECTION);
-        (local != Path::new(source::COLLECTION)).then_some(local)
-    });
+    let assets = source::game_collection(args.assets.as_deref());
     let manifest = assets
         .as_deref()
         .unwrap_or(Path::new(source::COLLECTION))

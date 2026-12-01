@@ -49,6 +49,15 @@ pub fn collection(assets: Option<&Path>) -> Result<PathBuf> {
 /// The default owner-local art collection, relative to the checkout.
 pub const COLLECTION: &str = "local/issue-43/assets";
 
+/// The collection to hand the game: `assets` when given, the main checkout's when a
+/// worktree falls back to it, and otherwise none, leaving the game its own default.
+pub fn game_collection(assets: Option<&Path>) -> Option<PathBuf> {
+    assets.map(Path::to_path_buf).or_else(|| {
+        let local = owner_local(COLLECTION);
+        (local != Path::new(COLLECTION)).then_some(local)
+    })
+}
+
 /// An owner-local default `path` as given when it exists here. A linked worktree has
 /// no `local/`, so there it falls back to the main checkout's copy.
 pub fn owner_local(path: &str) -> PathBuf {

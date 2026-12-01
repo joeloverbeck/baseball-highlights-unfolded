@@ -5,13 +5,7 @@
 use std::{path::Path, process::Command};
 
 const PREFIXES: [&str; 7] = [
-    "scripts/",
-    "tools/",
-    "src/",
-    "tests/",
-    "docs/",
-    ".claude/",
-    ".github/",
+    "scripts/", "tools/", "src/", "tests/", "docs/", ".claude/", ".github/",
 ];
 
 /// The paths each line names, cut at the first character a path can't hold. A token
@@ -48,7 +42,9 @@ fn pinned(line: &str) -> bool {
             .strip_prefix('#')
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
         let commit = (7..=40).contains(&word.len())
-            && word.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && word
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             && word.bytes().any(|b| b.is_ascii_digit())
             && word.bytes().any(|b| b.is_ascii_alphabetic());
         issue || commit
@@ -83,7 +79,14 @@ fn paragraphs(text: &str, rows: bool) -> Vec<Vec<(usize, &str)>> {
 /// and the lockfile.
 fn tracked() -> Vec<String> {
     let output = Command::new("git")
-        .args(["ls-files", "-z", "--", ".", ":!.claude/skills", ":!Cargo.lock"])
+        .args([
+            "ls-files",
+            "-z",
+            "--",
+            ".",
+            ":!.claude/skills",
+            ":!Cargo.lock",
+        ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .expect("run git ls-files");
@@ -141,7 +144,8 @@ fn named_paths_are_cut_at_their_ends() {
 
 #[test]
 fn a_pin_covers_its_paragraph_and_a_row_only_itself() {
-    let text = "//! named in scripts/x.py,\n//! readable at commit `ca9a65f`.\n//!\n//! scripts/y.py";
+    let text =
+        "//! named in scripts/x.py,\n//! readable at commit `ca9a65f`.\n//!\n//! scripts/y.py";
     let groups = paragraphs(text, false);
     assert_eq!(groups.len(), 2);
     assert!(groups[0].iter().any(|(_, line)| pinned(line)));
@@ -151,7 +155,9 @@ fn a_pin_covers_its_paragraph_and_a_row_only_itself() {
 
 #[test]
 fn commits_and_issues_pin_a_line() {
-    assert!(pinned("Python's `scripts/x.py`, readable at commit `ca9a65f`"));
+    assert!(pinned(
+        "Python's `scripts/x.py`, readable at commit `ca9a65f`"
+    ));
     assert!(pinned("replaced scripts/x.py here (#119)"));
     assert!(!pinned("scripts/x.py defines the route"));
     assert!(!pinned("a deadline of 1234567 ms and the word deadbeef"));

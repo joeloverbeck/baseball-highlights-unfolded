@@ -68,7 +68,7 @@ printf 'Logs in %s\n' "$logs"
 
 # The first evidence path a run printed.
 evidence() {
-    grep -o -m 1 '/[^ ]*baseball-[^ ]*' "$1" || printf -- '-'
+    grep -o -m 1 '/[^ ]*/baseball-[^ /]*' "$1" || printf -- '-'
 }
 
 failed=0
