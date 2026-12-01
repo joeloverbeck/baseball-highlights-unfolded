@@ -169,7 +169,7 @@ fn deal_opener(run: &Run, evidence: &Path) -> Result<Vec<u8>> {
 }
 
 /// The new event at `index` after `start` events, by its `event`.
-fn event<'a>(events: &'a [Value], start: usize, index: usize) -> Result<&'a Value> {
+fn event(events: &[Value], start: usize, index: usize) -> Result<&Value> {
     let event = events.get(start..).unwrap_or_default().get(index);
     at(
         event.context("The seat reported too few new events")?,

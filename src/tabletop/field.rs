@@ -1057,10 +1057,10 @@ fn adjacent(
                     FIELD_LABEL,
                 );
             }
-        } else if matches!(view.decision, Some(Decision::PlayCard { .. })) {
-            if let Some(line) = recent.last() {
-                text(heading, line.as_str(), 19. * s, FIELD_LABEL);
-            }
+        } else if matches!(view.decision, Some(Decision::PlayCard { .. }))
+            && let Some(line) = recent.last()
+        {
+            text(heading, line.as_str(), 19. * s, FIELD_LABEL);
         }
     });
     if let Some(effect) = game.runner_choice {

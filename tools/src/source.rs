@@ -234,10 +234,9 @@ fn evidence_commit(directory: &Path) -> Option<String> {
             return rest.split_whitespace().next().map(str::to_owned);
         } else if let Some(path) = text.strip_prefix("supplied executable ") {
             directory = Path::new(path).parent()?.to_owned();
-        } else if let Some(path) = text.strip_prefix("executable retained in ") {
-            directory = PathBuf::from(path);
         } else {
-            return None;
+            let path = text.strip_prefix("executable retained in ")?;
+            directory = PathBuf::from(path);
         }
     }
 }

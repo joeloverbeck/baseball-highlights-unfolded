@@ -887,7 +887,7 @@ impl Position {
                 && self.opening.is_none()
                 && self.field_review.is_none()
                 && !market_review)
-                .then(|| NextGame {
+                .then_some(NextGame {
                     standing: Standing {
                         game: 2,
                         home: next_home,

@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust 1.100.0
-        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt
+        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
       - name: Run the repository's Rust checks
         env:
           RUSTUP_TOOLCHAIN: 1.100.0

@@ -2,6 +2,13 @@
 members = ["tools"]
 resolver = "3"
 
+# `scripts/check` refuses any other Clippy warning. A Bevy system takes its resources
+# and queries as parameters, so its argument count and query types follow what it
+# reads, not a design choice to refactor.
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+
 [package]
 name = "baseball-highlights-unfolded"
 version = "0.1.0"
@@ -9,6 +16,9 @@ edition = "2024"
 rust-version = "1.100.0"
 publish = false
 license = "MIT"
+
+[lints]
+workspace = true
 
 [features]
 default = ["tabletop"]
