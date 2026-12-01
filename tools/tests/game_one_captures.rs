@@ -9,6 +9,8 @@
 //! `R `.
 mod common;
 
+use common::verdict;
+
 use baseball_tools::{
     buy_round::Team,
     checks::{Part, same_within},
@@ -25,10 +27,6 @@ fn frame(client: &Path, name: &str) -> Option<RgbImage> {
     image::open(client.join(name))
         .ok()
         .map(|image| image.to_rgb8())
-}
-
-fn verdict(result: anyhow::Result<()>) -> String {
-    result.map_or_else(|error| error.to_string(), |()| "ok".to_owned())
 }
 
 fn readings(client: &Path, out: &mut Vec<String>) {

@@ -25,6 +25,21 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
+/// `window`'s client pixels from its origin, `width × height`.
+fn grab(
+    connection: &RustConnection,
+    window: Window,
+    (width, height): (u32, u32),
+) -> Result<RgbImage> {
+    let frame = window_capture::capture(
+        connection,
+        window,
+        u16::try_from(width)?,
+        u16::try_from(height)?,
+    )?;
+    RgbImage::from_raw(width, height, frame.into_rgb()).context("Incomplete X11 capture")
+}
+
 /// The window every launch opens before a route resizes it.
 pub const GAME_SIZE: (u32, u32) = (1280, 800);
 
@@ -453,14 +468,8 @@ impl Desktop {
     }
 
     /// The client's pixels from its origin, `width × height`.
-    pub fn frame(&self, (width, height): (u32, u32)) -> Result<RgbImage> {
-        let frame = window_capture::capture(
-            &self.connection,
-            self.window,
-            u16::try_from(width)?,
-            u16::try_from(height)?,
-        )?;
-        RgbImage::from_raw(width, height, frame.into_rgb()).context("Incomplete X11 capture")
+    pub fn frame(&self, size: (u32, u32)) -> Result<RgbImage> {
+        grab(&self.connection, self.window, size)
     }
 
     /// Capture the client until every part of `parts` holds; see [`wait::capture_when`].
@@ -472,6 +481,34 @@ impl Desktop {
         before: Option<&RgbImage>,
     ) -> Result<RgbImage> {
         wait::capture_when(path, parts, before, false, TIMEOUT, || self.frame(size))
+    }
+
+    /// [`capture_when`](Self::capture_when) that fails at once once the game has
+    /// exited, as game one's `opening_rendered` polled the game with every frame.
+    pub fn capture_running(
+        &mut self,
+        size: (u32, u32),
+        path: &Path,
+        parts: &[Part],
+    ) -> Result<RgbImage> {
+        use std::os::unix::process::ExitStatusExt;
+        // Python grabbed the frame, then polled the game in its check. Its root-window
+        // grab could not fail once the game had gone; a window grab can, so the poll
+        // decides first whatever the grab returned.
+        let grab = || {
+            let frame = grab(&self.connection, self.window, size);
+            if let Completion::Exited(status) = self.game.wait(Duration::ZERO)? {
+                // Python's `poll()`: the exit code, or minus the signal.
+                let code = status.code().or(status.signal().map(|signal| -signal));
+                bail!(
+                    "Game exited with status {}. See {}",
+                    code.unwrap_or_default(),
+                    self.log.display()
+                );
+            }
+            frame
+        };
+        wait::capture_when(path, parts, None, false, TIMEOUT, grab)
     }
 
     /// Capture the client until it is settled and every part of `parts` holds; see

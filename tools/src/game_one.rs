@@ -1,22 +1,28 @@
 //! `scripts/native-buy-round --game-one`: Expert game one through the desktop and both
-//! manager seats. `--opening` runs here; the other cases are still
-//! `scripts/native_game_one.py`'s (#128–#131).
+//! manager seats. The full route, `--opening` and `--save-case` run here; the
+//! extra-inning and earned Buy Round cases are still `scripts/native_game_one.py`'s
+//! (#129–#131).
 //!
 //! Ported from `scripts/native_game_one.py`, which defines what is checked. The desk
 //! layout comes from [`OpeningDesk`], an independent reading of the accepted design
-//! review, never from the game's layout code.
+//! review, never from the game's layout code; the regulation and Save desks are the
+//! match study's, as the Glove and stadium routes read it.
 use crate::{
-    buy_round::{self, Inputs, Replay, Run, Team, Wording, at, list, plain, quit_all},
-    checks::{Bounds, Part, first_failure, round, same_within},
+    buy_round::{self, Chooser, Click, Inputs, Replay, Run, Team, Wording, at, last, list},
+    buy_round::{plain, position, quit_all, text},
+    checks::{Bounds, CONTROL_PAPER as SCOREBOOK_PAPER, Part, design_point, first_failure},
+    checks::{more_colours_than, pixel, round, same_within},
     desktop::{Desktop, GAME_SIZE},
-    market::{HELP_ROWS, PAPER},
-    pillow::getpixel,
-    seat::{ManagerSeat, Target, Transcript, listed, revision, truthy},
+    game_two::controls_json,
+    glove::{self, HitBox, no_choices, pawn_at, review},
+    market::{FaceBox, HELP_ROWS, PAPER},
+    pillow::{self, getpixel},
+    seat::{self, ManagerSeat, Target, Transcript, listed, python_json, revision, truthy},
     source,
-    stadium::SIZES,
-    wait::{TIMEOUT, wait_for},
+    stadium::{BOARD, SIZES, action_span, check_park, faces_visible, geometry, harbor_rendered},
+    wait::{self, TIMEOUT},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use image::{RgbImage, imageops};
 use serde_json::{Value, json};
 use std::{
@@ -44,10 +50,13 @@ pub struct Args {
     #[arg(long)]
     executable: Option<PathBuf>,
     /// Exercise the opening desk, its inspections and the Visitor opener
-    #[arg(long, required = true)]
+    #[arg(long, conflicts_with = "save_case")]
     opening: bool,
-    /// Client size for a focused case (default 1080x720). Repeat it with --opening to
-    /// check several sizes on one build
+    /// Exercise one Visitor Save case
+    #[arg(long, value_parser = SAVE_CASES.map(|case| case.name))]
+    save_case: Option<String>,
+    /// Client size for a focused case (default 1080x720). Repeat it with --opening or
+    /// --save-case to check several sizes on one build
     #[arg(long, value_parser = client_size)]
     size: Vec<(u32, u32)>,
     /// Resume desktop verification from completed manager evidence
@@ -86,13 +95,44 @@ const WORDING: Wording = Wording {
 
 /// What the manager seats recorded for the desktop to replay: Python's `OpeningReplay`.
 pub struct OpeningReplay {
+    pub initial_position: Value,
     pub initial: Vec<u8>,
     pub pending_digest: String,
     pub opener_digest: String,
     pub offers: Vec<Value>,
 }
 
+/// An argument error, as argparse's `parser.error` exits.
+fn usage(message: &str) -> ExitCode {
+    eprintln!("error: {message}\n\nUsage: baseball-tools game-one [OPTIONS]");
+    ExitCode::from(2)
+}
+
+/// What a run checks: one of Python's focused cases, or the full route.
+#[derive(Clone, Copy)]
+enum Focus {
+    Opening,
+    Save(&'static SaveCase),
+    Full,
+}
+
 pub fn run(args: Args) -> Result<ExitCode> {
+    let focus = match (args.opening, args.save_case.as_deref()) {
+        (true, _) => Focus::Opening,
+        (false, Some(name)) => Focus::Save(
+            SAVE_CASES
+                .iter()
+                .find(|case| case.name == name)
+                .context("No such Save case")?,
+        ),
+        (false, None) => Focus::Full,
+    };
+    let focused = !matches!(focus, Focus::Full);
+    if !focused && (!args.size.is_empty() || args.replay_from.is_some()) {
+        return Ok(usage(
+            "--size and --replay-from require a focused game-one case",
+        ));
+    }
     let mut chosen = Vec::new();
     for size in args.size {
         if !chosen.contains(&size) {
@@ -103,11 +143,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
         chosen.push(SIZES[0]);
     }
     if chosen.len() > 1 && args.replay_from.is_some() {
-        eprintln!(
-            "error: Repeat --size only with --opening or --save-case, without --replay-from\n\n\
-             Usage: baseball-tools game-one [OPTIONS] --opening"
-        );
-        return Ok(ExitCode::from(2));
+        return Ok(usage(
+            "Repeat --size only with --opening or --save-case, without --replay-from",
+        ));
     }
     let largest = (
         chosen.iter().map(|size| size.0).max().unwrap_or_default(),
@@ -125,29 +163,82 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let earlier = args.replay_from.as_deref();
     let inputs = inputs(&manifest, earlier);
     // Python's `max(largest, GAME_SIZE)` compares the tuples, not each axis.
-    buy_round::replay_on(replay, largest.max(GAME_SIZE), inputs, |run| {
-        ensure!(
-            earlier.is_none(),
-            "The opening case records fresh manager evidence"
-        );
-        // Seed 2 offers Derek Belanger (Average and PH) in slot 6, the longest two-row
-        // symbol help (#98), at every size. The full route keeps seed 0.
-        let (seed, visitor) = (2, Team::Ny);
-        let route = run.evidence.join(format!("seed-{seed}"));
-        fs::create_dir(&route)?;
-        let trace = replay_managers(run, &route, seed, visitor.other())?;
-        for &(width, height) in &chosen {
-            let client = run.evidence.join(format!("{width}x{height}"));
-            replay_desktop(run, &client, (width, height), visitor, &trace, Team::Sf)?;
-        }
-        Ok(())
+    let minimum = if focused {
+        largest.max(GAME_SIZE)
+    } else {
+        SIZES[2]
+    };
+    buy_round::replay_on(replay, minimum, inputs, |run| match focus {
+        Focus::Opening => opening(run, earlier, &chosen),
+        Focus::Save(case) => save_case(run, case, earlier, &chosen),
+        Focus::Full => play_game_one(run),
     })?;
     let clients: Vec<String> = chosen.iter().map(|(w, h)| format!("{w}x{h}")).collect();
-    println!(
-        "Opening desk matched the manager save at {}.",
-        clients.join(", ")
-    );
+    let clients = clients.join(", ");
+    match focus {
+        Focus::Opening => println!("Opening desk matched the manager save at {clients}."),
+        Focus::Save(case) => println!(
+            "Visitor Save {} matched the manager save at {clients}.",
+            case.name
+        ),
+        Focus::Full => println!(
+            "Both manager seats and the minimum, default and maximized desktop clients agreed."
+        ),
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `--opening`: seed 2 through the seats, then the desk at each of `sizes`.
+fn opening(run: &Run, earlier: Option<&Path>, sizes: &[(u32, u32)]) -> Result<()> {
+    ensure!(
+        earlier.is_none(),
+        "The opening case records fresh manager evidence"
+    );
+    // Seed 2 offers Derek Belanger (Average and PH) in slot 6, the longest two-row
+    // symbol help (#98), at every size. The full route keeps seed 0.
+    let (seed, visitor) = (2, Team::Ny);
+    let route = run.evidence.join(format!("seed-{seed}"));
+    fs::create_dir(&route)?;
+    let trace = replay_managers(run, &route, seed, visitor.other())?;
+    for &size in sizes {
+        let root = client(&run.evidence, size);
+        replay_desktop(run, &root, size, visitor, &trace, Team::Sf)?;
+    }
+    Ok(())
+}
+
+/// `--save-case`: `case` from fresh manager evidence at each of `sizes`, or from
+/// `earlier`'s checkpoint at the one size.
+fn save_case(
+    run: &Run,
+    case: &SaveCase,
+    earlier: Option<&Path>,
+    sizes: &[(u32, u32)],
+) -> Result<()> {
+    let root = run.evidence.join(case.name);
+    if let Some(earlier) = earlier {
+        let checkpoint = restore_save_checkpoint(&earlier.join(case.name), &root, case.glove)?;
+        let size = sizes[0];
+        return visitor_save_desktop(run, &client(&root, size), size, case, &checkpoint);
+    }
+    let pending = if case.name == "tie" {
+        tied_regulation(run, &run.evidence.join("tied-regulation"), false)?
+    } else {
+        let regulation = run.evidence.join("regulation");
+        fs::create_dir(&regulation)?;
+        regulation_managers(run, &regulation, None, case.name == "on-deck")?.pending
+    };
+    run_save_case(run, &root, case, &pending, sizes)
+}
+
+/// The client directory for `size` under `root`, named `WIDTHxHEIGHT`.
+fn client(root: &Path, (width, height): (u32, u32)) -> PathBuf {
+    root.join(format!("{width}x{height}"))
+}
+
+/// A size as Python prints the tuple, `(1080, 720)`.
+fn tuple((width, height): (u32, u32)) -> String {
+    format!("({width}, {height})")
 }
 
 /// The names `reply`'s controls list under `kind`, `component` or `choice`, leaving
@@ -269,6 +360,7 @@ pub fn replay_managers(
     };
 
     let mut seats = vec![open(Team::Sf, true)?, open(Team::Ny, false)?];
+    let initial_position = position(&save)?;
     let initial = fs::read(&save)?;
     let replies = seats
         .iter_mut()
@@ -400,6 +492,7 @@ pub fn replay_managers(
     }
     quit_all(seats)?;
     Ok(OpeningReplay {
+        initial_position,
         initial,
         pending_digest,
         opener_digest: digest(&save)?,
@@ -415,7 +508,29 @@ struct Window<'a> {
     size: (u32, u32),
 }
 
-impl Window<'_> {
+impl<'a> Window<'a> {
+    /// `team`'s window on `save` at `(x, 0)`, its log `label.log` under `root`,
+    /// resized to `size`; the wait for that client is `description`.
+    fn open(
+        run: &Run,
+        root: &'a Path,
+        save: &Path,
+        team: Team,
+        label: &str,
+        (size, x): ((u32, u32), i32),
+        description: &str,
+    ) -> Result<Self> {
+        let log = root.join(format!("{label}.log"));
+        let launch = run.game(&[], TITLE, save, &log).seat(team.name());
+        let desktop = Desktop::launch(launch.origin((x, 0)).startup(STARTUP_TIMEOUT))?;
+        desktop.resize_to(size, Some((x, 0)), description)?;
+        Ok(Self {
+            desktop,
+            root,
+            size,
+        })
+    }
+
     /// `capture(bounds, name, …)`: wait until every part holds and keep the frame.
     fn capture(&self, name: &str, parts: &[Part]) -> Result<RgbImage> {
         let path = self.root.join(format!("{name}.png"));
@@ -454,12 +569,6 @@ impl Window<'_> {
     }
 }
 
-fn wait_for_digest(save: &Path, expected: &str, description: &str) -> Result<()> {
-    wait_for(description, TIMEOUT, || {
-        Ok((digest(save)? == expected).then_some(()))
-    })
-}
-
 /// The ordinary window at `size` on a copy of the managers' opening, `home` at Home:
 /// hover, select, read the Buy Row's help at every offer and with the keyboard, both
 /// Dugouts, Set On Deck, My On Deck after reopening, the other manager keeping six
@@ -478,21 +587,9 @@ pub fn replay_desktop(
     fs::write(&save, &expected.initial)?;
     let (width, height) = size;
     let desk = OpeningDesk::new(size);
-    let open = |team: Team, label: &str| -> Result<Window<'_>> {
-        let log = root.join(format!("{label}.log"));
-        let launch = run.game(&[], TITLE, &save, &log).seat(team.name());
-        let desktop = Desktop::launch(launch.origin((0, 0)).startup(STARTUP_TIMEOUT))?;
-        desktop.resize_to(
-            size,
-            Some((0, 0)),
-            &format!("({width}, {height}) opening client"),
-        )?;
-        Ok(Window {
-            desktop,
-            root,
-            size,
-        })
-    };
+    let description = format!("{} opening client", tuple(size));
+    let open =
+        |team, label: &str| Window::open(run, root, &save, team, label, (size, 0), &description);
 
     let window = open(reserving, "reserve")?;
     ensure!(
@@ -588,7 +685,7 @@ pub fn replay_desktop(
         "Selection and public inspections must keep the same save"
     );
     window.desktop.click(desk.footer(779, 681), 1)?;
-    wait_for_digest(
+    wait::for_digest(
         &save,
         &expected.pending_digest,
         "the exact reserved card and replacement",
@@ -612,7 +709,7 @@ pub fn replay_desktop(
     check_reading(&observer, ON_DECK_PRIVATE)?;
     window.desktop.click(desk.footer(967, 681), 1)?;
     window.desktop.click(desk.footer(967, 681), 1)?;
-    wait_for_digest(&save, &expected.opener_digest, "the exact Visitor opener")?;
+    wait::for_digest(&save, &expected.opener_digest, "the exact Visitor opener")?;
     window.desktop.close()?;
 
     let window = open(visitor, "visitor")?;
@@ -1126,6 +1223,1096 @@ pub fn check_buy_help_fits(
                 edge(ink.last())
             );
         }
+    }
+    Ok(())
+}
+
+/// The prompts both seats can see once the Visitor Save settles.
+pub const GAME_FINAL: &str = "Game one final";
+pub const EXTRA_INNING: &str = "Commit an extra-inning card";
+
+/// The Visitor's Save choices.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Source {
+    OnDeck,
+    Lineup,
+    Decline,
+}
+
+impl Source {
+    pub const ALL: [Self; 3] = [Self::OnDeck, Self::Lineup, Self::Decline];
+
+    /// The seat's choice.
+    pub fn choice(self) -> &'static str {
+        match self {
+            Self::OnDeck => "visitor-save-on-deck",
+            Self::Lineup => "visitor-save-lineup",
+            Self::Decline => "decline-visitor-save",
+        }
+    }
+
+    /// Its source card's match-study x, at y 743.
+    fn x(self) -> f64 {
+        match self {
+            Self::OnDeck => 1251.0,
+            Self::Lineup => 1502.0,
+            Self::Decline => 1753.0,
+        }
+    }
+}
+
+/// One Visitor Save case: Python's `SaveCase`.
+pub struct SaveCase {
+    /// The `--save-case` name and evidence directory.
+    pub name: &'static str,
+    pub source: Source,
+    pub runs: [u64; 2],
+    /// The prompt both seats see after it: [`GAME_FINAL`] or [`EXTRA_INNING`].
+    pub outcome: &'static str,
+    /// Whether the Save's source leaves a Glove target to choose before the outcome.
+    pub glove: bool,
+}
+
+impl SaveCase {
+    const fn new(
+        name: &'static str,
+        source: Source,
+        runs: [u64; 2],
+        outcome: &'static str,
+        glove: bool,
+    ) -> Self {
+        Self {
+            name,
+            source,
+            runs,
+            outcome,
+            glove,
+        }
+    }
+
+    pub fn extra_inning(&self) -> bool {
+        self.outcome == EXTRA_INNING
+    }
+}
+
+/// Every stage reads a case's expected outcome here: the manager seats, the desktop
+/// and the checkpoint replay. A tie opens the extra-inning pair (#50;
+/// docs/foundation/rules.md, RB 7–9).
+pub const SAVE_CASES: [SaveCase; 4] = [
+    SaveCase::new("decline", Source::Decline, [5, 4], GAME_FINAL, false),
+    SaveCase::new("lineup", Source::Lineup, [5, 2], GAME_FINAL, false),
+    SaveCase::new("on-deck", Source::OnDeck, [5, 3], GAME_FINAL, true),
+    SaveCase::new("tie", Source::OnDeck, [2, 2], EXTRA_INNING, false),
+];
+
+/// A card in an extra-inning hand: its identity, the part `select_extra` names its
+/// outline by, as Python's dict did, and whether selecting it offers Pinch hit.
+pub type Extra = (&'static str, &'static str, bool);
+
+macro_rules! extra {
+    ($identity:literal, $pinch:literal) => {
+        ($identity, concat!($identity, " outlined"), $pinch)
+    };
+}
+
+/// Each seat's seed-61 extra-inning hand after the tied Save, SF's then NY's. The
+/// manager stage checks both clubs keep a Lineup, so only the printed PH marker
+/// decides Pinch hit.
+pub const TIE_HANDS: [[Extra; 3]; 2] = [
+    [
+        extra!("ST-009", false),
+        extra!("ST-015", false),
+        extra!("ST-013", false),
+    ],
+    [
+        extra!("ST-051", true),
+        extra!("ST-059", true),
+        extra!("ST-057", false),
+    ],
+];
+
+/// `member` of each entry of the list at `pointer`, as a list: Python's
+/// `[entry[member] for entry in view[…]]`.
+fn each(view: &Value, pointer: &str, member: &str) -> Result<Value> {
+    let found = list(view, pointer)?
+        .iter()
+        .map(|entry| at(entry, member).cloned())
+        .collect::<Result<_>>()?;
+    Ok(Value::Array(found))
+}
+
+/// The first index in the list at `pointer` whose `identity` is `identity`: Python's
+/// `next(i for i, card in enumerate(…) if card["identity"] == identity)`.
+fn index_of(view: &Value, pointer: &str, identity: &str) -> Result<usize> {
+    for (index, card) in list(view, pointer)?.iter().enumerate() {
+        if *at(card, "/identity")? == identity {
+            return Ok(index);
+        }
+    }
+    bail!("{identity} is not in {pointer}")
+}
+
+/// The fresh seed-0 desktop: its rendered opening, with the Home marker after NY's
+/// runs. Returns the position it saved.
+fn check_fresh_desktop(run: &Run) -> Result<Value> {
+    let save = run.evidence.join("fresh-desktop.json");
+    let log = run.evidence.join("fresh-desktop.log");
+    let launch = run.game(&["--seed", "0"], TITLE, &save, &log).seat("sf");
+    let mut desktop = Desktop::launch(launch.origin((0, 0)).startup(STARTUP_TIMEOUT))?;
+    let path = run.evidence.join("fresh-desktop.png");
+    let fresh = desktop.capture_running(GAME_SIZE, &path, FRESH_OPENING)?;
+    check_home_marker(&fresh, Team::Ny, "Seed-0 fresh desktop")?;
+    desktop.close()?;
+    position(&save)
+}
+
+/// The full route: the fresh desktop, both seeded openings through the seats and at
+/// every client size, regulation through the seats and replayed on the desktop, and
+/// each Visitor Save case at every size.
+fn play_game_one(run: &Run) -> Result<()> {
+    let fresh = check_fresh_desktop(run)?;
+    let mut traces = Vec::new();
+    for (seed, reserving) in [(0, Team::Ny), (2, Team::Sf)] {
+        let route = run.evidence.join(format!("seed-{seed}"));
+        fs::create_dir(&route)?;
+        traces.push(replay_managers(run, &route, seed, reserving)?);
+        ensure!(
+            seed != 0 || fresh == traces[0].initial_position,
+            "The fresh desktop deal must match the seed-0 manager position"
+        );
+    }
+    // The opening desk runs before regulation so a later case cannot hide it. Seed 0
+    // has SF visiting and NY at Home; seed 2 the reverse.
+    for (size, seed) in SIZES.into_iter().zip([0, 1, 1]) {
+        let (visitor, home) = if seed == 0 {
+            (Team::Sf, Team::Ny)
+        } else {
+            (Team::Ny, Team::Sf)
+        };
+        let root = client(&run.evidence, size);
+        replay_desktop(run, &root, size, visitor, &traces[seed], home)?;
+    }
+    let regulation = run.evidence.join("regulation");
+    fs::create_dir(&regulation)?;
+    let initial = Some(traces[0].initial.as_slice());
+    let replay = regulation_managers(run, &regulation, initial, false)?;
+    for size in SIZES {
+        regulation_desktop(run, &client(&regulation, size), size, &replay)?;
+    }
+    let known = run.evidence.join("regulation-with-reserves");
+    fs::create_dir(&known)?;
+    let with_reserve = regulation_managers(run, &known, initial, true)?.pending;
+    let tied = tied_regulation(run, &run.evidence.join("tied-regulation"), false)?;
+    let pending = [&replay.pending, &replay.pending, &with_reserve, &tied];
+    for (case, pending) in SAVE_CASES.iter().zip(pending) {
+        run_save_case(run, &run.evidence.join(case.name), case, pending, &SIZES)?;
+    }
+    Ok(())
+}
+
+/// What regulation leaves: the opener's save, the controls both seats pressed and
+/// the save at the Visitor Save. Python's `(opener, trace, save)`.
+pub struct Regulation {
+    pub opener: Vec<u8>,
+    pub trace: Vec<Click>,
+    pub pending: Vec<u8>,
+}
+
+/// The seed-0 regulation through both seats under `root`, from `initial` or a fresh
+/// seeded deal, both managers reserving with `reserve` or keeping six. It reopens
+/// NY's pending Glove and ends at the Visitor Save.
+pub fn regulation_managers(
+    run: &Run,
+    root: &Path,
+    initial: Option<&[u8]>,
+    reserve: bool,
+) -> Result<Regulation> {
+    let save = root.join("managers.json");
+    if let Some(initial) = initial {
+        fs::write(&save, initial)?;
+    }
+    let transcript = Transcript::create(&root.join("regulation.jsonl"))?;
+    let open = |team: Team, directory: &Path, seeded: bool| {
+        let mode: &[&str] = if seeded { &["--seed", "0"] } else { &[] };
+        run.open_seat_in(mode, &transcript, directory, &save, team.name())
+    };
+    let mut seats = vec![
+        open(Team::Sf, root, initial.is_none())?,
+        open(Team::Ny, root, false)?,
+    ];
+    let mut reserved = [None, None];
+    for (team, serial) in TEAMS.into_iter().zip([13, 60]) {
+        let seat = &mut seats[team.index()];
+        if reserve {
+            let identity = format!("ST-{serial:03}");
+            activate(seat, Target::Component(&format!("inspect-{identity}")))?;
+            let view = activate(seat, Target::Choice(&format!("set-on-deck-{identity}")))?;
+            let on_deck = format!("/observation/rosters/{}/on_deck", team.index());
+            let card = at(&view, &on_deck)?;
+            reserved[team.index()] = (!card.is_null()).then(|| card.clone());
+        } else {
+            activate(seat, Target::Choice("keep-six"))?;
+        }
+    }
+    let opener = fs::read(&save)?;
+    let visitor = seats[0].observe()?;
+    activate(&mut seats[0], Target::Component("inspect-ST-002"))?;
+    let view = at(&visitor, "/observation")?;
+    read_piles(&mut seats[0], &save, view, reserved[0].as_ref())?;
+    ensure!(
+        names(&seats[0].observe()?, "choice")?.contains("play-ST-002"),
+        "Returning from the opening desk must retain the Visitor's selected player"
+    );
+
+    // See tests/game_one.rs for the printed-rule expectations on both seed-0 routes.
+    let sf = [2, 9, 15, 3, 14, if reserve { 1 } else { 13 }];
+    let ny = [58, 46, 51, 52, 53, if reserve { 54 } else { 60 }];
+    let mut trace = Vec::new();
+    for (sf, ny) in sf.into_iter().zip(ny) {
+        for (team, serial) in TEAMS.into_iter().zip([sf, ny]) {
+            let identity = format!("ST-{serial:03}");
+            let seat = &mut seats[team.index()];
+            let save = &save;
+            let view = Chooser { seat, team, save }.play(&mut trace, &identity)?;
+            let event = at(last(&view, "/events")?, "/event")?;
+            ensure!(
+                *event == "threats_placed" || *event == "card_played",
+                "Expected a settled play or pending Glove for {identity}"
+            );
+            if serial == 46 {
+                reopen_glove(&mut seats, &mut trace, save, || {
+                    let reopened = root.join("reopened-glove");
+                    fs::create_dir(&reopened)?;
+                    open(Team::Ny, &reopened, false)
+                })?;
+            }
+        }
+    }
+
+    let choices: BTreeSet<String> = Source::ALL
+        .into_iter()
+        .filter(|&source| reserve || source != Source::OnDeck)
+        .map(|source| source.choice().to_owned())
+        .collect();
+    let hits = if reserve {
+        json!(["single", "single"])
+    } else {
+        json!(["triple"])
+    };
+    for (team, seat) in TEAMS.into_iter().zip(&mut seats) {
+        let reply = seat.observe()?;
+        let view = at(&reply, "/observation")?;
+        let settled = || -> Result<bool> {
+            for roster in list(view, "/rosters")? {
+                if *at(roster, "/hand_count")? != 0 || list(roster, "/in_play")?.len() != 6 {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        let offered = if team == Team::Sf {
+            choices.clone()
+        } else {
+            BTreeSet::new()
+        };
+        ensure!(
+            *at(view, "/acting_manager")? == "san_francisco"
+                && names(&reply, "choice")? == offered
+                && settled()?
+                && each(view, "/field/diamonds", "/score")? == json!([5, 2])
+                && each(view, "/field/threatened", "/hit")? == hits
+                && *at(view, "/game_one_end/status")? == "visitor_save",
+            "Regulation must end with only the Visitor eligible to answer Home's hits"
+        );
+    }
+    quit_all(seats)?;
+    fs::write(root.join("regulation-controls.json"), controls_json(&trace))?;
+    Ok(Regulation {
+        opener,
+        trace,
+        pending: fs::read(&save)?,
+    })
+}
+
+/// NY's pending Glove after ST-046: SF observes the same field without a choice; NY,
+/// reopened by `reopen`, has the same Glove, previews both identical hits without a
+/// change to the save and uses its Glove.
+fn reopen_glove(
+    seats: &mut Vec<ManagerSeat>,
+    trace: &mut Vec<Click>,
+    save: &Path,
+    reopen: impl FnOnce() -> Result<ManagerSeat>,
+) -> Result<()> {
+    let before = fs::read(save)?;
+    let pending = seats[1].observe()?;
+    let observer = seats[0].observe()?;
+    ensure!(
+        at(&pending, "/observation/field")? == at(&observer, "/observation/field")?
+            && at(&observer, "/observation/decision")?.is_null()
+            && {
+                let components = names(&observer, "component")?;
+                !components.contains("glove-hit-box-1") && !components.contains("glove-hit-box-2")
+            },
+        "SF must observe the public field while NY chooses its Glove box"
+    );
+    seats.pop().context("NY's seat is not open")?.quit()?;
+    seats.push(reopen()?);
+    let seat = &mut seats[1];
+    ensure!(
+        at(&seat.observe()?, "/observation")? == at(&pending, "/observation")?
+            && fs::read(save)? == before,
+        "The returning NY manager must have the same pending Glove"
+    );
+    let team = Team::Ny;
+    let mut ny = Chooser { seat, team, save };
+    for number in 1..=2 {
+        let component = format!("glove-hit-box-{number}");
+        let preview = ny.seat.observe()?;
+        let control = seat::first(&preview, &component, &["component"])?
+            .with_context(|| format!("No {component} control"))?;
+        ensure!(
+            text(control, "/label")?.contains(&format!("box {number}.")),
+            "The identical printed hits need distinct box labels"
+        );
+        ny.choose(trace, Target::Component(&component))?;
+        ensure!(
+            fs::read(save)? == before,
+            "A Glove preview changed the live save"
+        );
+    }
+    ny.choose(trace, Target::Choice("commit-glove-target"))?;
+    Ok(())
+}
+
+/// Replay regulation's trace on the desktop at `size`, both windows side by side
+/// when they fit: each face rendered over the anchored park, Play beneath it, NY's
+/// Glove reopened, and both seats at the pending Save with the managers' save.
+pub fn regulation_desktop(
+    run: &Run,
+    root: &Path,
+    size: (u32, u32),
+    replay: &Regulation,
+) -> Result<()> {
+    fs::create_dir(root)?;
+    let save = root.join("desktop.json");
+    fs::write(&save, &replay.opener)?;
+    let width = size.0;
+    let stadium = geometry(size);
+    let desk = OpeningDesk::new(size);
+    let open = |team: Team, suffix: &str| {
+        let x = if team == Team::Ny && 2 * width + 32 <= 4096 {
+            i32::try_from(width + 32)?
+        } else {
+            0
+        };
+        let label = format!("{}{suffix}", team.name());
+        let description = format!("actual {} {} client", tuple(size), team.name());
+        Window::open(run, root, &save, team, &label, (size, x), &description)
+    };
+    let mut windows = vec![open(Team::Sf, "")?, open(Team::Ny, "")?];
+    let mut face: Option<FaceBox> = None;
+    for (step, entry) in (1..).zip(&replay.trace) {
+        let name = entry.target.name();
+        if name == "glove-hit-box-1" {
+            windows.pop().context("NY's window")?.desktop.close()?;
+            windows.push(open(Team::Ny, "-reopened-glove")?);
+        }
+        let window = &windows[entry.seat.index()];
+        window.desktop.raise()?;
+        let picture = |label: &str| format!("{step:02}-{label}");
+        let path = |label: &str| root.join(format!("{}.png", picture(label)));
+        let point = if let Some(serial) = name.strip_prefix("inspect-ST-") {
+            let hand = format!("/clubs/{}/hand", entry.seat.index());
+            let position = position(&save)?;
+            let index = index_of(&position, &hand, &format!("ST-{serial}"))?;
+            if step == 1 {
+                window.capture(&picture("visitor-opener"), READINGS)?;
+                let column = i64::try_from(index % 3)?;
+                desk.hand(442 + 233 * column, if index < 3 { 230 } else { 498 })
+            } else {
+                let shown = *stadium.hand_faces.get(index).context("No such face")?;
+                face = Some(shown);
+                let count = list(&position, &hand)?.len();
+                let rendered = window
+                    .desktop
+                    .capture_until(size, &path("hand"), |image| regulation_hand(image, count))?;
+                check_park(&rendered, stadium.park)?;
+                shown.center()
+            }
+        } else if name.starts_with("play-ST-") {
+            if step == 2 {
+                window.capture(&picture("visitor-play"), ON_DECK_LIT)?;
+                desk.footer(780, 682)
+            } else {
+                let face = face.context("No face was inspected before its play")?;
+                // Python's `action_span` reads the stadium's gold, not the desk's.
+                let gold = crate::checks::GOLD;
+                let span = |image: &RgbImage| action_span(image, face, stadium.scale, gold);
+                let rendered = window.desktop.capture_until(size, &path("play"), |image| {
+                    span(image).is_none().then_some("Play")
+                })?;
+                let (start, end) = span(&rendered).context("The play frame shows no Play")?;
+                let x = face.center_x();
+                window
+                    .desktop
+                    .move_pointer((x, (face.bottom + start) / 2))?;
+                (x, (start + end) / 2)
+            }
+        } else if let Some(number) = name.strip_prefix("glove-hit-box-") {
+            let (before, target) = if number == "1" {
+                (glove::PENDING, HitBox::BOTH[0])
+            } else {
+                (glove::SELECTED[0], HitBox::BOTH[1])
+            };
+            window.capture(&picture(&format!("before-box-{number}")), before)?;
+            target.point(size, false)
+        } else {
+            ensure!(name == "commit-glove-target", "Unknown control {name}");
+            window.capture(&picture("use-glove"), glove::SELECTED[1])?;
+            HitBox::BOTH[1].point(size, true)
+        };
+        window.desktop.click(point, 1)?;
+        let description = format!("{} / {}", entry.seat.name(), entry.label);
+        wait::for_digest(&save, &entry.save_digest, &description)?;
+    }
+    for (team, window) in TEAMS.into_iter().zip(&windows) {
+        window.desktop.raise()?;
+        window.capture(&format!("save-pending-{}", team.name()), SAVE_PENDING)?;
+    }
+    ensure!(
+        fs::read(&save)? == replay.pending,
+        "Desktop regulation replay differs from both manager seats"
+    );
+    Ok(())
+}
+
+/// The route's `hand` capture with `count` faces in hand, its one lambda split at its
+/// `and`s: those faces framed, the park rendered and the board just below it.
+/// Returns the part a frame fails.
+pub fn regulation_hand(image: &RgbImage, count: usize) -> Option<&'static str> {
+    let stadium = geometry(image.dimensions());
+    let (left, _, right, bottom) = stadium.park;
+    let below = (i64::from(left + right) / 2, i64::from(bottom) + 2);
+    if !faces_visible(image, &stadium.hand_faces[..count.min(6)], stadium.scale) {
+        Some("faces")
+    } else if !harbor_rendered(image, stadium.park) {
+        Some("harbor")
+    } else if pixel(image, below) != Some(BOARD) {
+        Some("board")
+    } else {
+        None
+    }
+}
+
+/// The seed-61 regulation through both seats under `root`, tied 2–2 at the Visitor
+/// Save. SF reserves ST-011; NY reserves ST-050 with `home_reserves`, otherwise
+/// keeps six. Returns the save.
+pub fn tied_regulation(run: &Run, root: &Path, home_reserves: bool) -> Result<Vec<u8>> {
+    fs::create_dir(root)?;
+    let save = root.join("managers.json");
+    let transcript = Transcript::create(&root.join("seats.jsonl"))?;
+    let mut seats = vec![
+        run.open_seat_in(&["--seed", "61"], &transcript, root, &save, "sf")?,
+        run.open_seat_in(&[], &transcript, root, &save, "ny")?,
+    ];
+    activate(&mut seats[0], Target::Component("inspect-ST-011"))?;
+    activate(&mut seats[0], Target::Choice("set-on-deck-ST-011"))?;
+    if home_reserves {
+        activate(&mut seats[1], Target::Component("inspect-ST-050"))?;
+        activate(&mut seats[1], Target::Choice("set-on-deck-ST-050"))?;
+    } else {
+        activate(&mut seats[1], Target::Choice("keep-six"))?;
+    }
+    let closer = if home_reserves { 51 } else { 50 };
+    for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, closer)] {
+        for (seat, serial) in seats.iter_mut().zip([sf, ny]) {
+            seat.play(&format!("ST-{serial:03}"), activate)?;
+            let reply = seat.observe()?;
+            let decision = at(&reply, "/observation/decision")?;
+            if !truthy(decision) {
+                continue;
+            }
+            match at(decision, "/decision")?.as_str() {
+                Some("glove") => {
+                    activate(seat, Target::Component("glove-hit-box-1"))?;
+                    activate(seat, Target::Choice("commit-glove-target"))?;
+                }
+                Some("remove_runners") => {
+                    activate(seat, Target::Choice("commit-runner-targets"))?;
+                }
+                _ => {}
+            }
+        }
+    }
+    quit_all(seats)?;
+    Ok(fs::read(&save)?)
+}
+
+/// `case`'s Visitor Save from `pending` through both seats under `root`: privacy, the
+/// read-only piles, the exact On Deck reading, the Glove target when there is one,
+/// the runs, wins and prompt both seats see, and reopening. Returns the save at the
+/// Glove target, when there is one, and the committed save.
+pub fn visitor_save_managers(
+    run: &Run,
+    root: &Path,
+    pending: &[u8],
+    case: &SaveCase,
+) -> Result<Checkpoint> {
+    fs::create_dir(root)?;
+    let save = root.join("managers.json");
+    fs::write(&save, pending)?;
+    let transcript = Transcript::create(&root.join("seats.jsonl"))?;
+    let open = |team: &str| run.open_seat_in(&[], &transcript, root, &save, team);
+    let mut seats = vec![open("sf")?, open("ny")?];
+    let [sf, ny] = seats.as_mut_slice() else {
+        unreachable!("two seats were opened");
+    };
+    let visitor = at(&sf.observe()?, "/observation")?.clone();
+    let home = at(&ny.observe()?, "/observation")?.clone();
+    // Python's `.get`: a missing or null face is None.
+    let on_deck = |view: &Value, index: usize| -> Result<Option<Value>> {
+        let found = at(view, &format!("/rosters/{index}"))?.get("on_deck");
+        Ok(found.filter(|card| !card.is_null()).cloned())
+    };
+    let reserved = on_deck(&visitor, 0)?;
+    ensure!(
+        at(&home, "/rosters/0")?.get("on_deck").is_none() && at(&home, "/decision")?.is_null(),
+        "Home may not see Visitor's reserved face or choose a Save"
+    );
+    let position = position(&save)?;
+    let blind = at(last(&position, "/clubs/0/lineup")?, "/identity")?;
+    let leaked = format!("\"identity\": \"{}\"", plain(blind));
+    for seat in [&mut *sf, &mut *ny] {
+        ensure!(
+            !python_json(&seat.observe()?.to_string())?.contains(&leaked),
+            "The top Lineup identity leaked before the Save"
+        );
+    }
+    read_piles(sf, &save, &visitor, reserved.as_ref())?;
+    read_piles(ny, &save, &home, on_deck(&home, 1)?.as_ref())?;
+    if let Some(reserved) = reserved.as_ref().filter(|card| truthy(card)) {
+        let reading = activate(sf, Target::Component("inspect-save-on-deck"))?;
+        ensure!(
+            at(&reading, "/table/visitor_save_inspection/card")? == reserved
+                && fs::read(&save)? == pending,
+            "Inspect the exact On Deck player without committing"
+        );
+    }
+    let mut current = activate(sf, Target::Choice(case.source.choice()))?;
+    let mut glove = None;
+    if truthy(at(&current, "/observation/field/glove_pending")?) {
+        let target = fs::read(&save)?;
+        activate(sf, Target::Component("glove-hit-box-2"))?;
+        read_piles(sf, &save, at(&current, "/observation")?, None)?;
+        ensure!(
+            names(&sf.observe()?, "choice")?.contains("commit-glove-target")
+                && fs::read(&save)? == target,
+            "The Glove selection and pending Save must survive inspections"
+        );
+        ensure!(
+            names(&ny.observe()?, "choice")?.is_empty(),
+            "Home cannot choose the Save's target"
+        );
+        current = activate(sf, Target::Choice("commit-glove-target"))?;
+        glove = Some(target);
+    }
+    ensure!(
+        glove.is_some() == case.glove,
+        "The Save must leave a Glove target exactly when expected"
+    );
+    let result = at(&current, "/observation")?.clone();
+    let extra = case.extra_inning();
+    let home_reply = ny.observe()?;
+    let prompt = |reply: &Value| -> Result<bool> {
+        Ok(*at(reply, "/table/stadium/prompt")? == case.outcome)
+    };
+    let wins = if extra { json!([0, 0]) } else { json!([1, 0]) };
+    ensure!(
+        each(&result, "/field/diamonds", "/score")? == json!(case.runs)
+            && *at(&result, "/standing/wins")? == wins
+            && !truthy(at(&result, "/field/threatened")?)
+            && prompt(&current)?
+            && prompt(&home_reply)?
+            && at(&home_reply, "/observation/field")? == at(&result, "/field")?,
+        "Both seats must see the expected runs, wins and outcome"
+    );
+    if extra {
+        check_tie(
+            &visitor,
+            &result,
+            reserved.as_ref(),
+            [&current, &home_reply],
+        )?;
+    }
+    let committed = fs::read(&save)?;
+    let mut reopened = open("sf")?;
+    ensure!(
+        *at(&reopened.observe()?, "/observation")? == result && fs::read(&save)? == committed,
+        "Reopening must keep the final result and save bytes"
+    );
+    reopened.quit()?;
+    quit_all(seats)?;
+    Ok(Checkpoint {
+        pending: pending.to_vec(),
+        glove,
+        committed,
+    })
+}
+
+/// The cycle-only Save from the tie: the Visitor's pre-Save field had no threats and
+/// a runner on each diamond, both diamonds stay, the reserved card reaches the
+/// Dugout, and each seat, SF's then NY's reply, holds exactly its expected hand and
+/// a Lineup.
+fn check_tie(
+    visitor: &Value,
+    result: &Value,
+    reserved: Option<&Value>,
+    replies: [&Value; 2],
+) -> Result<()> {
+    let field = at(visitor, "/field")?;
+    let runners = || -> Result<bool> {
+        for diamond in list(field, "/diamonds")? {
+            if !list(diamond, "/bases")?.iter().any(truthy) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    ensure!(
+        !truthy(at(field, "/threatened")?)
+            && runners()?
+            && at(result, "/field/diamonds")? == at(field, "/diamonds")?
+            && Some(at(last(result, "/rosters/0/dugout")?, "/card")?) == reserved,
+        "The cycle-only Save must move the card and preserve both tied diamonds"
+    );
+    for (team, reply) in TEAMS.into_iter().zip(replies) {
+        let view = at(reply, "/observation")?;
+        let mut hand = BTreeMap::new();
+        for entry in list(view, "/decision/hand")? {
+            let pinch = at(entry, "/pinch_hitter")?.clone();
+            hand.insert(plain(at(entry, "/card/identity")?), pinch);
+        }
+        let expected = TIE_HANDS[team.index()]
+            .map(|(identity, _, pinch)| (identity.to_owned(), Value::Bool(pinch)));
+        ensure!(
+            hand == BTreeMap::from(expected)
+                && truthy(at(view, &format!("/rosters/{}/lineup", team.index()))?),
+            "{} must hold its expected extra-inning hand and keep a Lineup",
+            team.name().to_uppercase()
+        );
+    }
+    Ok(())
+}
+
+/// A Visitor Save's manager checkpoint: the save before the Save, the save at its
+/// Glove target when the Save leaves one, and the committed save.
+pub struct Checkpoint {
+    pub pending: Vec<u8>,
+    pub glove: Option<Vec<u8>>,
+    pub committed: Vec<u8>,
+}
+
+/// Python's `write_save_checkpoint`: the Glove target's save when there is one, then
+/// `pending.json`. The committed save is the managers' own `managers.json`.
+fn write_save_checkpoint(root: &Path, checkpoint: &Checkpoint) -> Result<()> {
+    if let Some(glove) = &checkpoint.glove {
+        fs::write(root.join("glove.json"), glove)?;
+    }
+    // Publish the pending position last so a restart can identify a complete manager run.
+    let pending = root.join("pending.json.tmp");
+    fs::write(&pending, &checkpoint.pending)?;
+    Ok(fs::rename(pending, root.join("pending.json"))?)
+}
+
+/// A completed manager checkpoint in `root`, with a Glove target's save when
+/// `needs_glove`; each save distinct and not empty.
+pub fn read_save_checkpoint(root: &Path, needs_glove: bool) -> Result<Checkpoint> {
+    let (pending, committed, glove) = (
+        root.join("pending.json"),
+        root.join("managers.json"),
+        root.join("glove.json"),
+    );
+    ensure!(
+        pending.is_file() && committed.is_file() && (!needs_glove || glove.is_file()),
+        "Missing completed manager evidence in {}",
+        root.display()
+    );
+    let (pending, committed) = (fs::read(pending)?, fs::read(committed)?);
+    let glove = if needs_glove {
+        Some(fs::read(glove)?)
+    } else {
+        None
+    };
+    ensure!(
+        !pending.is_empty()
+            && !committed.is_empty()
+            && pending != committed
+            && glove
+                .as_ref()
+                .is_none_or(|glove| !glove.is_empty() && *glove != pending && *glove != committed),
+        "Incomplete manager checkpoint in {}",
+        root.display()
+    );
+    Ok(Checkpoint {
+        pending,
+        glove,
+        committed,
+    })
+}
+
+/// Copy `source`'s completed manager checkpoint to a new `root` and announce it.
+fn restore_save_checkpoint(source: &Path, root: &Path, needs_glove: bool) -> Result<Checkpoint> {
+    let checkpoint = read_save_checkpoint(source, needs_glove)?;
+    fs::create_dir(root)?;
+    fs::write(root.join("managers.json"), &checkpoint.committed)?;
+    write_save_checkpoint(root, &checkpoint)?;
+    println!("Replaying manager evidence from {}", source.display());
+    Ok(checkpoint)
+}
+
+/// `case` from `pending` through the seats under `root`, then on the desktop at each
+/// of `sizes`.
+fn run_save_case(
+    run: &Run,
+    root: &Path,
+    case: &SaveCase,
+    pending: &[u8],
+    sizes: &[(u32, u32)],
+) -> Result<()> {
+    let checkpoint = visitor_save_managers(run, root, pending, case)?;
+    write_save_checkpoint(root, &checkpoint)?;
+    for &size in sizes {
+        visitor_save_desktop(run, &client(root, size), size, case, &checkpoint)?;
+    }
+    Ok(())
+}
+
+/// `case`'s Visitor Save from the checkpoint's pending save on the desktop at `size`:
+/// the Save's sources, the On Deck help, the source clicked, the Glove target when
+/// there is one, and the result in the Visitor's window and in Home's reopened
+/// window, each matching the managers' saves.
+fn visitor_save_desktop(
+    run: &Run,
+    root: &Path,
+    size: (u32, u32),
+    case: &SaveCase,
+    checkpoint: &Checkpoint,
+) -> Result<()> {
+    let committed = &checkpoint.committed;
+    fs::create_dir(root)?;
+    let save = root.join("desktop.json");
+    fs::write(&save, &checkpoint.pending)?;
+    let at = |x, y| design_point(size, x, y);
+    let description = format!("actual {} Save client", tuple(size));
+    let open =
+        |team, label: &str| Window::open(run, root, &save, team, label, (size, 0), &description);
+    let window = open(Team::Sf, "visitor")?;
+    window.capture("sources", SAVE_SOURCES)?;
+    if case.source == Source::OnDeck {
+        window.desktop.move_pointer(at(1250.0, 525.0))?;
+        window.capture("on-deck-help", SAVE_ON_DECK_HELP)?;
+    }
+    window.desktop.click(at(case.source.x(), 743.0), 1)?;
+    let next = checkpoint.glove.as_ref().unwrap_or(committed);
+    wait::for_save(&save, next, case.source.choice())?;
+    if let Some(glove) = &checkpoint.glove {
+        let image = window.capture("glove-pending", SAVE_GLOVE_PENDING)?;
+        check_save_projections(&image, 745.0)?;
+        window
+            .desktop
+            .click(HitBox::BOTH[1].point(size, false), 1)?;
+        window.capture("glove-selected", SAVE_GLOVE_SELECTED)?;
+        ensure!(
+            fs::read(&save)? == *glove,
+            "Selecting a Save target changed the save"
+        );
+        window.desktop.click(at(1702.0, 720.0), 1)?;
+        wait::for_save(&save, committed, "Use Glove")?;
+    }
+    capture_result(&window, "visitor", Team::Sf, &save, case, committed)?;
+    drop(window);
+    let window = open(Team::Ny, "home-reopened")?;
+    capture_result(&window, "home", Team::Ny, &save, case, committed)?;
+    ensure!(
+        fs::read(&save)? == *committed,
+        "Reopening the result changed the save"
+    );
+    Ok(())
+}
+
+/// The Save's result in `team`'s window: the final Scorebook, or after a tie the
+/// extra-inning commitment, where selecting each card offers Pinch hit only for a
+/// PH-marked card and leaves the save alone.
+fn capture_result(
+    window: &Window,
+    label: &str,
+    team: Team,
+    save: &Path,
+    case: &SaveCase,
+    committed: &[u8],
+) -> Result<()> {
+    if !case.extra_inning() {
+        window.capture(&format!("{label}-final"), SAVE_FINAL)?;
+        return Ok(());
+    }
+    // The extra-inning desk lacks the regulation features capture_review waits for.
+    window.capture(
+        &format!("{label}-extra-commitment"),
+        EXTRA_COMMITMENT_OPENED,
+    )?;
+    for card in TIE_HANDS[team.index()] {
+        let (identity, _, pinch) = card;
+        let image = select_extra(window, save, team, card, &format!("{label}-{identity}"))?;
+        let desk = ExtraDesk::new(image.dimensions());
+        let (expected, offered) = if pinch {
+            (PANEL, "available")
+        } else {
+            (DISABLED, "disabled")
+        };
+        ensure!(
+            getpixel(&image, desk.pinch_hit())? == expected,
+            "Pinch hit must be {offered} with {identity} selected"
+        );
+    }
+    ensure!(
+        fs::read(save)? == committed,
+        "{label} selections changed the extra-inning save"
+    );
+    Ok(())
+}
+
+/// Select `card` in `team`'s extra-inning hand, the captures named `prefix-…`: the
+/// face's outline and Commit from hand appear, and the save stays. Returns the
+/// selected frame.
+fn select_extra(
+    window: &Window,
+    save: &Path,
+    team: Team,
+    (identity, outlined, _): Extra,
+    prefix: &str,
+) -> Result<RgbImage> {
+    let before = fs::read(save)?;
+    let hand = format!("/clubs/{}/hand", team.index());
+    let slot = index_of(&position(save)?, &hand, identity)?;
+    let path = |name: &str| window.root.join(format!("{prefix}-{name}.png"));
+    let size = window.size;
+    let unselected = window
+        .desktop
+        .capture_until(size, &path("before-select"), |_| None)?;
+    window
+        .desktop
+        .click(ExtraDesk::new(size).face_point(slot), 1)?;
+    // Wait for this face's outline: after an earlier selection, Commit from hand is
+    // already gold.
+    let grab = || window.desktop.frame(size);
+    let selected = path("selected");
+    let image = wait::capture_until(
+        &selected,
+        Some(&unselected),
+        false,
+        TIMEOUT,
+        grab,
+        |image| {
+            if extra_outlined(image) != [slot] {
+                Some(outlined)
+            } else if !extra_shows(image, ExtraDesk::commit, GOLD) {
+                Some("Commit from hand available")
+            } else {
+                None
+            }
+        },
+    )?;
+    ensure!(
+        fs::read(save)? == before,
+        "Selecting {identity} changed the save"
+    );
+    Ok(image)
+}
+
+/// An independent reading of the extra-inning desk: Python's `extra_desk`. The desk
+/// is at most 1280 units of the 1080 × 720 design wide, centred in the window.
+pub struct ExtraDesk {
+    /// The desk's width in design units.
+    pub width: f64,
+    /// The field's width in design units.
+    pub field: f64,
+    scale: f64,
+    left: f64,
+    top: f64,
+}
+
+impl ExtraDesk {
+    pub fn new((width, height): (u32, u32)) -> Self {
+        let (width, height) = (f64::from(width), f64::from(height));
+        let scale = f64::min(width / 1080.0, height / 720.0);
+        let desk = f64::min(width / scale, 1280.0);
+        Self {
+            width: desk,
+            field: 328.0 + round((desk - 1080.0) * 0.53) as f64,
+            scale,
+            left: (width - desk * scale) / 2.0,
+            top: (height - 720.0 * scale) / 2.0,
+        }
+    }
+
+    /// The window point of desk point `(x, y)`.
+    pub fn at(&self, x: f64, y: f64) -> (i64, i64) {
+        (
+            round(self.left + x * self.scale),
+            round(self.top + y * self.scale),
+        )
+    }
+
+    /// Hand face `slot`'s left edge and width in desk units: Python's
+    /// `extra_face_span`.
+    pub fn face(&self, slot: usize) -> (f64, f64) {
+        let left = self.field + 56.0;
+        let span = self.width - left - 22.0;
+        let face = ((span - 24.0) / 3.0).floor();
+        let inset = ((span - 3.0 * face - 24.0) / 2.0).floor();
+        (left + inset + (face + 12.0) * slot as f64, face)
+    }
+
+    /// The middle of hand face `slot`: Python's `extra_face_point`.
+    pub fn face_point(&self, slot: usize) -> (i64, i64) {
+        let (left, face) = self.face(slot);
+        self.at(left + face / 2.0, 300.0)
+    }
+
+    /// Where Commit from hand's colour is read.
+    pub fn commit(&self) -> (i64, i64) {
+        self.at(self.width - 225.0, 666.0)
+    }
+
+    /// Where Pinch hit's colour is read.
+    pub fn pinch_hit(&self) -> (i64, i64) {
+        self.at(self.width - 410.0, 666.0)
+    }
+}
+
+/// Whether `place` on the frame's extra-inning desk shows `colour`. A predicate has
+/// no error to give, so a point off the frame never matches.
+fn extra_shows(image: &RgbImage, place: fn(&ExtraDesk) -> (i64, i64), colour: [u8; 3]) -> bool {
+    pixel(image, place(&ExtraDesk::new(image.dimensions()))) == Some(colour)
+}
+
+/// The hand slots whose gold selection outline, 3 to 6 desk units outside the face,
+/// the frame shows.
+pub fn extra_outlined(image: &RgbImage) -> Vec<usize> {
+    let desk = ExtraDesk::new(image.dimensions());
+    (0..3)
+        .filter(|&slot| pixel(image, desk.at(desk.face(slot).0 - 4.5, 300.0)) == Some(GOLD))
+        .collect()
+}
+
+/// Whether the extra-inning heading starts at its margin and spans `prompt`'s width.
+/// Each heading character advances 16 desk units, so a prompt one character longer
+/// or shorter misses the tolerance at every client size.
+fn extra_prompt_is(image: &RgbImage, prompt: &str) -> bool {
+    let desk = ExtraDesk::new(image.dimensions());
+    let (left, top) = desk.at(desk.field + 56.0, 92.0);
+    let (right, bottom) = desk.at(desk.width - 22.0, 116.0);
+    let heading = pillow::crop(image, (left, top, right, bottom));
+    // Pillow's `convert("L")`, thresholded above 200, then the ink's `getbbox`.
+    let ink = heading.enumerate_pixels().filter_map(|(x, _, colour)| {
+        let [r, g, b] = colour.0.map(u32::from);
+        ((r * 19595 + g * 38470 + b * 7471 + 0x8000) >> 16 > 200).then_some(x)
+    });
+    let (first, end) = ink.fold((u32::MAX, 0), |(first, end), x| {
+        (first.min(x), end.max(x + 1))
+    });
+    let characters = prompt.chars().count() as f64;
+    first < end
+        && f64::from(first) / desk.scale < 6.0
+        && (f64::from(end - first) / desk.scale - 16.0 * characters).abs() < 3.0
+}
+
+/// More than 50 colours within 20 pixels of the middle of each hand face.
+fn extra_hand_painted(image: &RgbImage) -> bool {
+    let desk = ExtraDesk::new(image.dimensions());
+    (0..3).all(|slot| {
+        let (x, y) = desk.face_point(slot);
+        more_colours_than(image, (x - 20, y - 20), (x + 20, y + 20), 50)
+    })
+}
+
+/// The unselected commitment desk, named so a timeout reports the missing part.
+pub const EXTRA_COMMITMENT_OPENED: &[Part] = &[
+    ("commitment prompt", |image| {
+        extra_prompt_is(image, EXTRA_INNING)
+    }),
+    ("three painted hand faces", extra_hand_painted),
+    ("Commit from hand disabled", |image| {
+        extra_shows(image, ExtraDesk::commit, DISABLED)
+    }),
+    ("Pinch hit disabled", |image| {
+        extra_shows(image, ExtraDesk::pinch_hit, DISABLED)
+    }),
+];
+
+/// The fresh desktop's `opening_rendered`, split at its `and`.
+pub const FRESH_OPENING: &[Part] = &[
+    ("readings", |image| {
+        shows(image, |desk| desk.readings(42, 537), PANEL)
+    }),
+    ("Set On Deck disabled", |image| {
+        shows(image, SET_ON_DECK, DISABLED)
+    }),
+];
+/// `save-pending-*`: no Glove choices and a runner on first.
+pub const SAVE_PENDING: &[Part] = review!(|image| no_choices(image) && pawn_at(image, 1));
+/// `sources`: the Save's source cards painted, more than 50 colours on the back.
+pub const SAVE_SOURCES: &[Part] = review!(|image| {
+    let size = image.dimensions();
+    let start = design_point(size, 1452.0, 427.0);
+    more_colours_than(image, start, design_point(size, 1552.0, 597.0), 50)
+});
+/// `on-deck-help`: help paper beside the hovered On Deck source.
+pub const SAVE_ON_DECK_HELP: &[Part] =
+    review!(|image| glove::study_pixel(image, 1700.0, 843.0) == Some(PAPER));
+/// `glove-pending`: both Save targets offered, neither selected.
+pub const SAVE_GLOVE_PENDING: &[Part] = review!(|image| glove::selection_at(image, None, 736.0));
+/// `glove-selected`: the second Save target selected.
+pub const SAVE_GLOVE_SELECTED: &[Part] =
+    review!(|image| glove::selection_at(image, Some(HitBox::BOTH[1]), 736.0));
+/// `*-final`: the final Scorebook.
+pub const SAVE_FINAL: &[Part] =
+    review!(|image| glove::study_pixel(image, 1142.0, 363.0) == Some(SCOREBOOK_PAPER));
+
+/// Neither Glove preview has a confirmation button in this frame. Find the bottom of
+/// each paper card at its inner left edge and look for projection ink below it, down
+/// to match-study row `action_top`.
+pub fn check_save_projections(image: &RgbImage, action_top: f64) -> Result<()> {
+    let size = image.dimensions();
+    for (number, offset) in [(1, 0.0), (2, 392.0)] {
+        let (edge_x, top) = design_point(size, 1130.0 + offset, 365.0);
+        let (_, limit) = design_point(size, 0.0, action_top);
+        let mut bottom = top - 1;
+        for y in top..limit {
+            if getpixel(image, (edge_x, y))? == SCOREBOOK_PAPER {
+                bottom = y;
+            }
+        }
+        ensure!(
+            bottom >= top,
+            "Missing Glove projection card for box {number}"
+        );
+        let (left, _) = design_point(size, 1137.0 + offset, 0.0);
+        let (right, _) = design_point(size, 1490.0 + offset, 0.0);
+        // Pillow's `crop` refuses a box that ends above its start.
+        ensure!(
+            limit >= bottom + 2,
+            "Coordinate 'lower' is less than 'upper'"
+        );
+        let below = pillow::crop(image, (left, bottom + 2, right, limit));
+        // The projection uses dark warm ink against the cool blue-green board.
+        ensure!(
+            !below.pixels().any(|colour| {
+                let [red, green, blue] = colour.0;
+                blue < green && green < red && red < 65
+            }),
+            "Glove projection text spills below box {number}"
+        );
     }
     Ok(())
 }

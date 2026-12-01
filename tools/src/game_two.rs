@@ -160,7 +160,7 @@ fn smoke(executable: &Path, assets: Option<&Path>, evidence: &Path) -> Result<()
 
 impl Chooser<'_> {
     /// [`ManagerSeat::play`] through [`choose`](Chooser::choose), recording in `trace`.
-    fn play(&mut self, trace: &mut Vec<Click>, identity: &str) -> Result<Value> {
+    pub fn play(&mut self, trace: &mut Vec<Click>, identity: &str) -> Result<Value> {
         let (team, save) = (self.team, self.save);
         self.seat.play(identity, |seat, target| {
             Chooser { seat, team, save }.choose(trace, target)

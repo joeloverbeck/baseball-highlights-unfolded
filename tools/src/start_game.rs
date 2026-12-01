@@ -11,7 +11,7 @@ use crate::{
     desktop::{self, Geometry},
     seat::{ManagerSeat, Target, named, revision, truthy},
     source::{Executable, evidence_directory},
-    wait::{TIMEOUT, wait_for},
+    wait,
 };
 use anyhow::{Context, Result, ensure};
 use image::RgbImage;
@@ -340,9 +340,7 @@ fn exercise_native(run: &Run, size: (u32, u32), expected: &str) -> Result<()> {
             capture("still-waiting", CLUB_PANEL)?;
             ensure!(digest(&save)? == before, "NY activated SF's Start Game 2");
         } else {
-            wait_for("the same Game 2 as the manager replay", TIMEOUT, || {
-                Ok((digest(&save)? == expected).then_some(()))
-            })?;
+            wait::for_digest(&save, expected, "the same Game 2 as the manager replay")?;
             desktop.click(at(0.50, 0.68), 1)?;
             capture("started", STARTED)?;
             ensure!(

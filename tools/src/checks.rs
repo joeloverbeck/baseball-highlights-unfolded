@@ -343,6 +343,46 @@ pub const REGISTRY: &[FrameCheck] = {
             parts: game_one::BUY_HELP_SHOWN,
         },
         FrameCheck {
+            name: "game_one.fresh_opening",
+            python: "native_game_one.check_fresh_desktop's closure opening_rendered",
+            parts: game_one::FRESH_OPENING,
+        },
+        FrameCheck {
+            name: "game_one.save_pending",
+            python: "native_game_one.regulation_desktop: capture_review(…, no_choices and pawn_at(image, 1))",
+            parts: game_one::SAVE_PENDING,
+        },
+        FrameCheck {
+            name: "game_one.save_sources",
+            python: "native_game_one.visitor_save_desktop: capture(\"sources\", …getcolors(50) is None)",
+            parts: game_one::SAVE_SOURCES,
+        },
+        FrameCheck {
+            name: "game_one.save_on_deck_help",
+            python: "native_game_one.visitor_save_desktop: capture(\"on-deck-help\", …)",
+            parts: game_one::SAVE_ON_DECK_HELP,
+        },
+        FrameCheck {
+            name: "game_one.save_glove_pending",
+            python: "native_game_one.visitor_save_desktop: selection_is(image, None, action_y=736)",
+            parts: game_one::SAVE_GLOVE_PENDING,
+        },
+        FrameCheck {
+            name: "game_one.save_glove_selected",
+            python: "native_game_one.visitor_save_desktop: selection_is(image, 2, action_y=736)",
+            parts: game_one::SAVE_GLOVE_SELECTED,
+        },
+        FrameCheck {
+            name: "game_one.save_final",
+            python: "native_game_one.visitor_save_desktop's capture_result: capture(f\"{label}-final\", …)",
+            parts: game_one::SAVE_FINAL,
+        },
+        FrameCheck {
+            name: "game_one.extra_commitment_opened",
+            python: "native_game_one.EXTRA_COMMITMENT_OPENED",
+            parts: game_one::EXTRA_COMMITMENT_OPENED,
+        },
+        FrameCheck {
             name: "pinch_hit.hand_sf",
             python: "native_pinch_hit.desktop_choice's hand_ready, SF",
             parts: pinch_hit::HAND.parts[0],

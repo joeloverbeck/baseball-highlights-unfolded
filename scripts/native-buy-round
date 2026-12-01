@@ -39,15 +39,25 @@ elif [ "${1-}" = --game-one ]; then
     script=scripts/native_game_one.py
     screen=4096x2304x24
     deadline=15m
-    opening=
+    # Python's flags and the prefixes argparse accepts for them (a prefix of a flag
+    # Rust runs too is ambiguous or that flag's, so it stays with Rust).
+    python=
     for argument do
-        case "$argument" in
-            --long-extra-inning|--long-extra-inning=*) screen=8192x2304x24 ;;
-            --opening) opening=1 ;;
-        esac
+        flag=${argument%%=*}
+        case $flag in --?*) ;; *) continue ;; esac
+        shared=
+        for rust in --assets --executable --opening --save-case --size --replay-from; do
+            case $rust in "$flag"*) shared=1 ;; esac
+        done
+        [ -z "$shared" ] || continue
+        for only in --extra-inning --long-extra-inning --earned-buy-round-after-extras; do
+            case $only in "$flag"*) python=1 ;; esac
+        done
+        case --long-extra-inning in "$flag"*) screen=8192x2304x24 ;; esac
     done
-    if [ -n "$opening" ]; then
-        # The Rust harness (#127) replaces scripts/native_game_one.py's opening case here.
+    if [ -z "$python" ]; then
+        # The Rust harness replaces scripts/native_game_one.py's opening (#127), its
+        # Visitor Save cases and its full route (#128) here.
         rust game-one 4096x2304 "$@"
     fi
 elif [ "${1-}" = --signing ]; then

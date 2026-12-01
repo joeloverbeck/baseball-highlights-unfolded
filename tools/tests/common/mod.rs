@@ -157,3 +157,22 @@ pub fn clients(roots: &str, marker: &str) -> Vec<PathBuf> {
     }
     found
 }
+
+/// A reading's result as its message, or `ok`.
+pub fn verdict(result: anyhow::Result<()>) -> String {
+    result.map_or_else(|error| error.to_string(), |()| "ok".to_owned())
+}
+
+/// Paint `(left, top)..(right, bottom)` of `image` with `colour`.
+pub fn fill(
+    image: &mut image::RgbImage,
+    (left, top): (u32, u32),
+    (right, bottom): (u32, u32),
+    colour: image::Rgb<u8>,
+) {
+    for y in top..bottom {
+        for x in left..right {
+            image.put_pixel(x, y, colour);
+        }
+    }
+}

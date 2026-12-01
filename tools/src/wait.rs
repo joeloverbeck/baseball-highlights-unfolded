@@ -136,3 +136,17 @@ pub fn try_capture_until(
     }
     result
 }
+
+/// Wait, as `description`, until `save` holds exactly `expected`.
+pub fn for_save(save: &Path, expected: &[u8], description: &str) -> Result<()> {
+    wait_for(description, TIMEOUT, || {
+        Ok((std::fs::read(save)? == expected).then_some(()))
+    })
+}
+
+/// Wait, as `description`, until `save`'s digest is `expected`.
+pub fn for_digest(save: &Path, expected: &str, description: &str) -> Result<()> {
+    wait_for(description, TIMEOUT, || {
+        Ok((unfolded_dev_tools::digest(save)? == expected).then_some(()))
+    })
+}

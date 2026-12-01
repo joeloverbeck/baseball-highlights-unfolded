@@ -5,6 +5,8 @@
 //! faces.
 mod common;
 
+use common::verdict;
+
 use baseball_tools::{
     buy_round::Team,
     checks::Part,
@@ -459,10 +461,6 @@ fn buy_row_help_fits_its_rows_between_the_deck_and_the_readings() {
         "Average Joe's symbol text must clear its row edges; window row 151 of rows \
          151..219 has ink at x [1058]..[1058]"
     );
-}
-
-fn verdict(result: anyhow::Result<()>) -> String {
-    result.map_or_else(|error| error.to_string(), |()| "ok".to_owned())
 }
 
 /// A 1080 × 720 frame, where Python's desk points are the approved design's, with
