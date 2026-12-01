@@ -108,7 +108,7 @@ Use `scripts/native-buy-round --game-one --earned-buy-round-after-extras --size 
 
 Run `scripts/native-buy-round --pinch-hit` to compare all three PH choices through the two manager seats. It exercises the SF On Deck substitution and NY blind Lineup substitution at 1080 × 720, 1280 × 800 and 3840 × 2160, and checks each desktop save against the manager-seat result. Grade its `pinch_hit.*` checks with `scripts/frame-check`. The rules tests cover the empty-Lineup recycle and the six plays from Bases Loaded v5 RB 10–11.
 
-Run `scripts/native-buy-round --pinch-hit --replay-from EVIDENCE` to repeat only NY’s 1080 × 720 rail from a full PH run’s evidence directory. It reuses the executable retained in that directory, unless `--executable PATH` names another; pass the same card collection. The check returns to the selected hand card, verifies that the On Deck face owns the hover help, and compares the blind draw with the recorded manager save.
+Run `scripts/native-buy-round --pinch-hit --replay-from EVIDENCE` to repeat only NY’s 1080 × 720 rail from a full PH run’s evidence directory. It builds this checkout, or uses `--executable PATH`, and refuses evidence recorded with another executable or card collection; pass the run’s retained `baseball-highlights-unfolded` as `--executable` to replay an older build. The check returns to the selected hand card, verifies that the On Deck face owns the hover help, and compares the blind draw with the recorded manager save.
 
 Run `cargo test --locked --bin baseball-highlights-unfolded runner_tests` for the Scorebook checks used in CI. They queue selection, focus movement and commitment in one UI update and check the Pick Off limit label. They run without a display or card art.
 
