@@ -438,7 +438,7 @@ fn review_window(
             TIMEOUT,
             || {
                 let image = frame()?;
-                Ok(secondary_offer_faces(&image).map(|offers| (image, offers)))
+                Ok(secondary_offer_faces(&image, false).map(|offers| (image, offers)))
             },
         )?;
         assert_face(&image, offers[chosen], page.fronts, refill, scale)?;

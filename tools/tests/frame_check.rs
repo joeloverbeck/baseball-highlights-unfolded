@@ -1,5 +1,6 @@
 //! `baseball-tools frame-check` grades retained captures as `scripts/frame_check.py`
-//! does: the same lines, the same exit status and the same `source.txt` tracing.
+//! (ported from, deleted in #131) did: the same lines, the same exit status and the
+//! same `source.txt` tracing.
 //! The pictures are synthetic 1080 × 720 frames painted at the points Python's
 //! `native_purchase_order.order_ready(image, chooser=True)` samples.
 mod common;

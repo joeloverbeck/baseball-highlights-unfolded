@@ -2,10 +2,10 @@
 //! manager seats: the full route, `--opening`, `--save-case`, `--extra-inning`,
 //! `--long-extra-inning` and, in [`earned`], the earned Buy Rounds.
 //!
-//! Ported from `scripts/native_game_one.py`, which defines what is checked. The desk
-//! layout comes from [`OpeningDesk`], an independent reading of the accepted design
-//! review, never from the game's layout code; the regulation and Save desks are the
-//! match study's, as the Glove and stadium routes read it.
+//! Ported from `scripts/native_game_one.py` (deleted in #131), which defined what is
+//! checked. The desk layout comes from [`OpeningDesk`], an independent reading of the
+//! accepted design review, never from the game's layout code; the regulation and Save
+//! desks are the match study's, as the Glove and stadium routes read it.
 use crate::{
     buy_round::{self, Chooser, Click, Inputs, Replay, Run, Team, Wording, at, last, list},
     buy_round::{plain, position, quit_all, text},
@@ -130,8 +130,7 @@ enum Focus {
     Save(&'static SaveCase),
     Extra,
     Late(Late),
-    /// An earned Buy Round, after the extra innings when true.
-    Earned(bool),
+    Earned(&'static earned::Earned),
     Full,
 }
 
@@ -145,8 +144,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 .context("No such Save case")?,
         ),
         (false, None) if args.extra_inning => Focus::Extra,
-        (false, None) if args.earned_buy_round => Focus::Earned(false),
-        (false, None) if args.earned_buy_round_after_extras => Focus::Earned(true),
+        (false, None) if args.earned_buy_round => Focus::Earned(&earned::REGULATION),
+        (false, None) if args.earned_buy_round_after_extras => Focus::Earned(&earned::AFTER_EXTRAS),
         (false, None) => args.long_extra_inning.map_or(Focus::Full, Focus::Late),
     };
     let focused = !matches!(focus, Focus::Full);
@@ -198,7 +197,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         Focus::Save(case) => save_case(run, case, earlier, &chosen),
         Focus::Extra => extra_inning(run, earlier, chosen[0]),
         Focus::Late(case) => long_extra(run, earlier, case, chosen[0]),
-        Focus::Earned(after_extras) => earned::buy_round(run, earlier, after_extras, chosen[0]),
+        Focus::Earned(case) => earned::buy_round(run, earlier, case, chosen[0]),
         Focus::Full => play_game_one(run),
     })?;
     let clients: Vec<String> = chosen.iter().map(|(w, h)| format!("{w}x{h}")).collect();
@@ -553,19 +552,20 @@ struct Window<'a> {
 }
 
 impl<'a> Window<'a> {
-    /// `team`'s window on `save` at `(x, 0)`, its log `label.log` under `root`,
-    /// resized to `size`; the wait for that client is `description`.
+    /// `seat`'s window on `save`, opened with the launch arguments `mode`, at
+    /// `(x, 0)`, its log `label.log` under `root`, resized to `size`; the wait for
+    /// that client is `description`.
     fn open(
         run: &Run,
         root: &'a Path,
-        save: &Path,
-        team: Team,
+        (save, mode): (&Path, &[&str]),
+        seat: &str,
         label: &str,
         (size, x): ((u32, u32), i32),
         description: &str,
     ) -> Result<Self> {
         let log = root.join(format!("{label}.log"));
-        let launch = run.game(&[], TITLE, save, &log).seat(team.name());
+        let launch = run.game(mode, TITLE, save, &log).seat(seat);
         let desktop = Desktop::launch(launch.origin((x, 0)).startup(STARTUP_TIMEOUT))?;
         desktop.resize_to(size, Some((x, 0)), description)?;
         Ok(Self {
@@ -577,8 +577,17 @@ impl<'a> Window<'a> {
 
     /// `capture(bounds, name, …)`: wait until every part holds and keep the frame.
     fn capture(&self, name: &str, parts: &[Part]) -> Result<RgbImage> {
+        self.take(name, |image| first_failure(parts, image))
+    }
+
+    /// [`capture`](Self::capture) until `check` names no failing part.
+    fn take(
+        &self,
+        name: &str,
+        check: impl FnMut(&RgbImage) -> Option<&'static str>,
+    ) -> Result<RgbImage> {
         let path = self.root.join(format!("{name}.png"));
-        self.desktop.capture_when(self.size, &path, parts, None)
+        self.desktop.capture_until(self.size, &path, check)
     }
 
     /// Python's `settled_buy_help`: capture once the Buy Row's help rail matches the
@@ -630,8 +639,17 @@ pub fn replay_desktop(
     let (width, height) = size;
     let desk = OpeningDesk::new(size);
     let description = format!("{} opening client", tuple(size));
-    let open =
-        |team, label: &str| Window::open(run, root, &save, team, label, (size, 0), &description);
+    let open = |team: Team, label: &str| {
+        Window::open(
+            run,
+            root,
+            (&save, &[]),
+            team.name(),
+            label,
+            (size, 0),
+            &description,
+        )
+    };
 
     let window = open(reserving, "reserve")?;
     ensure!(
@@ -1650,7 +1668,15 @@ pub fn regulation_desktop(
         };
         let label = format!("{}{suffix}", team.name());
         let description = format!("actual {} {} client", tuple(size), team.name());
-        Window::open(run, root, &save, team, &label, (size, x), &description)
+        Window::open(
+            run,
+            root,
+            (&save, &[]),
+            team.name(),
+            &label,
+            (size, x),
+            &description,
+        )
     };
     let mut windows = vec![open(Team::Sf, "")?, open(Team::Ny, "")?];
     let mut face: Option<FaceBox> = None;
@@ -1995,14 +2021,22 @@ pub struct Checkpoint {
 
 /// Python's `write_save_checkpoint`: the Glove target's save when there is one, then
 /// `pending.json`. The committed save is the managers' own `managers.json`.
-fn write_save_checkpoint(root: &Path, checkpoint: &Checkpoint) -> Result<()> {
-    if let Some(glove) = &checkpoint.glove {
+fn write_save_checkpoint(root: &Path, pending: &[u8], glove: Option<&[u8]>) -> Result<()> {
+    if let Some(glove) = glove {
         fs::write(root.join("glove.json"), glove)?;
     }
     // Publish the pending position last so a restart can identify a complete manager run.
-    let pending = root.join("pending.json.tmp");
-    fs::write(&pending, &checkpoint.pending)?;
-    Ok(fs::rename(pending, root.join("pending.json"))?)
+    publish(
+        &root.join("pending.json.tmp"),
+        &root.join("pending.json"),
+        pending,
+    )
+}
+
+/// Write `bytes` to `temporary`, then move it to `path`, so `path` appears whole.
+fn publish(temporary: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    fs::write(temporary, bytes)?;
+    Ok(fs::rename(temporary, path)?)
 }
 
 /// A completed manager checkpoint in `root`, with a Glove target's save when
@@ -2055,7 +2089,7 @@ fn restore_save_checkpoint(
     if with_choices {
         fs::write(root.join(CHOICES), fs::read(source.join(CHOICES))?)?;
     }
-    write_save_checkpoint(root, &checkpoint)?;
+    write_save_checkpoint(root, &checkpoint.pending, checkpoint.glove.as_deref())?;
     println!("Replaying manager evidence from {}", source.display());
     Ok(checkpoint)
 }
@@ -2070,7 +2104,7 @@ fn run_save_case(
     sizes: &[(u32, u32)],
 ) -> Result<()> {
     let checkpoint = visitor_save_managers(run, root, pending, case)?;
-    write_save_checkpoint(root, &checkpoint)?;
+    write_save_checkpoint(root, &checkpoint.pending, checkpoint.glove.as_deref())?;
     for &size in sizes {
         visitor_save_desktop(run, &client(root, size), size, case, &checkpoint)?;
     }
@@ -2092,8 +2126,17 @@ fn visitor_save_desktop(
     let save = desktop_save(root, &checkpoint.pending)?;
     let at = |x, y| design_point(size, x, y);
     let description = format!("actual {} Save client", tuple(size));
-    let open =
-        |team, label: &str| Window::open(run, root, &save, team, label, (size, 0), &description);
+    let open = |team: Team, label: &str| {
+        Window::open(
+            run,
+            root,
+            (&save, &[]),
+            team.name(),
+            label,
+            (size, 0),
+            &description,
+        )
+    };
     let window = open(Team::Sf, "visitor")?;
     window.capture("sources", SAVE_SOURCES)?;
     if case.source == Source::OnDeck {
@@ -2292,14 +2335,7 @@ fn extra_inning_managers(run: &Run, root: &Path) -> Result<()> {
     sf.quit()?;
     // The checkpoint is complete after the three privacy comparisons and the Glove route.
     fs::write(root.join("managers.json"), &committed)?;
-    write_save_checkpoint(
-        root,
-        &Checkpoint {
-            pending,
-            glove: None,
-            committed,
-        },
-    )
+    write_save_checkpoint(root, &pending, None)
 }
 
 /// Where NY's sealed ST-059 comes from: the hand, or a pinch hit from On Deck or the
@@ -2386,8 +2422,10 @@ fn extra_inning_desktop(run: &Run, root: &Path, size: (u32, u32), checkpoint: &P
     } = read_save_checkpoint(checkpoint, false)?;
     let save = desktop_save(root, &pending)?;
     let description = format!("actual extra-inning client {}", tuple(size));
-    let open =
-        |team: Team| Window::open(run, root, &save, team, team.name(), (size, 0), &description);
+    let open = |team: Team| {
+        let seat = team.name();
+        Window::open(run, root, (&save, &[]), seat, seat, (size, 0), &description)
+    };
     let window = open(Team::Sf)?;
     window.capture("visitor-observes-joint-reveal", EXTRA_REVEAL)?;
     ensure!(
@@ -2574,15 +2612,7 @@ fn late_extra_managers(run: &Run, root: &Path, case: Late) -> Result<()> {
         }
     }
     quit_all(seats.into())?;
-    let committed = Vec::new();
-    write_save_checkpoint(
-        root,
-        &Checkpoint {
-            pending,
-            glove: None,
-            committed,
-        },
-    )
+    write_save_checkpoint(root, &pending, None)
 }
 
 /// The checkpoint's pending save on the desktop at `size` under `root`. The finish
@@ -2604,7 +2634,15 @@ fn late_extra_desktop(
     let open = |team: Team, x: u32| {
         let description = format!("actual {} × {} {} client", size.0, size.1, team.name());
         let at = (size, i32::try_from(x)?);
-        Window::open(run, root, &save, team, team.name(), at, &description)
+        Window::open(
+            run,
+            root,
+            (&save, &[]),
+            team.name(),
+            team.name(),
+            at,
+            &description,
+        )
     };
     if case == Late::Finish {
         let digests: Vec<Value> =
