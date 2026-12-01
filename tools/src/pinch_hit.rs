@@ -2,7 +2,7 @@
 //! manager seats and the Dugout rail, with the SF On Deck substitution and the NY
 //! blind Lineup substitution.
 //!
-//! Ported from `scripts/native_pinch_hit.py`, which defines what is checked. SF's
+//! Ported from `scripts/native_pinch_hit.py`, which defined what is checked. SF's
 //! points come from [`OpeningDesk`] and NY's from the 1920 × 1080 match study, never
 //! from the game's layout code.
 use crate::{

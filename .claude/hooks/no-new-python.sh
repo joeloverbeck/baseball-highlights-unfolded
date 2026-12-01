@@ -7,7 +7,7 @@ input=$(cat)
 cd -- "$(jq -r '.cwd // "."' <<<"$input")" 2>/dev/null || true
 
 refuse() {
-    printf '%s Write it in Rust or Bash: docs/foundation/engineering.md, "Implementation languages", adds no new Python files, including one-off evidence scripts. Existing Python files may still be edited.\n' "$1" >&2
+    printf '%s Write it in Rust or Bash: docs/foundation/engineering.md, "Implementation languages", adds no new Python files, including one-off evidence scripts.\n' "$1" >&2
     exit 2
 }
 

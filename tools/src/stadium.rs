@@ -2,7 +2,7 @@
 //! seats, then through the ordinary X11 window at 1080 × 720, 1280 × 800 and
 //! 3840 × 2160, with the Harbor Arcade anchored throughout.
 //!
-//! Ported from `scripts/native_stadium.py`, which defines what is checked: the opening
+//! Ported from `scripts/native_stadium.py`, which defined what is checked: the opening
 //! hands and prompts, keyboard travel between a face, its help and its Play control,
 //! pointer travel across the clearance beneath each face, the bases left visible by
 //! hand help, and one legal opener that leaves the stadium in place. Every box below

@@ -2,7 +2,7 @@
 //! buy order through Foxx's Glove against Maris, replayed through both manager seats
 //! and then through the ordinary X11 window at 1080 × 720 and 3840 × 2160.
 //!
-//! Ported from `scripts/native_game_two.py`, which defines what is checked: the
+//! Ported from `scripts/native_game_two.py`, which defined what is checked: the
 //! waiting manager's read-only order page, both purchases and demotions, the public
 //! Dugouts, Game 2's private hands, both Glove previews and the committed field
 //! through the seats; then every control the seats pressed, pressed again in the

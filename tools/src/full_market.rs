@@ -3,7 +3,7 @@
 //! refill is beyond the old art set, and the refusal of a changed or missing card
 //! collection.
 //!
-//! Ported from `scripts/native_full_market.py`, which defines what is checked: each
+//! Ported from `scripts/native_full_market.py`, which defined what is checked: each
 //! page's six offers at their printed names, prices and marks, each native face
 //! against its audited front, Belanger's signing and Trout's same-slot refill on
 //! page 2, the completed Buy Round, and the four collection refusals. The face

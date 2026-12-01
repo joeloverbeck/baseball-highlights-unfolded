@@ -1,5 +1,5 @@
 //! `scripts/native-stadium`'s frame checks and readings. Every expected box, point and
-//! message below is what `scripts/native_stadium.py` computes or prints for the same
+//! message below is what `scripts/native_stadium.py` computed or printed for the same
 //! input: its `geometry` for the three client sizes, and its checks on synthetic
 //! 1080 × 720 frames painted at the points they sample.
 mod common;
