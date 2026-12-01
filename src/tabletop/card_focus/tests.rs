@@ -86,6 +86,7 @@ fn escape_dismisses_buy_row_help_before_returning_to_the_hand() {
     assert!(buy_row(&app), "Escape on help keeps the Buy Row open");
     assert_eq!(help(&app), None, "Escape dismisses the help");
     for _ in 0..3 {
+        app.world_mut().resource_mut::<Time>().advance_by(DWELL);
         app.update();
     }
     assert_eq!(help(&app), None, "Idle focus keeps the help dismissed");
