@@ -155,7 +155,8 @@ fn settle_within(
     let elapsed = grabbed - before_save;
     ensure!(
         elapsed < limit,
-        "The recycle settled {:.3} s after the commit, too late to show that {cause} ended it",
+        "The desk settled {:.3} s after the commit, too late to show that {cause} ended the \
+         motion",
         elapsed.as_secs_f64()
     );
     Ok(grabbed)
@@ -412,9 +413,8 @@ fn late_extra_desktop(
         window.capture("in-progress", RECYCLE_IN_PROGRESS)?;
         if recycle {
             // The legal ticket works while the face-down packets are moving, and
-            // selecting it ends the motion. The frame before the click shows the skip
-            // gold, so it already fails `RECYCLE_SETTLED`.
-            select_extra(
+            // selecting it ends the motion.
+            let (moving, _) = select_extra(
                 &window,
                 &save,
                 team,
@@ -425,7 +425,7 @@ fn late_extra_desktop(
             let grabbed = settle_within(
                 &window,
                 RECYCLE_SETTLED,
-                None,
+                Some(&moving),
                 before_save,
                 REFILL_AT_LEAST,
                 "selecting ST-059",

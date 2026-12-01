@@ -913,7 +913,7 @@ fn capture_result(
     )?;
     for card in TIE_HANDS[team.index()] {
         let (identity, _, pinch) = card;
-        let image = select_extra(
+        let (_, image) = select_extra(
             window,
             save,
             team,
@@ -942,7 +942,8 @@ fn capture_result(
 /// Select `card` in `team`'s extra-inning hand, the captures named `prefix…`: the
 /// face's outline and Commit from hand appear, and the save stays. The frame grabbed
 /// just before the click must pass `during`, such as a motion still running; the
-/// route fails at once on that frame otherwise. Returns the selected frame.
+/// route fails at once on that frame otherwise. Returns that frame and the selected
+/// one.
 pub(super) fn select_extra(
     window: &Window,
     save: &Path,
@@ -950,7 +951,7 @@ pub(super) fn select_extra(
     (identity, outlined, _): Extra,
     prefix: &str,
     during: &[Part],
-) -> Result<RgbImage> {
+) -> Result<(RgbImage, RgbImage)> {
     let before = fs::read(save)?;
     let hand = format!("/clubs/{}/hand", team.index());
     let slot = index_of(&position(save)?, &hand, identity)?;
@@ -958,8 +959,8 @@ pub(super) fn select_extra(
     let size = window.size;
     let before_select = path("before-select");
     let unselected = window.desktop.frame(size)?;
-    unselected.save(&before_select)?;
     if let Some(part) = first_failure(during, &unselected) {
+        unselected.save(&before_select)?;
         bail!(
             "Just before {identity} was selected, the frame failed {part}. See {}",
             before_select.display()
@@ -968,6 +969,8 @@ pub(super) fn select_extra(
     window
         .desktop
         .click(ExtraDesk::new(size).face_point(slot), 1)?;
+    // Saved after the click, so that encoding a large frame cannot delay it.
+    unselected.save(&before_select)?;
     // Wait for this face's outline: after an earlier selection, Commit from hand is
     // already gold.
     let grab = || window.desktop.frame(size);
@@ -992,7 +995,7 @@ pub(super) fn select_extra(
         fs::read(save)? == before,
         "Selecting {identity} changed the save"
     );
-    Ok(image)
+    Ok((unselected, image))
 }
 
 /// The fresh desktop's `opening_rendered`, split at its `and`.
