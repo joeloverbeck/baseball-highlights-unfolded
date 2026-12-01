@@ -1,4 +1,8 @@
 //! Native playback of committed, seat-visible draws. Packets carry counts only.
+//!
+//! The beats of a sequence play one after another through the shared
+//! `unfolded_tabletop::card_queue`. What each beat shows, its label and length,
+//! the field placement and the inputs that skip stay here.
 
 #[cfg(test)]
 mod tests;
@@ -17,6 +21,7 @@ use bevy::{
 use unfolded_tabletop::{
     card,
     card_motion::{CardMove, Lift},
+    card_queue::{CardQueue, Progress, Step},
     card_shuffle::{self, Packet, Shuffle},
 };
 
@@ -99,12 +104,16 @@ impl Beat {
     }
 }
 
+impl Step for Beat {
+    fn seconds(&self) -> f32 {
+        self.seconds
+    }
+}
+
 struct Sequence {
     title: &'static str,
     pending_draw: Option<PendingDraw>,
-    beats: Vec<Beat>,
-    index: usize,
-    elapsed: f32,
+    beats: CardQueue<Beat>,
 }
 
 impl Sequence {
@@ -112,22 +121,8 @@ impl Sequence {
         Self {
             title,
             pending_draw: None,
-            beats,
-            index: 0,
-            elapsed: 0.,
+            beats: CardQueue::new(beats),
         }
-    }
-
-    fn advance(&mut self, seconds: f32) -> bool {
-        self.elapsed += seconds;
-        while let Some(beat) = self.beats.get(self.index) {
-            if self.elapsed < beat.seconds {
-                return true;
-            }
-            self.elapsed -= beat.seconds;
-            self.index += 1;
-        }
-        false
     }
 }
 
@@ -368,7 +363,7 @@ pub(super) fn advance(
         if skip {
             playback.sequence = None;
         } else if let Some(sequence) = &mut playback.sequence
-            && !sequence.advance(time.delta_secs())
+            && sequence.beats.advance(time.delta_secs()) == Progress::Settled
         {
             playback.sequence = None;
         }
@@ -376,10 +371,13 @@ pub(super) fn advance(
 }
 
 pub(super) fn status(playback: Res<Playback>, mut text: Query<&mut Text, With<Status>>) {
-    if let Some(sequence) = &playback.sequence
+    if let Some((beat, _)) = playback
+        .sequence
+        .as_ref()
+        .and_then(|sequence| sequence.beats.current())
         && let Ok(mut text) = text.single_mut()
     {
-        let label = &sequence.beats[sequence.index].label;
+        let label = &beat.label;
         if text.0 != *label {
             text.0.clone_from(label);
         }
@@ -421,7 +419,7 @@ pub(super) fn draw(
     let key = playback
         .sequence
         .as_ref()
-        .map(|sequence| (playback.revision, sequence.index));
+        .map(|sequence| (playback.revision, sequence.beats.landed()));
     if *displayed == key {
         return;
     }
@@ -429,16 +427,20 @@ pub(super) fn draw(
     for entity in &existing {
         commands.entity(entity).despawn();
     }
-    let Some(sequence) = &playback.sequence else {
+    let Some((beat, elapsed)) = playback
+        .sequence
+        .as_ref()
+        .and_then(|sequence| sequence.beats.current())
+    else {
         return;
     };
-    for stack in &sequence.beats[sequence.index].stacks {
+    for stack in &beat.stacks {
         let height = stack.count as f32 * THICKNESS;
         commands
             .spawn((
                 Name::new("Face-down deck packet"),
                 *stack,
-                field_pose(stack.motion, sequence.elapsed),
+                field_pose(stack.motion, elapsed),
                 Visibility::Inherited,
                 Pickable::IGNORE,
             ))
@@ -467,9 +469,13 @@ fn field_pose(motion: Motion, elapsed: f32) -> Transform {
 }
 
 pub(super) fn animate(playback: Res<Playback>, mut stacks: Query<(&Stack, &mut Transform)>) {
-    if let Some(sequence) = &playback.sequence {
+    if let Some((_, elapsed)) = playback
+        .sequence
+        .as_ref()
+        .and_then(|sequence| sequence.beats.current())
+    {
         for (stack, mut pose) in &mut stacks {
-            pose.set_if_neq(field_pose(stack.motion, sequence.elapsed));
+            pose.set_if_neq(field_pose(stack.motion, elapsed));
         }
     }
 }
