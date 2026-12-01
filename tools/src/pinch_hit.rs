@@ -28,6 +28,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
 const CHOICES: [&str; 3] = ["play-normally", "pinch-hit-on-deck", "pinch-hit-lineup"];
@@ -467,22 +468,33 @@ fn rail<const NY: bool>(image: &RgbImage) -> Rail {
     Rail::new(team, image.dimensions())
 }
 
-/// Python's `outline_has`: whether any colour of `outline` is `target`. Pillow's
-/// `getcolors()` lists at most 256 colours and returns `None` past them, which Python
-/// then failed to iterate. That ends the route's wait as it ended Python's (#155).
-fn outline_has(image: &RgbImage, (from, to): (Point, Point), target: [u8; 3]) -> Result<bool> {
-    let outline = (from.0, from.1, to.0, to.1);
-    let colours = getcolors(image, outline, 256).with_context(|| {
-        format!(
-            "'NoneType' object is not iterable: the outline {outline:?} has more than 256 \
-             colours, which Pillow's getcolors() does not list (#155)"
-        )
-    })?;
-    Ok(colours.contains(&target))
+/// Whether `outline` is drawn, and then whether any of its colours is `target`. Python's
+/// `outline_has` read the colours with Pillow's `getcolors()`, which lists at most 256
+/// and returns `None` past them. An outline box that crowded still shows the art
+/// beneath, such as the hand's on the first frame after Options, so its outline is not
+/// drawn yet. Python raised there and ended the run; every part that reads such a box
+/// fails instead, so the route's wait goes on grabbing (#155).
+fn outline_colours_include(
+    image: &RgbImage,
+    (from, to): (Point, Point),
+    target: [u8; 3],
+) -> Option<bool> {
+    getcolors(image, (from.0, from.1, to.0, to.1), 256).map(|colours| colours.contains(&target))
 }
 
-/// The parts below are Python's closures split at their `and`s, failing where
-/// Python raised.
+/// Whether `outline` is drawn with `target` among its colours.
+fn outline_has(image: &RgbImage, outline: (Point, Point), target: [u8; 3]) -> bool {
+    outline_colours_include(image, outline, target) == Some(true)
+}
+
+/// Whether `outline` is drawn without `target`. A box that is not drawn yet fails
+/// here too, never passing as an outline lacking `target`.
+fn outline_lacks(image: &RgbImage, outline: (Point, Point), target: [u8; 3]) -> bool {
+    outline_colours_include(image, outline, target) == Some(false)
+}
+
+/// The parts below are Python's closures split at their `and`s. A point off the frame
+/// raises, as Python's `getpixel` did; an outline not drawn yet fails its part.
 fn hand<const NY: bool>(image: &RgbImage) -> Result<bool> {
     let (from, to) = rail::<NY>(image).sample;
     Ok(more_colours_than(image, from, to, 50))
@@ -494,7 +506,7 @@ fn selected<const NY: bool>(image: &RgbImage) -> Result<bool> {
 }
 
 fn outgoing_gold<const NY: bool>(image: &RgbImage) -> Result<bool> {
-    outline_has(image, rail::<NY>(image).outgoing, DESK_GOLD)
+    Ok(outline_has(image, rail::<NY>(image).outgoing, DESK_GOLD))
 }
 
 fn back_fill<const NY: bool>(image: &RgbImage) -> Result<bool> {
@@ -502,28 +514,28 @@ fn back_fill<const NY: bool>(image: &RgbImage) -> Result<bool> {
 }
 
 fn outgoing_focus<const NY: bool>(image: &RgbImage) -> Result<bool> {
-    outline_has(image, rail::<NY>(image).outgoing, FOCUS)
+    Ok(outline_has(image, rail::<NY>(image).outgoing, FOCUS))
 }
 
 fn on_deck_outline<const NY: bool>(image: &RgbImage) -> Result<bool> {
     let rail = rail::<NY>(image);
-    outline_has(image, rail.on_deck, rail.hover_colour)
+    Ok(outline_has(image, rail.on_deck, rail.hover_colour))
 }
 
 fn outgoing_unfocused<const NY: bool>(image: &RgbImage) -> Result<bool> {
-    Ok(!outline_has(image, rail::<NY>(image).outgoing, FOCUS)?)
+    Ok(outline_lacks(image, rail::<NY>(image).outgoing, FOCUS))
 }
 
 fn help_paper<const NY: bool>(image: &RgbImage) -> Result<bool> {
     shows(image, rail::<NY>(image).help, PAPER)
 }
 
-/// A part that can fail, as Python's closure raised.
+/// A part that can raise, as Python's closure did on a point off the frame.
 type Probe = (&'static str, fn(&RgbImage) -> Result<bool>);
 
 /// One of the capture predicates of Python's `desktop_choice`, for SF, then NY: its
 /// parts as the route reads them, and as frame checks, which have no error to give,
-/// so a part fails where Python raised.
+/// so a part fails where the route's reading raises.
 pub struct Check {
     probes: [&'static [Probe]; 2],
     pub parts: [&'static [Part]; 2],
@@ -531,7 +543,7 @@ pub struct Check {
 
 impl Check {
     /// The first of `team`'s parts that `image` fails, read in order and stopping
-    /// there, as Python's `and` did, or the error where Python raised.
+    /// there, as Python's `and` did, or the error where a part raises.
     pub fn first_failure(&self, team: Team, image: &RgbImage) -> Result<Option<&'static str>> {
         for (name, probe) in self.probes[team.index()] {
             if !probe(image)? {
@@ -543,14 +555,25 @@ impl Check {
 }
 
 /// Grab frames until one passes `team`'s parts of `check`, and keep the last at
-/// `path`. A frame on which Python's closure raised ends the wait with that error.
+/// `path`. A frame on which a part raises ends the wait with that error.
 pub fn capture(
     path: &Path,
     check: &Check,
     team: Team,
     grab: impl FnMut() -> Result<RgbImage>,
 ) -> Result<RgbImage> {
-    wait::try_capture_until(path, None, false, TIMEOUT, grab, |image| {
+    capture_within(path, check, team, TIMEOUT, grab)
+}
+
+/// [`capture`] with a wait of `timeout`.
+pub fn capture_within(
+    path: &Path,
+    check: &Check,
+    team: Team,
+    timeout: Duration,
+    grab: impl FnMut() -> Result<RgbImage>,
+) -> Result<RgbImage> {
+    wait::try_capture_until(path, None, false, timeout, grab, |image| {
         check.first_failure(team, image)
     })
 }
