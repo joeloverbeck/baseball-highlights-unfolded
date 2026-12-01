@@ -17,6 +17,6 @@ glob = "0.3"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 serde_json = "1"
 tempfile = "3"
-unfolded-dev-tools = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "589dbf724a2d591d56b7c006d4341ebcfb28b70a" }
-unfolded-seat-protocol = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "589dbf724a2d591d56b7c006d4341ebcfb28b70a" }
+unfolded-dev-tools = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "9665cae14ee26d93730179c489cbe646d163c7a5" }
+unfolded-seat-protocol = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "9665cae14ee26d93730179c489cbe646d163c7a5" }
 x11rb = "0.13.2"
