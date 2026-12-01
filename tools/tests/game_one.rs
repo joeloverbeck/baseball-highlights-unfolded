@@ -174,11 +174,7 @@ fn the_maximized_desk_matches_the_selected_board() {
 /// (1002, 106), lower-row help (1250, 380), an inspection (1067, 743), the readings
 /// (51, 597) and the hovered outline from (892, 429) to the price at x 900.
 fn painted(points: &[((u32, u32), [u8; 3])]) -> RgbImage {
-    let mut image = RgbImage::from_pixel(1280, 800, Rgb([1, 2, 3]));
-    for &((x, y), colour) in points {
-        image.put_pixel(x, y, Rgb(colour));
-    }
-    image
+    common::painted((1280, 800), points)
 }
 
 /// A 1280 × 800 Buy Row with `count` help rows on the probe column x 996.

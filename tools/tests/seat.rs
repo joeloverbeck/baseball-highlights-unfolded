@@ -350,3 +350,24 @@ fn refusal_gives_the_refusals_own_words_for_a_route_to_read() {
         )
     );
 }
+
+/// Python's `native_game_two.play`: inspect the card, then play it, both through the
+/// route's own press, returning what the play returned.
+#[test]
+fn play_inspects_then_plays_through_the_routes_press() {
+    let scratch = tempfile::tempdir().unwrap();
+    let transcript = Transcript::create(&scratch.path().join("t.jsonl")).unwrap();
+    let log = scratch.path().join("sf-agent.log");
+    let mut seat = ManagerSeat::open(answering(&[]), "sf", &log, &transcript).unwrap();
+    let mut pressed = Vec::new();
+
+    let last = seat
+        .play("ST-013", |_, target| {
+            pressed.push(format!("{} {}", target.member(), target.name()));
+            Ok(pressed.len())
+        })
+        .unwrap();
+
+    assert_eq!(pressed, ["component inspect-ST-013", "choice play-ST-013"]);
+    assert_eq!(last, 2);
+}

@@ -368,6 +368,17 @@ impl ManagerSeat {
         Ok((control, after["observation"].clone()))
     }
 
+    /// Python's `native_game_two.play`: inspect `identity` in the hand, then play it,
+    /// each through the route's `press` (`activate`, or `choose` with its trace).
+    pub fn play<T>(
+        &mut self,
+        identity: &str,
+        mut press: impl FnMut(&mut Self, Target<&str>) -> Result<T>,
+    ) -> Result<T> {
+        press(self, Target::Component(&format!("inspect-{identity}")))?;
+        press(self, Target::Choice(&format!("play-{identity}")))
+    }
+
     /// Send `activate` for `target` at `revision` and require `activated`, without
     /// [`activate`](Self::activate)'s reachability check.
     pub fn press(&mut self, revision: u64, target: Target<&str>) -> Result<Value> {

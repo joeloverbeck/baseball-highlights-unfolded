@@ -159,10 +159,12 @@ fn smoke(executable: &Path, assets: Option<&Path>, evidence: &Path) -> Result<()
 }
 
 impl Chooser<'_> {
-    /// Python's `play`: inspect `identity` in the hand, then play it.
+    /// [`ManagerSeat::play`] through [`choose`](Chooser::choose), recording in `trace`.
     fn play(&mut self, trace: &mut Vec<Click>, identity: &str) -> Result<Value> {
-        self.choose(trace, Target::Component(&format!("inspect-{identity}")))?;
-        self.choose(trace, Target::Choice(&format!("play-{identity}")))
+        let (team, save) = (self.team, self.save);
+        self.seat.play(identity, |seat, target| {
+            Chooser { seat, team, save }.choose(trace, target)
+        })
     }
 }
 
