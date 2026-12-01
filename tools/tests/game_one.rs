@@ -5,8 +5,13 @@
 //! faces.
 mod common;
 
-use baseball_tools::game_one::{
-    OpeningDesk, buy_help_rows, check_buy_help_fits, check_home_marker,
+use baseball_tools::{
+    buy_round::Team,
+    checks::Part,
+    game_one::{
+        CHOSEN_OUTLINE, HOVER_DISABLED, ON_DECK_PRIVATE, OpeningDesk, SELECTION_KEPT,
+        buy_help_rows, check_buy_help_fits, check_home_marker, check_price_badges, check_reading,
+    },
 };
 use image::{Rgb, RgbImage};
 use serde_json::json;
@@ -318,7 +323,7 @@ fn header(runs: &[(u32, u32, [u8; 3])]) -> RgbImage {
     image
 }
 
-fn marker_message(runs: &[(u32, u32, [u8; 3])], home: &str, name: &str) -> String {
+fn marker_message(runs: &[(u32, u32, [u8; 3])], home: Team, name: &str) -> String {
     match check_home_marker(&header(runs), home, name) {
         Ok(()) => "ok".to_owned(),
         Err(error) => error.to_string(),
@@ -330,12 +335,12 @@ fn marker_message(runs: &[(u32, u32, [u8; 3])], home: &str, name: &str) -> Strin
 fn the_home_marker_follows_its_clubs_runs_clear_of_both_scores() {
     let marker = [(340, 345, MARKER), (352, 370, MARKER)];
     let runs = [&SCORES[..], &marker, &NY].concat();
-    assert_eq!(marker_message(&runs, "sf", "Home SF"), "ok");
+    assert_eq!(marker_message(&runs, Team::Sf, "Home SF"), "ok");
     let ink = |runs: &str| format!("runs row ink [{runs}] (units from the row's left edge)");
     let six = "(12, 22, 'pale'), (30, 37, 'pale'), (52, 57, 'gold'), (64, 82, 'gold'), \
                (112, 122, 'pale'), (132, 137, 'pale')";
     assert_eq!(
-        marker_message(&runs, "ny", "Home NY"),
+        marker_message(&runs, Team::Ny, "Home NY"),
         format!(
             "The Home marker must follow NY's runs. Home NY: {}",
             ink(six)
@@ -343,7 +348,7 @@ fn the_home_marker_follows_its_clubs_runs_clear_of_both_scores() {
     );
     let overlap = [&SCORES[..], &[(326, 345, MARKER), (352, 370, MARKER)], &NY].concat();
     assert_eq!(
-        marker_message(&overlap, "sf", "Overlap"),
+        marker_message(&overlap, Team::Sf, "Overlap"),
         format!(
             "A score overlaps the Home marker. Overlap: {}",
             ink(
@@ -354,7 +359,7 @@ fn the_home_marker_follows_its_clubs_runs_clear_of_both_scores() {
     );
     let close = [&SCORES[..], &[(330, 345, MARKER), (352, 370, MARKER)], &NY].concat();
     assert_eq!(
-        marker_message(&close, "sf", "Close"),
+        marker_message(&close, Team::Sf, "Close"),
         format!(
             "The pennant must clear its club's runs. Close: {}",
             ink(
@@ -365,7 +370,7 @@ fn the_home_marker_follows_its_clubs_runs_clear_of_both_scores() {
     );
     let crowded = [&SCORES[..], &[(340, 345, MARKER), (352, 390, MARKER)], &NY].concat();
     assert_eq!(
-        marker_message(&crowded, "sf", "Crowded"),
+        marker_message(&crowded, Team::Sf, "Crowded"),
         format!(
             "A visible gap must separate Home from the next score. Crowded: {}",
             ink(
@@ -375,14 +380,14 @@ fn the_home_marker_follows_its_clubs_runs_clear_of_both_scores() {
         )
     );
     assert_eq!(
-        marker_message(&[&SCORES[..], &marker].concat(), "sf", "Missing"),
+        marker_message(&[&SCORES[..], &marker].concat(), Team::Sf, "Missing"),
         format!(
             "Expected both scores and one pennant and Home label. Missing: {}",
             ink("(12, 22, 'pale'), (30, 37, 'pale'), (52, 57, 'gold'), (64, 82, 'gold')")
         )
     );
     let last = [&SCORES[..], &NY, &[(440, 445, MARKER), (452, 470, MARKER)]].concat();
-    assert_eq!(marker_message(&last, "ny", "Last"), "ok");
+    assert_eq!(marker_message(&last, Team::Ny, "Last"), "ok");
 }
 
 const PAPERS: [[u8; 3]; 2] = [[248, 238, 217], [237, 220, 186]];
@@ -426,7 +431,7 @@ fn buy_row_help_fits_its_rows_between_the_deck_and_the_readings() {
     let upper = [(PAPERS[0], 151, 219)];
     let lower = [(PAPERS[0], 333, 401), (PAPERS[1], 401, 469)];
     assert_eq!(
-        buy_help_rows(&helps(&lower, None), &desk),
+        buy_help_rows(&helps(&lower, None), &desk).unwrap(),
         [(PAPERS[0], 333, 401), (PAPERS[1], 401, 469)]
     );
     assert_eq!(fits(&helps(&upper, None), 2, false), "ok");
@@ -458,4 +463,93 @@ fn buy_row_help_fits_its_rows_between_the_deck_and_the_readings() {
         "Average Joe's symbol text must clear its row edges; window row 151 of rows \
          151..219 has ink at x [1058]..[1058]"
     );
+}
+
+fn verdict(result: anyhow::Result<()>) -> String {
+    result.map_or_else(|error| error.to_string(), |()| "ok".to_owned())
+}
+
+/// A 1080 × 720 frame, where Python's desk points are the approved design's, with
+/// `colour` at each of `points`.
+fn approved(points: &[((u32, u32), [u8; 3])]) -> RgbImage {
+    let mut image = RgbImage::from_pixel(1080, 720, Rgb([1, 2, 3]));
+    for &((x, y), colour) in points {
+        image.put_pixel(x, y, Rgb(colour));
+    }
+    image
+}
+
+/// What `replay_desktop` requires of a frame it already captured, with Python's
+/// messages: Set On Deck at (713, 669), the chosen outline at (815, 230) and the
+/// opponent's On Deck face at (470, 260).
+#[test]
+fn each_reading_holds_on_its_frame_and_fails_with_pythons_message() {
+    const SET_ON_DECK: (u32, u32) = (713, 669);
+    const OUTLINE: (u32, u32) = (815, 230);
+    const DISABLED: [u8; 3] = [38, 58, 61];
+    const GOLD: [u8; 3] = [255, 197, 125];
+    let cases: [(Part, RgbImage, RgbImage, &str); 4] = [
+        (
+            HOVER_DISABLED,
+            approved(&[(SET_ON_DECK, DISABLED)]),
+            approved(&[(SET_ON_DECK, GOLD)]),
+            "Hover must leave Set On Deck disabled",
+        ),
+        (
+            CHOSEN_OUTLINE,
+            approved(&[(OUTLINE, GOLD)]),
+            approved(&[(SET_ON_DECK, GOLD)]),
+            "The chosen face needs a visible outline",
+        ),
+        (
+            SELECTION_KEPT,
+            approved(&[(OUTLINE, GOLD), (SET_ON_DECK, GOLD)]),
+            approved(&[(OUTLINE, GOLD), (SET_ON_DECK, DISABLED)]),
+            "Reading another card must leave the selection and footer action visible",
+        ),
+        (
+            ON_DECK_PRIVATE,
+            approved(&[((470, 260), [16, 38, 43])]),
+            approved(&[]),
+            "An opponent's On Deck face must stay private",
+        ),
+    ];
+    for (reading, accept, reject, message) in cases {
+        assert_eq!(verdict(check_reading(&accept, reading)), "ok", "{message}");
+        assert_eq!(verdict(check_reading(&reject, reading)), message);
+    }
+}
+
+/// The `lower-row-buy-help` frame at 1080 × 720: the price badges' last pixels on rows
+/// 111 and 386 must stay 11 pixels left of the rail at x 818, and the hovered face's
+/// outline, from x 767, one pixel left of the badge at x 774.
+#[test]
+fn price_badges_clear_the_deck_panel_the_tooltip_and_the_hovered_outline() {
+    const PRICE: [u8; 3] = [40, 67, 71];
+    let market = |upper: u32, lower: u32, outline: Option<u32>| {
+        let mut points = vec![((upper, 111), PRICE), ((lower, 386), PRICE)];
+        points.extend(outline.map(|x| ((x, 386), [167, 214, 201])));
+        check_price_badges(&approved(&points))
+    };
+    let badge = "The price badge must clear the deck panel and the lower-row tooltip";
+    assert_eq!(verdict(market(806, 806, Some(772))), "ok");
+    assert_eq!(verdict(market(807, 806, Some(772))), badge);
+    assert_eq!(verdict(market(806, 807, Some(772))), badge);
+    assert_eq!(
+        verdict(market(806, 806, Some(773))),
+        "The price badge must also clear the hovered face's outline"
+    );
+    // Python's `max` of no outline pixels raised.
+    assert_eq!(
+        verdict(market(806, 806, None)),
+        "The hovered face shows no outline"
+    );
+}
+
+/// Python's `getpixel` raised `IndexError` for a point off the frame.
+#[test]
+fn a_point_off_the_frame_fails_as_pythons_getpixel_did() {
+    let small = RgbImage::from_pixel(10, 10, Rgb([248, 238, 217]));
+    let error = buy_help_rows(&small, &OpeningDesk::new((1080, 720))).unwrap_err();
+    assert_eq!(error.to_string(), "image index out of range");
 }

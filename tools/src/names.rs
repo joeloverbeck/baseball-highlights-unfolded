@@ -121,7 +121,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let replay = Replay {
         launcher: LAUNCHER,
         prefix: "baseball-native-names.",
-        label: "Native name",
+        label: "Native name evidence in",
         executable: args.executable.as_deref(),
         assets: args.assets.as_deref(),
     };

@@ -8,10 +8,11 @@
 //! `opening-disabled.png`) under each evidence directory and prints lines starting
 //! `R `.
 use baseball_tools::{
-    checks::{round, same_within, scale},
+    buy_round::Team,
+    checks::{Part, same_within},
     game_one::{
-        BACKGROUND, DISABLED, GOLD, OpeningDesk, PRICE, check_buy_help_fits, check_home_marker,
-        outline_pixels,
+        CHOSEN_OUTLINE, HOVER_DISABLED, ON_DECK_PRIVATE, OpeningDesk, SELECTION_KEPT,
+        check_buy_help_fits, check_home_marker, check_price_badges, check_reading,
     },
 };
 use image::RgbImage;
@@ -24,10 +25,6 @@ fn frame(client: &Path, name: &str) -> Option<RgbImage> {
         .map(|image| image.to_rgb8())
 }
 
-fn colour(image: &RgbImage, (x, y): (i64, i64)) -> [u8; 3] {
-    image.get_pixel(x as u32, y as u32).0
-}
-
 fn verdict(result: anyhow::Result<()>) -> String {
     result.map_or_else(|error| error.to_string(), |()| "ok".to_owned())
 }
@@ -35,51 +32,27 @@ fn verdict(result: anyhow::Result<()>) -> String {
 fn readings(client: &Path, out: &mut Vec<String>) {
     let mut say =
         |what: &str, value: String| out.push(format!("R {} {what}: {value}", client.display()));
-    if let Some(opening) = frame(client, "opening-disabled.png") {
-        for home in ["sf", "ny"] {
-            say(
-                &format!("home {home}"),
-                verdict(check_home_marker(&opening, home, "N")),
-            );
-        }
-    }
-    let Some(any) = frame(client, "opening-disabled.png") else {
+    let Some(opening) = frame(client, "opening-disabled.png") else {
         return;
     };
-    let size = any.dimensions();
-    let desk = OpeningDesk::new(size);
-    let set_on_deck = desk.footer(713, 669);
-    let outline = desk.hand(815, 230);
-    if let Some(read) = frame(client, "hover-without-selection.png") {
-        say(
-            "hover disabled",
-            (colour(&read, set_on_deck) == DISABLED).to_string(),
-        );
+    for home in [Team::Sf, Team::Ny] {
+        let marker = check_home_marker(&opening, home, "N");
+        say(&format!("home {}", home.name()), verdict(marker));
     }
-    if let Some(selected) = frame(client, "opening-selected.png") {
-        say("outline", (colour(&selected, outline) == GOLD).to_string());
-    }
-    if let Some(read) = frame(client, "selection-with-other-hover.png") {
-        let held = colour(&read, outline) == GOLD && colour(&read, set_on_deck) == GOLD;
-        say("other hover", held.to_string());
+    let desk = OpeningDesk::new(opening.dimensions());
+    let read: [(&str, &str, Part); 4] = [
+        ("hover-without-selection", "hover disabled", HOVER_DISABLED),
+        ("opening-selected", "outline", CHOSEN_OUTLINE),
+        ("selection-with-other-hover", "other hover", SELECTION_KEPT),
+        ("other-on-deck-empty", "private", ON_DECK_PRIVATE),
+    ];
+    for (name, what, reading) in read {
+        if let Some(image) = frame(client, &format!("{name}.png")) {
+            say(what, verdict(check_reading(&image, reading)));
+        }
     }
     if let Some(market) = frame(client, "lower-row-buy-help.png") {
-        let scale = scale(size);
-        for badge_y in [111, 386] {
-            let (start, row) = desk.buy_row(774, badge_y);
-            let (end, _) = desk.buy_rail(818, badge_y);
-            let last = (start..end)
-                .filter(|&x| colour(&market, (x, row)) == PRICE)
-                .max();
-            let clear = last.is_some_and(|last| end - last - 1 >= round(12.0 * scale) - 1);
-            say(&format!("badge {badge_y}"), clear.to_string());
-        }
-        let (price_left, _) = desk.buy_row(774, 386);
-        let clear = outline_pixels(&market)
-            .into_iter()
-            .max()
-            .map(|last| (price_left - last - 1 >= round(2.0 * scale) - 1).to_string());
-        say("badge outline", clear.unwrap_or_else(|| "empty".to_owned()));
+        say("badges", verdict(check_price_badges(&market)));
     }
     let mut slots = Vec::new();
     for slot in 1..=6 {
@@ -102,10 +75,6 @@ fn readings(client: &Path, out: &mut Vec<String>) {
             let same = same_within(&focused, shown, desk.buy_help_rail());
             say(&format!("keyboard same as {slot}"), same.to_string());
         }
-    }
-    if let Some(observer) = frame(client, "other-on-deck-empty.png") {
-        let private = colour(&observer, desk.hand(470, 260)) == BACKGROUND;
-        say("private", private.to_string());
     }
 }
 

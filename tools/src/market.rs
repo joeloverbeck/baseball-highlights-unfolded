@@ -23,7 +23,6 @@ use std::{
     time::Duration,
 };
 use unfolded_dev_tools::process::pause;
-use unfolded_seat_protocol::{Request, Status};
 
 const LAUNCHER: &str = "scripts/native-buy-round --market";
 
@@ -32,6 +31,8 @@ const LAUNCHER: &str = "scripts/native-buy-round --market";
 pub const FRAME: [u8; 3] = [81, 107, 101];
 pub const FOCUS: [u8; 3] = [255, 242, 205];
 pub const PAPER: [u8; 3] = [248, 238, 217];
+/// The alternating paper of symbol-help rows, [`PAPER`] first (src/tabletop/card_help.rs).
+pub const HELP_ROWS: [[u8; 3]; 2] = [PAPER, [237, 220, 186]];
 pub const HEADER: [u8; 3] = [26, 41, 33];
 const FOOTER: [u8; 3] = [21, 40, 47];
 
@@ -211,7 +212,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let replay = Replay {
         launcher: LAUNCHER,
         prefix: "baseball-native-market.",
-        label: "Press Box",
+        label: "Press Box evidence in",
         executable: args.executable.as_deref(),
         assets: args.assets.as_deref(),
     };
@@ -340,14 +341,7 @@ fn review_manager(run: &Run) -> Result<()> {
         "Reverse Tab must return from Sign to the same disclosure"
     );
 
-    sf.request(
-        &Request::Point {
-            revision,
-            component: Some("inspect-slot-5".to_owned()),
-            choice: None,
-        },
-        Status::Pointed,
-    )?;
+    sf.point(revision, "inspect-slot-5")?;
     let foxx = sf.observe()?;
     let inspection = &foxx["table"]["market_inspection"];
     ensure!(

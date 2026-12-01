@@ -6,11 +6,12 @@
 //! layout comes from [`OpeningDesk`], an independent reading of the accepted design
 //! review, never from the game's layout code.
 use crate::{
-    buy_round::{Run, at, list, plain, position, quit_all},
-    checks::{Bounds, Part, first_failure, pixel, round, same_within, scale},
-    desktop::{self, Desktop, GAME_SIZE, xdotool},
+    buy_round::{self, Inputs, Replay, Run, Team, at, list, plain, quit_all},
+    checks::{Bounds, Part, first_failure, pixel, round, same_within},
+    desktop::{Desktop, GAME_SIZE},
+    market::{HELP_ROWS, PAPER},
     seat::{ManagerSeat, Target, Transcript, listed, revision, truthy},
-    source::{Executable, evidence_directory},
+    stadium::SIZES,
     wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, ensure};
@@ -19,22 +20,18 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    ops::Range,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
-use unfolded_dev_tools::digest;
-use unfolded_seat_protocol::{Request, Status};
+use unfolded_dev_tools::{digest, process::pause};
 
 const LAUNCHER: &str = "scripts/native-buy-round --game-one";
-const TEAMS: [&str; 2] = ["sf", "ny"];
-/// The clients `--size` names.
-const SIZE_NAMES: [&str; 5] = [
-    "1080x720",
-    "1280x800",
-    "3840x2160",
-    "3756x2074",
-    "3440x1440",
-];
+/// The manager seats, in the order the route opens them.
+const TEAMS: [Team; 2] = [Team::Sf, Team::Ny];
+/// The owner's maximized client and an aspect wider than it, for focused cases.
+const WIDE_SIZES: [(u32, u32); 2] = [(3756, 2074), (3440, 1440)];
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -49,16 +46,25 @@ pub struct Args {
     opening: bool,
     /// Client size for a focused case (default 1080x720). Repeat it with --opening to
     /// check several sizes on one build
-    #[arg(long, value_parser = SIZE_NAMES)]
-    size: Vec<String>,
+    #[arg(long, value_parser = client_size)]
+    size: Vec<(u32, u32)>,
     /// Resume desktop verification from completed manager evidence
     #[arg(long, value_name = "EVIDENCE")]
     replay_from: Option<PathBuf>,
 }
 
+/// `--size`: one of [`SIZES`] and [`WIDE_SIZES`], named `WIDTHxHEIGHT`.
+fn client_size(text: &str) -> Result<(u32, u32), String> {
+    let sizes = || SIZES.into_iter().chain(WIDE_SIZES);
+    let name = |(width, height): (u32, u32)| format!("{width}x{height}");
+    sizes().find(|&size| name(size) == text).ok_or_else(|| {
+        let names: Vec<String> = sizes().map(name).collect();
+        format!("choose from {}", names.join(", "))
+    })
+}
+
 /// What the manager seats recorded for the desktop to replay: Python's `OpeningReplay`.
 pub struct OpeningReplay {
-    pub initial_position: Value,
     pub initial: Vec<u8>,
     pub pending_digest: String,
     pub opener_digest: String,
@@ -66,18 +72,14 @@ pub struct OpeningReplay {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
-    let mut chosen: Vec<(u32, u32)> = Vec::new();
-    let named = if args.size.is_empty() {
-        vec!["1080x720".to_owned()]
-    } else {
-        args.size
-    };
-    for name in named {
-        let (width, height) = name.split_once('x').context("A size is WIDTHxHEIGHT")?;
-        let size = (width.parse()?, height.parse()?);
+    let mut chosen = Vec::new();
+    for size in args.size {
         if !chosen.contains(&size) {
             chosen.push(size);
         }
+    }
+    if chosen.is_empty() {
+        chosen.push(SIZES[0]);
     }
     if chosen.len() > 1 && args.replay_from.is_some() {
         eprintln!(
@@ -90,13 +92,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
         chosen.iter().map(|size| size.0).max().unwrap_or_default(),
         chosen.iter().map(|size| size.1).max().unwrap_or_default(),
     );
-    // Python's `max(largest, GAME_SIZE)` compares the tuples, not each axis.
-    desktop::check_display(LAUNCHER, largest.max(GAME_SIZE))?;
-    let selected = Executable::select(args.executable.as_deref(), args.replay_from.as_deref())?;
-    let root = evidence_directory("baseball-native-game-one-")?;
-    println!("Game one evidence {}", root.display());
-    selected.record(&root)?;
-    let executable = selected.retain(&root)?.path;
     let assets = args
         .assets
         .unwrap_or_else(|| PathBuf::from("local/issue-43/assets"));
@@ -104,62 +99,33 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .canonicalize()
         .or_else(|_| std::path::absolute(&assets))?;
     let manifest = assets.join("SHA256SUMS");
-    let retained_manifest = root.join("assets.sha256");
-    let listed_art =
-        fs::read(&manifest).with_context(|| format!("Cannot read {}", manifest.display()))?;
-    fs::write(&retained_manifest, listed_art)?;
-    let digests = [digest(&executable)?, digest(&retained_manifest)?];
-    fs::write(
-        root.join("inputs.sha256"),
-        format!(
-            "{}  {}\n{}  {}\n",
-            digests[0],
-            executable.display(),
-            digests[1],
-            manifest.display()
-        ),
-    )?;
-    if let Some(earlier) = &args.replay_from {
-        let inputs = earlier.join("inputs.sha256");
-        ensure!(
-            inputs.is_file(),
-            "Missing game-one input digests in {}",
-            earlier.display()
-        );
-        let text = fs::read_to_string(&inputs)?;
-        let recorded: Vec<&str> = text
-            .lines()
-            .map(|line| line.split("  ").next().unwrap_or_default())
-            .collect();
-        ensure!(
-            recorded == digests,
-            "Replay evidence requires the recorded executable and asset manifest. \
-             Run the case without --replay-from to record fresh manager evidence."
-        );
-    }
-    ensure!(
-        args.replay_from.is_none(),
-        "The opening case records fresh manager evidence"
-    );
-    let run = Run {
-        executable: &executable,
+    let replay = Replay {
+        launcher: LAUNCHER,
+        prefix: "baseball-native-game-one-",
+        label: "Game one evidence",
+        executable: args.executable.as_deref(),
         assets: Some(&assets),
-        evidence: root.clone(),
     };
-    // Seed 2 offers Derek Belanger (Average and PH) in slot 6, the longest two-row
-    // symbol help (#98), at every size. The full route keeps seed 0.
-    let (seed, visitor) = (2, 1);
-    let route = root.join(format!("seed-{seed}"));
-    fs::create_dir(&route)?;
-    let trace = replay_managers(&run, &route, seed, 1 - visitor)?;
-    for &(width, height) in &chosen {
-        let client = root.join(format!("{width}x{height}"));
-        replay_desktop(&run, &client, (width, height), visitor, &trace, "sf")?;
-    }
-    ensure!(
-        [digest(&executable)?, digest(&manifest)?] == digests,
-        "The executable and collection manifest must stay fixed throughout the replay"
-    );
+    let earlier = args.replay_from.as_deref();
+    let inputs = Inputs::Retained(&manifest, earlier);
+    // Python's `max(largest, GAME_SIZE)` compares the tuples, not each axis.
+    buy_round::replay_on(replay, largest.max(GAME_SIZE), inputs, |run| {
+        ensure!(
+            earlier.is_none(),
+            "The opening case records fresh manager evidence"
+        );
+        // Seed 2 offers Derek Belanger (Average and PH) in slot 6, the longest two-row
+        // symbol help (#98), at every size. The full route keeps seed 0.
+        let (seed, visitor) = (2, Team::Ny);
+        let route = run.evidence.join(format!("seed-{seed}"));
+        fs::create_dir(&route)?;
+        let trace = replay_managers(run, &route, seed, visitor.other())?;
+        for &(width, height) in &chosen {
+            let client = run.evidence.join(format!("{width}x{height}"));
+            replay_desktop(run, &client, (width, height), visitor, &trace, Team::Sf)?;
+        }
+        Ok(())
+    })?;
     let clients: Vec<String> = chosen.iter().map(|(w, h)| format!("{w}x{h}")).collect();
     println!(
         "Opening desk matched the manager save at {}.",
@@ -184,31 +150,22 @@ pub fn names(reply: &Value, kind: &str) -> Result<BTreeSet<String>> {
 }
 
 /// Python's game-one `activate`: press `target`, which must be on screen, then
-/// return a fresh settled observation, the whole reply.
+/// observe again, as Python did, for the whole settled reply, table and all, where
+/// [`ManagerSeat::activate`] returns only the press's observation.
 pub fn activate(seat: &mut ManagerSeat, target: Target<&str>) -> Result<Value> {
     seat.activate(target)?;
     seat.observe()
 }
 
-/// Rest the seat's pointer on `component` at `revision`.
-fn point(seat: &mut ManagerSeat, revision: u64, component: &str) -> Result<Value> {
-    let request = Request::Point {
-        revision,
-        component: Some(component.to_owned()),
-        choice: None,
-    };
-    seat.request(&request, Status::Pointed)
-}
-
-/// Seat `index` sees its own six faces and nothing of the opponent's hand or On Deck.
-pub fn check_private(reply: &Value, index: usize) -> Result<()> {
+/// `team`'s seat sees its own six faces and nothing of the opponent's hand or On Deck.
+pub fn check_private(reply: &Value, team: Team) -> Result<()> {
     let view = at(reply, "/observation")?;
-    let other = at(view, &format!("/rosters/{}", 1 - index))?;
-    let own_faces = list(view, &format!("/rosters/{index}/hand"))?
+    let other = at(view, &format!("/rosters/{}", team.other().index()))?;
+    let own_faces = list(view, &format!("/rosters/{}/hand", team.index()))?
         .iter()
         .map(|card| Ok(format!("inspect-{}", plain(at(card, "/identity")?))))
         .collect::<Result<BTreeSet<_>>>()?;
-    let mut other_serials = if index == 0 { 46..61 } else { 1..16 };
+    let mut other_serials = if team == Team::Sf { 46..61 } else { 1..16 };
     let controls = names(reply, "component")?;
     ensure!(
         own_faces.len() == 6 && own_faces.is_subset(&controls),
@@ -233,10 +190,12 @@ pub fn read_piles(
     reserved: Option<&Value>,
 ) -> Result<()> {
     let before = digest(save)?;
-    for (name, team) in [("sf", "san_francisco"), ("ny", "new_york")] {
-        let inspected = activate(seat, Target::Component(&format!("inspect-{name}-dugout")))?;
+    for team in TEAMS {
+        let dugout = format!("inspect-{}-dugout", team.name());
+        let inspected = activate(seat, Target::Component(&dugout))?;
         ensure!(
-            *at(&inspected, "/table/dugout_inspection")? == json!({"seat": team, "players": []}),
+            *at(&inspected, "/table/dugout_inspection")?
+                == json!({"seat": team.buyer(), "players": []}),
             "Both public Dugouts should open empty"
         );
         activate(seat, Target::Component("close-inspection"))?;
@@ -277,25 +236,23 @@ pub fn read_piles(
 }
 
 /// Both manager seats on `seed`'s deal under `root`: private setup, read-only
-/// inspections, `reserve_index` reserving its third card and the other keeping six,
-/// and the Visitor's opener.
+/// inspections, `reserving` reserving its third card and the other keeping six, and
+/// the Visitor's opener.
 pub fn replay_managers(
     run: &Run,
     root: &Path,
     seed: u64,
-    reserve_index: usize,
+    reserving: Team,
 ) -> Result<OpeningReplay> {
     let save = root.join("managers.json");
-    let other_index = 1 - reserve_index;
     let transcript = Transcript::create(&root.join("seats.jsonl"))?;
     let seed = seed.to_string();
-    let open = |index: usize, seeded: bool| {
+    let open = |team: Team, seeded: bool| {
         let mode: &[&str] = if seeded { &["--seed", &seed] } else { &[] };
-        run.open_seat_in(mode, &transcript, root, &save, TEAMS[index])
+        run.open_seat_in(mode, &transcript, root, &save, team.name())
     };
 
-    let mut seats = vec![open(0, true)?, open(1, false)?];
-    let initial_position = position(&save)?;
+    let mut seats = vec![open(Team::Sf, true)?, open(Team::Ny, false)?];
     let initial = fs::read(&save)?;
     let replies = seats
         .iter_mut()
@@ -305,15 +262,13 @@ pub fn replay_managers(
         .iter()
         .map(|reply| at(reply, "/observation").cloned())
         .collect::<Result<Vec<_>>>()?;
-    for (index, seat) in seats.iter_mut().enumerate() {
-        check_private(&replies[index], index)?;
-        read_piles(seat, &save, &views[index], None)?;
+    for (team, seat) in TEAMS.into_iter().zip(&mut seats) {
+        check_private(&replies[team.index()], team)?;
+        read_piles(seat, &save, &views[team.index()], None)?;
     }
-    let reserve = &mut seats[reserve_index];
-    let hand = list(
-        &views[reserve_index],
-        &format!("/rosters/{reserve_index}/hand"),
-    )?;
+    let reserve = &mut seats[reserving.index()];
+    let view = &views[reserving.index()];
+    let hand = list(view, &format!("/rosters/{}/hand", reserving.index()))?;
     let card = hand
         .get(2)
         .context("The reserving hand has no third card")?;
@@ -322,7 +277,7 @@ pub fn replay_managers(
     let choice = format!("set-on-deck-{exact}");
     let before = digest(&save)?;
     let first = reserve.observe()?;
-    point(reserve, revision(&first)?, &face)?;
+    reserve.point(revision(&first)?, &face)?;
     let hovered = reserve.observe()?;
     ensure!(
         at(&hovered, "/table/hand_inspection/card")? == card
@@ -336,14 +291,14 @@ pub fn replay_managers(
     );
     let other = hand.first().context("The reserving hand is empty")?;
     let other_face = format!("inspect-{}", plain(at(other, "/identity")?));
-    point(reserve, revision(&confirmed)?, &other_face)?;
+    reserve.point(revision(&confirmed)?, &other_face)?;
     let hovered = reserve.observe()?;
     ensure!(
         at(&hovered, "/table/hand_inspection/card")? == other
             && names(&hovered, "choice")?.contains(&choice),
         "The card being read must be independent of the selected player"
     );
-    read_piles(reserve, &save, &views[reserve_index], None)?;
+    read_piles(reserve, &save, view, None)?;
     ensure!(
         names(&reserve.observe()?, "choice")?.contains(&choice),
         "Returning from an inspection must retain the selected player"
@@ -354,14 +309,18 @@ pub fn replay_managers(
         .iter_mut()
         .map(ManagerSeat::observe)
         .collect::<Result<Vec<_>>>()?;
-    for (index, seat) in seats.iter_mut().enumerate() {
-        check_private(&pending_replies[index], index)?;
-        let view = at(&pending_replies[index], "/observation")?;
+    for (team, seat) in TEAMS.into_iter().zip(&mut seats) {
+        let reply = &pending_replies[team.index()];
+        check_private(reply, team)?;
+        let view = at(reply, "/observation")?;
         ensure!(
-            *at(view, &format!("/rosters/{reserve_index}/on_deck_count"))? == 1,
+            *at(
+                view,
+                &format!("/rosters/{}/on_deck_count", reserving.index())
+            )? == 1,
             "Both managers should see the public On Deck count"
         );
-        let reserved = (index == reserve_index).then_some(card);
+        let reserved = (team == reserving).then_some(card);
         read_piles(seat, &save, view, reserved)?;
     }
     let pending_views = pending_replies
@@ -370,7 +329,7 @@ pub fn replay_managers(
         .collect::<Result<Vec<_>>>()?;
     quit_all(seats)?;
 
-    let mut seats = vec![open(0, false)?, open(1, false)?];
+    let mut seats = vec![open(Team::Sf, false)?, open(Team::Ny, false)?];
     let reopened = seats
         .iter_mut()
         .map(|seat| at(&seat.observe()?, "/observation").cloned())
@@ -379,21 +338,24 @@ pub fn replay_managers(
         reopened == pending_views,
         "Reopen must reproduce both views during setup"
     );
-    activate(&mut seats[other_index], Target::Choice("keep-six"))?;
-    let visitor = if *at(&views[0], "/standing/home")? == "new_york" {
-        "san_francisco"
+    activate(
+        &mut seats[reserving.other().index()],
+        Target::Choice("keep-six"),
+    )?;
+    let visitor = if *at(&views[0], "/standing/home")? == Team::Ny.buyer() {
+        Team::Sf
     } else {
-        "new_york"
+        Team::Ny
     };
-    for (index, seat) in seats.iter_mut().enumerate() {
+    for (team, seat) in TEAMS.into_iter().zip(&mut seats) {
         let reply = seat.observe()?;
-        check_private(&reply, index)?;
+        check_private(&reply, team)?;
         let view = at(&reply, "/observation")?;
-        let acting = *at(view, "/seat")? == visitor;
+        let acting = *at(view, "/seat")? == visitor.buyer();
         ensure!(
-            *at(view, "/acting_manager")? == visitor
+            *at(view, "/acting_manager")? == visitor.buyer()
                 && view.get("opening_setup").is_none()
-                && at(view, &format!("/rosters/{}", 1 - index))?
+                && at(view, &format!("/rosters/{}", team.other().index()))?
                     .get("hand")
                     .is_none()
                 && truthy(at(view, "/decision")?) == acting
@@ -422,7 +384,6 @@ pub fn replay_managers(
     }
     quit_all(seats)?;
     Ok(OpeningReplay {
-        initial_position,
         initial,
         pending_digest,
         opener_digest: digest(&save)?,
@@ -450,7 +411,7 @@ impl Window<'_> {
     fn settled_help(&self, name: &str, parts: &[Part]) -> Result<RgbImage> {
         let (left, top, right, bottom) = OpeningDesk::new(self.size).buy_help_rail();
         let mut previous: Option<RgbImage> = None;
-        let path = self.root.join(name);
+        let path = self.root.join(format!("{name}.png"));
         self.desktop.capture_until(self.size, &path, |image| {
             let rail = imageops::crop_imm(image, left, top, right - left, bottom - top).to_image();
             let steady = previous.as_ref() == Some(&rail);
@@ -463,15 +424,10 @@ impl Window<'_> {
         })
     }
 
-    /// The route's local `move`: rest the pointer at `(x, y)`, then 0.14 s.
-    fn hover(&self, (x, y): (i64, i64)) -> Result<()> {
-        let window = self.desktop.window.to_string();
-        let (x, y) = (x.to_string(), y.to_string());
-        xdotool(&["mousemove", "--window", &window, &x, &y, "sleep", "0.14"]).map(drop)
-    }
-
-    fn click(&self, point: (i64, i64)) -> Result<()> {
-        self.desktop.click(point, 1)
+    /// The route's local `move`: rest the pointer at `point`, then 0.14 s.
+    fn hover(&self, point: (i64, i64)) -> Result<()> {
+        self.desktop.move_pointer(point)?;
+        pause(Duration::from_millis(140))
     }
 
     /// `xdotool key --clearmodifiers KEY`, then `pause` seconds when given.
@@ -488,28 +444,27 @@ fn wait_for_digest(save: &Path, expected: &str, description: &str) -> Result<()>
     })
 }
 
-/// The ordinary window at `size` on a copy of the managers' opening: hover, select,
-/// read the Buy Row's help at every offer and with the keyboard, both Dugouts, Set
-/// On Deck, My On Deck after reopening, the other manager keeping six and the
-/// Visitor's opener. Seat `1 - visitor_index` reserves.
+/// The ordinary window at `size` on a copy of the managers' opening, `home` at Home:
+/// hover, select, read the Buy Row's help at every offer and with the keyboard, both
+/// Dugouts, Set On Deck, My On Deck after reopening, the other manager keeping six
+/// and the Visitor's opener. The team other than `visitor` reserves.
 pub fn replay_desktop(
     run: &Run,
     root: &Path,
     size: (u32, u32),
-    visitor_index: usize,
+    visitor: Team,
     expected: &OpeningReplay,
-    home: &str,
+    home: Team,
 ) -> Result<()> {
-    let reserve_index = 1 - visitor_index;
+    let reserving = visitor.other();
     fs::create_dir(root)?;
     let save = root.join("desktop.json");
     fs::write(&save, &expected.initial)?;
     let (width, height) = size;
-    let scale = scale(size);
     let desk = OpeningDesk::new(size);
-    let open = |index: usize, label: &str| -> Result<Window<'_>> {
+    let open = |team: Team, label: &str| -> Result<Window<'_>> {
         let log = root.join(format!("{label}.log"));
-        let launch = run.game(&[], TITLE, &save, &log).seat(TEAMS[index]);
+        let launch = run.game(&[], TITLE, &save, &log).seat(team.name());
         let desktop = Desktop::launch(launch.origin((0, 0)).startup(STARTUP_TIMEOUT))?;
         desktop.resize_to(
             size,
@@ -522,11 +477,8 @@ pub fn replay_desktop(
             size,
         })
     };
-    let set_on_deck = set_on_deck(&desk);
-    // Hand help and the chosen face's outline, read on the hand grid.
-    let chosen_outline = desk.hand(815, 230);
 
-    let window = open(reserve_index, "reserve")?;
+    let window = open(reserving, "reserve")?;
     ensure!(
         fs::read(&save)? == expected.initial,
         "Opening must preserve the exact starting record"
@@ -536,10 +488,7 @@ pub fn replay_desktop(
     let before = digest(&save)?;
     window.hover(desk.hand(441, 222))?;
     let read = window.capture("hover-without-selection", HAND_HELP)?;
-    ensure!(
-        at_point(&read, set_on_deck) == DISABLED,
-        "Hover must leave Set On Deck disabled"
-    );
+    check_reading(&read, HOVER_DISABLED)?;
     if size == SIZES[0] {
         // The first three Tab stops are the top three faces. Enter selects the
         // focused face, with the same pending revision as a click.
@@ -548,49 +497,27 @@ pub fn replay_desktop(
         }
         window.key("Return", None)?;
     } else {
-        window.click(desk.hand(908, 228))?;
+        window.desktop.click(desk.hand(908, 228), 1)?;
     }
     let selected = window.capture("opening-selected", ON_DECK_LIT)?;
-    ensure!(
-        at_point(&selected, chosen_outline) == GOLD,
-        "The chosen face needs a visible outline"
-    );
+    check_reading(&selected, CHOSEN_OUTLINE)?;
     window.hover(desk.hand(441, 222))?;
     let read = window.capture("selection-with-other-hover", HAND_HELP)?;
-    ensure!(
-        at_point(&read, chosen_outline) == GOLD && at_point(&read, set_on_deck) == GOLD,
-        "Reading another card must leave the selection and footer action visible"
-    );
+    check_reading(&read, SELECTION_KEPT)?;
     window.hover(desk.footer(440, 659))?;
     window.capture("selection-without-hover", HAND_HELP_CLOSED)?;
 
-    window.click(desk.readings(94, 543))?;
+    window.desktop.click(desk.readings(94, 543), 1)?;
     window.capture("buy-row", BUY_ROW)?;
     window.hover(desk.buy_row(672, 501))?;
-    let (price_left, _) = desk.buy_row(774, 386);
     let market = window.capture("lower-row-buy-help", LOWER_ROW_HELP)?;
-    for badge_y in [111, 386] {
-        let (start, row) = desk.buy_row(774, badge_y);
-        let (end, _) = desk.buy_rail(818, badge_y);
-        let last = (start..end)
-            .filter(|&x| at_point(&market, (x, row)) == PRICE)
-            .max();
-        ensure!(
-            last.is_some_and(|last| end - last - 1 >= round(12.0 * scale) - 1),
-            "The price badge must clear the deck panel and the lower-row tooltip"
-        );
-    }
-    let outline = outline_pixels(&market).into_iter().max();
-    ensure!(
-        outline.is_some_and(|outline| price_left - outline - 1 >= round(2.0 * scale) - 1),
-        "The price badge must also clear the hovered face's outline"
-    );
+    check_price_badges(&market)?;
     // Every offer's symbol help fits its rows (#98). The pointer first leaves the
     // faces so a capture cannot read the previous offer's help.
     let away = desk.buy_row(795, 240);
     let clear_buy_help = || -> Result<()> {
         window.hover(away)?;
-        window.settled_help("buy-help-cleared.png", BUY_HELP_CLEARED)?;
+        window.settled_help("buy-help-cleared", BUY_HELP_CLEARED)?;
         Ok(())
     };
     let mut helps = BTreeMap::new();
@@ -607,7 +534,7 @@ pub fn replay_desktop(
         } else {
             BUY_HELP_ONE_ROW
         };
-        let shown = window.settled_help(&format!("buy-help-slot-{slot}.png"), rows)?;
+        let shown = window.settled_help(&format!("buy-help-slot-{slot}"), rows)?;
         check_buy_help_fits(&shown, &desk, slot, player)?;
         helps.insert(slot, shown);
     }
@@ -624,7 +551,7 @@ pub fn replay_desktop(
     for _ in 0..slot {
         window.key("Tab", Some("0.14"))?;
     }
-    let focused = window.settled_help("buy-help-keyboard.png", BUY_HELP_SHOWN)?;
+    let focused = window.settled_help("buy-help-keyboard", BUY_HELP_SHOWN)?;
     check_buy_help_fits(&focused, &desk, slot, at(last, "/player")?)?;
     let hovered = helps.get(&slot).context("The last offer was not hovered")?;
     ensure!(
@@ -633,18 +560,18 @@ pub fn replay_desktop(
         plain(at(last, "/player/name")?)
     );
     let back = desk.footer(967, 681);
-    window.click(back)?;
+    window.desktop.click(back, 1)?;
     window.capture("after-market-selection", ON_DECK_LIT)?;
     for (x, name) in [(94, "sf-dugout"), (233, "ny-dugout")] {
-        window.click(desk.readings(x, 580))?;
+        window.desktop.click(desk.readings(x, 580), 1)?;
         window.capture(name, INSPECTION)?;
-        window.click(back)?;
+        window.desktop.click(back, 1)?;
     }
     ensure!(
         digest(&save)? == before,
         "Selection and public inspections must keep the same save"
     );
-    window.click(desk.footer(779, 681))?;
+    window.desktop.click(desk.footer(779, 681), 1)?;
     wait_for_digest(
         &save,
         &expected.pending_digest,
@@ -652,9 +579,9 @@ pub fn replay_desktop(
     )?;
     window.desktop.close()?;
 
-    let window = open(reserve_index, "reserved-reopened")?;
+    let window = open(reserving, "reserved-reopened")?;
     window.capture("reserved-hand-reopened", READINGS)?;
-    window.click(desk.readings(232, 543))?;
+    window.desktop.click(desk.readings(232, 543), 1)?;
     window.capture("my-on-deck", INSPECTION)?;
     ensure!(
         digest(&save)? == expected.pending_digest,
@@ -662,20 +589,17 @@ pub fn replay_desktop(
     );
     window.desktop.close()?;
 
-    let window = open(1 - reserve_index, "keep-reopened")?;
+    let window = open(visitor, "keep-reopened")?;
     window.capture("other-manager-reopened", ON_DECK_DISABLED)?;
-    window.click(desk.readings(232, 543))?;
+    window.desktop.click(desk.readings(232, 543), 1)?;
     let observer = window.capture("other-on-deck-empty", INSPECTION)?;
-    ensure!(
-        at_point(&observer, desk.hand(470, 260)) == BACKGROUND,
-        "An opponent's On Deck face must stay private"
-    );
-    window.click(desk.footer(967, 681))?;
-    window.click(desk.footer(967, 681))?;
+    check_reading(&observer, ON_DECK_PRIVATE)?;
+    window.desktop.click(desk.footer(967, 681), 1)?;
+    window.desktop.click(desk.footer(967, 681), 1)?;
     wait_for_digest(&save, &expected.opener_digest, "the exact Visitor opener")?;
     window.desktop.close()?;
 
-    let window = open(visitor_index, "visitor")?;
+    let window = open(visitor, "visitor")?;
     window.capture("visitor-opener", READINGS)?;
     window.capture("play-awaits-selection", ON_DECK_DISABLED)?;
     window.desktop.close()
@@ -683,13 +607,8 @@ pub fn replay_desktop(
 
 /// The window every game-one desktop shows.
 pub const TITLE: &str = "Baseball Highlights / Expert Game 1";
-/// The minimum, default and maximized clients of the full route.
-pub const SIZES: [(u32, u32); 3] = [(1080, 720), (1280, 800), (3840, 2160)];
-/// The owner's maximized client and an aspect wider than it, for focused cases.
-pub const WIDE_SIZES: [(u32, u32); 2] = [(3756, 2074), (3440, 1440)];
 /// How long a game-one window may take to appear.
 pub const STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-pub const PAPER: [u8; 3] = [248, 238, 217];
 pub const GOLD: [u8; 3] = [255, 197, 125];
 pub const DISABLED: [u8; 3] = [38, 58, 61];
 pub const PANEL: [u8; 3] = [23, 50, 56];
@@ -698,8 +617,6 @@ pub const PRICE: [u8; 3] = [40, 67, 71];
 /// The opening header bar in src/tabletop/field/opening.rs.
 pub const HEADER: [u8; 3] = [12, 32, 36];
 pub const POINTED: [u8; 3] = [167, 214, 201];
-/// The alternating paper of the symbol-help rows in src/tabletop/card_help.rs.
-pub const HELP_ROW_PAPERS: [[u8; 3]; 2] = [[248, 238, 217], [237, 220, 186]];
 
 /// An independent reading of the selected opening desk (#92, D) in window pixels:
 /// Python's `OpeningDesk`, which re-derives D's rules from
@@ -869,81 +786,151 @@ impl OpeningDesk {
     }
 }
 
-/// The pixel at `point`, black off the frame, where Python's `getpixel` would raise.
-fn at_point(image: &RgbImage, point: (i64, i64)) -> [u8; 3] {
-    pixel(image, point).unwrap_or_default()
+/// Pillow's `getpixel`: a negative coordinate counts from the far edge, and a point
+/// off the frame fails, as its `IndexError` did.
+fn at_point(image: &RgbImage, (x, y): (i64, i64)) -> Result<[u8; 3]> {
+    let (width, height) = image.dimensions();
+    let wrap = |value: i64, extent: u32| value + if value < 0 { i64::from(extent) } else { 0 };
+    pixel(image, (wrap(x, width), wrap(y, height))).context("image index out of range")
 }
 
-/// The colour at the desk point `place` picks for the frame's own client size.
-fn desk_colour(image: &RgbImage, place: fn(&OpeningDesk) -> (i64, i64)) -> [u8; 3] {
-    at_point(image, place(&OpeningDesk::new(image.dimensions())))
+/// The columns `xs` of row `y` whose colour `matches`.
+fn columns(
+    image: &RgbImage,
+    xs: Range<i64>,
+    y: i64,
+    matches: impl Fn([u8; 3]) -> bool,
+) -> Result<Vec<i64>> {
+    let mut found = Vec::new();
+    for x in xs {
+        if matches(at_point(image, (x, y))?) {
+            found.push(x);
+        }
+    }
+    Ok(found)
 }
 
-fn set_on_deck(desk: &OpeningDesk) -> (i64, i64) {
-    desk.footer(713, 669)
+/// A desk point, placed for whatever client size a frame has.
+pub type Place = fn(&OpeningDesk) -> (i64, i64);
+
+/// Whether the frame shows `colour` at `place`. A predicate has no error to give, so
+/// a point off the frame never matches: a wait times out and a reading fails.
+fn shows(image: &RgbImage, place: Place, colour: [u8; 3]) -> bool {
+    at_point(image, place(&OpeningDesk::new(image.dimensions()))).is_ok_and(|seen| seen == colour)
 }
 
+const SET_ON_DECK: Place = |desk| desk.footer(713, 669);
 /// Hand help, read on the hand grid.
-fn help_paper(desk: &OpeningDesk) -> (i64, i64) {
-    desk.symbol_help(305, 10)
+const HELP_PAPER: Place = |desk| desk.symbol_help(305, 10);
+/// The chosen face's outline, on the hand grid.
+const CHOSEN_FACE: Place = |desk| desk.hand(815, 230);
+
+/// What `replay_desktop` requires of a frame it already captured, named by the
+/// message the route fails with.
+pub const HOVER_DISABLED: Part = ("Hover must leave Set On Deck disabled", |image| {
+    shows(image, SET_ON_DECK, DISABLED)
+});
+pub const CHOSEN_OUTLINE: Part = ("The chosen face needs a visible outline", |image| {
+    shows(image, CHOSEN_FACE, GOLD)
+});
+pub const SELECTION_KEPT: Part = (
+    "Reading another card must leave the selection and footer action visible",
+    |image| shows(image, CHOSEN_FACE, GOLD) && shows(image, SET_ON_DECK, GOLD),
+);
+pub const ON_DECK_PRIVATE: Part = ("An opponent's On Deck face must stay private", |image| {
+    shows(image, |desk| desk.hand(470, 260), BACKGROUND)
+});
+
+/// Require `reading` of `image`.
+pub fn check_reading(image: &RgbImage, (message, holds): Part) -> Result<()> {
+    ensure!(holds(image), "{message}");
+    Ok(())
 }
 
 /// The columns of the hovered lower-row face's outline left of its price badge:
 /// the route's `outline_pixels`.
-pub fn outline_pixels(image: &RgbImage) -> Vec<i64> {
+fn outline_pixels(image: &RgbImage) -> Result<Vec<i64>> {
     let desk = OpeningDesk::new(image.dimensions());
     let (start, y) = desk.buy_row(767, 386);
     let (price_left, _) = desk.buy_row(774, 386);
-    (start..price_left)
-        .filter(|&x| at_point(image, (x, y)) == POINTED)
-        .collect()
+    columns(image, start..price_left, y, |colour| colour == POINTED)
 }
 
-fn help_count(image: &RgbImage) -> usize {
-    buy_help_rows(image, &OpeningDesk::new(image.dimensions())).len()
+/// `lower-row-buy-help`: both price badges clear the deck panel and the lower-row
+/// tooltip, and the lower badge the hovered face's outline.
+pub fn check_price_badges(market: &RgbImage) -> Result<()> {
+    let desk = OpeningDesk::new(market.dimensions());
+    for badge_y in [111, 386] {
+        let (start, row) = desk.buy_row(774, badge_y);
+        let (end, _) = desk.buy_rail(818, badge_y);
+        let last = columns(market, start..end, row, |colour| colour == PRICE)?;
+        ensure!(
+            last.last()
+                .is_some_and(|last| end - last - 1 >= round(12.0 * desk.scale) - 1),
+            "The price badge must clear the deck panel and the lower-row tooltip"
+        );
+    }
+    let (price_left, _) = desk.buy_row(774, 386);
+    let outline = outline_pixels(market)?;
+    let outline = outline
+        .last()
+        .context("The hovered face shows no outline")?;
+    ensure!(
+        price_left - outline - 1 >= round(2.0 * desk.scale) - 1,
+        "The price badge must also clear the hovered face's outline"
+    );
+    Ok(())
+}
+
+/// How many Buy Row help rows the frame shows, if its probe column is on the frame.
+fn help_count(image: &RgbImage) -> Option<usize> {
+    let rows = buy_help_rows(image, &OpeningDesk::new(image.dimensions()));
+    rows.ok().map(|rows| rows.len())
 }
 
 /// The captures of `replay_desktop` that wait on Set On Deck disabled.
 pub const ON_DECK_DISABLED: &[Part] = &[("Set On Deck disabled", |image| {
-    desk_colour(image, set_on_deck) == DISABLED
+    shows(image, SET_ON_DECK, DISABLED)
 })];
 /// The captures that wait on Set On Deck lit.
-pub const ON_DECK_LIT: &[Part] = &[("Set On Deck lit", |image| {
-    desk_colour(image, set_on_deck) == GOLD
-})];
+pub const ON_DECK_LIT: &[Part] = &[("Set On Deck lit", |image| shows(image, SET_ON_DECK, GOLD))];
 /// The captures that wait on hand help.
-pub const HAND_HELP: &[Part] = &[("hand help", |image| desk_colour(image, help_paper) == PAPER)];
+pub const HAND_HELP: &[Part] = &[("hand help", |image| shows(image, HELP_PAPER, PAPER))];
 /// `selection-without-hover`: hand help gone.
 pub const HAND_HELP_CLOSED: &[Part] = &[("hand help closed", |image| {
-    desk_colour(image, help_paper) == BACKGROUND
+    shows(image, HELP_PAPER, BACKGROUND)
 })];
 /// `buy-row`: the Buy Row's deck panel.
 pub const BUY_ROW: &[Part] = &[("Buy Row", |image| {
-    desk_colour(image, |desk| desk.buy_rail(829, 95)) == PANEL
+    shows(image, |desk| desk.buy_rail(829, 95), PANEL)
 })];
 /// `lower-row-buy-help`: its one lambda split at its `and`.
 pub const LOWER_ROW_HELP: &[Part] = &[
     ("help paper", |image| {
-        desk_colour(image, |desk| desk.buy_rail(1052, 342)) == PAPER
+        shows(image, |desk| desk.buy_rail(1052, 342), PAPER)
     }),
-    ("hovered outline", |image| !outline_pixels(image).is_empty()),
+    ("hovered outline", |image| {
+        outline_pixels(image).is_ok_and(|outline| !outline.is_empty())
+    }),
 ];
 /// A public inspection over the hand: Dugouts and On Deck.
 pub const INSPECTION: &[Part] = &[("inspection", |image| {
-    desk_colour(image, |desk| desk.footer(888, 669)) == PANEL
+    shows(image, |desk| desk.footer(888, 669), PANEL)
 })];
 /// The club readings beside the hand.
 pub const READINGS: &[Part] = &[("readings", |image| {
-    desk_colour(image, |desk| desk.readings(42, 537)) == PANEL
+    shows(image, |desk| desk.readings(42, 537), PANEL)
 })];
 /// `settled_buy_help(…, lambda rows: not rows)`.
-pub const BUY_HELP_CLEARED: &[Part] = &[("no help", |image| help_count(image) == 0)];
+pub const BUY_HELP_CLEARED: &[Part] = &[("no help", |image| help_count(image) == Some(0))];
 /// `settled_buy_help(…, len(rows) == 1)`, an offer without PH.
-pub const BUY_HELP_ONE_ROW: &[Part] = &[("one row", |image| help_count(image) == 1)];
+pub const BUY_HELP_ONE_ROW: &[Part] = &[("one row", |image| help_count(image) == Some(1))];
 /// `settled_buy_help(…, len(rows) == 2)`, a pinch hitter.
-pub const BUY_HELP_TWO_ROWS: &[Part] = &[("two rows", |image| help_count(image) == 2)];
+pub const BUY_HELP_TWO_ROWS: &[Part] = &[("two rows", |image| help_count(image) == Some(2))];
 /// `settled_buy_help(…, bool)`, the keyboard's help.
-pub const BUY_HELP_SHOWN: &[Part] = &[("help", |image| help_count(image) > 0)];
+pub const BUY_HELP_SHOWN: &[Part] = &[("help", |image| {
+    help_count(image).is_some_and(|rows| rows > 0)
+})];
 
 /// One ink run of the runs row: its columns and how many bright pixels it holds.
 struct Ink {
@@ -954,12 +941,12 @@ struct Ink {
 }
 
 /// The opening header's Home marker follows its club's runs, clear of both scores
-/// (#97). `home` is `sf` or `ny`.
+/// (#97).
 ///
 /// The runs row reads as ink runs: two per score ("SF", "0"), then the pennant and
 /// **Home** label. Bright score ink is pale (blue 160 or more); bright marker ink is
 /// gold. A run holding both means a score and the marker overlap.
-pub fn check_home_marker(image: &RgbImage, home: &str, name: &str) -> Result<()> {
+pub fn check_home_marker(image: &RgbImage, home: Team, name: &str) -> Result<()> {
     let desk = OpeningDesk::new(image.dimensions());
     let (left, top, right, bottom) = desk.runs_row();
     let unit = desk.scale;
@@ -967,7 +954,7 @@ pub fn check_home_marker(image: &RgbImage, home: &str, name: &str) -> Result<()>
     for x in left..right {
         let (mut ink, mut pale, mut gold) = (false, 0, 0);
         for y in top..bottom {
-            let colour = at_point(image, (x, y));
+            let colour = at_point(image, (x, y))?;
             let distance: i32 = (0..3)
                 .map(|i| (i32::from(colour[i]) - i32::from(HEADER[i])).abs())
                 .sum();
@@ -1020,9 +1007,9 @@ pub fn check_home_marker(image: &RgbImage, home: &str, name: &str) -> Result<()>
     );
     let (pennant, label) = (marker[0], marker[1]);
     ensure!(
-        pennant == if home == "sf" { 2 } else { 4 },
+        pennant == if home == Team::Sf { 2 } else { 4 },
         "The Home marker must follow {}'s runs. {place}",
-        home.to_uppercase()
+        home.name().to_uppercase()
     );
     ensure!(
         (runs[pennant].left - runs[pennant - 1].right) as f64 >= 6.0 * unit,
@@ -1044,13 +1031,13 @@ pub type HelpRow = ([u8; 3], i64, i64);
 ///
 /// The probe column lies in the frame's left padding, where only the frame's border
 /// and the rule between rows interrupt the paper.
-pub fn buy_help_rows(image: &RgbImage, desk: &OpeningDesk) -> Vec<HelpRow> {
+pub fn buy_help_rows(image: &RgbImage, desk: &OpeningDesk) -> Result<Vec<HelpRow>> {
     let (x, start) = desk.buy_rail(823, BUY_HELP_SPAN.0);
     let (_, end) = desk.buy_rail(823, BUY_HELP_SPAN.1);
     let mut rows: Vec<HelpRow> = Vec::new();
     for y in start..end {
-        let paper = at_point(image, (x, y));
-        if !HELP_ROW_PAPERS.contains(&paper) {
+        let paper = at_point(image, (x, y))?;
+        if !HELP_ROWS.contains(&paper) {
             continue;
         }
         match rows.last_mut() {
@@ -1058,7 +1045,7 @@ pub fn buy_help_rows(image: &RgbImage, desk: &OpeningDesk) -> Vec<HelpRow> {
             _ => rows.push((paper, y, y + 1)),
         }
     }
-    rows
+    Ok(rows)
 }
 
 /// Python's `repr` of [`buy_help_rows`]' list.
@@ -1082,7 +1069,7 @@ pub fn check_buy_help_fits(
     player: &Value,
 ) -> Result<()> {
     let name = plain(at(player, "/name")?);
-    let rows = buy_help_rows(image, desk);
+    let rows = buy_help_rows(image, desk)?;
     let count = if truthy(at(player, "/pinch_hitter")?) {
         2
     } else {
@@ -1091,7 +1078,7 @@ pub fn check_buy_help_fits(
     ensure!(
         rows.iter()
             .map(|row| row.0)
-            .eq(HELP_ROW_PAPERS[..count].iter().copied()),
+            .eq(HELP_ROWS[..count].iter().copied()),
         "{name}'s help needs {count} alternating symbol rows, found {}",
         rows_repr(&rows)
     );
@@ -1121,9 +1108,7 @@ pub fn check_buy_help_fits(
     let band = round(desk.scale).max(1);
     for (paper, top, bottom) in rows {
         for y in (top..top + band).chain(bottom - band..bottom) {
-            let ink: Vec<i64> = (left..right)
-                .filter(|&x| at_point(image, (x, y)) != paper)
-                .collect();
+            let ink = columns(image, left..right, y, |colour| colour != paper)?;
             let edge = |ink: Option<&i64>| ink.map_or("[]".to_owned(), |x| format!("[{x}]"));
             ensure!(
                 ink.is_empty(),
