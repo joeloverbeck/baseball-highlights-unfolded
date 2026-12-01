@@ -311,3 +311,123 @@ fn a_capture_matched_as_both_accept_and_reject_is_refused_before_grading() {
         "{stderr}"
     );
 }
+
+/// The chooser's and the observer's pages in a fresh evidence directory, and the glob
+/// that matches both.
+fn both_pages(scratch: &tempfile::TempDir) -> (std::path::PathBuf, String) {
+    let built = traced(
+        Some(&format!("commit {COMMIT}")),
+        &scratch.path().join("built"),
+    );
+    order_page().save(built.join("order.png")).unwrap();
+    observer_page().save(built.join("observer.png")).unwrap();
+    let captures = format!("{}/*.png", built.display());
+    (built, captures)
+}
+
+/// Write `script` as an executable standing in for an older build of the harness, run
+/// `frame-check` against it as `--baseline-harness`, and return what `grade` returns.
+fn against_baseline(
+    scratch: &tempfile::TempDir,
+    captures: &str,
+    script: &str,
+) -> (i32, String, String) {
+    let harness = scratch.path().join("baseline-harness");
+    let _scripts = common::scripts();
+    fs::write(&harness, script).unwrap();
+    let mut permissions = fs::metadata(&harness).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    fs::set_permissions(&harness, permissions).unwrap();
+    grade(&[
+        "order.chooser_ready",
+        "--captures",
+        captures,
+        "--baseline-harness",
+        &harness.display().to_string(),
+    ])
+}
+
+/// A changed shared check must keep every other route's verdicts (#162 retro). Graded
+/// against the same build, nothing changes and the comparison holds.
+#[test]
+fn a_baseline_with_the_same_checks_changes_no_verdict() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (_, captures) = both_pages(&scratch);
+    let harness = env!("CARGO_BIN_EXE_baseball-tools");
+
+    let (status, stdout, _) = grade(&[
+        "order.chooser_ready",
+        "--captures",
+        &captures,
+        "--baseline-harness",
+        harness,
+    ]);
+
+    assert_eq!(
+        stdout,
+        format!("No verdict changed for order.chooser_ready since {harness}: 2 graded.\n")
+    );
+    assert_eq!(status, 0);
+}
+
+/// Each capture whose verdict differs from the baseline's is named with both verdicts
+/// and the part that failed, and the comparison fails.
+#[test]
+fn a_changed_verdict_is_named_and_fails_the_comparison() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (built, captures) = both_pages(&scratch);
+    let base = built.display();
+    let script = format!(
+        "#!/bin/sh\n\
+         printf '%s\\n' 'WRONG    reject {base}/order.png (failed: ledger)' \
+         'ok       accept {base}/observer.png' \
+         'WRONG    reject {base}/elsewhere.png (failed: ledger)' \
+         '2 wrong verdicts for order.chooser_ready.'\n\
+         exit 1\n"
+    );
+
+    let (status, stdout, _) = against_baseline(&scratch, &captures, &script);
+
+    let harness = scratch.path().join("baseline-harness");
+    let harness = harness.display();
+    assert_eq!(
+        stdout,
+        format!(
+            "changed  accept -> reject {base}/observer.png (failed: chooser buttons)\n\
+             changed  reject -> accept {base}/order.png (failed: ledger)\n\
+             note     1 capture graded by only one build\n\
+             2 of 2 verdicts changed for order.chooser_ready since {harness}.\n"
+        )
+    );
+    assert_eq!(status, 1);
+}
+
+/// A baseline that cannot grade the check, such as one from before the check existed,
+/// is an error rather than an empty comparison.
+#[test]
+fn a_baseline_without_the_check_is_an_error() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (_, captures) = both_pages(&scratch);
+    let script = "#!/bin/sh\necho 'Unknown frame check order.chooser_ready' >&2\nexit 1\n";
+
+    let (status, stdout, stderr) = against_baseline(&scratch, &captures, script);
+
+    assert_eq!(status, 1);
+    assert_eq!(stdout, "");
+    assert!(
+        stderr.contains("cannot grade order.chooser_ready"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn captures_without_a_baseline_are_refused() {
+    let (status, stdout, stderr) = grade(&["order.chooser_ready", "--captures", "*.png"]);
+
+    assert_eq!(status, 2);
+    assert_eq!(stdout, "");
+    assert!(
+        stderr.starts_with("error: --captures needs --baseline"),
+        "{stderr}"
+    );
+}
