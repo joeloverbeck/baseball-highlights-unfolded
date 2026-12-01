@@ -1,6 +1,6 @@
 #!/bin/sh
 # Open both manager seats for the Expert playthrough on this desktop. The Rust
-# harness (#126) replaces the Python that ran here. It builds from the checkout that
+# harness (#126) replaced the Python that ran here. It builds from the checkout that
 # owns this script, and relative paths keep naming files from the caller's directory.
 set -eu
 
