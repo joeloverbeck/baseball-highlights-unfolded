@@ -7,7 +7,7 @@
 //! That Python file is readable at commit `ca9a65f`.
 mod common;
 
-use common::{BOARD, GOLD, PANEL, PAPER, expect, fill};
+use common::{BOARD, GOLD, PANEL, PAPER, SCOREBOOK_POINTS, expect, fill, scorebook};
 use image::RgbImage;
 
 /// The shared regulation desk with the Scorebook's gold border at (169, 498), here
@@ -96,13 +96,32 @@ fn home_selects_the_first_single_at_the_extra_inning_action_row() {
 #[test]
 fn the_settled_scorebook_shows_its_paper() {
     let mut settled = desk();
-    settled.put_pixel(642, 260, PAPER);
+    scorebook(&mut settled);
     expect("game_one.extra_settled", &settled, "accept", None);
     expect(
         "game_one.extra_settled",
-        &without_border(settled),
+        &without_border(settled.clone()),
         "reject",
         Some("ready"),
     );
     expect("game_one.extra_settled", &desk(), "reject", Some("ready"));
+    // Each paper point is needed.
+    for (x, y) in SCOREBOOK_POINTS {
+        let mut missing = settled.clone();
+        missing.put_pixel(x, y, BOARD);
+        expect("game_one.extra_settled", &missing, "reject", Some("ready"));
+    }
+}
+
+/// #157: the Glove targets' paper covers the Scorebook's first point, so the pending
+/// and selected desks before Use Glove must not pass as settled.
+#[test]
+fn the_glove_desk_is_not_the_settled_scorebook() {
+    let mut pending = singles();
+    pending.put_pixel(642, 260, PAPER);
+    expect("game_one.extra_settled", &pending, "reject", Some("ready"));
+    let mut selected = pending;
+    selected.put_pixel(737, 252, GOLD);
+    selected.put_pixel(641, 508, GOLD);
+    expect("game_one.extra_settled", &selected, "reject", Some("ready"));
 }

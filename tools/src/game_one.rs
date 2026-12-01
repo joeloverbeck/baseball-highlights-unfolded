@@ -589,6 +589,13 @@ impl<'a> Window<'a> {
         self.take(name, |image| first_failure(parts, image))
     }
 
+    /// [`capture`](Self::capture) after an input, `before` the frame grabbed just
+    /// before it; see [`Desktop::capture_from`].
+    fn capture_from(&self, name: &str, parts: &[Part], before: &RgbImage) -> Result<RgbImage> {
+        let path = self.root.join(format!("{name}.png"));
+        self.desktop.capture_from(self.size, &path, parts, before)
+    }
+
     /// [`capture`](Self::capture) until `check` names no failing part.
     fn take(
         &self,

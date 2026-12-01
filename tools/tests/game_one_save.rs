@@ -11,7 +11,7 @@ use baseball_tools::game_one::{
     ExtraDesk, check_save_projections, extra_outlined, read_save_checkpoint, regulation_hand,
 };
 use common::{BOARD, DESK_GOLD, DISABLED, FRAME, GOLD, HELP_PAPER as HELP, PANEL, PAPER};
-use common::{desk, expect, fill, noise, verdict};
+use common::{SCOREBOOK_POINTS, desk, expect, fill, noise, scorebook, verdict};
 use image::{Rgb, RgbImage};
 use std::fs;
 
@@ -90,9 +90,28 @@ fn save_targets_read_their_actions_at_the_saves_row() {
 #[test]
 fn the_final_scorebook_is_read_at_its_paper() {
     let mut last = desk();
-    last.put_pixel(642, 260, PAPER);
+    scorebook(&mut last);
     expect("game_one.save_final", &last, "accept", None);
     expect("game_one.save_final", &desk(), "reject", Some("ready"));
+    // Each paper point is needed.
+    for (x, y) in SCOREBOOK_POINTS {
+        let mut missing = last.clone();
+        missing.put_pixel(x, y, BOARD);
+        expect("game_one.save_final", &missing, "reject", Some("ready"));
+    }
+}
+
+/// #157: the Save targets' paper covers the Scorebook's first point, so the pending
+/// and selected desks before Use Glove must not pass as final.
+#[test]
+fn the_save_glove_desk_is_not_the_final_scorebook() {
+    let mut pending = targets();
+    pending.put_pixel(642, 260, PAPER);
+    expect("game_one.save_final", &pending, "reject", Some("ready"));
+    let mut selected = pending;
+    selected.put_pixel(957, 252, GOLD);
+    selected.put_pixel(862, 470, GOLD);
+    expect("game_one.save_final", &selected, "reject", Some("ready"));
 }
 
 /// `OpeningDesk((1280, 800))` puts the readings at (51, 597) and Set On Deck at

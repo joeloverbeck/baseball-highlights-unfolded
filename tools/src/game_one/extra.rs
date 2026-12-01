@@ -187,8 +187,8 @@ fn extra_inning_desktop(run: &Run, root: &Path, size: (u32, u32), checkpoint: &P
     );
     drop(window);
     let window = open(Team::Ny)?;
-    EXTRA_GLOVE.choose(&window, &save, &pending, &committed)?;
-    window.capture("settled-scorebook", EXTRA_SETTLED)?;
+    let before = EXTRA_GLOVE.choose(&window, &save, &pending, &committed)?;
+    window.capture_from("settled-scorebook", EXTRA_SETTLED, &before)?;
     Ok(())
 }
 
