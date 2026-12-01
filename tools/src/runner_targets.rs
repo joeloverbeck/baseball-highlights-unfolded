@@ -2,7 +2,7 @@
 //! Expert deals, through the manager seats and desktop clicks, and the seed-7 Double
 //! Play keyboard commitment.
 //!
-//! Ported from `scripts/native_runner_targets.py` as it was at `d92fb09`, which
+//! Python's `scripts/native_runner_targets.py`, as it was at commit `d92fb09`,
 //! defined what is checked. Its points are the 1920 × 1080 match study's, as
 //! `design_point` scales them.
 use crate::{

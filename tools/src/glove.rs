@@ -2,12 +2,12 @@
 //! through the manager seats and the ordinary X11 window at 1080 × 720 and
 //! 3840 × 2160, for each of the two outcomes SF can cancel.
 //!
-//! Ported from `scripts/native_glove.py`, which defined what is checked: public
-//! inspection and hand privacy, each preview's projection, one commitment through
-//! the seat, stale and wrong-seat refusals, reopening and recovery, and on the
-//! desktop the observer's refusal, help, previews that leave the live desk alone,
-//! keyboard travel, the primary Use Glove click and the resolved stadium. Its points
-//! are the selected 1920 × 1080 match study's, as `design_point` scales them.
+//! Python's `scripts/native_glove.py`, readable at commit `ca9a65f`, defined what is
+//! checked: public inspection and hand privacy, each preview's projection, one
+//! commitment through the seat, stale and wrong-seat refusals, reopening and recovery,
+//! and on the desktop the observer's refusal, help, previews that leave the live desk
+//! alone, keyboard travel, the primary Use Glove click and the resolved stadium. Its
+//! points are the selected 1920 × 1080 match study's, as `design_point` scales them.
 use crate::{
     buy_round::{self, purchase},
     checks::{Bounds, CONTROL_PAPER, GOLD, Part, design_point, design_rect, pixel, same_within},

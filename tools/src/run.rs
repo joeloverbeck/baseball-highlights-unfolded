@@ -243,7 +243,8 @@ impl Run<'_> {
     }
 }
 
-/// End `seats` in reverse order of opening, as the Python harness's `ExitStack` did.
+/// End `seats` in reverse order of opening. The Python harness's `ExitStack` defined
+/// this order (`scripts/native_*.py`, readable at commit `ca9a65f`).
 pub fn quit_all(mut seats: Vec<ManagerSeat>) -> Result<()> {
     while let Some(seat) = seats.pop() {
         seat.quit()?;

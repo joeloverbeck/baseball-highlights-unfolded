@@ -2,9 +2,9 @@
 //! manager seats and the Dugout rail, with the SF On Deck substitution and the NY
 //! blind Lineup substitution.
 //!
-//! Ported from `scripts/native_pinch_hit.py`, which defined what is checked. SF's
-//! points come from [`OpeningDesk`] and NY's from the 1920 × 1080 match study, never
-//! from the game's layout code.
+//! Python's `scripts/native_pinch_hit.py`, readable at commit `ca9a65f`, defined what
+//! is checked. SF's points come from [`OpeningDesk`] and NY's from the 1920 × 1080
+//! match study, never from the game's layout code.
 use crate::{
     buy_round::Team,
     checks::{GOLD as CONTROL_GOLD, Part, design_point, more_colours_than},

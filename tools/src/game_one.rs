@@ -2,10 +2,11 @@
 //! manager seats: the full route, `--opening`, `--save-case`, `--extra-inning`,
 //! `--long-extra-inning` and, in [`earned`], the earned Buy Rounds.
 //!
-//! Ported from `scripts/native_game_one.py` (deleted in #131), which defined what is
-//! checked. The desk layout comes from [`OpeningDesk`], an independent reading of the
-//! accepted design review, never from the game's layout code; the regulation and Save
-//! desks are the match study's, as the Glove and stadium routes read it.
+//! Python's `scripts/native_game_one.py`, deleted in #131 and readable at commit
+//! `ca9a65f`, defined what is checked. The desk layout comes from [`OpeningDesk`], an
+//! independent reading of the accepted design review, never from the game's layout
+//! code; the regulation and Save desks are the match study's, as the Glove and stadium
+//! routes read it.
 use crate::{
     buy_round::position,
     buy_round::{Chooser, Click, Team},

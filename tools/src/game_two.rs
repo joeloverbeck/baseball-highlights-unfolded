@@ -2,13 +2,13 @@
 //! buy order through Foxx's Glove against Maris, replayed through both manager seats
 //! and then through the ordinary X11 window at 1080 × 720 and 3840 × 2160.
 //!
-//! Ported from `scripts/native_game_two.py`, which defined what is checked: the
-//! waiting manager's read-only order page, both purchases and demotions, the public
-//! Dugouts, Game 2's private hands, both Glove previews and the committed field
-//! through the seats; then every control the seats pressed, pressed again in the
+//! Python's `scripts/native_game_two.py`, readable at commit `ca9a65f`, defined what is
+//! checked: the waiting manager's read-only order page, both purchases and demotions,
+//! the public Dugouts, Game 2's private hands, both Glove previews and the committed
+//! field through the seats; then every control the seats pressed, pressed again in the
 //! window at the point the frame shows it, with the save's digest after each and the
-//! final saves byte for byte. Its colours, fractions and bands are that route's and
-//! its imports'; nothing comes from the game's layout.
+//! final saves byte for byte. Its colours, fractions and bands are that route's and its
+//! imports'; nothing comes from the game's layout.
 use crate::{
     buy_round::{self, Chooser, Click, FIXTURE, MODE, SIZES, TITLE, Team, position, purchase},
     checks::{Bounds, GOLD, Part, pixel, point, same_within, scale},

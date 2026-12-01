@@ -3,9 +3,9 @@
 //! both manager seats and then the desktop, choice by choice, with resume, the
 //! first demotion reopened (and, after the extras, recovered) and the Scorebook.
 //!
-//! Ported from `scripts/native_game_one.py`'s `earned_buy_managers`,
-//! `earned_demotion` and `earned_buy_desktop` (deleted in #131), which defined what
-//! is checked. Each Python lambda is one part, `ready`.
+//! Python's `scripts/native_game_one.py`'s `earned_buy_managers`,
+//! `earned_demotion` and `earned_buy_desktop`, readable at commit `ca9a65f`, defined what is
+//! checked. Each Python lambda is one part, `ready`.
 use super::{
     CHOICES, Late, TEAMS, Window, activate, client, desktop_save, each, late_extra_managers,
     publish, read_save_checkpoint, restore_save_checkpoint, write_save_checkpoint,

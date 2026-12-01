@@ -43,7 +43,8 @@ fn grab(
 /// The window every launch opens before a route resizes it.
 pub const GAME_SIZE: (u32, u32) = (1280, 800);
 
-/// Run xdotool, as the Python harness did, refusing a call that takes over five seconds.
+/// Run xdotool, refusing a call that takes over five seconds. The Python harness
+/// defined this (`scripts/native_*.py`, readable at commit `ca9a65f`).
 pub fn xdotool(args: &[&str]) -> Result<String> {
     let output = run(Command::new("xdotool").args(args), Duration::from_secs(5))?;
     if !output.status.success() {

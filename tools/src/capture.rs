@@ -7,7 +7,7 @@
 //! never written; the app runs on a scratch copy and the copy must stay unchanged
 //! unless `--allow-change` is given.
 //!
-//! Ported from `scripts/native_capture.py`, which defined what it does.
+//! Python's `scripts/native_capture.py`, readable at commit `ca9a65f`, defined what it does.
 use crate::{
     checks::{Part, more_colours_than, round, scale},
     desktop::{self, Desktop, Launch},
@@ -51,6 +51,7 @@ pub struct Args {
     /// Client size such as 1080x720; repeat for several (default 1080x720)
     #[arg(long, value_parser = size)]
     size: Vec<(u32, u32)>,
+    /// The seat whose window to open
     #[arg(long, default_value = "sf", value_parser = ["sf", "ny"])]
     seat: String,
     /// Client pixel X,Y to click after the first capture; repeatable, one --size only

@@ -2,9 +2,9 @@
 //! the only available actions, through both manager seats and, unless
 //! `--seats-only`, the ordinary X11 window at 1080 × 720 and 3840 × 2160.
 //!
-//! Ported from `scripts/native_purchase_order.py`, which defined what is checked: the
-//! fixture's public revenue ledger, the chooser's two actions, an unchanged save while
-//! the page is hovered and clicked, and the saved first buyer.
+//! Python's `scripts/native_purchase_order.py`, readable at commit `ca9a65f`, defined
+//! what is checked: the fixture's public revenue ledger, the chooser's two actions, an
+//! unchanged save while the page is hovered and clicked, and the saved first buyer.
 use crate::{
     buy_round::{self, Team, position},
     checks::{GOLD, Part, more_colours_than, pixel, point},

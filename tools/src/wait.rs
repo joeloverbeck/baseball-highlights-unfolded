@@ -9,7 +9,8 @@ use std::{
 };
 use unfolded_dev_tools::process::{check_interrupt, pause};
 
-/// The Python harness's default wait.
+/// The default wait, which the Python harness defined (`scripts/native_*.py`,
+/// readable at commit `ca9a65f`).
 pub const TIMEOUT: Duration = Duration::from_secs(12);
 const POLL: Duration = Duration::from_millis(150);
 

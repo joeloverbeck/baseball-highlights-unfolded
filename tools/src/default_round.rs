@@ -4,9 +4,9 @@
 //! demotion, resumes it and demotes; then NY signs Maris, demotes and finishes, the
 //! round completes with five cards in each Dugout, and Round history opens.
 //!
-//! Ported from `scripts/native_buy_round.py`, which defined what is checked: the
-//! points, colours, cards, balances and messages are that route's, and its readings
-//! of the market and the demotion board come from `native_market.py` and
+//! Python's `scripts/native_buy_round.py`, readable at commit `ca9a65f`, defined what
+//! is checked: the points, colours, cards, balances and messages are that route's, and
+//! its readings of the market and the demotion board come from `native_market.py` and
 //! `native_signing.py`. Nothing comes from the game's layout.
 use crate::{
     buy_round::{MODE, TITLE, Team, payload, position},

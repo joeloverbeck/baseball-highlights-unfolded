@@ -2,12 +2,12 @@
 //! through both manager interfaces, the seats and the ordinary X11 window at
 //! 1080 × 720 and 3840 × 2160.
 //!
-//! Ported from `scripts/native_signing.py`, which defined what is checked: Foxx's
-//! signing and Maris's refill, the exact demotion by pointer and keyboard, the
-//! refusals of a waiting seat, an ineligible card, a repeated demotion and a stale
-//! signing, the round history, recovery of a pending demotion with its Scorecard
-//! help, the face-down piles and the $2 expiry. The colours, bands, pile midpoints
-//! and thresholds are that route's; nothing comes from the game's layout.
+//! Python's `scripts/native_signing.py`, readable at commit `ca9a65f`, defined what is
+//! checked: Foxx's signing and Maris's refill, the exact demotion by pointer and
+//! keyboard, the refusals of a waiting seat, an ineligible card, a repeated demotion
+//! and a stale signing, the round history, recovery of a pending demotion with its
+//! Scorecard help, the face-down piles and the $2 expiry. The colours, bands, pile
+//! midpoints and thresholds are that route's; nothing comes from the game's layout.
 use crate::{
     buy_round::{self, MODE, SIZES, TITLE, Team, new_position, position},
     checks::{Bounds, CONTROL_PAPER, GOLD, Part, round, same_within, scale},

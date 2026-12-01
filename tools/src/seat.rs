@@ -67,7 +67,8 @@ impl Transcript {
     }
 }
 
-/// The game's manager-seat command for `seat`, as the Python harness launched it.
+/// The game's manager-seat command for `seat`. The Python harness defined it
+/// (`scripts/native_*.py`, readable at commit `ca9a65f`).
 pub fn command(
     executable: &Path,
     save: &Path,

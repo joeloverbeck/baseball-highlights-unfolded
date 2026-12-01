@@ -2,9 +2,9 @@
 //! Game 2 from the completed Expert Buy Round, through both manager seats and, unless
 //! `--seats-only`, the ordinary X11 window at 1080 × 720 and 3840 × 2160.
 //!
-//! Ported from `scripts/native_game_start.py`, which defined what is checked: the
-//! fixture's remaining public Dugout cards and drawn hands, a read-only Dugout
-//! inspection, Start Game 2 offered only to SF, and one committed game start.
+//! Python's `scripts/native_game_start.py`, readable at commit `ca9a65f`, defined what
+//! is checked: the fixture's remaining public Dugout cards and drawn hands, a read-only
+//! Dugout inspection, Start Game 2 offered only to SF, and one committed game start.
 use crate::{
     buy_round::{self, FIXTURE, HANDS, position, purchase},
     checks::{PANEL_COLOUR, Part, pixel, point},

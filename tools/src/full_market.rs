@@ -3,11 +3,11 @@
 //! refill is beyond the old art set, and the refusal of a changed or missing card
 //! collection.
 //!
-//! Ported from `scripts/native_full_market.py`, which defined what is checked: each
-//! page's six offers at their printed names, prices and marks, each native face
-//! against its audited front, Belanger's signing and Trout's same-slot refill on
-//! page 2, the completed Buy Round, and the four collection refusals. The face
-//! comparison, its size and its threshold are that route's; nothing comes from the
+//! Python's `scripts/native_full_market.py`, readable at commit `ca9a65f`, defined what
+//! is checked: each page's six offers at their printed names, prices and marks, each
+//! native face against its audited front, Belanger's signing and Trout's same-slot
+//! refill on page 2, the completed Buy Round, and the four collection refusals. The
+//! face comparison, its size and its threshold are that route's; nothing comes from the
 //! game's layout.
 use crate::{
     buy_round::{SIZES, TITLE, Team, position},

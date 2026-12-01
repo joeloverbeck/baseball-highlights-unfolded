@@ -1,11 +1,12 @@
 //! `scripts/native-buy-round --market`: read the Press Box's six offers through the
 //! manager seat and the ordinary X11 window at 1080 × 720 and 3840 × 2160.
 //!
-//! Ported from `scripts/native_market.py`, which defined what is checked: six stable
-//! offers at their printed prices, help beside each face across a non-committing gap,
-//! pointer and keyboard travel between a face, its help and its Sign action, the
-//! unaffordable $7 offer without one, and one explicit purchase. The colours and the
-//! bands searched beneath a face are that route's; nothing comes from the game's layout.
+//! Python's `scripts/native_market.py`, readable at commit `ca9a65f`, defined what is
+//! checked: six stable offers at their printed prices, help beside each face across a
+//! non-committing gap, pointer and keyboard travel between a face, its help and its
+//! Sign action, the unaffordable $7 offer without one, and one explicit purchase. The
+//! colours and the bands searched beneath a face are that route's; nothing comes from
+//! the game's layout.
 use crate::{
     buy_round::{self, MODE, SIZES},
     checks::{Bounds, GOLD, Part, first_failure, pixel, round, scale},
