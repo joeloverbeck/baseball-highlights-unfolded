@@ -13,9 +13,10 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 
-/// The command line. Long options behave as argparse's did on the Python routes, in
-/// every route: a unique prefix names its flag, an ambiguous one is refused, and a
-/// repeated option keeps its last value.
+/// The command line. Long options behave as argparse's did on the Python routes: a
+/// unique prefix names its flag, an ambiguous one is refused, and a repeated option
+/// keeps its last value. The settings are global, so the camera route, which was never
+/// Python, accepts prefixes too.
 #[derive(Parser)]
 #[command(
     name = "baseball-tools",
