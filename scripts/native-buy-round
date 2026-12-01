@@ -28,12 +28,12 @@ if [ "${1-}" = --game-two ]; then
     rust game-two 4096x2304 "$@"
 elif [ "${1-}" = --runner-targets ]; then
     shift
-    script=scripts/native_runner_targets.py
-    screen=4096x2304x24
+    # The Rust harness (#132) replaces scripts/native_runner_targets.py here.
+    rust runner-targets 4096x2304 "$@"
 elif [ "${1-}" = --pinch-hit ]; then
     shift
-    script=scripts/native_pinch_hit.py
-    screen=4096x2304x24
+    # The Rust harness (#133) replaces scripts/native_pinch_hit.py here.
+    rust pinch-hit 4096x2304 "$@"
 elif [ "${1-}" = --game-one ]; then
     shift
     script=scripts/native_game_one.py

@@ -196,7 +196,9 @@ fn the_fresh_opening_needs_its_readings_and_set_on_deck_disabled() {
 #[test]
 fn the_extra_inning_desk_returns_pythons_points_at_every_size() {
     type Point = (i64, i64);
-    let expected: [((u32, u32), f64, f64, [Point; 3], Point, Point, [Point; 3]); 5] = [
+    /// A size, the desk and field widths, faces, Commit, Pinch hit and outlines.
+    type Desk = ((u32, u32), f64, f64, [Point; 3], Point, Point, [Point; 3]);
+    let expected: [Desk; 5] = [
         (
             (1080, 720),
             1080.0,

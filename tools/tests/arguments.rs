@@ -312,28 +312,56 @@ fn without_a_display_the_full_game_one_route_and_save_cases_say_how_to_launch() 
     }
 }
 
+/// `--pinch-hit` takes `--assets`, `--executable` and `--replay-from EVIDENCE`.
+#[test]
+fn pinch_hit_takes_only_the_python_routes_flags() {
+    assert!(refuse(&["pinch-hit", "--size", "1080x720"]).contains("unexpected argument '--size'"));
+    assert!(
+        refuse(&["pinch-hit", "--replay-from"])
+            .contains("a value is required for '--replay-from <EVIDENCE>'")
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args([
+            "pinch-hit",
+            "--replay-from",
+            "x",
+            "--executable",
+            "/bin/true",
+        ])
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Launch through scripts/native-buy-round --pinch-hit to start the isolated display.\n"
+    );
+}
+
 #[test]
 fn an_unknown_route_is_refused() {
     assert!(refuse(&["--game-one"]).contains("unexpected argument '--game-one'"));
 }
 
-/// The message a route gives, and its exit status 1, when run without the display
-/// its launcher starts.
-fn without_a_display(route: &str) -> String {
+/// The message a route given `extra` prints, before anything else, and its exit
+/// status 1, when run without the display its launcher starts.
+fn without_a_display(route: &str, extra: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
         .args([route, "--executable", "/bin/true"])
+        .args(extra)
         .env_remove("DISPLAY")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1), "{route}");
+    assert!(output.stdout.is_empty(), "{route}");
     String::from_utf8(output.stderr).unwrap()
 }
 
 #[test]
 fn without_a_display_each_route_says_how_to_launch() {
-    for route in ["order", "market", "signing", "names"] {
+    for route in ["order", "market", "signing", "names", "runner-targets"] {
         assert_eq!(
-            without_a_display(route),
+            without_a_display(route, &[]),
             format!(
                 "Launch through scripts/native-buy-round --{route} to start the isolated display.\n"
             )
@@ -344,7 +372,28 @@ fn without_a_display_each_route_says_how_to_launch() {
 #[test]
 fn without_a_display_the_default_buy_round_says_how_to_launch() {
     assert_eq!(
-        without_a_display("buy-round"),
+        without_a_display("buy-round", &[]),
         "Launch through scripts/native-buy-round to start the isolated display.\n"
+    );
+}
+
+#[test]
+fn runner_targets_takes_only_the_python_routes_flags() {
+    assert!(
+        refuse(&["runner-targets", "--size", "1080x720"]).contains("unexpected argument '--size'")
+    );
+    assert!(refuse(&["runner-targets", "--assets"]).contains("a value is required for '--assets"));
+    assert!(
+        refuse(&["runner-targets", "--keyboard-only", "extra"])
+            .contains("unexpected argument 'extra'")
+    );
+}
+
+/// Python checks the display first with `--keyboard-only` too.
+#[test]
+fn without_a_display_the_keyboard_only_runner_targets_says_how_to_launch() {
+    assert_eq!(
+        without_a_display("runner-targets", &["--keyboard-only"]),
+        "Launch through scripts/native-buy-round --runner-targets to start the isolated display.\n"
     );
 }

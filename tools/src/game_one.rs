@@ -8,16 +8,17 @@
 //! review, never from the game's layout code; the regulation and Save desks are the
 //! match study's, as the Glove and stadium routes read it.
 use crate::{
-    buy_round::{self, Chooser, Click, Inputs, Replay, Run, Team, at, last, list, plain},
-    buy_round::{position, quit_all, text},
-    checks::same_within,
-    checks::{Bounds, Part, design_point, first_failure, more_colours_than, pixel, round},
+    buy_round::{self, Chooser, Click, Inputs, Replay, Run, Team, Wording, at, last, list},
+    buy_round::{plain, position, quit_all, text},
+    checks::{Bounds, CONTROL_PAPER as SCOREBOOK_PAPER, Part, design_point, first_failure},
+    checks::{more_colours_than, pixel, round, same_within},
     desktop::{Desktop, GAME_SIZE},
     game_two::controls_json,
-    glove::{self, HitBox, OUTCOME_PAPER as SCOREBOOK_PAPER, no_choices, pawn_at, review},
+    glove::{self, HitBox, no_choices, pawn_at, review},
     market::{FaceBox, HELP_ROWS, PAPER},
-    pillow,
+    pillow::{self, getpixel},
     seat::{self, ManagerSeat, Target, Transcript, listed, python_json, revision, truthy},
+    source,
     stadium::{BOARD, SIZES, action_span, check_park, faces_visible, geometry, harbor_rendered},
     wait::{self, TIMEOUT, wait_for},
 };
@@ -73,6 +74,25 @@ fn client_size(text: &str) -> Result<(u32, u32), String> {
     })
 }
 
+/// What game one's replay records and compares: its manifest and the earlier evidence,
+/// worded as Python's were. Python launched the game that evidence retained.
+pub fn inputs<'a>(manifest: &'a Path, replay_from: Option<&'a Path>) -> Inputs<'a> {
+    Inputs::Retained {
+        manifest,
+        replay_from,
+        wording: &WORDING,
+        reuse_game: true,
+    }
+}
+
+/// Python's game-one replay messages.
+const WORDING: Wording = Wording {
+    missing_prefix: "Missing game-one input digests in",
+    mismatch: "Replay evidence requires the recorded executable and asset manifest. \
+               Run the case without --replay-from to record fresh manager evidence.",
+    changed: "The executable and collection manifest must stay fixed throughout the replay",
+};
+
 /// What the manager seats recorded for the desktop to replay: Python's `OpeningReplay`.
 pub struct OpeningReplay {
     pub initial_position: Value,
@@ -116,12 +136,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         chosen.iter().map(|size| size.0).max().unwrap_or_default(),
         chosen.iter().map(|size| size.1).max().unwrap_or_default(),
     );
-    let assets = args
-        .assets
-        .unwrap_or_else(|| PathBuf::from("local/issue-43/assets"));
-    let assets = assets
-        .canonicalize()
-        .or_else(|_| std::path::absolute(&assets))?;
+    let assets = source::collection(args.assets.as_deref())?;
     let manifest = assets.join("SHA256SUMS");
     let replay = Replay {
         launcher: LAUNCHER,
@@ -131,7 +146,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         assets: Some(&assets),
     };
     let earlier = args.replay_from.as_deref();
-    let inputs = Inputs::Retained(&manifest, earlier);
+    let inputs = inputs(&manifest, earlier);
     // Python's `max(largest, GAME_SIZE)` compares the tuples, not each axis.
     let minimum = if focused {
         largest.max(GAME_SIZE)
@@ -873,14 +888,6 @@ impl OpeningDesk {
     }
 }
 
-/// Pillow's `getpixel`: a negative coordinate counts from the far edge, and a point
-/// off the frame fails, as its `IndexError` did.
-fn at_point(image: &RgbImage, (x, y): (i64, i64)) -> Result<[u8; 3]> {
-    let (width, height) = image.dimensions();
-    let wrap = |value: i64, extent: u32| value + if value < 0 { i64::from(extent) } else { 0 };
-    pixel(image, (wrap(x, width), wrap(y, height))).context("image index out of range")
-}
-
 /// The columns `xs` of row `y` whose colour `matches`.
 fn columns(
     image: &RgbImage,
@@ -890,7 +897,7 @@ fn columns(
 ) -> Result<Vec<i64>> {
     let mut found = Vec::new();
     for x in xs {
-        if matches(at_point(image, (x, y))?) {
+        if matches(getpixel(image, (x, y))?) {
             found.push(x);
         }
     }
@@ -903,7 +910,7 @@ pub type Place = fn(&OpeningDesk) -> (i64, i64);
 /// Whether the frame shows `colour` at `place`. A predicate has no error to give, so
 /// a point off the frame never matches: a wait times out and a reading fails.
 fn shows(image: &RgbImage, place: Place, colour: [u8; 3]) -> bool {
-    at_point(image, place(&OpeningDesk::new(image.dimensions()))).is_ok_and(|seen| seen == colour)
+    getpixel(image, place(&OpeningDesk::new(image.dimensions()))).is_ok_and(|seen| seen == colour)
 }
 
 const SET_ON_DECK: Place = |desk| desk.footer(713, 669);
@@ -1041,7 +1048,7 @@ pub fn check_home_marker(image: &RgbImage, home: Team, name: &str) -> Result<()>
     for x in left..right {
         let (mut ink, mut pale, mut gold) = (false, 0, 0);
         for y in top..bottom {
-            let colour = at_point(image, (x, y))?;
+            let colour = getpixel(image, (x, y))?;
             let distance: i32 = (0..3)
                 .map(|i| (i32::from(colour[i]) - i32::from(HEADER[i])).abs())
                 .sum();
@@ -1123,7 +1130,7 @@ pub fn buy_help_rows(image: &RgbImage, desk: &OpeningDesk) -> Result<Vec<HelpRow
     let (_, end) = desk.buy_rail(823, BUY_HELP_SPAN.1);
     let mut rows: Vec<HelpRow> = Vec::new();
     for y in start..end {
-        let paper = at_point(image, (x, y))?;
+        let paper = getpixel(image, (x, y))?;
         if !HELP_ROWS.contains(&paper) {
             continue;
         }
@@ -1297,12 +1304,6 @@ fn index_of(view: &Value, pointer: &str, identity: &str) -> Result<usize> {
         }
     }
     bail!("{identity} is not in {pointer}")
-}
-
-/// Python's `play` through game one's `activate`: inspect `identity`, then play it.
-fn play_card(seat: &mut ManagerSeat, identity: &str) -> Result<Value> {
-    activate(seat, Target::Component(&format!("inspect-{identity}")))?;
-    activate(seat, Target::Choice(&format!("play-{identity}")))
 }
 
 /// The fresh seed-0 desktop: its rendered opening, with the Home marker after NY's
@@ -1679,7 +1680,7 @@ pub fn tied_regulation(run: &Run, root: &Path, home_reserves: bool) -> Result<Ve
     let closer = if home_reserves { 51 } else { 50 };
     for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, closer)] {
         for (seat, serial) in seats.iter_mut().zip([sf, ny]) {
-            play_card(seat, &format!("ST-{serial:03}"))?;
+            seat.play(&format!("ST-{serial:03}"), activate)?;
             let reply = seat.observe()?;
             let decision = at(&reply, "/observation/decision")?;
             if !truthy(decision) {
@@ -2016,7 +2017,7 @@ fn capture_result(
             (DISABLED, "disabled")
         };
         ensure!(
-            at_point(&image, desk.pinch_hit())? == expected,
+            getpixel(&image, desk.pinch_hit())? == expected,
             "Pinch hit must be {offered} with {identity} selected"
         );
     }
@@ -2241,7 +2242,7 @@ pub fn check_save_projections(image: &RgbImage, action_top: f64) -> Result<()> {
         let (_, limit) = design_point(size, 0.0, action_top);
         let mut bottom = top - 1;
         for y in top..limit {
-            if at_point(image, (edge_x, y))? == SCOREBOOK_PAPER {
+            if getpixel(image, (edge_x, y))? == SCOREBOOK_PAPER {
                 bottom = y;
             }
         }

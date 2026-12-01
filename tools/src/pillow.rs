@@ -3,6 +3,35 @@
 //! bilinear and bicubic filters (`Resample.c`), and Python's own float `sum`, which
 //! `ImageStat` readings go through.
 use image::RgbImage;
+use std::collections::HashSet;
+
+/// Pillow's `getpixel`: a negative coordinate counts from the far edge, and a point
+/// off the frame fails, as its `IndexError` did.
+pub fn getpixel(image: &RgbImage, (x, y): (i64, i64)) -> anyhow::Result<[u8; 3]> {
+    let (width, height) = image.dimensions();
+    let wrap = |value: i64, extent: u32| value + if value < 0 { i64::from(extent) } else { 0 };
+    crate::checks::pixel(image, (wrap(x, width), wrap(y, height)))
+        .ok_or_else(|| anyhow::anyhow!("image index out of range"))
+}
+
+/// Pillow's `image.crop(box).getcolors(most)`: the colours in `box`, black where it
+/// leaves the frame, or nothing when there are more than `most` of them.
+pub fn getcolors(
+    image: &RgbImage,
+    (left, top, right, bottom): (i64, i64, i64, i64),
+    most: usize,
+) -> Option<HashSet<[u8; 3]>> {
+    let mut colours = HashSet::new();
+    for y in top..bottom {
+        for x in left..right {
+            colours.insert(crate::checks::pixel(image, (x, y)).unwrap_or([0, 0, 0]));
+            if colours.len() > most {
+                return None;
+            }
+        }
+    }
+    Some(colours)
+}
 
 /// Pillow's `image.crop(box)`, black outside the frame.
 pub fn crop(image: &RgbImage, (left, top, right, bottom): (i64, i64, i64, i64)) -> RgbImage {
