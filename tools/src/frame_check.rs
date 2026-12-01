@@ -46,7 +46,8 @@ fn expand(pattern: &str) -> String {
     }
 }
 
-fn matches(pattern: &str) -> Result<Vec<PathBuf>> {
+/// The files `pattern` matches, sorted, with `~` expanded.
+pub(crate) fn matches(pattern: &str) -> Result<Vec<PathBuf>> {
     let options = glob::MatchOptions {
         require_literal_leading_dot: true,
         ..Default::default()
@@ -57,6 +58,78 @@ fn matches(pattern: &str) -> Result<Vec<PathBuf>> {
         .collect::<Vec<_>>();
     paths.sort();
     Ok(paths)
+}
+
+/// Why a retained capture is left out: its evidence has no traceable commit, it was
+/// built before `--since`'s commit, or a sidecar marks it stale.
+pub(crate) enum Skip {
+    Unknown,
+    Before(String),
+    Stale(String),
+}
+
+impl Skip {
+    /// The capture's place in [`Skip::counts`]' lines.
+    pub(crate) fn index(&self) -> usize {
+        match self {
+            Self::Unknown => 0,
+            Self::Before(_) => 1,
+            Self::Stale(_) => 2,
+        }
+    }
+
+    /// Why `path` was skipped, as `--list-skipped` names it.
+    fn line(&self, path: &Path) -> String {
+        let path = path.display();
+        match self {
+            Self::Unknown => format!("skip     {path} (built from an unknown source)"),
+            Self::Before(commit) => format!("skip     {path} (built from {commit})"),
+            Self::Stale(reason) => format!("skip     {path} (marked stale: {reason})"),
+        }
+    }
+
+    /// `path`'s reason to be left out, if any, with `since` the oldest commit to read.
+    pub(crate) fn of(path: &Path, since: Option<&str>) -> Result<Option<Self>> {
+        if let Some(reason) = stale(path)? {
+            return Ok(Some(Self::Stale(reason)));
+        }
+        Ok(match source::built_from(path) {
+            None => Some(Self::Unknown),
+            Some(commit) if since.is_some_and(|since| !source::descends(&commit, since)) => {
+                Some(Self::Before(commit))
+            }
+            Some(_) => None,
+        })
+    }
+
+    /// One line per nonzero count of skipped captures, by reason, after `since`.
+    pub(crate) fn counts(skipped: [usize; 3], since: Option<&str>) -> Vec<String> {
+        let before = format!("built before {}", since.unwrap_or_default());
+        let reasons = ["built from an unknown source", &before, "marked stale"];
+        skipped
+            .into_iter()
+            .zip(reasons)
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, reason)| {
+                let captures = if count == 1 { "capture" } else { "captures" };
+                format!("skip     {count} {captures} {reason}")
+            })
+            .collect()
+    }
+}
+
+/// The reason in `path`'s `<capture>.stale` sidecar, which marks a retained capture
+/// that shows the wrong frame for its name: a stale frame an older check let through.
+fn stale(path: &Path) -> Result<Option<String>> {
+    let mut sidecar = path.as_os_str().to_owned();
+    sidecar.push(".stale");
+    match std::fs::read_to_string(&sidecar) {
+        Ok(reason) => Ok(Some(reason.trim().to_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => {
+            Err(error).with_context(|| format!("Cannot read {}", Path::new(&sidecar).display()))
+        }
+    }
 }
 
 fn first_failure(check: &checks::FrameCheck, path: &Path) -> Result<Option<&'static str>> {
@@ -98,25 +171,19 @@ pub fn run(args: Args) -> Result<ExitCode> {
         }
     }
     let mut wrong = 0;
-    // Captures skipped because their evidence has no traceable commit, and because
-    // it was built before `--since`.
-    let mut skipped = [0usize; 2];
+    let since = args.since.as_deref();
+    // Skipped captures, counted by [`Skip`] reason.
+    let mut skipped = [0usize; 3];
     for (expected, patterns) in [("accept", &args.accept), ("reject", &args.reject)] {
         let mut graded = 0;
         for pattern in patterns {
             for path in matches(pattern)? {
-                let commit = source::built_from(&path);
-                let since = args.since.as_deref();
-                match &commit {
-                    Some(commit) if since.is_none_or(|since| source::descends(commit, since)) => {}
-                    _ => {
-                        skipped[usize::from(commit.is_some())] += 1;
-                        if args.list_skipped {
-                            let source = commit.as_deref().unwrap_or("an unknown source");
-                            println!("skip     {} (built from {source})", path.display());
-                        }
-                        continue;
+                if let Some(skip) = Skip::of(&path, since)? {
+                    skipped[skip.index()] += 1;
+                    if args.list_skipped {
+                        println!("{}", skip.line(&path));
                     }
+                    continue;
                 }
                 let failed = first_failure(check, &path)?;
                 let verdict = if failed.is_none() { "accept" } else { "reject" };
@@ -136,15 +203,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
         }
     }
     if !args.list_skipped {
-        let before = format!("built before {}", args.since.as_deref().unwrap_or_default());
-        for (count, reason) in skipped
-            .into_iter()
-            .zip(["built from an unknown source", &before])
-        {
-            if count > 0 {
-                let captures = if count == 1 { "capture" } else { "captures" };
-                println!("skip     {count} {captures} {reason} (--list-skipped names them)");
-            }
+        for line in Skip::counts(skipped, since) {
+            println!("{line} (--list-skipped names them)");
         }
     }
     if wrong == 0 {

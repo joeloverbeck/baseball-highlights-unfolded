@@ -137,7 +137,7 @@ fn roster(
         .iter()
         .find(|revenue| revenue.seat == seat)
         .map_or(0, |r| r.total);
-    let signings = view.events.iter().filter_map(|event| match *event {
+    let mut signings = view.events.iter().filter_map(|event| match *event {
         Event::Signed {
             seat: owner,
             card,
@@ -147,7 +147,9 @@ fn roster(
         _ => None,
     });
     let spent: u8 = signings.clone().map(|(_, paid)| paid).sum();
-    let latest = signings.last().and_then(|(card, _)| Player::describe(card));
+    let latest = signings
+        .next_back()
+        .and_then(|(card, _)| Player::describe(card));
     let demotions: Vec<_> = view
         .events
         .iter()

@@ -242,7 +242,7 @@ pub fn check_price_badges(market: &RgbImage) -> Result<()> {
         let last = columns(market, start..end, row, |colour| colour == PRICE)?;
         ensure!(
             last.last()
-                .is_some_and(|last| end - last - 1 >= round(12.0 * desk.scale) - 1),
+                .is_some_and(|last| end - last > round(12.0 * desk.scale) - 1),
             "The price badge must clear the deck panel and the lower-row tooltip"
         );
     }
@@ -252,7 +252,7 @@ pub fn check_price_badges(market: &RgbImage) -> Result<()> {
         .last()
         .context("The hovered face shows no outline")?;
     ensure!(
-        price_left - outline - 1 >= round(2.0 * desk.scale) - 1,
+        price_left - outline > round(2.0 * desk.scale) - 1,
         "The price badge must also clear the hovered face's outline"
     );
     Ok(())

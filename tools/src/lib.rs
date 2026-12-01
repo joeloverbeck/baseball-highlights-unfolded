@@ -23,6 +23,7 @@ pub mod names;
 pub mod order;
 pub mod pillow;
 pub mod pinch_hit;
+pub mod pixels;
 pub mod play_two_seats;
 pub mod run;
 pub mod runner_targets;

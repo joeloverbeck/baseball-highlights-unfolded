@@ -15,7 +15,7 @@ step() {
 step "Refuse tracked Python files" scripts/no-python
 step "Check formatting" cargo fmt --all --check
 step "Test game rules, saves, and repository data" cargo test --locked --no-default-features
-step "Typecheck the Ubuntu app" cargo check --locked --all-targets
+step "Lint and typecheck the Ubuntu app and the harness" cargo clippy --locked --workspace --all-targets -- -D warnings
 step "Test tabletop input, labels, and playback" cargo test --locked --bin baseball-highlights-unfolded
 step "Test the native smoke harness" cargo test --locked -p baseball-tools
 

@@ -6,6 +6,9 @@ rust-version = "1.100.0"
 publish = false
 license = "MIT"
 
+[lints]
+workspace = true
+
 # The native smoke harness (#115). It may use the rules library to set up seeded
 # positions, never the game's layout, presentation or tabletop code for what it checks.
 [dependencies]
