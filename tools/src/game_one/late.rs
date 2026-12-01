@@ -50,6 +50,22 @@ pub(super) const CHOICES: &str = "choices.json";
 /// settled after 3.58 s.
 const RECYCLE_AT_LEAST: Duration = Duration::from_millis(720 + 1300 + 240 + 720 - 250);
 
+/// How soon after a moment before NY's blind pinch hit was saved the 7–7 refill could
+/// end by itself, in wall time. The managers' route checks that the pinch hit recycles
+/// nothing and that the refill recycles SF's one Dugout card after one draw, SF's six
+/// played extras after two and NY's two Dugout cards after one. So the game's
+/// `extra_draws` plays, for SF, one deal (`DEAL`, 0.2 s), the Dugout's collection
+/// (`COLLECT`, 0.72 s), its one-card shuffle (`card_shuffle::duration`, 0.3 s) and
+/// settle (`SETTLE`, 0.24 s), one deal, the played extras' collection, their full
+/// shuffle (1.3 s) and settle, and one deal to `EXTRA_HAND_SIZE` (three). For NY it
+/// plays one deal, the Dugout's collection, a full shuffle and settle, and two deals.
+/// That is 6.98 s of game time; less one clamped frame, as for [`RECYCLE_AT_LEAST`],
+/// it leaves 6.73 s.
+const REFILL_AT_LEAST: Duration = Duration::from_millis(
+    200 + (720 + 300 + 240 + 200) + (720 + 1300 + 240 + 200) + 200 + (720 + 1300 + 240 + 2 * 200)
+        - 250,
+);
+
 /// Click Commit from hand at `point`, then wait until `save` holds `committed`.
 /// Returns when the last read of the earlier save began, or the moment before the
 /// click when the first read already found the commit. The game writes the save
@@ -91,38 +107,56 @@ fn skip_recycle(window: &Window, before_save: Instant) -> Result<()> {
     let id = window.desktop.window.to_string();
     window.desktop.key(&["--window", &id, "space"])?;
     let pressed = Instant::now();
-    let mut grabbed = pressed;
-    let settled = wait::capture_when(
-        &path,
+    let grabbed = settle_within(
+        window,
         PINCH_HIT_SETTLED,
         Some(&before),
-        false,
-        TIMEOUT,
-        || {
-            let frame = window.desktop.frame(window.size);
-            grabbed = Instant::now();
-            frame
-        },
-    );
-    // Kept for `scripts/frame-check` to reject, after the wait so that saving a large
-    // frame does not count against the recycle. A failed wait is reported first.
-    let kept = before.save(wait::before_path(&path));
-    settled?;
-    kept?;
-    let elapsed = grabbed - before_save;
-    ensure!(
-        elapsed < RECYCLE_AT_LEAST,
-        "The recycle settled {:.3} s after the commit, too late to show that Space ended it",
-        elapsed.as_secs_f64()
-    );
+        before_save,
+        RECYCLE_AT_LEAST,
+        "Space",
+    )?;
     println!(
         "Space settled the recycle {:.3} s after Space and within {:.3} s of the commit; \
          left alone it cannot settle before {:.3} s",
         (grabbed - pressed).as_secs_f64(),
-        elapsed.as_secs_f64(),
+        (grabbed - before_save).as_secs_f64(),
         RECYCLE_AT_LEAST.as_secs_f64()
     );
     Ok(())
+}
+
+/// Capture `settled` with `parts`, then require its frame grabbed within `limit` of
+/// `before_save`: left alone, the motion could not have ended that soon, so `cause`
+/// ended it. `before`, when given, is the frame grabbed just before the input; it must
+/// fail `parts` and is kept as `settled-before.png`. Returns when the settled frame
+/// was grabbed.
+fn settle_within(
+    window: &Window,
+    parts: &[Part],
+    before: Option<&RgbImage>,
+    before_save: Instant,
+    limit: Duration,
+    cause: &str,
+) -> Result<Instant> {
+    let path = window.path("settled");
+    let mut grabbed = Instant::now();
+    let settled = wait::capture_when(&path, parts, before, false, TIMEOUT, || {
+        let frame = window.desktop.frame(window.size);
+        grabbed = Instant::now();
+        frame
+    });
+    // Kept for `scripts/frame-check` to reject, after the wait so that saving a large
+    // frame does not count against the motion. A failed wait is reported first.
+    let kept = before.map_or(Ok(()), |before| before.save(wait::before_path(&path)));
+    settled?;
+    kept?;
+    let elapsed = grabbed - before_save;
+    ensure!(
+        elapsed < limit,
+        "The recycle settled {:.3} s after the commit, too late to show that {cause} ended it",
+        elapsed.as_secs_f64()
+    );
+    Ok(grabbed)
 }
 
 /// `--long-extra-inning case`: its manager checkpoint, fresh or copied from
@@ -253,6 +287,20 @@ pub(super) fn late_extra_managers(run: &Run, root: &Path, case: Late) -> Result<
                 == json!(["dugout", "played_extra_cards", "dugout"]),
             "The 7–7 draw must use both SF recycle pools and the NY Dugout"
         );
+        let recycles = Value::Array(recent.to_vec());
+        let blind = events
+            .iter()
+            .rev()
+            .find(|event| event["event"] == "pinch_hit");
+        ensure!(
+            blind.is_some_and(|event| event["seat"] == "new_york" && event["recycled"] == 0)
+                && each(&recycles, "", "/seat")?
+                    == json!(["san_francisco", "san_francisco", "new_york"])
+                && each(&recycles, "", "/count")? == json!([1, 6, 2])
+                && each(&recycles, "", "/drawn")? == json!([1, 2, 1]),
+            "The 7–7 refill must follow a blind pinch hit that recycles nothing and recycle \
+             1, 6 and 2 cards after drawing 1, 2 and 1, as REFILL_AT_LEAST assumes"
+        );
         if case == Late::Finish {
             extra_play(sf, "ST-006", Some("on-deck"))?;
             extra_play(ny, "ST-059", None)?;
@@ -324,7 +372,7 @@ fn late_extra_desktop(
                 window.desktop.raise()?;
                 let prefix = format!("{step:02}-{}-", team.name());
                 window.capture(&format!("{prefix}hand"), EXTRA_TICKET_READY)?;
-                select_extra(window, &save, team, card, &prefix)?;
+                select_extra(window, &save, team, card, &prefix, &[])?;
                 window
                     .desktop
                     .click(desk.at(desk.width - 130.0, 678.0), 1)?;
@@ -348,7 +396,7 @@ fn late_extra_desktop(
         };
         let window = open(team, 0)?;
         window.capture("before-recycle", EXTRA_TICKET_READY)?;
-        select_extra(&window, &save, team, card, "")?;
+        select_extra(&window, &save, team, card, "", &[])?;
         window
             .desktop
             .click(desk.at(desk.width - 338.0, 678.0), 1)?;
@@ -361,9 +409,31 @@ fn late_extra_desktop(
         )?;
         window.capture("in-progress", RECYCLE_IN_PROGRESS)?;
         if recycle {
-            // The legal ticket works while the face-down packets are moving.
-            select_extra(&window, &save, team, extra!("ST-059"), "")?;
-            window.capture("settled", RECYCLE_SETTLED)?;
+            // The legal ticket works while the face-down packets are moving, and
+            // selecting it ends the motion. The frame before the click shows the skip
+            // gold, so it already fails `RECYCLE_SETTLED`.
+            select_extra(
+                &window,
+                &save,
+                team,
+                extra!("ST-059"),
+                "in-motion-",
+                RECYCLE_IN_PROGRESS,
+            )?;
+            let grabbed = settle_within(
+                &window,
+                RECYCLE_SETTLED,
+                None,
+                before_save,
+                REFILL_AT_LEAST,
+                "selecting ST-059",
+            )?;
+            println!(
+                "Selecting ST-059 settled the refill within {:.3} s of the commit; \
+                 left alone it cannot settle before {:.3} s",
+                (grabbed - before_save).as_secs_f64(),
+                REFILL_AT_LEAST.as_secs_f64()
+            );
         } else {
             skip_recycle(&window, before_save)?;
         }
