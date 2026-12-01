@@ -6,9 +6,16 @@
 //! `--since` with the last commit that changed the layout. The lines and the exit
 //! status are those of `scripts/frame_check.py`, from which this is ported (deleted
 //! in #131).
+//!
+//! With `--baseline COMMIT`, it instead grades `--captures` with the check as built
+//! now and as built at `COMMIT`, and prints only the verdicts that changed.
+mod baseline;
+
 use crate::{checks, source};
 use anyhow::{Context, Result};
+use baseline::{Baseline, Verdict};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -30,6 +37,16 @@ pub struct Args {
     /// counting them
     #[arg(long)]
     list_skipped: bool,
+    /// Grade --captures with this check and with the check as built at COMMIT, and
+    /// print only the verdicts that changed
+    #[arg(long, value_name = "COMMIT", requires = "captures", conflicts_with_all = ["accept", "reject"])]
+    baseline: Option<String>,
+    /// An already built harness to compare with, in place of building --baseline
+    #[arg(long, value_name = "PATH", hide = true, requires = "captures", conflicts_with_all = ["accept", "reject", "baseline"])]
+    baseline_harness: Option<PathBuf>,
+    /// The captures --baseline compares; repeat for more
+    #[arg(long, value_name = "GLOB")]
+    captures: Vec<String>,
 }
 
 fn refuse(message: &str) -> Result<ExitCode> {
@@ -140,7 +157,11 @@ fn first_failure(check: &checks::FrameCheck, path: &Path) -> Result<Option<&'sta
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
-    if args.accept.is_empty() && args.reject.is_empty() {
+    let comparing = args.baseline.is_some() || args.baseline_harness.is_some();
+    if !comparing && !args.captures.is_empty() {
+        return refuse("--captures needs --baseline");
+    }
+    if !comparing && args.accept.is_empty() && args.reject.is_empty() {
         return refuse("give at least one --accept or --reject glob");
     }
     // Python's grader fails to import an unknown check: exit status 1, not a usage error.
@@ -153,6 +174,12 @@ pub fn run(args: Args) -> Result<ExitCode> {
         );
         return Ok(ExitCode::FAILURE);
     };
+    if let Some(harness) = &args.baseline_harness {
+        return compare(check, &args, &Baseline::supplied(harness));
+    }
+    if let Some(commit) = &args.baseline {
+        return compare(check, &args, &Baseline::build(commit)?);
+    }
     // A capture in both sets would grade WRONG in one of them though the check holds:
     // `*-dugout*.png` also matches `sf-dugout-before.png`.
     let mut accepted = std::collections::BTreeSet::new();
@@ -214,4 +241,87 @@ pub fn run(args: Args) -> Result<ExitCode> {
         println!("{wrong} wrong verdicts for {}.", args.check);
         Ok(ExitCode::FAILURE)
     }
+}
+
+/// `--baseline`: grade every capture `--captures` matches with `check` and with the
+/// baseline's check, and print each capture whose verdict changed. Holds, with exit
+/// status 0, when no verdict changed. Captures only one build grades are counted.
+fn compare(check: &checks::FrameCheck, args: &Args, baseline: &Baseline) -> Result<ExitCode> {
+    let since = args.since.as_deref();
+    let mut captures = BTreeSet::new();
+    for pattern in &args.captures {
+        captures.extend(matches(pattern)?);
+    }
+    let (before, now) = std::thread::scope(|scope| {
+        let before = scope.spawn(|| baseline.verdicts(&args.check, &args.captures, since));
+        let now = grade_all(check, &captures, args.list_skipped, since);
+        let before = before.join().expect("the baseline grading thread panicked");
+        Ok::<_, anyhow::Error>((before?, now?))
+    })?;
+    let mut changed = 0;
+    let mut both = 0;
+    for (path, verdict) in &now {
+        let Some(was) = before.get(path) else {
+            continue;
+        };
+        both += 1;
+        let path = path.display();
+        match (was, verdict) {
+            (None, Some(part)) => println!("changed  accept -> reject {path} (failed: {part})"),
+            (Some(part), None) => println!("changed  reject -> accept {path} (failed: {part})"),
+            _ => continue,
+        }
+        changed += 1;
+    }
+    let one = now.len() + before.len() - 2 * both;
+    if one > 0 {
+        let captures = if one == 1 { "capture" } else { "captures" };
+        println!("note     {one} {captures} graded by only one build");
+    }
+    let name = &baseline.name;
+    if both == 0 {
+        println!("No capture was graded by both builds of {}.", args.check);
+        Ok(ExitCode::FAILURE)
+    } else if changed == 0 {
+        println!(
+            "No verdict changed for {} since {name}: {both} graded.",
+            args.check
+        );
+        Ok(ExitCode::SUCCESS)
+    } else {
+        println!(
+            "{changed} of {both} verdicts changed for {} since {name}.",
+            args.check
+        );
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+/// `check`'s verdict on each of `captures` it does not skip, printing the skips as
+/// grading does.
+fn grade_all(
+    check: &checks::FrameCheck,
+    captures: &BTreeSet<PathBuf>,
+    list_skipped: bool,
+    since: Option<&str>,
+) -> Result<BTreeMap<PathBuf, Verdict>> {
+    let mut skipped = [0usize; 3];
+    let mut verdicts = BTreeMap::new();
+    for path in captures {
+        if let Some(skip) = Skip::of(path, since)? {
+            skipped[skip.index()] += 1;
+            if list_skipped {
+                println!("{}", skip.line(path));
+            }
+            continue;
+        }
+        let failed = first_failure(check, path)?.map(str::to_owned);
+        verdicts.insert(path.clone(), failed);
+    }
+    if !list_skipped {
+        for line in Skip::counts(skipped, since) {
+            println!("{line} (--list-skipped names them)");
+        }
+    }
+    Ok(verdicts)
 }
