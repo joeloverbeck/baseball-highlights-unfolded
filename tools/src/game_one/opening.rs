@@ -301,6 +301,10 @@ pub const READINGS: &[Part] = &[("readings", |image| {
 })];
 /// `settled_buy_help(…, lambda rows: not rows)`.
 pub const BUY_HELP_CLEARED: &[Part] = &[("no help", |image| help_count(image) == Some(0))];
+/// Escape closed an offer's help and left the Buy Row open (#104).
+pub const BUY_HELP_ESCAPED: &[Part] = &[BUY_ROW[0], BUY_HELP_CLEARED[0]];
+/// Escape with no help shown returned to the hand, the same card still chosen (#104).
+pub const HAND_AFTER_ESCAPE: &[Part] = &[ON_DECK_LIT[0], CHOSEN_OUTLINE];
 /// `settled_buy_help(…, len(rows) == 1)`, an offer without PH.
 pub const BUY_HELP_ONE_ROW: &[Part] = &[("one row", |image| help_count(image) == Some(1))];
 /// `settled_buy_help(…, len(rows) == 2)`, a pinch hitter.

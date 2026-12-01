@@ -721,7 +721,8 @@ fn replay_desktop(
         helps.insert(slot, shown);
     }
     // Keyboard focus reaches the same help. With nothing focused, the Buy Row's first
-    // Tab stops are its offers in slot order.
+    // Tab stops are its offers in slot order. Escape closes the focused offer's help
+    // and keeps the Buy Row open, and the next Tab opens the next offer's (#104).
     clear_buy_help()?;
     let last = expected
         .offers
@@ -730,9 +731,16 @@ fn replay_desktop(
     let slot = at(last, "/slot")?
         .as_i64()
         .context("An offer's slot is no number")?;
-    for _ in 0..slot {
+    for _ in 1..slot {
         window.key("Tab", Some("0.14"))?;
     }
+    window.settled_help("buy-help-keyboard-previous", BUY_HELP_SHOWN)?;
+    window.key("Escape", None)?;
+    window.settled_help("buy-help-escaped", BUY_HELP_ESCAPED)?;
+    // Idle focus and pointer keep it closed past the hover dwell.
+    pause(Duration::from_millis(500))?;
+    window.settled_help("buy-help-escaped-idle", BUY_HELP_ESCAPED)?;
+    window.key("Tab", Some("0.14"))?;
     let focused = window.settled_help("buy-help-keyboard", BUY_HELP_SHOWN)?;
     check_buy_help_fits(&focused, &desk, slot, at(last, "/player")?)?;
     let hovered = helps.get(&slot).context("The last offer was not hovered")?;
@@ -741,6 +749,18 @@ fn replay_desktop(
         "Keyboard focus must show the same help as hovering {}",
         plain(at(last, "/player/name")?)
     );
+    // With its help closed, Escape returns to the hand and keeps the selection.
+    window.key("Escape", None)?;
+    window.settled_help("buy-help-keyboard-escaped", BUY_HELP_ESCAPED)?;
+    window.key("Escape", None)?;
+    window.capture("hand-after-escape", HAND_AFTER_ESCAPE)?;
+    // Escape closes hovered help the same way, and Back to hand still returns.
+    window.desktop.click(desk.readings(94, 543), 1)?;
+    window.capture("buy-row-reopened", BUY_ROW)?;
+    window.hover(desk.buy_row(155, 230))?;
+    window.settled_help("buy-help-hovered", BUY_HELP_SHOWN)?;
+    window.key("Escape", None)?;
+    window.settled_help("buy-help-hover-escaped", BUY_HELP_ESCAPED)?;
     let back = desk.footer(967, 681);
     window.desktop.click(back, 1)?;
     window.capture("after-market-selection", ON_DECK_LIT)?;

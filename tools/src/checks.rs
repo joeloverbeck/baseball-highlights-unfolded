@@ -96,6 +96,8 @@ pub const REGISTRY: &[FrameCheck] = {
         check("game_one.buy_help_one_row", game_one::BUY_HELP_ONE_ROW),
         check("game_one.buy_help_two_rows", game_one::BUY_HELP_TWO_ROWS),
         check("game_one.buy_help_shown", game_one::BUY_HELP_SHOWN),
+        check("game_one.buy_help_escaped", game_one::BUY_HELP_ESCAPED),
+        check("game_one.hand_after_escape", game_one::HAND_AFTER_ESCAPE),
         check("game_one.fresh_opening", game_one::FRESH_OPENING),
         check("game_one.save_pending", game_one::SAVE_PENDING),
         check("game_one.save_sources", game_one::SAVE_SOURCES),

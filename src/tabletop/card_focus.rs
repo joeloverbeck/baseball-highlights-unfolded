@@ -274,7 +274,10 @@ pub(super) fn interact(
                 move_focus(&mut interaction, &regions, reverse);
             }
             KeyCode::Escape => {
-                if opening && ui.selection.take().is_some() {
+                // Escape closes visible help first, as on the hand; with
+                // nothing shown it closes the opening's inspection (#104).
+                if opening && interaction.hover.visible().is_none() && ui.selection.take().is_some()
+                {
                     interaction.hover.dismiss();
                     interaction.focus = None;
                     return;
@@ -370,3 +373,6 @@ pub(super) fn bridge(root: &mut ChildSpawnerCommands, target: Target, node: Node
         },
     ));
 }
+
+#[cfg(test)]
+mod tests;
