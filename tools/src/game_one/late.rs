@@ -60,9 +60,9 @@ const RECYCLE_AT_LEAST: Duration = Duration::from_millis(720 + 1300 + 240 + 720 
 /// shuffle (1.3 s) and settle, and one deal to `EXTRA_HAND_SIZE` (three). For NY it
 /// plays one deal, the Dugout's collection, a full shuffle and settle, and two deals.
 /// That is 6.98 s of game time; less one clamped frame, as for [`RECYCLE_AT_LEAST`],
-/// it leaves 6.73 s. Selecting ST-059 settled the desk within 1.67 s at 1080 × 720
-/// and 2.13 s at 3840 × 2160; when the hand selection did not skip the motion, it
-/// settled after 7.67 s.
+/// it leaves 6.73 s. Selecting ST-059 settled the desk within 1.65–1.86 s at
+/// 1080 × 720 and 2.09–2.14 s at 3840 × 2160; when the hand selection did not skip
+/// the motion, it settled after 7.60–7.67 s.
 const REFILL_AT_LEAST: Duration = Duration::from_millis(
     200 + (720 + 300 + 240 + 200) + (720 + 1300 + 240 + 200) + 200 + (720 + 1300 + 240 + 2 * 200)
         - 250,
