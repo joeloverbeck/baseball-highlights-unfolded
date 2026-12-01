@@ -14,7 +14,7 @@ use crate::{
     run::{self, Replay, Run},
     seat::{self, Target, Transcript, controls},
     stadium::BOARD,
-    wait::{TIMEOUT, wait_checked, wait_for},
+    wait::{TIMEOUT, checked_after, found_after, wait_checked, wait_for},
 };
 use anyhow::{Context, Result, ensure};
 use image::RgbImage;
@@ -423,24 +423,28 @@ fn review_window(run: &Run, evidence: &Path, save: &Path, size: (u32, u32)) -> R
     let boxes = card_boxes(&rest).context("Six framed faces must share one readable row")?;
     let before = fs::read(save)?;
 
-    // As in Python, each reading grabs its own frame.
-    let outline = |card: FaceBox, colour| -> Result<bool> {
-        Ok(pixel(&frame()?, card.top_center()) == Some(colour))
-    };
-    let help_at = |card| -> Result<_> { Ok(annotation(&frame()?, card, scale, PAPER, Band::HELP)) };
-    let sign_at =
-        |card| -> Result<_> { Ok(annotation(&frame()?, card, scale, GOLD, Band::ACTION)) };
+    // Each reading of one frame, for the waits after an input to try first on the
+    // frame grabbed before it.
+    let outlined =
+        |image: &RgbImage, card: FaceBox, colour| pixel(image, card.top_center()) == Some(colour);
+    let help_in = |image: &RgbImage, card| annotation(image, card, scale, PAPER, Band::HELP);
+    let sign_in = |image: &RgbImage, card| annotation(image, card, scale, GOLD, Band::ACTION);
+    // As in Python, each other reading grabs its own frame.
+    let help_at = |card| -> Result<_> { Ok(help_in(&frame()?, card)) };
+    let sign_at = |card| -> Result<_> { Ok(sign_in(&frame()?, card)) };
 
     // Each face leads down across a non-committing gap to its own help and action.
     for (index, &card) in boxes.iter().enumerate() {
         let offer = index + 1;
         let center = card.center_x();
+        let unhovered = frame()?;
         desktop.move_pointer(card.center())?;
-        let help_point = wait_checked(&format!("the help beside offer {offer}"), TIMEOUT, || {
-            if !outline(card, GOLD)? {
-                return Ok(Err("hover outline"));
+        let description = format!("the help beside offer {offer}");
+        let help_point = checked_after(&description, &unhovered, TIMEOUT, frame, |image| {
+            if !outlined(image, card, GOLD) {
+                return Err("hover outline");
             }
-            Ok(help_at(card)?.ok_or("help"))
+            help_in(image, card).ok_or("help")
         })?;
         ensure!(
             !(card.left..=card.right).contains(&help_point.0),
@@ -494,42 +498,60 @@ fn review_window(run: &Run, evidence: &Path, save: &Path, size: (u32, u32)) -> R
 
     desktop.move_pointer(corner)?;
     wait(0.35)?;
-    desktop.key(&["Tab"])?;
     let (first, second) = (boxes[0], boxes[1]);
-    let focus_on = |card| outline(card, FOCUS);
-    let focused_with_help = |card| -> Result<Result<(), &'static str>> {
-        if !focus_on(card)? {
-            return Ok(Err("focus outline"));
+    let focused_with_help = |image: &RgbImage, card| {
+        if !outlined(image, card, FOCUS) {
+            return Err("focus outline");
         }
-        Ok(help_at(card)?.map(drop).ok_or("help"))
+        help_in(image, card).map(drop).ok_or("help")
     };
-    wait_checked("Tab focus on the left-edge offer", TIMEOUT, || {
-        focused_with_help(first)
-    })?;
-    desktop.key(&["Tab", "Tab"])?;
-    wait_checked("Tab travel to the second offer", TIMEOUT, || {
-        focused_with_help(second)
-    })?;
-    desktop.key(&["Tab", "Tab"])?;
-    wait_for("Tab focus on the actual Sign action", TIMEOUT, || {
-        Ok(annotation(&frame()?, second, scale, FOCUS, Band::ACTION))
-    })?;
-    desktop.key(&["shift+Tab"])?;
-    wait_for(
-        "reverse Tab focus on the same offer's help",
-        TIMEOUT,
-        || Ok(annotation(&frame()?, second, scale, FOCUS, Band::HELP)),
-    )?;
-    desktop.key(&["Escape"])?;
-    wait_checked("Escape returning to the source face", TIMEOUT, || {
-        if !focus_on(second)? {
-            return Ok(Err("focus outline"));
+    // Send `keys`, then wait for `probe` on a frame it did not already hold on.
+    let after_keys = |keys: &[&str],
+                      description: &str,
+                      probe: &dyn Fn(&RgbImage) -> Result<(), &'static str>|
+     -> Result<()> {
+        let before = frame()?;
+        desktop.key(keys)?;
+        checked_after(description, &before, TIMEOUT, frame, probe)
+    };
+    let focused_band = |card, band| {
+        move |image: &RgbImage| {
+            annotation(image, card, scale, FOCUS, band)
+                .map(drop)
+                .ok_or("focus")
         }
-        Ok(match help_at(second)? {
-            Some(_) => Err("help closed"),
-            None => Ok(()),
-        })
+    };
+    after_keys(&["Tab"], "Tab focus on the left-edge offer", &|image| {
+        focused_with_help(image, first)
     })?;
+    after_keys(
+        &["Tab", "Tab"],
+        "Tab travel to the second offer",
+        &|image| focused_with_help(image, second),
+    )?;
+    after_keys(
+        &["Tab", "Tab"],
+        "Tab focus on the actual Sign action",
+        &focused_band(second, Band::ACTION),
+    )?;
+    after_keys(
+        &["shift+Tab"],
+        "reverse Tab focus on the same offer's help",
+        &focused_band(second, Band::HELP),
+    )?;
+    after_keys(
+        &["Escape"],
+        "Escape returning to the source face",
+        &|image| {
+            if !outlined(image, second, FOCUS) {
+                return Err("focus outline");
+            }
+            match help_in(image, second) {
+                Some(_) => Err("help closed"),
+                None => Ok(()),
+            }
+        },
+    )?;
     wait(0.45)?;
     ensure!(
         help_at(second)?.is_none(),
@@ -541,8 +563,15 @@ fn review_window(run: &Run, evidence: &Path, save: &Path, size: (u32, u32)) -> R
     );
 
     let foxx = boxes[4];
+    let unhovered = frame()?;
     desktop.move_pointer(foxx.center())?;
-    let action = wait_for("Foxx's explicit Sign action", TIMEOUT, || sign_at(foxx))?;
+    let action = found_after(
+        "Foxx's explicit Sign action",
+        &unhovered,
+        TIMEOUT,
+        frame,
+        |image| sign_in(image, foxx),
+    )?;
     desktop.click(action, 1)?;
     wait_for("the explicit Foxx purchase", TIMEOUT, || {
         Ok((fs::read(save)? != before).then_some(()))
