@@ -21,7 +21,7 @@ pub struct FrameCheck {
 }
 
 pub const REGISTRY: &[FrameCheck] = {
-    use crate::{game_one, glove, stadium};
+    use crate::{game_one, glove, pinch_hit, stadium};
     &[
         FrameCheck {
             name: "order.chooser_ready",
@@ -339,6 +339,56 @@ pub const REGISTRY: &[FrameCheck] = {
             name: "game_one.buy_help_shown",
             python: "native_game_one.replay_desktop: settled_buy_help(…, bool)",
             parts: game_one::BUY_HELP_SHOWN,
+        },
+        FrameCheck {
+            name: "pinch_hit.hand_sf",
+            python: "native_pinch_hit.desktop_choice's hand_ready, SF",
+            parts: pinch_hit::HAND[0],
+        },
+        FrameCheck {
+            name: "pinch_hit.hand_ny",
+            python: "native_pinch_hit.desktop_choice's hand_ready, NY",
+            parts: pinch_hit::HAND[1],
+        },
+        FrameCheck {
+            name: "pinch_hit.selected_sf",
+            python: "native_pinch_hit.desktop_choice's selected/returned lambda, SF",
+            parts: pinch_hit::SELECTED[0],
+        },
+        FrameCheck {
+            name: "pinch_hit.selected_ny",
+            python: "native_pinch_hit.desktop_choice's selected/returned lambda, NY",
+            parts: pinch_hit::SELECTED[1],
+        },
+        FrameCheck {
+            name: "pinch_hit.rail_sf",
+            python: "native_pinch_hit.desktop_choice's rail_ready, SF",
+            parts: pinch_hit::RAIL[0],
+        },
+        FrameCheck {
+            name: "pinch_hit.rail_ny",
+            python: "native_pinch_hit.desktop_choice's rail_ready, NY",
+            parts: pinch_hit::RAIL[1],
+        },
+        FrameCheck {
+            name: "pinch_hit.keyboard_focus_sf",
+            python: "native_pinch_hit.desktop_choice's keyboard-focus lambda, SF",
+            parts: pinch_hit::KEYBOARD_FOCUS[0],
+        },
+        FrameCheck {
+            name: "pinch_hit.keyboard_focus_ny",
+            python: "native_pinch_hit.desktop_choice's keyboard-focus lambda, NY",
+            parts: pinch_hit::KEYBOARD_FOCUS[1],
+        },
+        FrameCheck {
+            name: "pinch_hit.on_deck_help_sf",
+            python: "native_pinch_hit.desktop_choice's on_deck_help, SF",
+            parts: pinch_hit::ON_DECK_HELP[0],
+        },
+        FrameCheck {
+            name: "pinch_hit.on_deck_help_ny",
+            python: "native_pinch_hit.desktop_choice's on_deck_help, NY",
+            parts: pinch_hit::ON_DECK_HELP[1],
         },
     ]
 };

@@ -6,7 +6,7 @@
 //! layout comes from [`OpeningDesk`], an independent reading of the accepted design
 //! review, never from the game's layout code.
 use crate::{
-    buy_round::{self, Inputs, Replay, Run, Team, at, list, plain, quit_all},
+    buy_round::{self, Inputs, Replay, Run, Team, Wording, at, list, plain, quit_all},
     checks::{Bounds, Part, first_failure, pixel, round, same_within},
     desktop::{Desktop, GAME_SIZE},
     market::{HELP_ROWS, PAPER},
@@ -63,6 +63,14 @@ fn client_size(text: &str) -> Result<(u32, u32), String> {
     })
 }
 
+/// Python's game-one replay messages.
+const WORDING: Wording = Wording {
+    missing: "Missing game-one input digests in",
+    mismatch: "Replay evidence requires the recorded executable and asset manifest. \
+               Run the case without --replay-from to record fresh manager evidence.",
+    changed: "The executable and collection manifest must stay fixed throughout the replay",
+};
+
 /// What the manager seats recorded for the desktop to replay: Python's `OpeningReplay`.
 pub struct OpeningReplay {
     pub initial: Vec<u8>,
@@ -107,7 +115,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         assets: Some(&assets),
     };
     let earlier = args.replay_from.as_deref();
-    let inputs = Inputs::Retained(&manifest, earlier);
+    let inputs = Inputs::Retained(&manifest, earlier, &WORDING);
     // Python's `max(largest, GAME_SIZE)` compares the tuples, not each axis.
     buy_round::replay_on(replay, largest.max(GAME_SIZE), inputs, |run| {
         ensure!(
@@ -788,7 +796,7 @@ impl OpeningDesk {
 
 /// Pillow's `getpixel`: a negative coordinate counts from the far edge, and a point
 /// off the frame fails, as its `IndexError` did.
-fn at_point(image: &RgbImage, (x, y): (i64, i64)) -> Result<[u8; 3]> {
+pub fn at_point(image: &RgbImage, (x, y): (i64, i64)) -> Result<[u8; 3]> {
     let (width, height) = image.dimensions();
     let wrap = |value: i64, extent: u32| value + if value < 0 { i64::from(extent) } else { 0 };
     pixel(image, (wrap(x, width), wrap(y, height))).context("image index out of range")
