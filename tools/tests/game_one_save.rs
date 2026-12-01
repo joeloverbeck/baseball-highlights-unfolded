@@ -11,7 +11,7 @@ use baseball_tools::game_one::{
     ExtraDesk, check_save_projections, extra_outlined, read_save_checkpoint, regulation_hand,
 };
 use common::{BOARD, DESK_GOLD, DISABLED, FRAME, GOLD, HELP_PAPER as HELP, PANEL, PAPER};
-use common::{SCOREBOOK_POINTS, desk, expect, fill, noise, scorebook, verdict};
+use common::{SCOREBOOK_POINTS, desk, expect, fill, noise, paint_scorebook, verdict};
 use image::{Rgb, RgbImage};
 use std::fs;
 
@@ -90,7 +90,7 @@ fn save_targets_read_their_actions_at_the_saves_row() {
 #[test]
 fn the_final_scorebook_is_read_at_its_paper() {
     let mut last = desk();
-    scorebook(&mut last);
+    paint_scorebook(&mut last);
     expect("game_one.save_final", &last, "accept", None);
     expect("game_one.save_final", &desk(), "reject", Some("ready"));
     // Each paper point is needed.
@@ -106,7 +106,8 @@ fn the_final_scorebook_is_read_at_its_paper() {
 #[test]
 fn the_save_glove_desk_is_not_the_final_scorebook() {
     let mut pending = targets();
-    pending.put_pixel(642, 260, PAPER);
+    let (x, y) = SCOREBOOK_POINTS[0];
+    pending.put_pixel(x, y, PAPER);
     expect("game_one.save_final", &pending, "reject", Some("ready"));
     let mut selected = pending;
     selected.put_pixel(957, 252, GOLD);

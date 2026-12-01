@@ -187,7 +187,7 @@ pub fn targets(action: u32) -> image::RgbImage {
 pub const SCOREBOOK_POINTS: [(u32, u32); 3] = [(642, 260), (847, 260), (641, 508)];
 
 /// Paint the final Scorebook's [`SCOREBOOK_POINTS`] on paper.
-pub fn scorebook(image: &mut image::RgbImage) {
+pub fn paint_scorebook(image: &mut image::RgbImage) {
     for (x, y) in SCOREBOOK_POINTS {
         image.put_pixel(x, y, PAPER);
     }

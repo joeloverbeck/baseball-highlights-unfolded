@@ -7,7 +7,7 @@
 //! That Python file is readable at commit `ca9a65f`.
 mod common;
 
-use common::{BOARD, GOLD, PANEL, PAPER, SCOREBOOK_POINTS, expect, fill, scorebook};
+use common::{BOARD, GOLD, PANEL, PAPER, SCOREBOOK_POINTS, expect, fill, paint_scorebook};
 use image::RgbImage;
 
 /// The shared regulation desk with the Scorebook's gold border at (169, 498), here
@@ -96,7 +96,7 @@ fn home_selects_the_first_single_at_the_extra_inning_action_row() {
 #[test]
 fn the_settled_scorebook_shows_its_paper() {
     let mut settled = desk();
-    scorebook(&mut settled);
+    paint_scorebook(&mut settled);
     expect("game_one.extra_settled", &settled, "accept", None);
     expect(
         "game_one.extra_settled",
@@ -118,7 +118,8 @@ fn the_settled_scorebook_shows_its_paper() {
 #[test]
 fn the_glove_desk_is_not_the_settled_scorebook() {
     let mut pending = singles();
-    pending.put_pixel(642, 260, PAPER);
+    let (x, y) = SCOREBOOK_POINTS[0];
+    pending.put_pixel(x, y, PAPER);
     expect("game_one.extra_settled", &pending, "reject", Some("ready"));
     let mut selected = pending;
     selected.put_pixel(737, 252, GOLD);

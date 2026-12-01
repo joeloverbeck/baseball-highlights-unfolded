@@ -592,8 +592,13 @@ impl<'a> Window<'a> {
     /// [`capture`](Self::capture) after an input, `before` the frame grabbed just
     /// before it; see [`Desktop::capture_from`].
     fn capture_from(&self, name: &str, parts: &[Part], before: &RgbImage) -> Result<RgbImage> {
-        let path = self.root.join(format!("{name}.png"));
+        let path = self.path(name);
         self.desktop.capture_from(self.size, &path, parts, before)
+    }
+
+    /// The capture `name.png` under the window's evidence directory.
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.join(format!("{name}.png"))
     }
 
     /// [`capture`](Self::capture) until `check` names no failing part.
@@ -602,7 +607,7 @@ impl<'a> Window<'a> {
         name: &str,
         check: impl FnMut(&RgbImage) -> Option<&'static str>,
     ) -> Result<RgbImage> {
-        let path = self.root.join(format!("{name}.png"));
+        let path = self.path(name);
         self.desktop.capture_until(self.size, &path, check)
     }
 
@@ -611,7 +616,7 @@ impl<'a> Window<'a> {
     fn settled_help(&self, name: &str, parts: &[Part]) -> Result<RgbImage> {
         let (left, top, right, bottom) = OpeningDesk::new(self.size).buy_help_rail();
         let mut previous: Option<RgbImage> = None;
-        let path = self.root.join(format!("{name}.png"));
+        let path = self.path(name);
         self.desktop.capture_until(self.size, &path, |image| {
             let rail = imageops::crop_imm(image, left, top, right - left, bottom - top).to_image();
             let steady = previous.as_ref() == Some(&rail);

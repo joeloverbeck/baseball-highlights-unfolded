@@ -865,15 +865,14 @@ pub(super) fn visitor_save_desktop(
     window.desktop.click(at(case.source.x(), 743.0), 1)?;
     let next = checkpoint.glove.as_ref().unwrap_or(committed);
     wait::for_save(&save, next, case.source.choice())?;
-    let before = match &checkpoint.glove {
-        Some(glove) => Some(SAVE_GLOVE.choose(&window, &save, glove, committed)?),
-        None => None,
-    };
-    let result: (&Path, _, &[u8]) = (&save, case, committed);
-    capture_result(&window, "visitor", Team::Sf, result, before.as_ref())?;
+    let before = (checkpoint.glove.as_ref())
+        .map(|glove| SAVE_GLOVE.choose(&window, &save, glove, committed))
+        .transpose()?;
+    let before = before.as_ref();
+    capture_result(&window, "visitor", Team::Sf, &save, case, committed, before)?;
     drop(window);
     let window = open(Team::Ny, "home-reopened")?;
-    capture_result(&window, "home", Team::Ny, result, None)?;
+    capture_result(&window, "home", Team::Ny, &save, case, committed, None)?;
     ensure!(
         fs::read(&save)? == *committed,
         "Reopening the result changed the save"
@@ -890,7 +889,9 @@ fn capture_result(
     window: &Window,
     label: &str,
     team: Team,
-    (save, case, committed): (&Path, &SaveCase, &[u8]),
+    save: &Path,
+    case: &SaveCase,
+    committed: &[u8],
     before: Option<&RgbImage>,
 ) -> Result<()> {
     if !case.extra_inning() {
