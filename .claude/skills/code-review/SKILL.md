@@ -79,7 +79,7 @@ If the spec is missing, skip the Spec sub-agent and note this in the final repor
 
 Bind both reports to the reviewed candidate. If fixes follow review, identify the new candidate and show the diff from the reviewed candidate to the repaired one.
 
-After a material redesign, pin the final candidate and review the changed behavior in the delta from the last reviewed candidate before publication. Include the owner's revised criteria and any affected shared entry points in the review brief.
+When a repair changes what a check accepts or refuses (a limit, a threshold, a new refusal), or redesigns behavior, pin the final candidate and review the changed behavior in the delta from the last reviewed candidate before publication. Renames and wording fixes need no delta review. Include the owner's revised criteria and any affected shared entry points in the review brief.
 
 Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings, because the two axes are deliberately separate (see _Why two axes_).
 
