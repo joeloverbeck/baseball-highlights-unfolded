@@ -4,10 +4,10 @@
 //! `--earned-buy-round-after-extras`), `--pinch-hit`, `--runner-targets`, `--market`,
 //! `--full-market`, `--signing`, `--names` and `--start-game`, `scripts/native-stadium`
 //! with and without `--camera`, `scripts/native-glove`, `scripts/native-capture`,
-//! `scripts/play-two-seats` and `scripts/frame-check`.
+//! `scripts/play-two-seats`, `scripts/frame-check` and `scripts/pixels`.
 use crate::{
     camera, capture, default_round, frame_check, full_market, game_one, game_two, glove, market,
-    names, order, pinch_hit, play_two_seats, runner_targets, signing, stadium, start_game,
+    names, order, pinch_hit, pixels, play_two_seats, runner_targets, signing, stadium, start_game,
 };
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -64,6 +64,8 @@ enum Route {
     PlayTwoSeats(play_two_seats::Args),
     /// Grade a smoke's frame check against retained captures before rerunning the smoke.
     FrameCheck(frame_check::Args),
+    /// Count the colours retained captures show at match-study points.
+    Pixels(pixels::Args),
 }
 
 impl Cli {
@@ -87,6 +89,7 @@ impl Cli {
             Route::Capture(args) => capture::run(args),
             Route::PlayTwoSeats(args) => play_two_seats::run(args),
             Route::FrameCheck(args) => frame_check::run(args),
+            Route::Pixels(args) => pixels::run(args),
         }
     }
 }

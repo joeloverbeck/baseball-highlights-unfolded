@@ -209,6 +209,51 @@ fn skipped_captures_are_counted_by_reason() {
     assert_eq!(status, 1);
 }
 
+/// A retained capture saved under a target's name can show the wrong frame: the stale
+/// frame an old check let through (#157). Its `<capture>.stale` sidecar holds the
+/// reason; such a capture is skipped and counted, and `--list-skipped` gives the
+/// reason.
+#[test]
+fn captures_marked_stale_are_skipped_with_their_reason() {
+    let scratch = tempfile::tempdir().unwrap();
+    let built = traced(
+        Some(&format!("commit {COMMIT}")),
+        &scratch.path().join("built"),
+    );
+    order_page().save(built.join("order.png")).unwrap();
+    observer_page().save(built.join("stale.png")).unwrap();
+    fs::write(
+        built.join("stale.png.stale"),
+        "the observer's page, saved as the chooser's\n",
+    )
+    .unwrap();
+    let base = built.display();
+    let accept = format!("{base}/*.png");
+
+    let (status, stdout, _) = grade(&["order.chooser_ready", "--accept", &accept]);
+    assert_eq!(
+        stdout,
+        format!(
+            "ok       accept {base}/order.png\n\
+             skip     1 capture marked stale (--list-skipped names them)\n\
+             Frame check holds for order.chooser_ready.\n"
+        )
+    );
+    assert_eq!(status, 0);
+
+    let (status, stdout, _) =
+        grade(&["order.chooser_ready", "--accept", &accept, "--list-skipped"]);
+    assert_eq!(
+        stdout,
+        format!(
+            "ok       accept {base}/order.png\n\
+             skip     {base}/stale.png (marked stale: the observer's page, saved as the chooser's)\n\
+             Frame check holds for order.chooser_ready.\n"
+        )
+    );
+    assert_eq!(status, 0);
+}
+
 #[test]
 fn grading_needs_a_glob_and_a_known_check() {
     let (status, _, stderr) = grade(&["order.chooser_ready"]);
