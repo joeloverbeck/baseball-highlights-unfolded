@@ -13,6 +13,7 @@ pub mod default_round;
 pub mod desktop;
 pub mod frame_check;
 pub mod full_market;
+pub mod game_one;
 pub mod game_two;
 pub mod glove;
 pub mod market;

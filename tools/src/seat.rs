@@ -397,6 +397,17 @@ impl ManagerSeat {
         }
     }
 
+    /// Rest the seat's pointer on `component` at `revision`: Python's `point` request.
+    pub fn point(&mut self, revision: u64, component: &str) -> Result<Value> {
+        let component = Some(component.to_owned());
+        let request = Request::Point {
+            revision,
+            component,
+            choice: None,
+        };
+        self.request(&request, Status::Pointed)
+    }
+
     /// Send `key` at `revision`, naming the `focused` control when given, and
     /// require `pressed`.
     pub fn key(&mut self, revision: u64, key: &str, focused: Option<&str>) -> Result<Value> {

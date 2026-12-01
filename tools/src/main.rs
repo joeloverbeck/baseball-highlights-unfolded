@@ -1,10 +1,11 @@
 //! The native smoke harness behind `scripts/native-buy-round` with no flag, `--order`,
-//! `--game-two`, `--market`, `--full-market`, `--signing`, `--names` and `--start-game`,
-//! `scripts/native-stadium` with and without `--camera`, `scripts/native-glove`,
-//! `scripts/native-capture`, `scripts/play-two-seats` and `scripts/frame-check`.
+//! `--game-two`, `--game-one --opening`, `--market`, `--full-market`, `--signing`,
+//! `--names` and `--start-game`, `scripts/native-stadium` with and without `--camera`,
+//! `scripts/native-glove`, `scripts/native-capture`, `scripts/play-two-seats` and
+//! `scripts/frame-check`.
 use baseball_tools::{
-    camera, capture, default_round, frame_check, full_market, game_two, glove, market, names,
-    order, play_two_seats, signing, stadium, start_game,
+    camera, capture, default_round, frame_check, full_market, game_one, game_two, glove, market,
+    names, order, play_two_seats, signing, stadium, start_game,
 };
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -25,6 +26,8 @@ enum Route {
     Order(order::Args),
     /// Replay the reviewed Expert continuation through both manager interfaces.
     GameTwo(game_two::Args),
+    /// Exercise Expert game one through the desktop and both manager seats.
+    GameOne(game_one::Args),
     /// Verify Press Box offer reading through the manager seat and X11.
     Market(market::Args),
     /// Verify signing, demotion and the buying handoff through both manager interfaces.
@@ -59,6 +62,7 @@ fn main() -> ExitCode {
         Route::BuyRound(args) => default_round::run(args),
         Route::Order(args) => order::run(args),
         Route::GameTwo(args) => game_two::run(args),
+        Route::GameOne(args) => game_one::run(args),
         Route::Market(args) => market::run(args),
         Route::Signing(args) => signing::run(args),
         Route::FullMarket(args) => full_market::run(args),

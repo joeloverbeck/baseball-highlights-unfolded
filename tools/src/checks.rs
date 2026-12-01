@@ -21,7 +21,7 @@ pub struct FrameCheck {
 }
 
 pub const REGISTRY: &[FrameCheck] = {
-    use crate::{glove, stadium};
+    use crate::{game_one, glove, stadium};
     &[
         FrameCheck {
             name: "order.chooser_ready",
@@ -279,6 +279,66 @@ pub const REGISTRY: &[FrameCheck] = {
             name: "stadium.hovered_6",
             python: "native_stadium.review_window: Play, 32 and 14 units under face 6",
             parts: stadium::HOVERED[5],
+        },
+        FrameCheck {
+            name: "game_one.on_deck_disabled",
+            python: "native_game_one.replay_desktop: capture(…, set_on_deck, DISABLED)",
+            parts: game_one::ON_DECK_DISABLED,
+        },
+        FrameCheck {
+            name: "game_one.on_deck_lit",
+            python: "native_game_one.replay_desktop: capture(…, set_on_deck, GOLD)",
+            parts: game_one::ON_DECK_LIT,
+        },
+        FrameCheck {
+            name: "game_one.hand_help",
+            python: "native_game_one.replay_desktop: capture(…, help_paper, PAPER)",
+            parts: game_one::HAND_HELP,
+        },
+        FrameCheck {
+            name: "game_one.hand_help_closed",
+            python: "native_game_one.replay_desktop: capture(…, help_paper, BACKGROUND)",
+            parts: game_one::HAND_HELP_CLOSED,
+        },
+        FrameCheck {
+            name: "game_one.buy_row",
+            python: "native_game_one.replay_desktop: capture(…, desk.buy_rail(829, 95), PANEL)",
+            parts: game_one::BUY_ROW,
+        },
+        FrameCheck {
+            name: "game_one.lower_row_help",
+            python: "native_game_one.replay_desktop's lower-row-buy-help lambda",
+            parts: game_one::LOWER_ROW_HELP,
+        },
+        FrameCheck {
+            name: "game_one.inspection",
+            python: "native_game_one.replay_desktop: capture(…, desk.footer(888, 669), PANEL)",
+            parts: game_one::INSPECTION,
+        },
+        FrameCheck {
+            name: "game_one.readings",
+            python: "native_game_one.replay_desktop: capture(…, desk.readings(42, 537), PANEL)",
+            parts: game_one::READINGS,
+        },
+        FrameCheck {
+            name: "game_one.buy_help_cleared",
+            python: "native_game_one.replay_desktop's clear_buy_help (lambda rows: not rows)",
+            parts: game_one::BUY_HELP_CLEARED,
+        },
+        FrameCheck {
+            name: "game_one.buy_help_one_row",
+            python: "native_game_one.replay_desktop: settled_buy_help(…, len(rows) == 1)",
+            parts: game_one::BUY_HELP_ONE_ROW,
+        },
+        FrameCheck {
+            name: "game_one.buy_help_two_rows",
+            python: "native_game_one.replay_desktop: settled_buy_help(…, len(rows) == 2)",
+            parts: game_one::BUY_HELP_TWO_ROWS,
+        },
+        FrameCheck {
+            name: "game_one.buy_help_shown",
+            python: "native_game_one.replay_desktop: settled_buy_help(…, bool)",
+            parts: game_one::BUY_HELP_SHOWN,
         },
     ]
 };
