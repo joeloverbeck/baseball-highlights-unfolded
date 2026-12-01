@@ -210,8 +210,9 @@ fn without_a_display_the_stadium_names_its_evidence_and_says_how_to_launch() {
     );
 }
 
-/// Game one runs `--opening`, `--save-case`, `--extra-inning` and the full route in
-/// Rust so far; the wrapper sends the other cases to Python.
+/// Game one runs `--opening`, `--save-case`, `--extra-inning`, `--long-extra-inning`
+/// and the full route in Rust so far; the wrapper sends the earned Buy Round cases to
+/// Python.
 #[test]
 fn game_one_takes_the_python_routes_flags() {
     assert!(
@@ -230,9 +231,21 @@ fn game_one_takes_the_python_routes_flags() {
         refuse(&["game-one", "--extra-inning", "--save-case", "tie"])
             .contains("cannot be used with")
     );
+    for other in [
+        &["--opening"][..],
+        &["--save-case", "tie"],
+        &["--extra-inning"],
+    ] {
+        let message = refuse(&[&["game-one", "--long-extra-inning", "finish"][..], other].concat());
+        assert!(message.contains("cannot be used with"), "{message}");
+    }
     assert!(
-        refuse(&["game-one", "--long-extra-inning", "finish"])
-            .contains("unexpected argument '--long-extra-inning'")
+        refuse(&["game-one", "--long-extra-inning", "draw"])
+            .contains("[possible values: recycle, pinch-hit, finish]")
+    );
+    assert!(
+        refuse(&["game-one", "--earned-buy-round"])
+            .contains("unexpected argument '--earned-buy-round'")
     );
     for unfocused in [&["--size", "1080x720"][..], &["--replay-from", "x"]] {
         let message = refuse(&[&["game-one"][..], unfocused].concat());
@@ -258,19 +271,16 @@ fn game_one_takes_the_python_routes_flags() {
         "{repeated}"
     );
     // Python repeats a size only for --opening and --save-case.
-    let repeated = refuse(&[
-        "game-one",
-        "--extra-inning",
-        "--size",
-        "1080x720",
-        "--size",
-        "3440x1440",
-    ]);
-    assert!(
-        repeated
-            .contains("Repeat --size only with --opening or --save-case, without --replay-from"),
-        "{repeated}"
-    );
+    for case in [&["--extra-inning"][..], &["--long-extra-inning", "recycle"]] {
+        let sizes = ["--size", "1080x720", "--size", "3440x1440"];
+        let repeated = refuse(&[&["game-one"][..], case, &sizes].concat());
+        assert!(
+            repeated.contains(
+                "Repeat --size only with --opening or --save-case, without --replay-from"
+            ),
+            "{repeated}"
+        );
+    }
     let repeated = refuse(&[
         "game-one",
         "--opening",
@@ -305,8 +315,8 @@ fn without_a_display_game_one_says_how_to_launch() {
     );
 }
 
-/// The full route, `--extra-inning` with `--replay-from` and a repeated `--save-case`
-/// size are no argument errors.
+/// The full route, `--extra-inning` and `--long-extra-inning` with `--replay-from` or
+/// one size, and a repeated `--save-case` size are no argument errors.
 #[test]
 fn without_a_display_the_full_game_one_route_and_save_cases_say_how_to_launch() {
     let launch =
@@ -314,6 +324,20 @@ fn without_a_display_the_full_game_one_route_and_save_cases_say_how_to_launch() 
     for args in [
         &["game-one"][..],
         &["game-one", "--extra-inning", "--replay-from", "x"],
+        &[
+            "game-one",
+            "--long-extra-inning",
+            "finish",
+            "--replay-from",
+            "x",
+        ],
+        &[
+            "game-one",
+            "--long-extra-inning",
+            "pinch-hit",
+            "--size",
+            "3840x2160",
+        ],
         &[
             "game-one",
             "--save-case",
