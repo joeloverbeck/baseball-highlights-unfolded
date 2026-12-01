@@ -11,14 +11,15 @@
 //! its imports'; nothing comes from the game's layout.
 use crate::{
     buy_round::{
-        self, FIXTURE, MODE, Run, SIZES, TITLE, Team, at, list, plain, position, purchase,
+        self, Chooser, Click, FIXTURE, MODE, Run, SIZES, TITLE, Team, at, list, plain, position,
+        purchase,
     },
     checks::{Bounds, GOLD, Part, pixel, point, same_within, scale},
     desktop::{self, Desktop},
     glove::{HitBox, no_choices, pawn_at, selection_shown},
     market::{Band, FaceBox, PAPER, annotation, card_boxes},
     order::{CHOOSER_READY, OBSERVER_READY},
-    seat::{ManagerSeat, Target, truthy},
+    seat::{Target, truthy},
     signing::{FINISH_BUTTONS, PENDING_DEMOTION, finish_buttons, secondary_offer_faces},
     source::{Executable, evidence_directory},
     stadium::{self, BOARD, action_span, check_park, faces_visible},
@@ -74,18 +75,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
     executable.record(&evidence)?;
     smoke(&executable.path, args.assets.as_deref(), &evidence)?;
     Ok(ExitCode::SUCCESS)
-}
-
-/// One control a manager seat pressed: Python's `Click`, recorded in `controls.json`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Click {
-    pub seat: Team,
-    /// The control, by its component or its choice: Python's `kind` and `name`.
-    pub target: Target<String>,
-    pub label: String,
-    pub point: (i64, i64),
-    /// The save's digest after the press.
-    pub save_digest: String,
 }
 
 /// `controls.json` as Python's `json.dumps([asdict(entry) …], indent=2) + "\n"`
@@ -169,40 +158,7 @@ fn smoke(executable: &Path, assets: Option<&Path>, evidence: &Path) -> Result<()
     Ok(())
 }
 
-/// One manager seat that records each control it presses: Python's `choose_sf` and
-/// `choose_ny`, `native_game_two.activate` with the run's trace.
-struct Chooser<'a> {
-    seat: &'a mut ManagerSeat,
-    team: Team,
-    save: &'a Path,
-}
-
 impl Chooser<'_> {
-    fn choose(&mut self, trace: &mut Vec<Click>, target: Target<&str>) -> Result<Value> {
-        let (control, observation) = self.seat.activate_control(target)?;
-        let position = list(&control, "/position")?;
-        let axis = |value: &Value| {
-            value
-                .as_f64()
-                .map(crate::checks::round)
-                .context("The control's position is not numeric")
-        };
-        let [x, y] = position.as_slice() else {
-            bail!("The control's position is not a point");
-        };
-        trace.push(Click {
-            seat: self.team,
-            target: target.owned(),
-            label: at(&control, "/label")?
-                .as_str()
-                .context("The control's label is not text")?
-                .to_owned(),
-            point: (axis(x)?, axis(y)?),
-            save_digest: digest(self.save)?,
-        });
-        Ok(observation)
-    }
-
     /// Python's `play`: inspect `identity` in the hand, then play it.
     fn play(&mut self, trace: &mut Vec<Click>, identity: &str) -> Result<Value> {
         self.choose(trace, Target::Component(&format!("inspect-{identity}")))?;

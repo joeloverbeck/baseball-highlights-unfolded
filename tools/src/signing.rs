@@ -10,12 +10,13 @@
 //! and thresholds are that route's; nothing comes from the game's layout.
 use crate::{
     buy_round::{
-        self, MODE, Run, SIZES, TITLE, Team, at, last, list, new_position, position, quit_all,
+        self, MODE, Replay, Run, SIZES, TITLE, Team, at, last, list, new_position, number,
+        position, quit_all, text,
     },
     checks::{Bounds, GOLD, Part, round, same_within, scale},
     desktop::Desktop,
     market::{Band, FOCUS, FRAME, FaceBox, PAPER, annotation, card_boxes, row_runs},
-    pillow::{python_sum, resize_bilinear},
+    pillow::{mean_difference, resize_bilinear},
     seat::{self, ManagerSeat, Target, Transcript, exact, truthy},
     wait::{TIMEOUT, wait_checked, wait_for},
 };
@@ -197,15 +198,10 @@ pub fn face_down_differences(image: &RgbImage, size: (u32, u32), team: Team) -> 
     let bottom = boxes[0].bottom as f64;
     let deck = center_pattern(64.5 * depth, bottom - 69.0 * depth, 25.0, 35.0);
     let difference = |x: f64| {
-        let pile = center_pattern(x, bottom + 185.0 * depth, 26.0, 36.5);
-        let mut sums = [0u64; 3];
-        for (a, b) in deck.pixels().zip(pile.pixels()) {
-            for band in 0..3 {
-                sums[band] += u64::from(a.0[band].abs_diff(b.0[band]));
-            }
-        }
-        let count = f64::from(deck.width() * deck.height());
-        python_sum(&sums.map(|sum| sum as f64 / count)) / 3.0
+        mean_difference(
+            &deck,
+            &center_pattern(x, bottom + 185.0 * depth, 26.0, 36.5),
+        )
     };
     Ok([difference(lineup), difference(minors)])
 }
@@ -235,44 +231,38 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
-    buy_round::replay(
-        LAUNCHER,
-        "baseball-native-signing.",
-        "Signing",
-        args.executable.as_deref(),
-        args.assets.as_deref(),
-        |run| {
-            review_managers(run)?;
-            for size in SIZES {
-                let (width, height) = size;
-                let directory = run.evidence.join(format!("{width}x{height}"));
-                fs::create_dir(&directory)?;
-                let save = directory.join("series.json");
-                fs::copy(buy_round::fixture(), &save)?;
-                let transcript = Transcript::create(&directory.join("order.jsonl"))?;
-                let mut sf = run.open_seat_in(MODE, &transcript, &directory, &save, "sf")?;
-                sf.activate(Target::Choice("buy-first-sf"))?;
-                sf.quit()?;
-                for team in [Team::Sf, Team::Ny] {
-                    let keyboard = (team == Team::Sf) == (size == SIZES[1]);
-                    let (signed, _) =
-                        review_window(run, &directory, size, team, &save, keyboard, keyboard)?;
-                    review_recovery_and_pass(run, &directory, &save, size, team, &signed)?;
-                }
+    let replay = Replay {
+        launcher: LAUNCHER,
+        prefix: "baseball-native-signing.",
+        label: "Signing",
+        executable: args.executable.as_deref(),
+        assets: args.assets.as_deref(),
+    };
+    buy_round::replay(replay, |run| {
+        review_managers(run)?;
+        for size in SIZES {
+            let (width, height) = size;
+            let directory = run.evidence.join(format!("{width}x{height}"));
+            fs::create_dir(&directory)?;
+            let save = directory.join("series.json");
+            fs::copy(buy_round::fixture(), &save)?;
+            let transcript = Transcript::create(&directory.join("order.jsonl"))?;
+            let mut sf = run.open_seat_in(MODE, &transcript, &directory, &save, "sf")?;
+            sf.activate(Target::Choice("buy-first-sf"))?;
+            sf.quit()?;
+            for team in [Team::Sf, Team::Ny] {
+                let keyboard = (team == Team::Sf) == (size == SIZES[1]);
+                let (signed, _) =
+                    review_window(run, &directory, size, team, &save, keyboard, keyboard)?;
+                review_recovery_and_pass(run, &directory, &save, size, team, &signed)?;
             }
-            Ok(())
-        },
-    )?;
+        }
+        Ok(())
+    })?;
     println!(
         "Signing, exact demotion, transfer and recovery checks passed through both interfaces."
     );
     Ok(ExitCode::SUCCESS)
-}
-
-fn number(value: &Value, pointer: &str) -> Result<f64> {
-    at(value, pointer)?
-        .as_f64()
-        .with_context(|| format!("The seat or save reported no number at {pointer}"))
 }
 
 /// A control that must be there, as Python's subscript of `control(…)` required.
@@ -303,9 +293,7 @@ fn offers_signing(reply: &Value) -> Result<bool> {
 }
 
 fn expected_demote(card: &Value) -> Result<String> {
-    let identity = at(card, "/identity")?
-        .as_str()
-        .context("A card reported no identity")?;
+    let identity = text(card, "/identity")?;
     let instance = at(card, "/instance")?
         .as_u64()
         .context("A card reported no instance")?;
@@ -313,16 +301,13 @@ fn expected_demote(card: &Value) -> Result<String> {
 }
 
 fn inspect(card: &Value) -> Result<String> {
-    let identity = at(card, "/identity")?
-        .as_str()
-        .context("A card reported no identity")?;
-    Ok(format!("inspect-{identity}"))
+    Ok(format!("inspect-{}", text(card, "/identity")?))
 }
 
 /// Python's `choose_demotion`: read the chosen In Play face, send exactly that
 /// player to the Minor Leagues by the seat's pointer or keyboard, and check the
 /// committed position; with `reject_repeated`, refuse the same demotion again.
-fn choose_demotion(
+pub fn choose_demotion(
     seat: &mut ManagerSeat,
     team: Team,
     save: &Path,

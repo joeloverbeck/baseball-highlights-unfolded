@@ -12,6 +12,7 @@ license = "MIT"
 anyhow = "1"
 baseball-highlights-unfolded = { path = "..", default-features = false }
 clap = { version = "4", features = ["derive"] }
+csv = "1"
 glob = "0.3"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 serde_json = "1"

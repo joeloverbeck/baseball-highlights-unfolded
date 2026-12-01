@@ -3,6 +3,7 @@
 //! executables and run them.
 // Each test crate uses only some of these.
 #![allow(dead_code)]
+use baseball_tools::market::FaceBox;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -89,4 +90,38 @@ pub fn point(found: Option<(i64, i64)>) -> String {
 pub fn verdicts(check: &str, accept: &str, reject: &str) -> (i32, String) {
     let (status, stdout, _) = grade(&[check, "--accept", accept, "--reject", reject]);
     (status, stdout)
+}
+
+/// A retained capture, as RGB.
+pub fn open(path: &Path) -> image::RgbImage {
+    image::open(path).unwrap().to_rgb8()
+}
+
+/// Each face's `left`, `top`, `right` and `bottom`, joined by `within`.
+fn sides(faces: &[FaceBox], within: &str) -> Vec<String> {
+    faces
+        .iter()
+        .map(|f| {
+            [f.left, f.top, f.right, f.bottom]
+                .map(|side| side.to_string())
+                .join(within)
+        })
+        .collect()
+}
+
+/// Faces as Python prints a list of boxes, `[(left, top, right, bottom), …]`, or
+/// `None`.
+pub fn faces(found: Option<&[FaceBox]>) -> String {
+    found.map_or("None".to_owned(), |faces| {
+        let faces: Vec<_> = sides(faces, ", ")
+            .iter()
+            .map(|f| format!("({f})"))
+            .collect();
+        format!("[{}]", faces.join(", "))
+    })
+}
+
+/// Faces as the game-two readings print them, `left,top,right,bottom;…`, or `-`.
+pub fn boxes(found: Option<&[FaceBox]>) -> String {
+    found.map_or("-".to_owned(), |faces| sides(faces, ",").join(";"))
 }

@@ -14,29 +14,14 @@ mod common;
 use baseball_tools::{
     buy_round::Team,
     checks::{GOLD, scale},
-    market::{Band, FOCUS, FaceBox, annotation, card_boxes},
+    market::{Band, FOCUS, annotation, card_boxes},
     signing::{
         face_down_differences, faces_kept, finish_buttons, moved, scorecard_rows,
         secondary_offer_faces,
     },
 };
-use common::point;
-use image::RgbImage;
+use common::{faces, open, point};
 use std::{env, path::Path};
-
-fn faces(found: Option<Vec<FaceBox>>) -> String {
-    found.map_or("None".to_owned(), |faces| {
-        let faces: Vec<_> = faces
-            .iter()
-            .map(|f| format!("({}, {}, {}, {})", f.left, f.top, f.right, f.bottom))
-            .collect();
-        format!("[{}]", faces.join(", "))
-    })
-}
-
-fn open(path: &Path) -> RgbImage {
-    image::open(path).unwrap().to_rgb8()
-}
 
 fn truth(value: bool) -> &'static str {
     if value { "True" } else { "False" }
@@ -66,8 +51,11 @@ fn retained_captures_print_the_routes_readings() {
         for capture in &captures {
             let image = open(capture);
             let name = format!("{size}/{}", capture.file_name().unwrap().to_string_lossy());
-            println!("cards {name}: {}", faces(card_boxes(&image)));
-            println!("secondary {name}: {}", faces(secondary_offer_faces(&image)));
+            println!("cards {name}: {}", faces(card_boxes(&image).as_deref()));
+            println!(
+                "secondary {name}: {}",
+                faces(secondary_offer_faces(&image).as_deref())
+            );
             let buttons: Vec<_> = finish_buttons(&image, scale)
                 .into_iter()
                 .map(|found| point(Some(found)))
