@@ -732,6 +732,11 @@ impl Branch<'_> {
         let capture = |desktop: &Desktop, name: &str, parts: &[Part]| {
             desktop.capture_when(size, &evidence.join(name), parts, None)
         };
+        // The wait after an input refuses checks that held on the frame before it.
+        let after =
+            |desktop: &Desktop, name: &str, parts: &[Part], input: &dyn Fn() -> Result<()>| {
+                desktop.capture_after(size, &evidence.join(name), parts, input)
+            };
         let commit = target.point(size, true);
 
         let ny = self.window(evidence, &save, "ny", size, "pending")?;
@@ -749,18 +754,20 @@ impl Branch<'_> {
             pawn_at(&opening, 2) == self.fixture.practice(),
             "The initial second-base runner is incorrect"
         );
-        sf.key(&["Tab"])?;
-        capture(&sf, "sf-batter-help.png", BATTER_HELP)?;
-        sf.key(&["Escape"])?;
-        capture(&sf, "sf-batter-dismissed.png", BATTER_DISMISSED)?;
-        sf.click(design_point(size, 138.0, 913.0), 1)?;
-        capture(&sf, "sf-defender-help.png", DEFENDER_HELP)?;
+        after(&sf, "sf-batter-help.png", BATTER_HELP, &|| sf.key(&["Tab"]))?;
+        after(&sf, "sf-batter-dismissed.png", BATTER_DISMISSED, &|| {
+            sf.key(&["Escape"])
+        })?;
+        after(&sf, "sf-defender-help.png", DEFENDER_HELP, &|| {
+            sf.click(design_point(size, 138.0, 913.0), 1)
+        })?;
         sf.focus()?;
         let live = study(size, LIVE);
         for (step, selected) in [target, target.other(), target].into_iter().enumerate() {
-            sf.click(selected.point(size, false), 1)?;
             let name = format!("sf-preview-{}.png", step + 1);
-            let image = capture(&sf, &name, SELECTED[selected.index()])?;
+            let image = after(&sf, &name, SELECTED[selected.index()], &|| {
+                sf.click(selected.point(size, false), 1)
+            })?;
             ensure!(
                 same_within(&opening, &image, live),
                 "A native preview changed the stadium, score or runners"
@@ -779,38 +786,44 @@ impl Branch<'_> {
             "The pending Glove changed after reopening"
         );
         for focused in (target.number()..=2).rev().map(HitBox) {
-            sf.key(&["shift+Tab"])?;
             let name = format!("sf-keyboard-box-{}.png", focused.number());
-            capture(&sf, &name, KEYBOARD[focused.index()])?;
+            after(&sf, &name, KEYBOARD[focused.index()], &|| {
+                sf.key(&["shift+Tab"])
+            })?;
         }
-        sf.key(&["Return"])?;
-        capture(&sf, "sf-selected.png", SELECTED[target.index()])?;
+        after(&sf, "sf-selected.png", SELECTED[target.index()], &|| {
+            sf.key(&["Return"])
+        })?;
         ensure!(saved()? == pending, "Keyboard preview committed Glove");
-        sf.key(&["Tab"])?;
         let moved = FOCUS_MOVED[target.index()];
-        capture(&sf, "sf-selected-with-focus-moved.png", moved)?;
+        after(&sf, "sf-selected-with-focus-moved.png", moved, &|| {
+            sf.key(&["Tab"])
+        })?;
         ensure!(
             saved()? == pending,
             "Traveling away from the selection changed Glove"
         );
         sf.click(commit, 3)?;
         ensure!(saved()? == pending, "Secondary click committed Glove");
-        sf.click(commit, 1)?;
-        wait_for("the primary Use Glove action", TIMEOUT, || {
-            Ok((saved()? != pending).then_some(()))
+        // Resolved is judged against the frame before the primary click.
+        let resolved = after(&sf, "sf-resolved.png", RESOLVED[target.index()], &|| {
+            sf.click(commit, 1)?;
+            wait_for("the primary Use Glove action", TIMEOUT, || {
+                Ok((saved()? != pending).then_some(()))
+            })?;
+            ensure!(
+                saved()? == committed,
+                "Manager-seat and native commits differ"
+            );
+            sf.click(commit, 1)?;
+            ensure!(
+                saved()? == committed,
+                "A repeated native click changed the save"
+            );
+            Ok(())
         })?;
         ensure!(
-            saved()? == committed,
-            "Manager-seat and native commits differ"
-        );
-        sf.click(commit, 1)?;
-        ensure!(
-            saved()? == committed,
-            "A repeated native click changed the save"
-        );
-        let after = capture(&sf, "sf-resolved.png", RESOLVED[target.index()])?;
-        ensure!(
-            same_within(&opening, &after, study(size, PARK)),
+            same_within(&opening, &resolved, study(size, PARK)),
             "The native stadium moved while resolving the Glove"
         );
         sf.close()?;
@@ -819,7 +832,7 @@ impl Branch<'_> {
         let observer = capture(&ny, "ny-resolved.png", RESOLVED[target.index()])?;
         let stadium = stadium::geometry(size).park;
         ensure!(
-            same_within(&after, &observer, stadium),
+            same_within(&resolved, &observer, stadium),
             "NY saw a different rendered stadium after the commitment"
         );
         ensure!(
