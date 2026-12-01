@@ -2,22 +2,23 @@
 //! Expert deals, through the manager seats and desktop clicks, and the seed-7 Double
 //! Play keyboard commitment.
 //!
-//! Ported from `scripts/native_runner_targets.py`, which defines what is checked. Its
-//! points are the 1920 × 1080 match study's, as `design_point` scales them.
+//! Ported from `scripts/native_runner_targets.py` as it was at `d92fb09`, which
+//! defined what is checked. Its points are the 1920 × 1080 match study's, as
+//! `design_point` scales them.
 use crate::{
     buy_round::{Run, Team, at, list, quit_all},
-    checks::{Bounds, GOLD, Part, design_point, design_rect, pixel, same_within},
+    checks::{Bounds, CONTROL_PAPER, GOLD, Part, design_point, design_rect, same_within},
     desktop::{self, Desktop},
     game_one::{STARTUP_TIMEOUT, TITLE, activate, names, read_piles},
-    glove::OUTCOME_PAPER as PAPER,
-    seat::{self, ManagerSeat, Target, Transcript, truthy},
+    pillow::getpixel,
+    seat::{self, Target, Transcript, truthy},
     source::{Executable, evidence_directory},
     stadium::SIZES,
     wait::{TIMEOUT, wait_for},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use image::RgbImage;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     collections::BTreeSet,
     fs,
@@ -42,6 +43,23 @@ pub struct Args {
 /// A case: the client size and the bases chosen, 1 first and 2 second.
 type Case = ((u32, u32), &'static [u8]);
 
+/// Python's three deals, each named by what it exercises, its seed as its value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    /// One opposing runner, on first, after a Glove play.
+    OneRunner = 2,
+    /// Two runners; the default-size client commits by keyboard.
+    DoublePlay = 7,
+    /// Two runners and Pick Off's limit of one.
+    PickOff = 11,
+}
+
+impl Scenario {
+    fn base_count(self) -> u8 {
+        if self == Self::OneRunner { 1 } else { 2 }
+    }
+}
+
 pub fn run(args: Args) -> Result<ExitCode> {
     let [minimum, default, maximized] = SIZES;
     let display = if args.keyboard_only {
@@ -64,21 +82,21 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .collect::<Result<String>>()?;
     fs::write(root.join("inputs.sha256"), inputs)?;
     let keyboard: Case = (default, &[1]);
-    let routes: Vec<(u64, Team, Vec<Case>)> = if args.keyboard_only {
-        vec![(7, Team::Ny, vec![keyboard])]
+    let routes: Vec<(Scenario, Team, Vec<Case>)> = if args.keyboard_only {
+        vec![(Scenario::DoublePlay, Team::Ny, vec![keyboard])]
     } else {
         vec![
             (
-                2,
+                Scenario::OneRunner,
                 Team::Sf,
                 vec![(minimum, &[1]), (default, &[]), (maximized, &[1])],
             ),
             (
-                7,
+                Scenario::DoublePlay,
                 Team::Ny,
                 vec![(minimum, &[1, 2]), keyboard, (maximized, &[])],
             ),
-            (11, Team::Ny, vec![(minimum, &[2])]),
+            (Scenario::PickOff, Team::Ny, vec![(minimum, &[2])]),
         ]
     };
     let run = Run {
@@ -86,13 +104,13 @@ pub fn run(args: Args) -> Result<ExitCode> {
         assets,
         evidence: root.clone(),
     };
-    for (seed, seat, cases) in routes {
-        let route = root.join(format!("seed-{seed}"));
+    for (scenario, seat, cases) in routes {
+        let route = root.join(format!("seed-{}", scenario as u8));
         fs::create_dir(&route)?;
         let transcript = Transcript::create(&route.join("seats.jsonl"))?;
-        let pending = reach_decision(&run, &route, seed, &transcript)?;
+        let pending = reach_decision(&run, &route, scenario, &transcript)?;
         let decision = Decision {
-            seed,
+            scenario,
             seat,
             pending,
         };
@@ -111,17 +129,16 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Python's `play`: inspect `identity`, then play it.
-fn play(seat: &mut ManagerSeat, identity: &str) -> Result<Value> {
-    activate(seat, Target::Component(&format!("inspect-{identity}")))?;
-    activate(seat, Target::Choice(&format!("play-{identity}")))
-}
-
-/// Deal `seed` under `root`, keep six on both seats and play to the runner decision:
-/// the save's bytes, with the waiting seat shown no runner target.
-fn reach_decision(run: &Run, root: &Path, seed: u64, transcript: &Transcript) -> Result<Vec<u8>> {
+/// Deal `scenario`'s seed under `root`, keep six on both seats and play to the runner
+/// decision: the save's bytes, with the waiting seat shown no runner target.
+fn reach_decision(
+    run: &Run,
+    root: &Path,
+    scenario: Scenario,
+    transcript: &Transcript,
+) -> Result<Vec<u8>> {
     let save = root.join("dealt.json");
-    let seeded = seed.to_string();
+    let seeded = (scenario as u8).to_string();
     let sf = run.open_seat_in(&["--seed", &seeded], transcript, root, &save, "sf")?;
     let ny = run.open_seat_in(&[], transcript, root, &save, "ny")?;
     let mut seats = vec![sf, ny];
@@ -131,25 +148,27 @@ fn reach_decision(run: &Run, root: &Path, seed: u64, transcript: &Transcript) ->
     let [sf, ny] = seats.as_mut_slice() else {
         unreachable!("two seats")
     };
-    let waiting = if seed == 2 {
-        play(ny, "ST-055")?;
-        play(sf, "ST-013")?;
-        activate(sf, Target::Component("glove-hit-box-1"))?;
-        activate(sf, Target::Choice("commit-glove-target"))?;
-        play(ny, "ST-053")?;
-        play(sf, "ST-002")?;
-        ny
-    } else {
-        let cards = match seed {
-            7 => [10, 60, 4, 56],
-            11 => [15, 52, 14, 47],
-            _ => bail!("No runner-target cards for seed {seed}"),
-        };
+    let cards = match scenario {
+        Scenario::OneRunner => {
+            ny.play("ST-055", activate)?;
+            sf.play("ST-013", activate)?;
+            activate(sf, Target::Component("glove-hit-box-1"))?;
+            activate(sf, Target::Choice("commit-glove-target"))?;
+            ny.play("ST-053", activate)?;
+            sf.play("ST-002", activate)?;
+            None
+        }
+        Scenario::DoublePlay => Some([10, 60, 4, 56]),
+        Scenario::PickOff => Some([15, 52, 14, 47]),
+    };
+    let waiting = if let Some(cards) = cards {
         for (turn, serial) in cards.into_iter().enumerate() {
             let seat = if turn % 2 == 0 { &mut *sf } else { &mut *ny };
-            play(seat, &format!("ST-{serial:03}"))?;
+            seat.play(&format!("ST-{serial:03}"), activate)?;
         }
         sf
+    } else {
+        ny
     };
     let observer = waiting.observe()?;
     let view = at(&observer, "/observation")?;
@@ -166,19 +185,14 @@ fn reach_decision(run: &Run, root: &Path, seed: u64, transcript: &Transcript) ->
     Ok(fs::read(&save)?)
 }
 
-/// A dealt runner decision: its seed, the seat that decides and the pending save.
+/// A dealt runner decision: its scenario, the seat that decides and the pending save.
 struct Decision {
-    seed: u64,
+    scenario: Scenario,
     seat: Team,
     pending: Vec<u8>,
 }
 
 impl Decision {
-    /// Seed 2 leaves one opposing runner, on first; the others two.
-    fn base_count(&self) -> u8 {
-        if self.seed == 2 { 1 } else { 2 }
-    }
-
     /// Select and clear first base, then `chosen`, through the manager seat, and
     /// commit: the save's bytes once the other seat sees the same settlement.
     fn manager_result(
@@ -193,7 +207,8 @@ impl Decision {
         let name = self.seat.name();
         let mut seat = run.open_seat_in(&[], transcript, root, &save, name)?;
         let before = at(&seat.observe()?, "/observation")?.clone();
-        let eligible: Vec<bool> = (0..3).map(|base| base < self.base_count()).collect();
+        let base_count = self.scenario.base_count();
+        let eligible: Vec<bool> = (0..3).map(|base| base < base_count).collect();
         ensure!(
             *at(&before, "/decision/eligible")? == json!(eligible),
             "Reopen lost the occupied opposing bases"
@@ -205,7 +220,7 @@ impl Decision {
                 *at(&preview, "/observation")? == before && fs::read(&save)? == self.pending,
                 "Selecting or clearing a row changed live play"
             );
-            if self.seed == 11 {
+            if self.scenario == Scenario::PickOff {
                 let mut rows = names(&preview, "component")?;
                 rows.retain(|key| key.starts_with("runner-base-"));
                 let expected: BTreeSet<String> = if step == 1 {
@@ -271,7 +286,7 @@ impl Decision {
         chosen: &[u8],
         expected: &[u8],
     ) -> Result<()> {
-        let base_count = self.base_count();
+        let base_count = self.scenario.base_count();
         let save = root.join("desktop.json");
         fs::write(&save, &self.pending)?;
         let log = root.join("desktop.log");
@@ -279,9 +294,10 @@ impl Decision {
         let desktop = Desktop::launch(launch.origin((0, 0)).startup(STARTUP_TIMEOUT))?;
         desktop.resize_to(size, Some((0, 0)), "runner decision client size")?;
         desktop.focus()?;
-        let check_rows = |selected: u8, label: &str| -> Result<RgbImage> {
+        let check_rows = |selected: &BTreeSet<u8>, label: &str| -> Result<RgbImage> {
             let path = root.join(format!("{label}.png"));
-            let frame = desktop.capture_when(size, &path, rows(base_count, selected), None)?;
+            let rows = rows_check(base_count, selected);
+            let frame = desktop.capture_when(size, &path, rows, None)?;
             ensure!(
                 fs::read(&save)? == self.pending,
                 "Desktop preview committed an action"
@@ -294,11 +310,12 @@ impl Decision {
             })
         };
 
-        let initial = check_rows(0, "pending")?;
+        let mut selected = BTreeSet::new();
+        let initial = check_rows(&selected, "pending")?;
         // In the default Double Play client, focus the bottom (first-base) row, then
         // select it, tab to the footer and commit in one key burst. The submission
         // must reflect the toggle even before the next redraw.
-        if size == SIZES[1] && self.seed == 7 {
+        if size == SIZES[1] && self.scenario == Scenario::DoublePlay {
             ensure!(chosen == [1], "Keyboard route targets first base");
             for _ in 0..2 {
                 desktop.key(&["--clearmodifiers", "shift+Tab", "sleep", "0.15"])?;
@@ -313,13 +330,15 @@ impl Decision {
             ])?;
             return settled("keyboard selection and commitment");
         }
-        let mut selected = 0;
         for (step, &base) in [1, 1].iter().chain(chosen).enumerate() {
             let y = 480.0 + 130.0 * f64::from(base_count - base);
             desktop.click(design_point(size, 1510.0, y), 1)?;
-            selected ^= 1 << (base - 1);
-            let frame = check_rows(selected, &format!("preview-{step}"))?;
-            if self.seed == 11 && step < 2 {
+            // Python's `selected.symmetric_difference_update({base})`.
+            if !selected.remove(&base) {
+                selected.insert(base);
+            }
+            let frame = check_rows(&selected, &format!("preview-{step}"))?;
+            if self.scenario == Scenario::PickOff && step < 2 {
                 // Only the second-base caption changes when first is selected.
                 // The Rust board test checks its exact wording.
                 ensure!(
@@ -328,7 +347,7 @@ impl Decision {
                 );
                 if step == 0 {
                     desktop.click(design_point(size, 1510.0, 480.0), 1)?;
-                    check_rows(selected, "disabled-second-base")?;
+                    check_rows(&selected, "disabled-second-base")?;
                 }
             }
         }
@@ -348,24 +367,31 @@ pub fn caption_kept(frame: &RgbImage, initial: &RgbImage) -> bool {
     same_within(frame, initial, caption(frame.dimensions()))
 }
 
+/// Whether `image` shows `colour` at the study point (`x`, `y`). Pillow's `getpixel`
+/// raised off the frame; a predicate has no error to give, so there it never matches.
+fn shows(image: &RgbImage, x: f64, y: f64, colour: [u8; 3]) -> bool {
+    getpixel(image, design_point(image.dimensions(), x, y)).is_ok_and(|seen| seen == colour)
+}
+
 /// Python's `check_rows` `visible` with `BASES` occupied bases, those in the mask
 /// `SELECTED` (1 first, 2 second) gold and the others paper: each row's pixel at
 /// study x 1840, first base lowest, 130 apart from y 450 at the top.
 fn runner_rows<const BASES: u8, const SELECTED: u8>(image: &RgbImage) -> bool {
     (1..=BASES).all(|base| {
         let y = 450.0 + 130.0 * f64::from(BASES - base);
-        let colour = if SELECTED & (1 << (base - 1)) != 0 {
-            GOLD
-        } else {
-            PAPER
-        };
-        pixel(image, design_point(image.dimensions(), 1840.0, y)) == Some(colour)
+        let selected = SELECTED & (1 << (base - 1)) != 0;
+        shows(
+            image,
+            1840.0,
+            y,
+            if selected { GOLD } else { CONTROL_PAPER },
+        )
     })
 }
 
 /// The rest of `visible`: the commit action's gold at study (1150, 868).
 fn commit_lit(image: &RgbImage) -> bool {
-    pixel(image, design_point(image.dimensions(), 1150.0, 868.0)) == Some(GOLD)
+    shows(image, 1150.0, 868.0, GOLD)
 }
 
 macro_rules! rows {
@@ -384,11 +410,12 @@ pub const TWO_FIRST: &[Part] = rows!(2, 1);
 pub const TWO_SECOND: &[Part] = rows!(2, 2);
 pub const TWO_BOTH: &[Part] = rows!(2, 3);
 
-/// The check for `base_count` occupied bases with the mask `selected` chosen.
-fn rows(base_count: u8, selected: u8) -> &'static [Part] {
+/// The check for `base_count` occupied bases with the bases `selected` chosen.
+fn rows_check(base_count: u8, selected: &BTreeSet<u8>) -> &'static [Part] {
+    let mask: usize = selected.iter().map(|base| 1 << (base - 1)).sum();
     if base_count == 1 {
-        [ONE_CLEAR, ONE_FIRST][usize::from(selected)]
+        [ONE_CLEAR, ONE_FIRST][mask]
     } else {
-        [TWO_CLEAR, TWO_FIRST, TWO_SECOND, TWO_BOTH][usize::from(selected)]
+        [TWO_CLEAR, TWO_FIRST, TWO_SECOND, TWO_BOTH][mask]
     }
 }

@@ -7,6 +7,8 @@
 //! -- --ignored --nocapture` reads every client directory (one holding
 //! `opening-disabled.png`) under each evidence directory and prints lines starting
 //! `R `.
+mod common;
+
 use baseball_tools::{
     buy_round::Team,
     checks::{Part, same_within},
@@ -17,7 +19,7 @@ use baseball_tools::{
 };
 use image::RgbImage;
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn frame(client: &Path, name: &str) -> Option<RgbImage> {
     image::open(client.join(name))
@@ -78,30 +80,12 @@ fn readings(client: &Path, out: &mut Vec<String>) {
     }
 }
 
-fn clients(root: &Path, found: &mut Vec<PathBuf>) {
-    if root.join("opening-disabled.png").is_file() {
-        found.push(root.to_owned());
-    }
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    children.sort();
-    for child in children.into_iter().filter(|child| child.is_dir()) {
-        clients(&child, found);
-    }
-}
-
 #[test]
 #[ignore = "reads retained evidence named by GAME_ONE_EVIDENCE"]
 fn opening_readings_on_retained_captures() {
     let evidence = std::env::var("GAME_ONE_EVIDENCE").expect("GAME_ONE_EVIDENCE");
-    let mut found = Vec::new();
-    for root in evidence.split(':') {
-        clients(Path::new(root), &mut found);
-    }
     let mut out = Vec::new();
-    for client in found {
+    for client in common::clients(&evidence, "opening-disabled.png") {
         readings(&client, &mut out);
     }
     println!("{}", out.join("\n"));

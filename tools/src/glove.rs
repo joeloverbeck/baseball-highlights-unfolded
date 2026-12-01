@@ -10,7 +10,7 @@
 //! are the selected 1920 × 1080 match study's, as `design_point` scales them.
 use crate::{
     buy_round::{self, Run, purchase, quit_all},
-    checks::{Bounds, GOLD, Part, design_point, design_rect, pixel, same_within},
+    checks::{Bounds, CONTROL_PAPER, GOLD, Part, design_point, design_rect, pixel, same_within},
     desktop::{self, Desktop},
     market::HELP_ROWS,
     seat::{self, ManagerSeat, Target, named, python_indented, truthy},
@@ -32,9 +32,6 @@ const LAUNCHER: &str = "scripts/native-glove";
 const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 const COMMIT: &str = "commit-glove-target";
 
-/// The Glove outcome cards' paper: Python's `native_glove.PAPER`, which the runner
-/// rows share.
-pub const OUTCOME_PAPER: [u8; 3] = [235, 214, 176];
 const PANEL: [u8; 3] = [32, 56, 62];
 const FRAME: [u8; 3] = [81, 107, 101];
 const FOCUS: [u8; 3] = [255, 242, 205];
@@ -114,7 +111,7 @@ fn faces_visible(image: &RgbImage) -> bool {
 pub fn no_choices(image: &RgbImage) -> bool {
     [1140.0, 1532.0]
         .into_iter()
-        .all(|x| study_pixel(image, x, 366.0) != Some(OUTCOME_PAPER))
+        .all(|x| study_pixel(image, x, 366.0) != Some(CONTROL_PAPER))
 }
 
 /// Both outcome cards on paper, box `selected` (or neither) stroked and its action
@@ -122,12 +119,12 @@ pub fn no_choices(image: &RgbImage) -> bool {
 pub fn selection_is(image: &RgbImage, selected: Option<HitBox>) -> bool {
     HitBox::BOTH.into_iter().all(|card| {
         let (chosen, delta) = (selected == Some(card), card.offset());
-        study_pixel(image, 1140.0 + delta, 357.0) == Some(OUTCOME_PAPER)
+        study_pixel(image, 1140.0 + delta, 357.0) == Some(CONTROL_PAPER)
             && border_at(
                 image,
                 1310.0 + delta,
                 348.0,
-                &[if chosen { GOLD } else { OUTCOME_PAPER }],
+                &[if chosen { GOLD } else { CONTROL_PAPER }],
             )
             && study_pixel(image, 1140.0 + delta, 648.0) == Some(if chosen { GOLD } else { PANEL })
     })
@@ -346,13 +343,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Python's `native_game_two.play`: inspect the card in hand, then play it.
-fn play(seat: &mut ManagerSeat, identity: &str) -> Result<()> {
-    seat.activate(Target::Component(&format!("inspect-{identity}")))?;
-    seat.activate(Target::Choice(&format!("play-{identity}")))
-        .map(drop)
-}
-
 /// Open the fixture at SF's pending Glove decision and return that save.
 fn prepare_pending(run: &Run, fixture: Fixture) -> Result<Vec<u8>> {
     let save = run.evidence.join("pending-source.json");
@@ -370,9 +360,9 @@ fn prepare_pending(run: &Run, fixture: Fixture) -> Result<Vec<u8>> {
         purchase(|target| sf.activate(target), "FA-065", "ST-004", "FA-067")?;
         purchase(|target| ny.activate(target), "FA-067", "ST-056", "FA-068")?;
         sf.activate(Target::Choice("start-game-two"))?;
-        play(sf, "ST-013")?;
-        play(ny, "FA-067")?;
-        play(sf, "FA-065")?;
+        sf.play("ST-013", ManagerSeat::activate)?;
+        ny.play("FA-067", ManagerSeat::activate)?;
+        sf.play("FA-065", ManagerSeat::activate)?;
     }
     ensure!(
         truthy(&seats[0].observe()?["observation"]["field"]["glove_pending"]),

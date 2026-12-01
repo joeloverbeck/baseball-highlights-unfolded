@@ -7,12 +7,10 @@ mod common;
 
 use baseball_tools::{
     buy_round::Team,
-    checks::GOLD,
+    checks::{CONTROL_PAPER, GOLD},
     market::{Band, FOCUS, FRAME, FaceBox, annotation, card_boxes},
     pillow::resize_bilinear,
-    signing::{
-        FINISH, check_face_down, face_down_differences, finish_buttons, secondary_offer_faces,
-    },
+    signing::{check_face_down, face_down_differences, finish_buttons, secondary_offer_faces},
 };
 use common::{built, grade};
 use image::{Rgb, RgbImage};
@@ -40,8 +38,8 @@ fn frame(secondary_bottom: u32) -> RgbImage {
         }
     }
     paint(&mut image, 330, 120..190, GOLD);
-    paint(&mut image, 76, 700..760, FINISH);
-    paint(&mut image, 76, 800..900, FINISH);
+    paint(&mut image, 76, 700..760, CONTROL_PAPER);
+    paint(&mut image, 76, 800..900, CONTROL_PAPER);
     image
 }
 

@@ -1,21 +1,12 @@
 //! The runner-targets route's frame checks and caption comparison, against points
-//! that `scripts/native_runner_targets.py`'s `design_point` and `design_rect` give.
+//! that `scripts/native_runner_targets.py`'s `design_point` and `design_rect` gave.
 mod common;
 
 use baseball_tools::runner_targets::caption_kept;
-use image::{Rgb, RgbImage};
+use common::painted;
 
 const PAPER: [u8; 3] = [235, 214, 176];
 const GOLD: [u8; 3] = [245, 199, 122];
-
-/// A `size` client with `colour` at each of `points`.
-fn painted(size: (u32, u32), points: &[((u32, u32), [u8; 3])]) -> RgbImage {
-    let mut image = RgbImage::from_pixel(size.0, size.1, Rgb([1, 2, 3]));
-    for &((x, y), colour) in points {
-        image.put_pixel(x, y, Rgb(colour));
-    }
-    image
-}
 
 /// Each `runner_targets.*` check accepts the frame Python's `visible` accepts and
 /// rejects a neighbour, naming the part that failed. Python's points at 1080 × 720:

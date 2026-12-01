@@ -125,3 +125,35 @@ pub fn faces(found: Option<&[FaceBox]>) -> String {
 pub fn boxes(found: Option<&[FaceBox]>) -> String {
     found.map_or("-".to_owned(), |faces| sides(faces, ",").join(";"))
 }
+
+/// A `size` frame in a colour no check reads, with `colour` at each of `points`.
+pub fn painted(size: (u32, u32), points: &[((u32, u32), [u8; 3])]) -> image::RgbImage {
+    let mut image = image::RgbImage::from_pixel(size.0, size.1, image::Rgb([1, 2, 3]));
+    for &((x, y), colour) in points {
+        image.put_pixel(x, y, image::Rgb(colour));
+    }
+    image
+}
+
+/// The client directories, those holding `marker`, under each of the `:`-separated
+/// evidence `roots`, depth first in sorted order.
+pub fn clients(roots: &str, marker: &str) -> Vec<PathBuf> {
+    fn walk(root: &Path, marker: &str, found: &mut Vec<PathBuf>) {
+        if root.join(marker).is_file() {
+            found.push(root.to_owned());
+        }
+        let Ok(entries) = fs::read_dir(root) else {
+            return;
+        };
+        let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        children.sort();
+        for child in children.into_iter().filter(|child| child.is_dir()) {
+            walk(&child, marker, found);
+        }
+    }
+    let mut found = Vec::new();
+    for root in roots.split(':').filter(|root| !root.is_empty()) {
+        walk(Path::new(root), marker, &mut found);
+    }
+    found
+}
