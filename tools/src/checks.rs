@@ -29,6 +29,7 @@ const fn check(name: &'static str, parts: &'static [Part]) -> FrameCheck {
     FrameCheck { name, parts }
 }
 
+#[rustfmt::skip]
 pub const REGISTRY: &[FrameCheck] = {
     use crate::{game_one, game_one::earned, glove, pinch_hit, runner_targets, stadium};
     &[
@@ -100,31 +101,16 @@ pub const REGISTRY: &[FrameCheck] = {
         check("game_one.save_sources", game_one::SAVE_SOURCES),
         check("game_one.save_on_deck_help", game_one::SAVE_ON_DECK_HELP),
         check("game_one.save_glove_pending", game_one::SAVE_GLOVE_PENDING),
-        check(
-            "game_one.save_glove_selected",
-            game_one::SAVE_GLOVE_SELECTED,
-        ),
+        check("game_one.save_glove_selected", game_one::SAVE_GLOVE_SELECTED),
         check("game_one.save_final", game_one::SAVE_FINAL),
-        check(
-            "game_one.extra_commitment_opened",
-            game_one::EXTRA_COMMITMENT_OPENED,
-        ),
+        check("game_one.extra_commitment_opened", game_one::EXTRA_COMMITMENT_OPENED),
         check("game_one.extra_reveal", game_one::EXTRA_REVEAL),
-        check(
-            "game_one.extra_glove_pending",
-            game_one::EXTRA_GLOVE_PENDING,
-        ),
-        check(
-            "game_one.extra_glove_selected",
-            game_one::EXTRA_GLOVE_SELECTED,
-        ),
+        check("game_one.extra_glove_pending", game_one::EXTRA_GLOVE_PENDING),
+        check("game_one.extra_glove_selected", game_one::EXTRA_GLOVE_SELECTED),
         check("game_one.extra_settled", game_one::EXTRA_SETTLED),
         check("game_one.extra_ticket_ready", game_one::EXTRA_TICKET_READY),
         check("game_one.blind_pinch_hit", game_one::BLIND_PINCH_HIT),
-        check(
-            "game_one.recycle_in_progress",
-            game_one::RECYCLE_IN_PROGRESS,
-        ),
+        check("game_one.recycle_in_progress", game_one::RECYCLE_IN_PROGRESS),
         check("game_one.recycle_settled", game_one::RECYCLE_SETTLED),
         check("game_one.pinch_hit_settled", game_one::PINCH_HIT_SETTLED),
         check("game_one.dugout_header", game_one::DUGOUT_HEADER),
@@ -136,22 +122,10 @@ pub const REGISTRY: &[FrameCheck] = {
         check("game_one.ny_thumbnail_help", game_one::THUMBNAIL_HELP[1]),
         check("game_one.earned_final_scorebook", earned::FINAL_SCOREBOOK),
         check("game_one.earned_order_buttons", earned::ORDER_BUTTONS),
-        check(
-            "game_one.eligible_and_six_offers_5",
-            earned::ELIGIBLE_AND_OFFERS[0],
-        ),
-        check(
-            "game_one.eligible_and_six_offers_6",
-            earned::ELIGIBLE_AND_OFFERS[1],
-        ),
-        check(
-            "game_one.eligible_and_six_offers_11",
-            earned::ELIGIBLE_AND_OFFERS[2],
-        ),
-        check(
-            "game_one.eligible_and_six_offers_14",
-            earned::ELIGIBLE_AND_OFFERS[3],
-        ),
+        check("game_one.eligible_and_six_offers_5", earned::ELIGIBLE_AND_OFFERS[0]),
+        check("game_one.eligible_and_six_offers_6", earned::ELIGIBLE_AND_OFFERS[1]),
+        check("game_one.eligible_and_six_offers_11", earned::ELIGIBLE_AND_OFFERS[2]),
+        check("game_one.eligible_and_six_offers_14", earned::ELIGIBLE_AND_OFFERS[3]),
         check("game_one.completed_buy_round", earned::COMPLETED_BUY_ROUND),
         check("game_one.completed_page", earned::COMPLETED_PAGE),
         check("game_one.sf_dugout_page", earned::DUGOUT_PAGES[0]),
@@ -162,22 +136,10 @@ pub const REGISTRY: &[FrameCheck] = {
         check("pinch_hit.selected_ny", pinch_hit::SELECTED.parts[1]),
         check("pinch_hit.rail_sf", pinch_hit::RAIL.parts[0]),
         check("pinch_hit.rail_ny", pinch_hit::RAIL.parts[1]),
-        check(
-            "pinch_hit.keyboard_focus_sf",
-            pinch_hit::KEYBOARD_FOCUS.parts[0],
-        ),
-        check(
-            "pinch_hit.keyboard_focus_ny",
-            pinch_hit::KEYBOARD_FOCUS.parts[1],
-        ),
-        check(
-            "pinch_hit.on_deck_help_sf",
-            pinch_hit::ON_DECK_HELP.parts[0],
-        ),
-        check(
-            "pinch_hit.on_deck_help_ny",
-            pinch_hit::ON_DECK_HELP.parts[1],
-        ),
+        check("pinch_hit.keyboard_focus_sf", pinch_hit::KEYBOARD_FOCUS.parts[0]),
+        check("pinch_hit.keyboard_focus_ny", pinch_hit::KEYBOARD_FOCUS.parts[1]),
+        check("pinch_hit.on_deck_help_sf", pinch_hit::ON_DECK_HELP.parts[0]),
+        check("pinch_hit.on_deck_help_ny", pinch_hit::ON_DECK_HELP.parts[1]),
         check("runner_targets.one_clear", runner_targets::ONE_CLEAR),
         check("runner_targets.one_first", runner_targets::ONE_FIRST),
         check("runner_targets.two_clear", runner_targets::TWO_CLEAR),
