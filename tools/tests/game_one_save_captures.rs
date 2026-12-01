@@ -5,8 +5,9 @@
 //!
 //! `GAME_ONE_EVIDENCE=DIR[:DIR…] cargo test -p baseball-tools --test
 //! game_one_save_captures -- --ignored --nocapture` reads every PNG in the
-//! regulation clients (`regulation/WxH`), the Save clients (`CASE/WxH`) and the fresh
-//! desktop under each evidence directory, and prints lines starting `R `.
+//! regulation clients (`regulation/WxH`), the Save clients (`CASE/WxH`), the
+//! extra-inning clients' `WxH/home-glove.png` and the fresh desktop under each
+//! evidence directory, and prints lines starting `R `.
 mod common;
 
 use baseball_tools::{
@@ -77,7 +78,26 @@ fn visitor_save(path: &Path, out: &mut Vec<String>) {
     ));
 }
 
+/// `extra_inning_desktop`'s `check_save_projections(frame, action_top=779)` on each
+/// extra-inning client's `home-glove.png`.
+fn extra_inning(root: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut frames: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path().join("home-glove.png"))
+        .filter(|frame| frame.is_file())
+        .collect();
+    frames.sort();
+    for frame in frames {
+        let projections = verdict(check_save_projections(&open(&frame), 779.0));
+        out.push(format!("R {} projections {projections}", frame.display()));
+    }
+}
+
 fn walk(root: &Path, out: &mut Vec<String>) {
+    extra_inning(root, out);
     let fresh = root.join("fresh-desktop.png");
     if fresh.is_file() {
         let image = open(&fresh);

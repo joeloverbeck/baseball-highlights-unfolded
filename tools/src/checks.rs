@@ -383,6 +383,26 @@ pub const REGISTRY: &[FrameCheck] = {
             parts: game_one::EXTRA_COMMITMENT_OPENED,
         },
         FrameCheck {
+            name: "game_one.extra_reveal",
+            python: "native_game_one.extra_inning_desktop: take(\"visitor-observes-joint-reveal\", no_choices)",
+            parts: game_one::EXTRA_REVEAL,
+        },
+        FrameCheck {
+            name: "game_one.extra_glove_pending",
+            python: "native_game_one.extra_inning_desktop: take(\"home-glove\", selection_is(image, None, action_y=803))",
+            parts: game_one::EXTRA_GLOVE_PENDING,
+        },
+        FrameCheck {
+            name: "game_one.extra_glove_selected",
+            python: "native_game_one.extra_inning_desktop: take(\"home-glove-selected\", selection_is(image, 1, action_y=803))",
+            parts: game_one::EXTRA_GLOVE_SELECTED,
+        },
+        FrameCheck {
+            name: "game_one.extra_settled",
+            python: "native_game_one.extra_inning_desktop: take(\"settled-scorebook\", …)",
+            parts: game_one::EXTRA_SETTLED,
+        },
+        FrameCheck {
             name: "pinch_hit.hand_sf",
             python: "native_pinch_hit.desktop_choice's hand_ready, SF",
             parts: pinch_hit::HAND.parts[0],

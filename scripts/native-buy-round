@@ -46,18 +46,20 @@ elif [ "${1-}" = --game-one ]; then
         flag=${argument%%=*}
         case $flag in --?*) ;; *) continue ;; esac
         shared=
-        for rust in --assets --executable --opening --save-case --size --replay-from; do
+        for rust in --assets --executable --opening --save-case --extra-inning --size \
+            --replay-from; do
             case $rust in "$flag"*) shared=1 ;; esac
         done
         [ -z "$shared" ] || continue
-        for only in --extra-inning --long-extra-inning --earned-buy-round-after-extras; do
+        for only in --long-extra-inning --earned-buy-round-after-extras; do
             case $only in "$flag"*) python=1 ;; esac
         done
         case --long-extra-inning in "$flag"*) screen=8192x2304x24 ;; esac
     done
     if [ -z "$python" ]; then
         # The Rust harness replaces scripts/native_game_one.py's opening (#127), its
-        # Visitor Save cases and its full route (#128) here.
+        # Visitor Save cases and its full route (#128) and its first extra pair (#129)
+        # here.
         rust game-one 4096x2304 "$@"
     fi
 elif [ "${1-}" = --signing ]; then
