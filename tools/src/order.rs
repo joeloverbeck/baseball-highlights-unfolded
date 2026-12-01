@@ -54,7 +54,9 @@ const LEDGER: [u8; 3] = [36, 59, 64];
 
 /// The purchase-order page as its chooser sees it: the revenue ledger, a rendered
 /// offer face and both first-buyer actions available. Python's
-/// `order_ready(image, chooser=True)`, its one condition split into named parts.
+/// `order_ready(image, chooser=True)`, its one condition split into named parts,
+/// except that the buttons are found by [`chooser_buttons`] rather than read at
+/// fractions of the width (#162).
 pub const CHOOSER_READY: &[Part] = &[
     ("ledger", ledger),
     ("rendered offer", rendered_offer),

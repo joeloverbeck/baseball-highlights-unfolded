@@ -10,7 +10,7 @@ use image::{Rgb, RgbImage};
 use std::fs;
 
 /// Where the two first-buyer buttons cross row 562 of a real 1080 × 720 capture.
-const BUTTONS: [std::ops::Range<u32>; 2] = [720..881, 897..1059];
+const BUTTON_SPANS: [std::ops::Range<u32>; 2] = [720..881, 897..1059];
 
 /// A purchase-order page as the chooser sees it at 1080 × 720: the ledger at
 /// (30, 529), a many-coloured offer face over (329..351, 184..205) and both
@@ -34,8 +34,9 @@ fn observer_page() -> RgbImage {
     image
 }
 
+/// Paint both first-buyer buttons `colour` across row 562.
 fn paint_buttons(image: &mut RgbImage, colour: [u8; 3]) {
-    for x in BUTTONS.into_iter().flatten() {
+    for x in BUTTON_SPANS.into_iter().flatten() {
         image.put_pixel(x, 562, Rgb(colour));
     }
 }
