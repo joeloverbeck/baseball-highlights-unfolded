@@ -53,6 +53,14 @@ impl Team {
             Self::Ny => 1,
         }
     }
+
+    /// The opposing team.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Sf => Self::Ny,
+            Self::Ny => Self::Sf,
+        }
+    }
 }
 
 /// A drawn hand's six cards, by identity and instance.
@@ -173,8 +181,8 @@ pub fn new_position(save: &Path, from: &Value, description: &str) -> Result<Valu
 }
 
 /// What a route's replay frame is given: the launcher its display message names, the
-/// prefix of its evidence directory and the label it announces it with, and the game
-/// and art the route was asked to use.
+/// prefix of its evidence directory and the words that announce it, and the game and
+/// art the route was asked to use.
 pub struct Replay<'a> {
     pub launcher: &'a str,
     pub prefix: &'a str,
@@ -183,13 +191,18 @@ pub struct Replay<'a> {
     pub assets: Option<&'a Path>,
 }
 
-/// What a replay records in `inputs.sha256` after the game.
+/// What a replay records in `inputs.sha256` besides the game.
 pub enum Inputs<'a> {
     /// The fixture, read once the replay is over; only the game must not change.
     Fixture,
     /// Files that must not change, nor the game, from the start of the replay to its
     /// end: Python's `inputs` in `native_full_market.py`.
     Audited(&'a [PathBuf]),
+    /// The art's manifest, copied as `assets.sha256`, and the evidence to replay from:
+    /// Python's game-one frame, which also retains the game, taken from that evidence
+    /// when it retained one. Both digests go in `inputs.sha256` before the replay, and
+    /// the earlier evidence must have recorded the same.
+    Retained(&'a Path, Option<&'a Path>),
 }
 
 /// The frame of a route that replays the fixture: check the display, make the
@@ -208,15 +221,30 @@ pub fn replay_on(
 ) -> Result<()> {
     desktop::check_display(replay.launcher, minimum)?;
     let evidence = evidence_directory(replay.prefix)?;
-    println!("{} evidence in {}", replay.label, evidence.display());
-    let executable = Executable::select(replay.executable, None)?;
-    executable.record(&evidence)?;
-    let (audited, changed) = match inputs {
-        Inputs::Fixture => (&[][..], "The executable changed during the replay"),
-        Inputs::Audited(paths) => (paths, "An audited input changed during the replay"),
+    println!("{} {}", replay.label, evidence.display());
+    let changed = match inputs {
+        Inputs::Fixture => "The executable changed during the replay",
+        Inputs::Audited(_) => "An audited input changed during the replay",
+        Inputs::Retained(..) => {
+            "The executable and collection manifest must stay fixed throughout the replay"
+        }
     };
+    let (audited, manifest, replay_from) = match inputs {
+        Inputs::Audited(paths) => (paths, None, None),
+        Inputs::Retained(manifest, replay_from) => (&[][..], Some(manifest), replay_from),
+        Inputs::Fixture => (&[][..], None, None),
+    };
+    let mut executable = Executable::select(replay.executable, replay_from)?;
+    executable.record(&evidence)?;
+    if let Some(manifest) = manifest {
+        executable = executable.retain(&evidence)?;
+        let listed =
+            fs::read(manifest).with_context(|| format!("Cannot read {}", manifest.display()))?;
+        fs::write(evidence.join("assets.sha256"), listed)?;
+    }
     let read: Vec<&Path> = std::iter::once(executable.path.as_path())
         .chain(audited.iter().map(PathBuf::as_path))
+        .chain(manifest)
         .collect();
     let digests = || {
         read.iter()
@@ -224,21 +252,41 @@ pub fn replay_on(
             .collect::<Result<Vec<_>>>()
     };
     let before = digests()?;
+    let record = || -> Result<()> {
+        let mut lines: String = read
+            .iter()
+            .zip(&before)
+            .map(|(path, digest)| format!("{digest}  {}\n", path.display()))
+            .collect();
+        if let Inputs::Fixture = inputs {
+            lines += &format!("{}  {FIXTURE}\n", digest(&fixture())?);
+        }
+        Ok(fs::write(evidence.join("inputs.sha256"), lines)?)
+    };
+    if manifest.is_some() {
+        record()?;
+    }
+    if let Some(earlier) = replay_from {
+        let inputs = earlier.join("inputs.sha256");
+        let missing = format!("Missing game-one input digests in {}", earlier.display());
+        ensure!(inputs.is_file(), "{missing}");
+        let text = fs::read_to_string(inputs)?;
+        let recorded = text.lines().map(|line| line.split("  ").next());
+        ensure!(
+            recorded.eq(before.iter().map(|digest| Some(digest.as_str()))),
+            "Replay evidence requires the recorded executable and asset manifest. \
+             Run the case without --replay-from to record fresh manager evidence."
+        );
+    }
     body(&Run {
         executable: &executable.path,
         assets: replay.assets,
         evidence: evidence.clone(),
     })?;
     ensure!(digests()? == before, "{changed}");
-    let mut lines: String = read
-        .iter()
-        .zip(&before)
-        .map(|(path, digest)| format!("{digest}  {}\n", path.display()))
-        .collect();
-    if let Inputs::Fixture = inputs {
-        lines += &format!("{}  {FIXTURE}\n", digest(&fixture())?);
+    if manifest.is_none() {
+        record()?;
     }
-    fs::write(evidence.join("inputs.sha256"), lines)?;
     Ok(())
 }
 

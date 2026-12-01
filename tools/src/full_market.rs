@@ -32,7 +32,6 @@ use std::{
     time::Duration,
 };
 use unfolded_dev_tools::digest;
-use unfolded_seat_protocol::{Request, Status};
 
 const LAUNCHER: &str = "scripts/native-buy-round --full-market";
 
@@ -159,7 +158,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let replay = Replay {
         launcher: LAUNCHER,
         prefix: "baseball-full-market.",
-        label: "Full market",
+        label: "Full market evidence in",
         executable: args.executable.as_deref(),
         assets: Some(&assets),
     };
@@ -234,14 +233,7 @@ fn read_offer(seat: &mut ManagerSeat, slot: usize, print: &Print) -> Result<Valu
         reachable,
         "{identity} must be reachable at its printed price in slot {slot}"
     );
-    seat.request(
-        &Request::Point {
-            revision: seat::revision(&initial)?,
-            component: Some(component),
-            choice: None,
-        },
-        Status::Pointed,
-    )?;
+    seat.point(seat::revision(&initial)?, &component)?;
     let inspected = seat.observe()?;
     let offer = list(&inspected, "/observation/offers")?
         .get(slot - 1)

@@ -12,6 +12,7 @@ use crate::{
     buy_round::{self, Run, purchase, quit_all},
     checks::{Bounds, GOLD, Part, design_point, design_rect, pixel, same_within},
     desktop::{self, Desktop},
+    market::HELP_ROWS,
     seat::{self, ManagerSeat, Target, named, python_indented, truthy},
     source::{Executable, evidence_directory},
     stadium::{self, BASE_POINTS, BOARD, harbor},
@@ -26,7 +27,6 @@ use std::{
     process::ExitCode,
 };
 use unfolded_dev_tools::digest;
-use unfolded_seat_protocol::{Request, Status};
 
 const LAUNCHER: &str = "scripts/native-glove";
 const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
@@ -34,7 +34,6 @@ const COMMIT: &str = "commit-glove-target";
 
 /// The Glove outcome cards' paper.
 const OUTCOME_PAPER: [u8; 3] = [235, 214, 176];
-const HELP: [[u8; 3]; 2] = [[248, 238, 217], [237, 220, 186]];
 const PANEL: [u8; 3] = [32, 56, 62];
 const FRAME: [u8; 3] = [81, 107, 101];
 const FOCUS: [u8; 3] = [255, 242, 205];
@@ -154,7 +153,7 @@ pub fn pawn_at(image: &RgbImage, base: usize) -> bool {
 }
 
 fn help_at(image: &RgbImage, x: f64, y: f64) -> bool {
-    study_pixel(image, x, y).is_some_and(|colour| HELP.contains(&colour))
+    study_pixel(image, x, y).is_some_and(|colour| HELP_ROWS.contains(&colour))
 }
 
 fn keyboard<const TARGET: u8>(image: &RgbImage) -> bool {
@@ -482,14 +481,7 @@ impl Branch<'_> {
                         && (face_x < park_x + width / 2.0) == (team == "san_francisco"),
                     "{name} should be below the park in the {team} slot"
                 );
-                seat.request(
-                    &Request::Point {
-                        revision,
-                        component: Some(component.to_owned()),
-                        choice: None,
-                    },
-                    Status::Pointed,
-                )?;
+                seat.point(revision, component)?;
                 let read = seat.observe()?;
                 let disclosure = &read["table"]["glove_inspection"];
                 let shown: Option<Vec<_>> = disclosure["symbols"].as_array().map(|symbols| {

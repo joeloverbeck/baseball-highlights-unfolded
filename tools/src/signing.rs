@@ -234,7 +234,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let replay = Replay {
         launcher: LAUNCHER,
         prefix: "baseball-native-signing.",
-        label: "Signing",
+        label: "Signing evidence in",
         executable: args.executable.as_deref(),
         assets: args.assets.as_deref(),
     };
