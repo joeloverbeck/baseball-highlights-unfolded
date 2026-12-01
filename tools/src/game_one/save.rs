@@ -957,20 +957,14 @@ pub(super) fn select_extra(
     let path = |name: &str| window.root.join(format!("{prefix}{name}.png"));
     let size = window.size;
     let before_select = path("before-select");
-    let unselected = wait::try_capture_until(
-        &before_select,
-        None,
-        false,
-        TIMEOUT,
-        || window.desktop.frame(size),
-        |image| match first_failure(during, image) {
-            None => Ok(None),
-            Some(part) => bail!(
-                "Just before {identity} was selected, the frame failed {part}. See {}",
-                before_select.display()
-            ),
-        },
-    )?;
+    let unselected = window.desktop.frame(size)?;
+    unselected.save(&before_select)?;
+    if let Some(part) = first_failure(during, &unselected) {
+        bail!(
+            "Just before {identity} was selected, the frame failed {part}. See {}",
+            before_select.display()
+        );
+    }
     window
         .desktop
         .click(ExtraDesk::new(size).face_point(slot), 1)?;
