@@ -12,7 +12,10 @@ use super::{
 };
 use crate::{
     buy_round::{Team, position},
-    checks::{CONTROL_PAPER, GOLD, Part, first_failure, more_colours_than, pixel, point, round},
+    checks::{
+        CONTROL_PAPER, GOLD, PANEL_COLOUR, Part, first_failure, more_colours_than, pixel, point,
+        round,
+    },
     checks::{design_point, same_within, scale},
     glove::study_pixel,
     json::{array, at, last, list, plain, text},
@@ -30,7 +33,7 @@ use std::{fs, path::Path};
 use unfolded_dev_tools::digest;
 
 /// The panel of the completed Buy Round and of each reopened Dugout's tiles.
-const PANEL: [u8; 3] = [36, 60, 64];
+const PANEL: [u8; 3] = PANEL_COLOUR;
 /// Where the pointer rests between readings.
 const REST: (i64, i64) = (8, 10);
 

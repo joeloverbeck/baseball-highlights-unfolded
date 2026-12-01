@@ -954,7 +954,7 @@ pub(super) fn select_extra(
         |image| {
             if extra_outlined(image) != [slot] {
                 Some(outlined)
-            } else if !extra_shows(image, ExtraDesk::commit, GOLD) {
+            } else if !extra_shows(image, ExtraDesk::commit, DESK_GOLD) {
                 Some("Commit from hand available")
             } else {
                 None

@@ -10,7 +10,7 @@
 //! `native_signing.py`. Nothing comes from the game's layout.
 use crate::{
     buy_round::{MODE, TITLE, Team, payload, position},
-    checks::{GOLD, Part, pixel, scale},
+    checks::{GOLD, PANEL_COLOUR, Part, pixel, scale},
     desktop::{self, Desktop, GAME_SIZE},
     json::{at, last, list},
     market::{Band, CARD_BOXES, FaceBox, PAPER, annotation, card_boxes},
@@ -28,7 +28,7 @@ const LAUNCHER: &str = "scripts/native-buy-round";
 const SF_FIRST: (i64, i64) = (966, 641);
 const ROUND_HISTORY: (i64, i64) = (1160, 52);
 /// The completed matchup's colour at (51, 208).
-const MATCHUP: [u8; 3] = [36, 60, 64];
+const MATCHUP: [u8; 3] = PANEL_COLOUR;
 
 /// The route's `opening.png` check: the SF-first button is lit, the red of the pixel
 /// 13 above [`SF_FIRST`] over 230.

@@ -14,6 +14,12 @@ pub fn getpixel(image: &RgbImage, (x, y): (i64, i64)) -> anyhow::Result<[u8; 3]>
         .ok_or_else(|| anyhow::anyhow!("image index out of range"))
 }
 
+/// Whether the pixel at `point` is `colour`, failing off the frame as [`getpixel`]
+/// does. A frame predicate, which has no error to give, never matches there.
+pub fn shows(image: &RgbImage, point: (i64, i64), colour: [u8; 3]) -> anyhow::Result<bool> {
+    Ok(getpixel(image, point)? == colour)
+}
+
 /// Pillow's `image.crop(box).getcolors(most)`: the colours in `box`, black where it
 /// leaves the frame, or nothing when there are more than `most` of them.
 pub fn getcolors(

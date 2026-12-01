@@ -10,11 +10,11 @@ use crate::{
     checks::{GOLD as CONTROL_GOLD, Part, design_point, more_colours_than},
     desktop::{Desktop, GAME_SIZE},
     game_one::{
-        GOLD, OpeningDesk, PANEL, POINTED, STARTUP_TIMEOUT, TITLE, activate, names, read_piles,
+        DESK_GOLD, OpeningDesk, PANEL, POINTED, STARTUP_TIMEOUT, TITLE, activate, names, read_piles,
     },
     json::{at, list, plain},
     market::{FOCUS, PAPER},
-    pillow::{getcolors, getpixel},
+    pillow::{getcolors, shows},
     run::{self, Inputs, Replay, Run, Wording},
     seat::{Target, Transcript, truthy},
     source,
@@ -425,7 +425,7 @@ impl Rail {
                 hand: (x, y),
                 sample: ((x - 15, y - 15), (x + 15, y + 15)),
                 ready: desk.hand(349, 230),
-                ready_colour: GOLD,
+                ready_colour: DESK_GOLD,
                 options: desk.footer(970, 682),
                 outgoing: (rail(360, 225), rail(367, 255)),
                 on_deck: (rail(601, 225), rail(609, 255)),
@@ -480,12 +480,6 @@ fn outline_has(image: &RgbImage, (from, to): (Point, Point), target: [u8; 3]) ->
     Ok(colours.contains(&target))
 }
 
-/// Whether the pixel at `point` is `colour`, failing off the frame as Pillow's
-/// `getpixel` raised.
-fn shows(image: &RgbImage, point: Point, colour: [u8; 3]) -> Result<bool> {
-    Ok(getpixel(image, point)? == colour)
-}
-
 /// The parts below are Python's closures split at their `and`s, failing where
 /// Python raised.
 fn hand<const NY: bool>(image: &RgbImage) -> Result<bool> {
@@ -499,7 +493,7 @@ fn selected<const NY: bool>(image: &RgbImage) -> Result<bool> {
 }
 
 fn outgoing_gold<const NY: bool>(image: &RgbImage) -> Result<bool> {
-    outline_has(image, rail::<NY>(image).outgoing, GOLD)
+    outline_has(image, rail::<NY>(image).outgoing, DESK_GOLD)
 }
 
 fn back_fill<const NY: bool>(image: &RgbImage) -> Result<bool> {

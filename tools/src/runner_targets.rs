@@ -11,7 +11,7 @@ use crate::{
     desktop::{self, Desktop},
     game_one::{STARTUP_TIMEOUT, TITLE, activate, names, read_piles},
     json::{at, list},
-    pillow::getpixel,
+    pillow,
     run::{Run, quit_all},
     seat::{self, Target, Transcript, truthy},
     source::{Executable, evidence_directory},
@@ -368,7 +368,8 @@ pub fn caption_kept(frame: &RgbImage, initial: &RgbImage) -> bool {
 /// Whether `image` shows `colour` at the study point (`x`, `y`). Pillow's `getpixel`
 /// raised off the frame; a predicate has no error to give, so there it never matches.
 fn shows(image: &RgbImage, x: f64, y: f64, colour: [u8; 3]) -> bool {
-    getpixel(image, design_point(image.dimensions(), x, y)).is_ok_and(|seen| seen == colour)
+    let point = design_point(image.dimensions(), x, y);
+    pillow::shows(image, point, colour).is_ok_and(|shown| shown)
 }
 
 /// Python's `check_rows` `visible` with `BASES` occupied bases, those in the mask

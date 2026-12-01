@@ -27,9 +27,9 @@ pub struct OpeningDesk {
 pub const BUY_HELP_SPAN: (i64, i64) = (132, 477);
 
 impl OpeningDesk {
-    pub fn new((width, height): (u32, u32)) -> Self {
-        let (width, height) = (f64::from(width), f64::from(height));
-        let scale = f64::min(width / 1080.0, height / 720.0);
+    pub fn new(size: (u32, u32)) -> Self {
+        let scale = crate::checks::scale(size);
+        let (width, height) = (f64::from(size.0), f64::from(size.1));
         let span = f64::max(width / scale, 1080.0);
         let face = (span - 19.0 - 40.0 - 18.0 - 584.0) / 640.0;
         let (face, column, readings_at, help_top, gap) = if face >= 0.95 {
@@ -191,7 +191,8 @@ pub type Place = fn(&OpeningDesk) -> (i64, i64);
 /// Whether the frame shows `colour` at `place`. A predicate has no error to give, so
 /// a point off the frame never matches: a wait times out and a reading fails.
 pub(super) fn shows(image: &RgbImage, place: Place, colour: [u8; 3]) -> bool {
-    getpixel(image, place(&OpeningDesk::new(image.dimensions()))).is_ok_and(|seen| seen == colour)
+    let point = place(&OpeningDesk::new(image.dimensions()));
+    pillow::shows(image, point, colour).is_ok_and(|shown| shown)
 }
 
 pub(super) const SET_ON_DECK: Place = |desk| desk.footer(713, 669);
@@ -206,11 +207,11 @@ pub const HOVER_DISABLED: Part = ("Hover must leave Set On Deck disabled", |imag
     shows(image, SET_ON_DECK, DISABLED)
 });
 pub const CHOSEN_OUTLINE: Part = ("The chosen face needs a visible outline", |image| {
-    shows(image, CHOSEN_FACE, GOLD)
+    shows(image, CHOSEN_FACE, DESK_GOLD)
 });
 pub const SELECTION_KEPT: Part = (
     "Reading another card must leave the selection and footer action visible",
-    |image| shows(image, CHOSEN_FACE, GOLD) && shows(image, SET_ON_DECK, GOLD),
+    |image| shows(image, CHOSEN_FACE, DESK_GOLD) && shows(image, SET_ON_DECK, DESK_GOLD),
 );
 pub const ON_DECK_PRIVATE: Part = ("An opponent's On Deck face must stay private", |image| {
     shows(image, |desk| desk.hand(470, 260), BACKGROUND)
@@ -268,7 +269,9 @@ pub const ON_DECK_DISABLED: &[Part] = &[("Set On Deck disabled", |image| {
     shows(image, SET_ON_DECK, DISABLED)
 })];
 /// The captures that wait on Set On Deck lit.
-pub const ON_DECK_LIT: &[Part] = &[("Set On Deck lit", |image| shows(image, SET_ON_DECK, GOLD))];
+pub const ON_DECK_LIT: &[Part] = &[("Set On Deck lit", |image| {
+    shows(image, SET_ON_DECK, DESK_GOLD)
+})];
 /// The captures that wait on hand help.
 pub const HAND_HELP: &[Part] = &[("hand help", |image| shows(image, HELP_PAPER, PAPER))];
 /// `selection-without-hover`: hand help gone.
@@ -331,7 +334,7 @@ pub fn check_home_marker(image: &RgbImage, home: Team, name: &str) -> Result<()>
         for y in top..bottom {
             let colour = getpixel(image, (x, y))?;
             let distance: i32 = (0..3)
-                .map(|i| (i32::from(colour[i]) - i32::from(HEADER[i])).abs())
+                .map(|i| (i32::from(colour[i]) - i32::from(OPENING_HEADER[i])).abs())
                 .sum();
             ink |= distance > 60;
             if colour.iter().max() > Some(&200) {

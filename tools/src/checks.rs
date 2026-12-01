@@ -15,6 +15,9 @@ pub const GOLD: [u8; 3] = [245, 199, 122];
 /// The paper of a control that [`GOLD`] marks when chosen: the Glove outcome cards,
 /// the Finish buying buttons and the runner rows (Python's `native_glove.PAPER`).
 pub const CONTROL_PAPER: [u8; 3] = [235, 214, 176];
+/// The panel of the completed Buy Round's matchup and of the reopened Dugouts' club
+/// panel and tiles (Python's `club_panel`).
+pub const PANEL_COLOUR: [u8; 3] = [36, 60, 64];
 
 pub struct FrameCheck {
     pub name: &'static str,

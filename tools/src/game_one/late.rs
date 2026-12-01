@@ -427,7 +427,7 @@ fn ticket_ready(image: &RgbImage) -> bool {
 /// After the recycle: no skip gold, and Commit from hand gold when `SELECTED`, else
 /// disabled.
 fn recycle_settled<const SELECTED: bool>(image: &RgbImage) -> bool {
-    let commit = if SELECTED { GOLD } else { DISABLED };
+    let commit = if SELECTED { DESK_GOLD } else { DISABLED };
     differs(skip_colour(image), SKIP_GOLD) && extra_shows(image, ExtraDesk::commit, commit)
 }
 
@@ -447,7 +447,7 @@ pub const RECYCLE_SETTLED: &[Part] = &[("ready", recycle_settled::<true>)];
 pub const PINCH_HIT_SETTLED: &[Part] = &[("ready", recycle_settled::<false>)];
 /// `sf-dugout-10-10`: the opening header bar at the desk's (10, 30).
 pub const DUGOUT_HEADER: &[Part] = &[("ready", |image| {
-    pixel(image, OpeningDesk::new(image.dimensions()).at(10.0, 30.0)) == Some(HEADER)
+    pixel(image, OpeningDesk::new(image.dimensions()).at(10.0, 30.0)) == Some(OPENING_HEADER)
 })];
 /// `*-final`: Scorebook paper at match-study (1142, 363) and (1142, 458), and not at
 /// (1142, 575).

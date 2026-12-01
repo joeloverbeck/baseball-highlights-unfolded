@@ -12,7 +12,7 @@ use crate::{
     buy_round::{self, purchase},
     checks::{Bounds, CONTROL_PAPER, GOLD, Part, design_point, design_rect, pixel, same_within},
     desktop::{self, Desktop},
-    market::HELP_ROWS,
+    market::{FOCUS, FRAME, HELP_ROWS},
     run::{Run, quit_all},
     seat::{self, ManagerSeat, Target, named, python_indented, truthy},
     source::{Executable, evidence_directory},
@@ -34,8 +34,6 @@ const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 const COMMIT: &str = "commit-glove-target";
 
 const PANEL: [u8; 3] = [32, 56, 62];
-const FRAME: [u8; 3] = [81, 107, 101];
-const FOCUS: [u8; 3] = [255, 242, 205];
 
 /// A match-study box, `(left, top, right, bottom)`, as Python's `design_rect` takes it.
 pub type Study = (f64, f64, f64, f64);

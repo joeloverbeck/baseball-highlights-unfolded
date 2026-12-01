@@ -795,11 +795,11 @@ pub fn replay_desktop(
 pub const TITLE: &str = "Baseball Highlights / Expert Game 1";
 /// How long a game-one window may take to appear.
 pub const STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-pub const GOLD: [u8; 3] = [255, 197, 125];
+pub const DESK_GOLD: [u8; 3] = [255, 197, 125];
 pub const DISABLED: [u8; 3] = [38, 58, 61];
 pub const PANEL: [u8; 3] = [23, 50, 56];
 pub const BACKGROUND: [u8; 3] = [16, 38, 43];
 pub const PRICE: [u8; 3] = [40, 67, 71];
 /// The opening header bar in src/tabletop/field/opening.rs.
-pub const HEADER: [u8; 3] = [12, 32, 36];
+pub const OPENING_HEADER: [u8; 3] = [12, 32, 36];
 pub const POINTED: [u8; 3] = [167, 214, 201];

@@ -205,9 +205,9 @@ pub struct ExtraDesk {
 }
 
 impl ExtraDesk {
-    pub fn new((width, height): (u32, u32)) -> Self {
-        let (width, height) = (f64::from(width), f64::from(height));
-        let scale = f64::min(width / 1080.0, height / 720.0);
+    pub fn new(size: (u32, u32)) -> Self {
+        let scale = crate::checks::scale(size);
+        let (width, height) = (f64::from(size.0), f64::from(size.1));
         let desk = f64::min(width / scale, 1280.0);
         Self {
             width: desk,
@@ -260,7 +260,8 @@ pub(super) fn extra_shows(
     place: fn(&ExtraDesk) -> (i64, i64),
     colour: [u8; 3],
 ) -> bool {
-    pixel(image, place(&ExtraDesk::new(image.dimensions()))) == Some(colour)
+    let point = place(&ExtraDesk::new(image.dimensions()));
+    pillow::shows(image, point, colour).is_ok_and(|shown| shown)
 }
 
 /// The hand slots whose gold selection outline, 3 to 6 desk units outside the face,
@@ -268,7 +269,7 @@ pub(super) fn extra_shows(
 pub fn extra_outlined(image: &RgbImage) -> Vec<usize> {
     let desk = ExtraDesk::new(image.dimensions());
     (0..3)
-        .filter(|&slot| pixel(image, desk.at(desk.face(slot).0 - 4.5, 300.0)) == Some(GOLD))
+        .filter(|&slot| pixel(image, desk.at(desk.face(slot).0 - 4.5, 300.0)) == Some(DESK_GOLD))
         .collect()
 }
 

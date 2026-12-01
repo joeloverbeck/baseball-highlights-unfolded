@@ -12,6 +12,7 @@ use crate::{
     json::{at, list, plain, text},
     run::{self, Replay, Run},
     seat::{self, Target, Transcript, controls},
+    stadium::BOARD,
     wait::{TIMEOUT, wait_checked, wait_for},
 };
 use anyhow::{Context, Result, ensure};
@@ -37,7 +38,6 @@ pub const PAPER: [u8; 3] = [248, 238, 217];
 /// The alternating paper of symbol-help rows, [`PAPER`] first (src/tabletop/card_help.rs).
 pub const HELP_ROWS: [[u8; 3]; 2] = [PAPER, [237, 220, 186]];
 pub const HEADER: [u8; 3] = [26, 41, 33];
-const FOOTER: [u8; 3] = [21, 40, 47];
 
 /// One framed offer face, `right` exclusive, as `card_boxes` measured it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,7 +217,8 @@ pub const RENDERED: &[Part] = &[
     ("footer", |image| {
         let (width, height) = image.dimensions();
         let footer = pixel(image, (i64::from(width) - 10, i64::from(height) - 10));
-        footer == Some(FOOTER) || footer == Some(HEADER)
+        // The footer shows the board or the header's colour.
+        footer == Some(BOARD) || footer == Some(HEADER)
     }),
 ];
 
