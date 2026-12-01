@@ -63,7 +63,7 @@ pub struct Executable {
 }
 
 /// The name a run gives the copy of the game it launches.
-pub const RETAINED: &str = "baseball-highlights-unfolded";
+const RETAINED: &str = "baseball-highlights-unfolded";
 
 impl Executable {
     /// `--executable PATH` as given; otherwise the executable an earlier run retained
@@ -167,7 +167,7 @@ pub fn build() -> Result<PathBuf> {
 
 /// The commit a run's `source.txt` names, following runs that reused another run's
 /// executable.
-pub fn evidence_commit(directory: &Path) -> Option<String> {
+fn evidence_commit(directory: &Path) -> Option<String> {
     let mut seen = HashSet::new();
     let mut directory = directory.to_owned();
     loop {

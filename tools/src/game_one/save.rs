@@ -3,19 +3,19 @@
 use super::*;
 
 /// The prompts both seats can see once the Visitor Save settles.
-pub const GAME_FINAL: &str = "Game one final";
-pub const EXTRA_INNING: &str = "Commit an extra-inning card";
+const GAME_FINAL: &str = "Game one final";
+pub(super) const EXTRA_INNING: &str = "Commit an extra-inning card";
 
 /// The Visitor's Save choices.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Source {
+pub(super) enum Source {
     OnDeck,
     Lineup,
     Decline,
 }
 
 impl Source {
-    pub const ALL: [Self; 3] = [Self::OnDeck, Self::Lineup, Self::Decline];
+    const ALL: [Self; 3] = [Self::OnDeck, Self::Lineup, Self::Decline];
 
     /// The seat's choice.
     pub fn choice(self) -> &'static str {
@@ -37,7 +37,7 @@ impl Source {
 }
 
 /// One Visitor Save case: Python's `SaveCase`.
-pub struct SaveCase {
+pub(super) struct SaveCase {
     /// The `--save-case` name and evidence directory.
     pub name: &'static str,
     pub source: Source,
@@ -73,7 +73,7 @@ impl SaveCase {
 /// Every stage reads a case's expected outcome here: the manager seats, the desktop
 /// and the checkpoint replay. A tie opens the extra-inning pair (#50;
 /// docs/foundation/rules.md, RB 7–9).
-pub const SAVE_CASES: [SaveCase; 4] = [
+pub(super) const SAVE_CASES: [SaveCase; 4] = [
     SaveCase::new("decline", Source::Decline, [5, 4], GAME_FINAL, false),
     SaveCase::new("lineup", Source::Lineup, [5, 2], GAME_FINAL, false),
     SaveCase::new("on-deck", Source::OnDeck, [5, 3], GAME_FINAL, true),
@@ -82,7 +82,7 @@ pub const SAVE_CASES: [SaveCase; 4] = [
 
 /// A card in an extra-inning hand: its identity, the part `select_extra` names its
 /// outline by, as Python's dict did, and whether selecting it offers Pinch hit.
-pub type Extra = (&'static str, &'static str, bool);
+pub(super) type Extra = (&'static str, &'static str, bool);
 
 macro_rules! extra {
     ($identity:literal) => {
@@ -96,7 +96,7 @@ macro_rules! extra {
 /// Each seat's seed-61 extra-inning hand after the tied Save, SF's then NY's. The
 /// manager stage checks both clubs keep a Lineup, so only the printed PH marker
 /// decides Pinch hit.
-pub const TIE_HANDS: [[Extra; 3]; 2] = [
+const TIE_HANDS: [[Extra; 3]; 2] = [
     [
         extra!("ST-009", false),
         extra!("ST-015", false),
@@ -190,7 +190,7 @@ pub(super) fn play_game_one(run: &Run) -> Result<()> {
 
 /// What regulation leaves: the opener's save, the controls both seats pressed and
 /// the save at the Visitor Save. Python's `(opener, trace, save)`.
-pub struct Regulation {
+pub(super) struct Regulation {
     pub opener: Vec<u8>,
     pub trace: Vec<Click>,
     pub pending: Vec<u8>,
@@ -199,7 +199,7 @@ pub struct Regulation {
 /// The seed-0 regulation through both seats under `root`, from `initial` or a fresh
 /// seeded deal, both managers reserving with `reserve` or keeping six. It reopens
 /// NY's pending Glove and ends at the Visitor Save.
-pub fn regulation_managers(
+pub(super) fn regulation_managers(
     run: &Run,
     root: &Path,
     initial: Option<&[u8]>,
@@ -365,7 +365,7 @@ fn reopen_glove(
 /// Replay regulation's trace on the desktop at `size`, both windows side by side
 /// when they fit: each face rendered over the anchored park, Play beneath it, NY's
 /// Glove reopened, and both seats at the pending Save with the managers' save.
-pub fn regulation_desktop(
+pub(super) fn regulation_desktop(
     run: &Run,
     root: &Path,
     size: (u32, u32),
@@ -491,7 +491,7 @@ pub fn regulation_hand(image: &RgbImage, count: usize) -> Option<&'static str> {
 /// The seed-61 regulation through both seats under `root`, tied 2–2 at the Visitor
 /// Save. SF reserves ST-011; NY reserves ST-050 with `home_reserves`, otherwise
 /// keeps six. Returns the save.
-pub fn tied_regulation(run: &Run, root: &Path, home_reserves: bool) -> Result<Vec<u8>> {
+pub(super) fn tied_regulation(run: &Run, root: &Path, home_reserves: bool) -> Result<Vec<u8>> {
     fs::create_dir(root)?;
     let save = root.join("managers.json");
     let transcript = Transcript::create(&root.join("seats.jsonl"))?;
@@ -578,7 +578,7 @@ impl<'a> Table<'a> {
 /// read-only piles, the exact On Deck reading, the Glove target when there is one,
 /// the runs, wins and prompt both seats see, and reopening. Returns the save at the
 /// Glove target, when there is one, and the committed save.
-pub fn visitor_save_managers(
+fn visitor_save_managers(
     run: &Run,
     root: &Path,
     pending: &[u8],

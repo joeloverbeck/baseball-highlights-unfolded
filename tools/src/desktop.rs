@@ -171,7 +171,7 @@ pub fn check_display(launcher: &str, minimum: (u32, u32)) -> Result<()> {
 
 /// The name of the Vulkan adapter the game's log reports, checked against
 /// `WGPU_ADAPTER_NAME` when that is set.
-pub fn vulkan_adapter(log: &Path) -> Result<String> {
+fn vulkan_adapter(log: &Path) -> Result<String> {
     let text = std::fs::read_to_string(log)?;
     let marker = "AdapterInfo { name: \"";
     let name = text

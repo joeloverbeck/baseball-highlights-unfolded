@@ -5,7 +5,7 @@ use super::*;
 /// `--long-extra-inning`'s cases: the 7–7 refill, a later blind pinch hit and the
 /// 16–14 finish.
 #[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
-pub enum Late {
+pub(super) enum Late {
     Recycle,
     PinchHit,
     Finish,

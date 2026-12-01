@@ -24,7 +24,7 @@ pub struct OpeningDesk {
 }
 
 /// The Buy Row rail between the Free Agent Deck panel and the club readings.
-pub const BUY_HELP_SPAN: (i64, i64) = (132, 477);
+const BUY_HELP_SPAN: (i64, i64) = (132, 477);
 
 impl OpeningDesk {
     pub fn new(size: (u32, u32)) -> Self {
@@ -186,7 +186,7 @@ fn columns(
 }
 
 /// A desk point, placed for whatever client size a frame has.
-pub type Place = fn(&OpeningDesk) -> (i64, i64);
+type Place = fn(&OpeningDesk) -> (i64, i64);
 
 /// Whether the frame shows `colour` at `place`. A predicate has no error to give, so
 /// a point off the frame never matches: a wait times out and a reading fails.
@@ -403,7 +403,7 @@ pub fn check_home_marker(image: &RgbImage, home: Team, name: &str) -> Result<()>
 }
 
 /// One paper row of the Buy Row symbol help: its paper and window rows `top..bottom`.
-pub type HelpRow = ([u8; 3], i64, i64);
+type HelpRow = ([u8; 3], i64, i64);
 
 /// The paper rows of the Buy Row symbol help.
 ///

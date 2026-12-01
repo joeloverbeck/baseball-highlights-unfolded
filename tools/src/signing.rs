@@ -34,7 +34,7 @@ use unfolded_dev_tools::process::pause;
 const LAUNCHER: &str = "scripts/native-buy-round --signing";
 
 /// The second Scorecard row of a demotion's help; the first is [`PAPER`].
-pub const SCORECARD: [u8; 3] = [237, 220, 186];
+const SCORECARD: [u8; 3] = [237, 220, 186];
 
 /// Python's `secondary_offer_faces`: the six replenished faces of the market below
 /// the demotion row, from the first and last rows between 53 % (60 % below wrapped
@@ -127,7 +127,7 @@ pub const FINISH_BUTTONS: &[Part] = &[("two finish buttons", |image| {
 
 /// `capture_motion`'s region of a client of `size`: all but its outer fourteenth on
 /// each side, its top eighth and its bottom tenth.
-pub fn motion_region((width, height): (u32, u32)) -> Bounds {
+fn motion_region((width, height): (u32, u32)) -> Bounds {
     (
         width / 14,
         height / 8,
@@ -144,7 +144,7 @@ pub fn moved(moving: &RgbImage, rest: &RgbImage, size: (u32, u32)) -> bool {
 
 /// `check_demotion_scorecard`'s rows: whether `help` shows each Scorecard row, the
 /// [`PAPER`] row and then the [`SCORECARD`] row, beside the action beneath `face`.
-pub fn scorecard_rows(help: &RgbImage, face: FaceBox, scale: f64) -> [bool; 2] {
+fn scorecard_rows(help: &RgbImage, face: FaceBox, scale: f64) -> [bool; 2] {
     let left = face.right + round(14.0 * scale);
     let range = Some((left, left + round(412.0 * scale)));
     [(PAPER, 18.0), (SCORECARD, 70.0)].map(|(colour, top)| {
@@ -155,7 +155,7 @@ pub fn scorecard_rows(help: &RgbImage, face: FaceBox, scale: f64) -> [bool; 2] {
 
 /// `check_demotion_scorecard`'s market: whether `help` leaves each replenished face
 /// of `rest` exactly as it was, or nothing when `rest` shows no replenished market.
-pub fn faces_kept(rest: &RgbImage, help: &RgbImage) -> Option<Vec<bool>> {
+fn faces_kept(rest: &RgbImage, help: &RgbImage) -> Option<Vec<bool>> {
     let offers = secondary_offer_faces(rest, false)?;
     Some(
         offers

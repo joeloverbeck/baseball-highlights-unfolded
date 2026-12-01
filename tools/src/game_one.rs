@@ -122,7 +122,7 @@ const WORDING: Wording = Wording {
 };
 
 /// What the manager seats recorded for the desktop to replay: Python's `OpeningReplay`.
-pub struct OpeningReplay {
+struct OpeningReplay {
     pub initial_position: Value,
     pub initial: Vec<u8>,
     pub pending_digest: String,
@@ -321,7 +321,7 @@ pub fn activate(seat: &mut ManagerSeat, target: Target<&str>) -> Result<Value> {
 }
 
 /// `team`'s seat sees its own six faces and nothing of the opponent's hand or On Deck.
-pub fn check_private(reply: &Value, team: Team) -> Result<()> {
+fn check_private(reply: &Value, team: Team) -> Result<()> {
     let view = at(reply, "/observation")?;
     let other = at(view, &format!("/rosters/{}", team.other().index()))?;
     let own_faces = list(view, &format!("/rosters/{}/hand", team.index()))?
@@ -401,12 +401,7 @@ pub fn read_piles(
 /// Both manager seats on `seed`'s deal under `root`: private setup, read-only
 /// inspections, `reserving` reserving its third card and the other keeping six, and
 /// the Visitor's opener.
-pub fn replay_managers(
-    run: &Run,
-    root: &Path,
-    seed: u64,
-    reserving: Team,
-) -> Result<OpeningReplay> {
+fn replay_managers(run: &Run, root: &Path, seed: u64, reserving: Team) -> Result<OpeningReplay> {
     let save = root.join("managers.json");
     let transcript = Transcript::create(&root.join("seats.jsonl"))?;
     let seed = seed.to_string();
@@ -639,7 +634,7 @@ impl<'a> Window<'a> {
 /// hover, select, read the Buy Row's help at every offer and with the keyboard, both
 /// Dugouts, Set On Deck, My On Deck after reopening, the other manager keeping six
 /// and the Visitor's opener. The team other than `visitor` reserves.
-pub fn replay_desktop(
+fn replay_desktop(
     run: &Run,
     root: &Path,
     size: (u32, u32),
@@ -801,5 +796,5 @@ pub const PANEL: [u8; 3] = [23, 50, 56];
 pub const BACKGROUND: [u8; 3] = [16, 38, 43];
 pub const PRICE: [u8; 3] = [40, 67, 71];
 /// The opening header bar in src/tabletop/field/opening.rs.
-pub const OPENING_HEADER: [u8; 3] = [12, 32, 36];
+const OPENING_HEADER: [u8; 3] = [12, 32, 36];
 pub const POINTED: [u8; 3] = [167, 214, 201];

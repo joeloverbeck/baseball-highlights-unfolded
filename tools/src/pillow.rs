@@ -83,7 +83,7 @@ pub fn mean_difference(a: &RgbImage, b: &RgbImage) -> f64 {
 }
 
 /// Python's `sum` of floats, which compensates its rounding (Neumaier) since 3.12.
-pub fn python_sum(values: &[f64]) -> f64 {
+fn python_sum(values: &[f64]) -> f64 {
     let (mut total, mut compensation) = (0.0_f64, 0.0_f64);
     for &value in values {
         let next = total + value;

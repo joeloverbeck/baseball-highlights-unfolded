@@ -40,7 +40,7 @@ const LAUNCHER: &str = "scripts/native-buy-round --game-two";
 
 /// Python's closure `field_frame_ready`: the board shows just below the park, so the
 /// lower part of a cold reopen's resized client is painted.
-pub fn field_frame_ready(image: &RgbImage) -> bool {
+fn field_frame_ready(image: &RgbImage) -> bool {
     let (left, _, right, bottom) = stadium::geometry(image.dimensions()).park;
     pixel(
         image,

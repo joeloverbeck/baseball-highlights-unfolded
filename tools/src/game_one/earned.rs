@@ -53,7 +53,7 @@ struct Signing {
 /// launch arguments, whether the 16–14 finish precedes it, what the game earns (the
 /// final runs and revenue, the next game's host and the first buyer) and each team's
 /// signings in buying order.
-pub struct Earned {
+pub(super) struct Earned {
     name: &'static str,
     seed: &'static [&'static str],
     extras: bool,
@@ -65,7 +65,7 @@ pub struct Earned {
 }
 
 /// `--earned-buy-round`: seed 53's regulation, NY buying twice.
-pub const REGULATION: Earned = Earned {
+pub(super) const REGULATION: Earned = Earned {
     name: "earned-buy-round",
     seed: &["--seed", "53"],
     extras: false,
@@ -86,7 +86,7 @@ pub const REGULATION: Earned = Earned {
 };
 
 /// `--earned-buy-round-after-extras`: seed 61's 16–14 finish, each team buying once.
-pub const AFTER_EXTRAS: Earned = Earned {
+pub(super) const AFTER_EXTRAS: Earned = Earned {
     name: "earned-buy-round-after-extras",
     seed: &[],
     extras: true,

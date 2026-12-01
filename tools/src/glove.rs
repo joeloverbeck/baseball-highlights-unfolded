@@ -36,9 +36,9 @@ const COMMIT: &str = "commit-glove-target";
 const PANEL: [u8; 3] = [32, 56, 62];
 
 /// A match-study box, `(left, top, right, bottom)`, as Python's `design_rect` takes it.
-pub type Study = (f64, f64, f64, f64);
+type Study = (f64, f64, f64, f64);
 /// What a native preview must leave alone: the stadium, score and runners.
-pub const LIVE: Study = (0.0, 0.0, 1073.0, 1040.0);
+const LIVE: Study = (0.0, 0.0, 1073.0, 1040.0);
 /// The park, which must not move while the Glove resolves.
 pub const PARK: Study = (42.0, 158.0, 1070.0, 440.0);
 

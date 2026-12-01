@@ -210,7 +210,7 @@ pub fn named<'a>(reply: &'a Value, target: Target<&str>) -> Option<&'a Value> {
 /// A seat's answer that was not the status asked for, such as `refused`; Python's
 /// `RuntimeError` from `receive`.
 #[derive(Debug)]
-pub struct Refusal(String);
+struct Refusal(String);
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
