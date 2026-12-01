@@ -36,43 +36,62 @@ const FINISH_PAIRS: [[Extra; 2]; 7] = [
 /// The finish's save digest after each manager choice, in a checkpoint.
 pub(super) const CHOICES: &str = "choices.json";
 
-/// The shortest the blind pinch hit's recycle runs when nothing ends it, in game
-/// seconds. Its sequence opens with SF's two Dugout cards collected to the Lineup
-/// (the game's `COLLECT`, 0.72 s), then their full shuffle (`card_shuffle::duration`
-/// of two cards, 1.3 s) and its settle (`SETTLE`, 0.24 s). Deals follow, so the
-/// whole motion is longer. Bevy clamps each frame's step to 0.25 s and the game sets
-/// no speed, so a game second never takes less than a wall second.
-const RECYCLE_AT_LEAST: Duration = Duration::from_millis(720 + 1300 + 240);
+/// How soon after a moment before the commit was saved the blind pinch hit's
+/// recycle could end by itself, in wall time. The route checks that the commit
+/// recycles SF's two Dugout cards and then reveals the pair, so the game's
+/// `extra_draws` opens with `recycle_beats` for two cards: the collection to the
+/// Lineup (`COLLECT`, 0.72 s), their full shuffle (`card_shuffle::duration` of two
+/// cards, 1.3 s), its settle (`SETTLE`, 0.24 s) and the first deal (`COLLECT` again,
+/// 0.72 s), 2.98 s of game time before any later deals. Bevy clamps each frame's step
+/// to 0.25 s and the game sets no speed, so game time never runs ahead of wall time,
+/// except that the motion's first step can count up to one clamped frame from before
+/// the save was written. That leaves 2.73 s. Space settled the desk within 1.02 s at
+/// 1080 × 720 and 1.35 s at 3840 × 2160, a margin of about 1.4 s; without Space it
+/// settled after 3.58 s.
+const RECYCLE_AT_LEAST: Duration = Duration::from_millis(720 + 1300 + 240 + 720 - 250);
 
 /// Click Commit from hand at `point`, then wait until `save` holds `committed`.
 /// Returns when the last read of the earlier save began, or the moment before the
 /// click when the first read already found the commit. The game writes the save
 /// before its revision changes and only then starts the motion, so this moment comes
-/// before the recycle starts.
-fn commit(window: &Window, save: &Path, committed: &[u8], point: (i64, i64)) -> Result<Instant> {
-    let mut unsaved = Instant::now();
+/// before the save was written; see [`RECYCLE_AT_LEAST`].
+fn commit_from_hand(
+    window: &Window,
+    save: &Path,
+    committed: &[u8],
+    point: (i64, i64),
+) -> Result<Instant> {
+    let mut before_save = Instant::now();
     window.desktop.click(point, 1)?;
     wait::wait_for("recycle matches manager save", TIMEOUT, || {
         let read = Instant::now();
         let saved = fs::read(save)? == committed;
         if !saved {
-            unsaved = read;
+            before_save = read;
         }
         Ok(saved.then_some(()))
     })?;
-    Ok(unsaved)
+    Ok(before_save)
 }
 
 /// Press Space during the blind pinch hit's recycle, then capture `settled`. The
-/// frame grabbed just before Space must still show the motion. The settled frame
-/// must be grabbed within [`RECYCLE_AT_LEAST`] of `unsaved`, a moment before the
-/// motion started, because only Space could end the recycle that soon.
-fn skip_recycle(window: &Window, unsaved: Instant) -> Result<()> {
+/// frame grabbed just before Space must still show the recycle in progress. The
+/// settled frame must be grabbed within [`RECYCLE_AT_LEAST`] of `before_save`,
+/// because only Space could end the recycle that soon.
+fn skip_recycle(window: &Window, before_save: Instant) -> Result<()> {
     let path = window.path("settled");
     let before = window.desktop.frame(window.size)?;
+    if let Some(part) = first_failure(RECYCLE_IN_PROGRESS, &before) {
+        before.save(wait::before_path(&path))?;
+        bail!(
+            "The recycle was no longer in progress just before Space (failed: {part}). See {}",
+            wait::before_path(&path).display()
+        );
+    }
     let id = window.desktop.window.to_string();
     window.desktop.key(&["--window", &id, "space"])?;
-    let mut grabbed = Instant::now();
+    let pressed = Instant::now();
+    let mut grabbed = pressed;
     let settled = wait::capture_when(
         &path,
         PINCH_HIT_SETTLED,
@@ -86,17 +105,20 @@ fn skip_recycle(window: &Window, unsaved: Instant) -> Result<()> {
         },
     );
     // Kept for `scripts/frame-check` to reject, after the wait so that saving a large
-    // frame does not count against the recycle.
-    before.save(wait::before_path(&path))?;
+    // frame does not count against the recycle. A failed wait is reported first.
+    let kept = before.save(wait::before_path(&path));
     settled?;
-    let elapsed = grabbed - unsaved;
+    kept?;
+    let elapsed = grabbed - before_save;
     ensure!(
         elapsed < RECYCLE_AT_LEAST,
         "The recycle settled {:.3} s after the commit, too late to show that Space ended it",
         elapsed.as_secs_f64()
     );
     println!(
-        "Space settled the recycle within {:.3} s of the commit; left alone it runs at least {:.3} s",
+        "Space settled the recycle {:.3} s after Space and within {:.3} s of the commit; \
+         left alone it cannot settle before {:.3} s",
+        (grabbed - pressed).as_secs_f64(),
         elapsed.as_secs_f64(),
         RECYCLE_AT_LEAST.as_secs_f64()
     );
@@ -331,7 +353,7 @@ fn late_extra_desktop(
             .desktop
             .click(desk.at(desk.width - 338.0, 678.0), 1)?;
         window.capture("blind-pinch-hit", BLIND_PINCH_HIT)?;
-        let unsaved = commit(
+        let before_save = commit_from_hand(
             &window,
             &save,
             &committed,
@@ -343,7 +365,7 @@ fn late_extra_desktop(
             select_extra(&window, &save, team, extra!("ST-059"), "")?;
             window.capture("settled", RECYCLE_SETTLED)?;
         } else {
-            skip_recycle(&window, unsaved)?;
+            skip_recycle(&window, before_save)?;
         }
         window.desktop.close()?;
     }
