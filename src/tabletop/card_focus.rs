@@ -215,10 +215,11 @@ pub(super) fn interact(
 ) {
     let mut session = session;
     let board = layout.single();
-    let opening = board
+    // Also true for the read-only readings of later decisions (`field::Layout`).
+    let opening_desk = board
         .as_ref()
         .is_ok_and(|field| field.is_some_and(|layout| layout.opening));
-    let active = board.is_ok() && (opening || ui.selection.is_none());
+    let active = board.is_ok() && (opening_desk || ui.selection.is_none());
     let revision = session.game.revision();
     let shown_revision = active.then_some(revision);
     if interaction.revision != shown_revision {
@@ -275,8 +276,10 @@ pub(super) fn interact(
             }
             KeyCode::Escape => {
                 // Escape closes visible help first, as on the hand; with
-                // nothing shown it closes the opening's inspection (#104).
-                if opening && interaction.hover.visible().is_none() && ui.selection.take().is_some()
+                // nothing shown it closes the opening desk's inspection (#104).
+                if opening_desk
+                    && interaction.hover.visible().is_none()
+                    && ui.selection.take().is_some()
                 {
                     interaction.hover.dismiss();
                     interaction.focus = None;
@@ -324,7 +327,7 @@ pub(super) fn interact(
                         interaction.focus = None;
                         return;
                     }
-                    Some(Input::Close) if opening => {
+                    Some(Input::Close) if opening_desk => {
                         ui.selection = None;
                         interaction.hover.dismiss();
                         interaction.focus = None;

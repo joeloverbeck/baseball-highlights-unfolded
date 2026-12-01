@@ -2,17 +2,12 @@ use super::*;
 use crate::tabletop::{
     card_focus::{self, Interaction, Source},
     controls::{self, Control, Input},
+    test_support,
 };
 use baseball_highlights_unfolded::{
     Action, Decision, Seat::NewYork as NY, Seat::SanFrancisco as SF,
 };
-use bevy::{
-    input::{
-        ButtonState,
-        keyboard::{Key, KeyboardFocusLost, KeyboardInput},
-    },
-    window::PrimaryWindow,
-};
+use bevy::input::keyboard::Key;
 use std::{fs, path::Path};
 
 fn held(view: &Observation, serial: u8) -> Card {
@@ -108,27 +103,16 @@ fn both_seats_can_select_the_new_private_hand_during_recycle() {
                     })
                     .unwrap(),
             )
-            .map(|card| (card.identity, Handle::default()))
-            .collect();
-        let mut app = App::new();
-        app.insert_resource(Session { game, seat })
-            .insert_resource(Prints { faces, ..default() })
-            .insert_resource(playback)
-            .init_resource::<Time>()
+            .map(|card| card.identity)
+            .collect::<Vec<_>>();
+        let (mut app, window) = test_support::tabletop(game, seat, faces);
+        app.insert_resource(playback)
             .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<Interface>()
-            .init_resource::<Interaction>()
             .add_message::<ActionRequest>()
-            .add_message::<KeyboardInput>()
-            .add_message::<KeyboardFocusLost>()
             .add_systems(
                 Update,
                 (advance, controls::draw, card_focus::interact).chain(),
             );
-        let window = app
-            .world_mut()
-            .spawn((Window::default(), PrimaryWindow))
-            .id();
         app.update();
         assert_eq!(app.world().resource::<Playback>().title(), Some(EXTRA_DRAW));
         let world = app.world_mut();
@@ -142,14 +126,7 @@ fn both_seats_can_select_the_new_private_hand_during_recycle() {
             })
             .expect("the recycled hand offers a selectable face during motion");
         world.resource_mut::<Interaction>().focus_accessible(region);
-        world.write_message(KeyboardInput {
-            key_code: KeyCode::Enter,
-            logical_key: Key::Enter,
-            state: ButtonState::Pressed,
-            text: None,
-            repeat: false,
-            window,
-        });
+        test_support::press(&mut app, window, KeyCode::Enter, Key::Enter);
         app.update();
         assert_eq!(
             app.world().resource::<Interface>().opening_card,

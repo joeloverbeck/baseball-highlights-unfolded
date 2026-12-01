@@ -1,10 +1,10 @@
 use super::*;
-use crate::tabletop::card_focus::{Interaction, Region};
-use baseball_highlights_unfolded::{Action, Decision, Game, Seat::NewYork, Seat::SanFrancisco};
-use bevy::input::{
-    ButtonState,
-    keyboard::{Key, KeyboardFocusLost, KeyboardInput},
+use crate::tabletop::{
+    card_focus::{Interaction, Region},
+    test_support::{press, tabletop},
 };
+use baseball_highlights_unfolded::{Action, Decision, Game, Seat::NewYork, Seat::SanFrancisco};
+use bevy::input::keyboard::Key;
 use std::path::Path;
 
 fn scorebook(path: &Path, seed: u64, plays: [u8; 4]) -> (App, Entity) {
@@ -29,31 +29,16 @@ fn scorebook(path: &Path, seed: u64, plays: [u8; 4]) -> (App, Entity) {
         game.submit(view.submission(Action::PlayCard { card }))
             .unwrap();
     }
-    // The real board creates the rows and footer. Image handles suffice for
-    // keyboard dispatch and text assertions, with no renderer or private art.
+    // The real board creates the rows and footer.
     let faces = game
         .observe(NewYork)
         .rosters
         .iter()
         .flat_map(|r| &r.in_play)
-        .map(|p| (p.card.identity, Handle::default()))
-        .collect();
-    let mut app = App::new();
-    app.insert_resource(Session {
-        game,
-        seat: NewYork,
-    })
-    .insert_resource(Prints { faces, ..default() })
-    .init_resource::<Time>()
-    .init_resource::<Interface>()
-    .init_resource::<Interaction>()
-    .add_message::<KeyboardInput>()
-    .add_message::<KeyboardFocusLost>()
-    .add_systems(Update, (draw, card_focus::interact).chain());
-    let window = app
-        .world_mut()
-        .spawn((Window::default(), PrimaryWindow))
-        .id();
+        .map(|p| p.card.identity)
+        .collect::<Vec<_>>();
+    let (mut app, window) = tabletop(game, NewYork, faces);
+    app.add_systems(Update, (draw, card_focus::interact).chain());
     app.update();
     (app, window)
 }
@@ -65,19 +50,6 @@ fn row(app: &mut App, base: u8) -> Option<Region> {
         .query::<(&Control, &Region)>()
         .iter(world)
         .find_map(|(control, region)| (control.name == name).then_some(*region))
-}
-
-fn press(app: &mut App, window: Entity, key_code: KeyCode, logical_key: Key) {
-    app.world_mut()
-        .write_message(KeyboardInput {
-            key_code,
-            logical_key,
-            state: ButtonState::Pressed,
-            text: None,
-            repeat: false,
-            window,
-        })
-        .unwrap();
 }
 
 #[test]

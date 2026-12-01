@@ -67,3 +67,57 @@ fn a_supplied_executable_wins_over_a_retained_one() {
         )
     );
 }
+
+/// `open.sh` hands the retained game its collection and a fresh save, or the save the
+/// caller names, with the caller's arguments after them.
+#[test]
+fn the_opener_launches_the_retained_game_on_a_fresh_save() {
+    let scratch = tempfile::tempdir().unwrap();
+    let evidence = scratch.path().join("evidence");
+    fs::create_dir(&evidence).unwrap();
+    let game = evidence.join("baseball-highlights-unfolded");
+    fs::write(&game, b"#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+    fs::set_permissions(&game, fs::Permissions::from_mode(0o755)).unwrap();
+    let assets = scratch.path().join("owner's assets");
+    source::write_opener(&evidence, &assets).unwrap();
+    let open = |args: &[&str]| {
+        let output = std::process::Command::new(evidence.join("open.sh"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let fresh = open(&["--seed", "2"]);
+    let lines: Vec<&str> = fresh.lines().collect();
+    let save = lines[0].strip_prefix("Save ").unwrap();
+    assert!(
+        save.starts_with(evidence.join("open.").to_str().unwrap()),
+        "{save}"
+    );
+    assert!(save.ends_with("/game.json"), "{save}");
+    assert!(std::path::Path::new(save).parent().unwrap().is_dir());
+    assert_eq!(
+        lines[1..],
+        [
+            "--assets",
+            assets.to_str().unwrap(),
+            "--save",
+            save,
+            "--seed",
+            "2"
+        ]
+    );
+
+    let named = open(&["--save", "/somewhere/game.json"]);
+    assert_eq!(
+        named.lines().collect::<Vec<_>>(),
+        [
+            "--assets",
+            assets.to_str().unwrap(),
+            "--save",
+            "/somewhere/game.json"
+        ]
+    );
+}
