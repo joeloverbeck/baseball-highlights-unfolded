@@ -74,10 +74,32 @@ pub const MATCHUP_NY: &[Part] = &[
     ("club panel", club_panel),
     ("no gold start", |image| !start_lit(image)),
 ];
-/// Python's `dugout_faces`, its one condition split into named parts.
+/// The paper of the Close Dugout and Inspect Dugout buttons.
+const BUTTON_PAPER: [u8; 3] = [247, 232, 204];
+
+/// Close Dugout drawn: its paper at (0.40, 0.87), left of its label, where the
+/// complete panel offers it at both supported sizes.
+fn close_offered(image: &RgbImage) -> bool {
+    pixel(image, point(image.dimensions(), 0.40, 0.87)) == Some(BUTTON_PAPER)
+}
+
+/// Both closed-panel Inspect Dugout buttons gone: the table at (0.04, 0.72) and
+/// (0.96, 0.72), beside their labels, where the buttons' paper or hover gold lingers
+/// while the panel is still being drawn (#142).
+fn inspect_gone(image: &RgbImage) -> bool {
+    [0.04, 0.96]
+        .into_iter()
+        .all(|x| pixel(image, point(image.dimensions(), x, 0.72)) == Some(BOARD))
+}
+
+/// Python's `dugout_faces`, its one condition split into named parts, and, since
+/// #142, the complete panel: five faces alone can be painted over the closed panel's
+/// buttons, so a hover or click comparison against that frame would fail.
 pub const DUGOUT_FACES: &[Part] = &[
     ("club panel hidden", |image| !club_panel(image)),
     ("five faces", five_faces),
+    ("close dugout", close_offered),
+    ("inspect controls gone", inspect_gone),
 ];
 /// Python's `club_panel`, for a closed Dugout and NY still waiting.
 pub const CLUB_PANEL: &[Part] = &[("club panel", club_panel)];
