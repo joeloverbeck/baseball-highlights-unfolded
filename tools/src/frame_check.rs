@@ -26,6 +26,10 @@ pub struct Args {
     /// Skip captures built before this commit
     #[arg(long, value_name = "COMMIT")]
     since: Option<String>,
+    /// Name each skipped capture and the commit it was built from, instead of
+    /// counting them
+    #[arg(long)]
+    list_skipped: bool,
 }
 
 fn refuse(message: &str) -> Result<ExitCode> {
@@ -94,6 +98,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
         }
     }
     let mut wrong = 0;
+    // Captures skipped because their evidence has no traceable commit, and because
+    // it was built before `--since`.
+    let mut skipped = [0usize; 2];
     for (expected, patterns) in [("accept", &args.accept), ("reject", &args.reject)] {
         let mut graded = 0;
         for pattern in patterns {
@@ -103,8 +110,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 match &commit {
                     Some(commit) if since.is_none_or(|since| source::descends(commit, since)) => {}
                     _ => {
-                        let source = commit.as_deref().unwrap_or("an unknown source");
-                        println!("skip     {} (built from {source})", path.display());
+                        skipped[usize::from(commit.is_some())] += 1;
+                        if args.list_skipped {
+                            let source = commit.as_deref().unwrap_or("an unknown source");
+                            println!("skip     {} (built from {source})", path.display());
+                        }
                         continue;
                     }
                 }
@@ -123,6 +133,18 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 patterns.join(", ")
             );
             wrong += 1;
+        }
+    }
+    if !args.list_skipped {
+        let before = format!("built before {}", args.since.as_deref().unwrap_or_default());
+        for (count, reason) in skipped
+            .into_iter()
+            .zip(["built from an unknown source", &before])
+        {
+            if count > 0 {
+                let captures = if count == 1 { "capture" } else { "captures" };
+                println!("skip     {count} {captures} {reason} (--list-skipped names them)");
+            }
         }
     }
     if wrong == 0 {

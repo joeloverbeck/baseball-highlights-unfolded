@@ -134,6 +134,7 @@ fn captures_are_traced_through_supplied_and_retained_executables() {
         &format!("{}/*/*/order.png", scratch.path().display()),
         "--since",
         since,
+        "--list-skipped",
     ]);
 
     let root = scratch.path().display();
@@ -162,6 +163,50 @@ fn captures_are_traced_through_supplied_and_retained_executables() {
         )
     );
     assert_eq!(status, 0);
+}
+
+/// Old evidence without a `source.txt` can outnumber the graded captures, so by default
+/// the skipped captures are counted by reason, after the verdicts. `--list-skipped`
+/// names each one, as the test above does.
+#[test]
+fn skipped_captures_are_counted_by_reason() {
+    let scratch = tempfile::tempdir().unwrap();
+    let built = traced(
+        Some(&format!("commit {COMMIT}")),
+        &scratch.path().join("built"),
+    );
+    let unknown = traced(None, &scratch.path().join("unknown"));
+    let untraced = traced(None, &scratch.path().join("untraced"));
+    for directory in [&built, &unknown, &untraced] {
+        order_page().save(directory.join("order.png")).unwrap();
+    }
+    let root = scratch.path().display();
+    let accept = format!("{root}/*/order.png");
+
+    let (status, stdout, _) = grade(&["order.chooser_ready", "--accept", &accept]);
+    assert_eq!(
+        stdout,
+        format!(
+            "ok       accept {root}/built/order.png\n\
+             skip     2 captures built from an unknown source (--list-skipped names them)\n\
+             Frame check holds for order.chooser_ready.\n"
+        )
+    );
+    assert_eq!(status, 0);
+
+    let since = "fedcba9876543210fedcba9876543210fedcba98";
+    let (status, stdout, _) =
+        grade(&["order.chooser_ready", "--accept", &accept, "--since", since]);
+    assert_eq!(
+        stdout,
+        format!(
+            "WRONG    no capture to accept matched {accept}\n\
+             skip     2 captures built from an unknown source (--list-skipped names them)\n\
+             skip     1 capture built before {since} (--list-skipped names them)\n\
+             1 wrong verdicts for order.chooser_ready.\n"
+        )
+    );
+    assert_eq!(status, 1);
 }
 
 #[test]
