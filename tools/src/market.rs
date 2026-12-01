@@ -72,6 +72,17 @@ impl FaceBox {
     }
 }
 
+impl From<Bounds> for FaceBox {
+    fn from((left, top, right, bottom): Bounds) -> Self {
+        Self {
+            left: left.into(),
+            top: top.into(),
+            right: right.into(),
+            bottom: bottom.into(),
+        }
+    }
+}
+
 /// Python's `row_runs`: the runs `[begin, end)` of `colour` on row `y`, at least
 /// `minimum` long, within `x_min..x_max` or the whole row.
 pub fn row_runs(

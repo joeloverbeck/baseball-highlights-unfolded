@@ -108,16 +108,17 @@ pub fn revision(reply: &Value) -> Result<u64> {
         .context("The seat's observation has no revision")
 }
 
-/// A control a seat presses, by its component or its choice.
-#[derive(Clone, Copy)]
-pub enum Target<'a> {
-    Component(&'a str),
-    Choice(&'a str),
+/// A control a seat presses, by its component or its choice: borrowed, `Target<&str>`,
+/// to press it, or owned, `Target<String>`, to record it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target<N> {
+    Component(N),
+    Choice(N),
 }
 
-impl<'a> Target<'a> {
+impl<N: AsRef<str>> Target<N> {
     /// The control member that names this target: `component` or `choice`.
-    fn member(self) -> &'static str {
+    pub fn member(&self) -> &'static str {
         match self {
             Self::Component(_) => "component",
             Self::Choice(_) => "choice",
@@ -125,22 +126,30 @@ impl<'a> Target<'a> {
     }
 
     /// The name the control lists under [`member`](Self::member).
-    fn name(self) -> &'a str {
+    pub fn name(&self) -> &str {
         match self {
-            Self::Component(name) | Self::Choice(name) => name,
+            Self::Component(name) | Self::Choice(name) => name.as_ref(),
+        }
+    }
+
+    /// The same target, owning its name.
+    pub fn owned(&self) -> Target<String> {
+        match self {
+            Self::Component(name) => Target::Component(name.as_ref().to_owned()),
+            Self::Choice(name) => Target::Choice(name.as_ref().to_owned()),
         }
     }
 
     /// The control's `component` and `choice`, the other one null.
-    fn members(self) -> (Option<&'a str>, Option<&'a str>) {
+    fn members(&self) -> (Option<&str>, Option<&str>) {
         match self {
-            Self::Component(name) => (Some(name), None),
-            Self::Choice(name) => (None, Some(name)),
+            Self::Component(name) => (Some(name.as_ref()), None),
+            Self::Choice(name) => (None, Some(name.as_ref())),
         }
     }
 
     /// The `activate` request that presses this target at `revision`.
-    fn request(self, revision: u64) -> Request {
+    fn request(&self, revision: u64) -> Request {
         let (component, choice) = self.members();
         Request::Activate {
             revision,
@@ -155,7 +164,7 @@ impl<'a> Target<'a> {
 /// Python's subscripts did: on a reply without controls, or on a control without a
 /// member that is read. As in Python's `and`, a control with another component is
 /// not read further.
-pub fn exact<'a>(reply: &'a Value, target: Target<'_>) -> Result<Option<&'a Value>> {
+pub fn exact<'a>(reply: &'a Value, target: Target<&str>) -> Result<Option<&'a Value>> {
     let member = |control: &'a Value, name: &str| {
         control
             .get(name)
@@ -173,7 +182,7 @@ pub fn exact<'a>(reply: &'a Value, target: Target<'_>) -> Result<Option<&'a Valu
 }
 
 /// Python's `named`: the first control `reply` lists on screen for `target`.
-pub fn named<'a>(reply: &'a Value, target: Target<'_>) -> Option<&'a Value> {
+pub fn named<'a>(reply: &'a Value, target: Target<&str>) -> Option<&'a Value> {
     controls(reply)
         .find(|control| control[target.member()] == target.name() && control["on_screen"] == true)
 }
@@ -314,25 +323,34 @@ impl ManagerSeat {
 
     /// Python's `activate`: press `target`, which must be on screen in the settled
     /// position, and return the observation that follows.
-    pub fn activate(&mut self, target: Target<'_>) -> Result<Value> {
+    pub fn activate(&mut self, target: Target<&str>) -> Result<Value> {
+        self.activate_control(target)
+            .map(|(_, observation)| observation)
+    }
+
+    /// [`activate`](Self::activate), also returning the control pressed, as it was
+    /// listed before the press: what `native_game_two.activate` recorded in its trace.
+    pub fn activate_control(&mut self, target: Target<&str>) -> Result<(Value, Value)> {
         let before = self.observe()?;
         // The first control with that name, which must be on screen; unlike `named`,
         // a later on-screen control of the same name does not make it reachable.
         let control = controls(&before).find(|control| control[target.member()] == target.name());
-        ensure!(
-            control.is_some_and(|control| truthy(&control["on_screen"])),
-            "{} cannot reach {} {}",
-            self.name,
-            target.member(),
-            target.name()
-        );
+        let Some(control) = control.filter(|control| truthy(&control["on_screen"])) else {
+            bail!(
+                "{} cannot reach {} {}",
+                self.name,
+                target.member(),
+                target.name()
+            );
+        };
+        let control = control.clone();
         let after = self.press(revision(&before)?, target)?;
-        Ok(after["observation"].clone())
+        Ok((control, after["observation"].clone()))
     }
 
     /// Send `activate` for `target` at `revision` and require `activated`, without
     /// [`activate`](Self::activate)'s reachability check.
-    pub fn press(&mut self, revision: u64, target: Target<'_>) -> Result<Value> {
+    pub fn press(&mut self, revision: u64, target: Target<&str>) -> Result<Value> {
         self.request(&target.request(revision), Status::Activated)
     }
 
@@ -341,14 +359,20 @@ impl ManagerSeat {
     /// Python caught only the `RuntimeError` of an unexpected status; any other
     /// failure, such as an unreadable answer, fails as itself.
     pub fn refuse(&mut self, revision: u64, choice: &str, message: &str) -> Result<()> {
+        let refusal = self.refusal(revision, choice)?;
+        ensure!(refusal.contains(message), "{refusal}");
+        Ok(())
+    }
+
+    /// The text of the refusal that activating `choice` at `revision` must meet, for a
+    /// route that reads it otherwise than [`refuse`](Self::refuse), as Glove's
+    /// casefolded reason does.
+    pub fn refusal(&mut self, revision: u64, choice: &str) -> Result<String> {
         match self.press(revision, Target::Choice(choice)) {
             Ok(_) => bail!("The manager incorrectly activated {choice}."),
-            Err(error) => match error.downcast_ref::<Refusal>() {
-                Some(refusal) => {
-                    ensure!(refusal.0.contains(message), "{refusal}");
-                    Ok(())
-                }
-                None => Err(error),
+            Err(error) => match error.downcast::<Refusal>() {
+                Ok(Refusal(text)) => Ok(text),
+                Err(error) => Err(error),
             },
         }
     }

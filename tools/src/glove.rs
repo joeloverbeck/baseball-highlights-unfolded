@@ -9,14 +9,12 @@
 //! keyboard travel, the primary Use Glove click and the resolved stadium. Its points
 //! are the selected 1920 × 1080 match study's, as `design_point` scales them.
 use crate::{
-    buy_round::{self, Run, quit_all},
-    checks::{
-        Bounds, GOLD, Part, design_point, design_rect, more_colours_than, pixel, same_within,
-    },
+    buy_round::{self, Run, purchase, quit_all},
+    checks::{Bounds, GOLD, Part, design_point, design_rect, pixel, same_within},
     desktop::{self, Desktop},
-    pillow::crop_resize,
     seat::{self, ManagerSeat, Target, named, python_indented, truthy},
     source::{Executable, evidence_directory},
+    stadium::{self, BASE_POINTS, BOARD, harbor},
     wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -34,19 +32,12 @@ const LAUNCHER: &str = "scripts/native-glove";
 const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 const COMMIT: &str = "commit-glove-target";
 
-const PAPER: [u8; 3] = [235, 214, 176];
-const BOARD: [u8; 3] = [21, 40, 47];
+/// The Glove outcome cards' paper.
+const OUTCOME_PAPER: [u8; 3] = [235, 214, 176];
 const HELP: [[u8; 3]; 2] = [[248, 238, 217], [237, 220, 186]];
 const PANEL: [u8; 3] = [32, 56, 62];
 const FRAME: [u8; 3] = [81, 107, 101];
 const FOCUS: [u8; 3] = [255, 242, 205];
-/// Base centres at Home in the match study, as `native_stadium.BASE_POINTS`.
-const BASE_POINTS: [(f64, f64); 4] = [
-    (651.0, 550.0),
-    (556.0, 482.0),
-    (461.0, 550.0),
-    (556.0, 629.0),
-];
 
 /// A match-study box, `(left, top, right, bottom)`, as Python's `design_rect` takes it.
 pub type Study = (f64, f64, f64, f64);
@@ -54,8 +45,6 @@ pub type Study = (f64, f64, f64, f64);
 pub const LIVE: Study = (0.0, 0.0, 1073.0, 1040.0);
 /// The park, which must not move while the Glove resolves.
 pub const PARK: Study = (42.0, 158.0, 1070.0, 440.0);
-/// The rendered stadium, which both seats must see alike once SF commits.
-pub const STADIUM: Study = (39.0, 155.0, 1073.0, 758.0);
 
 /// The client box of `study` at `size`.
 pub fn study(size: (u32, u32), (left, top, right, bottom): Study) -> Bounds {
@@ -63,13 +52,13 @@ pub fn study(size: (u32, u32), (left, top, right, bottom): Study) -> Bounds {
 }
 
 /// A hit box SF can cancel with Glove: Python's `box`, 1 or 2.
-#[derive(Clone, Copy, PartialEq)]
-struct HitBox(u8);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitBox(u8);
 
 impl HitBox {
-    const BOTH: [Self; 2] = [Self(1), Self(2)];
+    pub const BOTH: [Self; 2] = [Self(1), Self(2)];
 
-    fn number(self) -> u8 {
+    pub fn number(self) -> u8 {
         self.0
     }
 
@@ -90,7 +79,7 @@ impl HitBox {
 
     /// Its outcome card, or its Use Glove action with `commit`: Python's
     /// `choice_point`.
-    fn point(self, size: (u32, u32), commit: bool) -> (i64, i64) {
+    pub fn point(self, size: (u32, u32), commit: bool) -> (i64, i64) {
         design_point(
             size,
             1310.0 + self.offset(),
@@ -99,13 +88,13 @@ impl HitBox {
     }
 
     /// The manager-seat component that previews it.
-    fn component(self) -> String {
+    pub fn component(self) -> String {
         format!("glove-hit-box-{}", self.0)
     }
 }
 
 /// The pixel at match-study point `(x, y)`.
-fn at(image: &RgbImage, x: f64, y: f64) -> Option<[u8; 3]> {
+fn study_pixel(image: &RgbImage, x: f64, y: f64) -> Option<[u8; 3]> {
     pixel(image, design_point(image.dimensions(), x, y))
 }
 
@@ -122,33 +111,25 @@ fn faces_visible(image: &RgbImage) -> bool {
         .all(|x| border_at(image, x, 806.0, &[FRAME, FOCUS, GOLD]))
 }
 
-fn no_choices(image: &RgbImage) -> bool {
+pub fn no_choices(image: &RgbImage) -> bool {
     [1140.0, 1532.0]
         .into_iter()
-        .all(|x| at(image, x, 366.0) != Some(PAPER))
-}
-
-/// The park's art is drawn: its box, shrunk to 32 × 16 as Pillow shrinks it, has
-/// more than 16 colours. Python's `native_stadium.harbor_rendered`,
-/// `image.crop(park).resize((32, 16)).getcolors(16) is None`.
-fn stadium_rendered(image: &RgbImage) -> bool {
-    let park = study(image.dimensions(), STADIUM);
-    more_colours_than(&crop_resize(image, park, (32, 16)), (0, 0), (32, 16), 16)
+        .all(|x| study_pixel(image, x, 366.0) != Some(OUTCOME_PAPER))
 }
 
 /// Both outcome cards on paper, box `selected` (or neither) stroked and its action
 /// gold, the other's action the panel's.
-fn selection_is(image: &RgbImage, selected: Option<HitBox>) -> bool {
+pub fn selection_is(image: &RgbImage, selected: Option<HitBox>) -> bool {
     HitBox::BOTH.into_iter().all(|card| {
         let (chosen, delta) = (selected == Some(card), card.offset());
-        at(image, 1140.0 + delta, 357.0) == Some(PAPER)
+        study_pixel(image, 1140.0 + delta, 357.0) == Some(OUTCOME_PAPER)
             && border_at(
                 image,
                 1310.0 + delta,
                 348.0,
-                &[if chosen { GOLD } else { PAPER }],
+                &[if chosen { GOLD } else { OUTCOME_PAPER }],
             )
-            && at(image, 1140.0 + delta, 648.0) == Some(if chosen { GOLD } else { PANEL })
+            && study_pixel(image, 1140.0 + delta, 648.0) == Some(if chosen { GOLD } else { PANEL })
     })
 }
 
@@ -160,7 +141,7 @@ fn selection<const SELECTED: u8>(image: &RgbImage) -> bool {
 /// A blue pawn on `base`: at least 20 of the 11 × 11 pixels around the base,
 /// raised 2.2 study pixels, are clearly blue. Python's `pawn_at`.
 pub fn pawn_at(image: &RgbImage, base: usize) -> bool {
-    let (x, y) = BASE_POINTS[base - 1];
+    let (_, (x, y)) = BASE_POINTS[base - 1];
     let (x, y) = design_point(image.dimensions(), x, y - 2.2);
     let blue = (y - 5..y + 6)
         .flat_map(|row| (x - 5..x + 6).map(move |column| (column, row)))
@@ -173,7 +154,7 @@ pub fn pawn_at(image: &RgbImage, base: usize) -> bool {
 }
 
 fn help_at(image: &RgbImage, x: f64, y: f64) -> bool {
-    at(image, x, y).is_some_and(|colour| HELP.contains(&colour))
+    study_pixel(image, x, y).is_some_and(|colour| HELP.contains(&colour))
 }
 
 fn keyboard<const TARGET: u8>(image: &RgbImage) -> bool {
@@ -186,10 +167,7 @@ fn focus_moved<const BOX: u8>(image: &RgbImage) -> bool {
 }
 
 fn resolved<const BOX: u8>(image: &RgbImage) -> bool {
-    stadium_rendered(image)
-        && no_choices(image)
-        && !pawn_at(image, 2)
-        && pawn_at(image, 1) == (BOX == 2)
+    harbor(image) && no_choices(image) && !pawn_at(image, 2) && pawn_at(image, 1) == (BOX == 2)
 }
 
 /// The parts every regulation desk capture waits for before its own `ready`, as
@@ -199,10 +177,10 @@ macro_rules! review {
     ($ready:expr) => {
         &[
             ("lower board", |image| {
-                at(image, 18.0, 1030.0) == Some(BOARD)
+                study_pixel(image, 18.0, 1030.0) == Some(BOARD)
             }),
             ("both faces", faces_visible),
-            ("stadium", stadium_rendered),
+            ("stadium", harbor),
             ("ready", $ready),
         ]
     };
@@ -210,7 +188,7 @@ macro_rules! review {
 
 pub const NO_CHOICES: &[Part] = &[("no choices", no_choices)];
 pub const FACES_VISIBLE: &[Part] = &[("both faces", faces_visible)];
-pub const STADIUM_RENDERED: &[Part] = &[("stadium", stadium_rendered)];
+pub const STADIUM_RENDERED: &[Part] = &[("stadium", harbor)];
 pub const NY_PENDING: &[Part] = review!(no_choices);
 /// Both outcomes offered, neither previewed.
 pub const PENDING: &[Part] = review!(selection::<0>);
@@ -220,6 +198,19 @@ pub const BATTER_HELP: &[Part] =
     review!(|image| { border_at(image, 974.0, 800.0, &[FOCUS]) && help_at(image, 1055.0, 265.0) });
 pub const BATTER_DISMISSED: &[Part] = review!(|image| !help_at(image, 1055.0, 265.0));
 pub const DEFENDER_HELP: &[Part] = review!(|image| help_at(image, 506.0, 266.0));
+/// Python's bare `selection_is(image, None)`, which the game-two route waits on
+/// without `capture_review`'s other parts.
+pub const SELECTION_NONE: &[Part] = &[("selection", selection::<0>)];
+/// `SELECTION_OF[n - 1]`: Python's bare `selection_is(image, n)`.
+pub const SELECTION_OF: [&[Part]; 2] = [
+    &[("selection", selection::<1>)],
+    &[("selection", selection::<2>)],
+];
+
+/// The parts of Python's bare `selection_is(image, selected)`.
+pub fn selection_shown(selected: Option<HitBox>) -> &'static [Part] {
+    selected.map_or(SELECTION_NONE, |selected| SELECTION_OF[selected.index()])
+}
 /// `KEYBOARD[n - 1]`: keyboard focus on box `n`.
 pub const KEYBOARD: [&[Part]; 2] = [review!(keyboard::<1>), review!(keyboard::<2>)];
 /// `FOCUS_MOVED[n - 1]`: box `n` selected and focus moved on to the next control.
@@ -355,48 +346,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// A value as Python's f-string writes it: a string without its quotes.
-fn plain(value: &Value) -> String {
-    value
-        .as_str()
-        .map_or_else(|| value.to_string(), str::to_owned)
-}
-
-/// Python's `native_game_two.purchase`: sign the card in market slot five, demote
-/// `demotion` and pass.
-fn purchase(
-    seat: &mut ManagerSeat,
-    identity: &str,
-    demotion: &str,
-    replacement: &str,
-) -> Result<()> {
-    let market = seat.activate(Target::Component("inspect-slot-5"))?;
-    let card = market["offers"][4]["player"]["card"].clone();
-    ensure!(
-        card["identity"] == identity,
-        "Expected {identity} in slot five"
-    );
-    let instance = plain(&card["instance"]);
-    let signed = seat.activate(Target::Choice(&format!("sign-5-{instance}")))?;
-    let events = signed["events"].as_array();
-    ensure!(
-        events
-            .and_then(|events| events.last())
-            .map(|event| &event["card"])
-            == Some(&card)
-            && signed["offers"][4]["player"]["card"]["identity"] == replacement,
-        "Expected to sign {identity} and reveal {replacement}"
-    );
-    let demoted = signed["decision"]["eligible"]
-        .as_array()
-        .and_then(|eligible| eligible.iter().find(|card| card["identity"] == demotion))
-        .with_context(|| format!("{demotion} is missing from the eligible demotions"))?;
-    let instance = plain(&demoted["instance"]);
-    seat.activate(Target::Component(&format!("inspect-{demotion}")))?;
-    seat.activate(Target::Choice(&format!("demote-{demotion}-{instance}")))?;
-    seat.activate(Target::Choice("pass")).map(drop)
-}
-
 /// Python's `native_game_two.play`: inspect the card in hand, then play it.
 fn play(seat: &mut ManagerSeat, identity: &str) -> Result<()> {
     seat.activate(Target::Component(&format!("inspect-{identity}")))?;
@@ -418,8 +367,8 @@ fn prepare_pending(run: &Run, fixture: Fixture) -> Result<Vec<u8>> {
     let mut seats = run.open_seats_in(fixture.mode(), "manager-setup.jsonl", &save, teams)?;
     if let [sf, ny] = &mut seats[..] {
         sf.activate(Target::Choice("buy-first-sf"))?;
-        purchase(sf, "FA-065", "ST-004", "FA-067")?;
-        purchase(ny, "FA-067", "ST-056", "FA-068")?;
+        purchase(|target| sf.activate(target), "FA-065", "ST-004", "FA-067")?;
+        purchase(|target| ny.activate(target), "FA-067", "ST-056", "FA-068")?;
         sf.activate(Target::Choice("start-game-two"))?;
         play(sf, "ST-013")?;
         play(ny, "FA-067")?;
@@ -433,19 +382,15 @@ fn prepare_pending(run: &Run, fixture: Fixture) -> Result<Vec<u8>> {
     Ok(fs::read(&save)?)
 }
 
-/// Require `commit-glove-target` at `revision` to be refused for `reason`.
-fn expect_refused(seat: &mut ManagerSeat, revision: u64, reason: &str) -> Result<()> {
-    match seat.press(revision, Target::Choice(COMMIT)) {
-        Ok(_) => bail!("{COMMIT} took effect when it should have been refused"),
-        Err(error) => {
-            let error = format!("{error:#}");
-            ensure!(
-                error.to_lowercase().contains(reason),
-                "{COMMIT} failed for a different reason: {error}"
-            );
-            Ok(())
-        }
-    }
+/// Python's `refused`: `commit-glove-target` at `revision` must be refused, with
+/// `reason` in the refusal's casefolded text.
+fn refused(seat: &mut ManagerSeat, revision: u64, reason: &str) -> Result<()> {
+    let refusal = seat.refusal(revision, COMMIT)?;
+    ensure!(
+        refusal.to_lowercase().contains(reason),
+        "{COMMIT} failed for a different reason: {refusal}"
+    );
+    Ok(())
 }
 
 /// One outcome SF cancels from one fixture's pending Glove.
@@ -565,14 +510,7 @@ impl Branch<'_> {
                     read["observation"] == initial["observation"] && unchanged()?,
                     "Public inspection changed the game"
                 );
-                seat.request(
-                    &Request::Key {
-                        key: "Escape".to_owned(),
-                        revision,
-                        focused: None,
-                    },
-                    Status::Pressed,
-                )?;
+                seat.key(revision, "Escape", None)?;
                 ensure!(
                     seat.observe()?["table"]["glove_inspection"].is_null(),
                     "Escape must dismiss the public face help"
@@ -733,12 +671,12 @@ impl Branch<'_> {
             "The viewport moved after resolution"
         );
         let committed_bytes = fs::read(&save)?;
-        expect_refused(sf, revision, "revision")?;
+        refused(sf, revision, "revision")?;
         ensure!(
             fs::read(&save)? == committed_bytes && committed_bytes != self.pending,
             "A stale activation changed the save"
         );
-        expect_refused(ny, seat::revision(&committed)?, "unavailable")?;
+        refused(ny, seat::revision(&committed)?, "unavailable")?;
         quit_all(seats)?;
 
         let mut seats = run.open_seats_in(mode, "manager-reopen.jsonl", &save, &["sf"])?;
@@ -748,7 +686,7 @@ impl Branch<'_> {
             result["observation"] == last,
             "Reopen lost the committed field"
         );
-        expect_refused(reopened, seat::revision(&result)?, "unavailable")?;
+        refused(reopened, seat::revision(&result)?, "unavailable")?;
         ensure!(
             fs::read(&save)? == committed_bytes,
             "Repeated activation changed the save"
@@ -889,7 +827,7 @@ impl Branch<'_> {
 
         let ny = self.window(evidence, &save, "ny", size, "resolved")?;
         let observer = capture(&ny, "ny-resolved.png", RESOLVED[target.index()])?;
-        let stadium = study(size, STADIUM);
+        let stadium = stadium::geometry(size).park;
         ensure!(
             same_within(&after, &observer, stadium),
             "NY saw a different rendered stadium after the commitment"

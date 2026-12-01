@@ -1,10 +1,10 @@
 //! The native smoke harness behind `scripts/native-buy-round` with no flag, `--order`,
-//! `--market`, `--full-market`, `--signing`, `--names` and `--start-game`, `scripts/native-stadium --camera`,
-//! `scripts/native-glove`, `scripts/native-capture`, `scripts/play-two-seats` and
-//! `scripts/frame-check`.
+//! `--game-two`, `--market`, `--full-market`, `--signing`, `--names` and `--start-game`,
+//! `scripts/native-stadium` with and without `--camera`, `scripts/native-glove`,
+//! `scripts/native-capture`, `scripts/play-two-seats` and `scripts/frame-check`.
 use baseball_tools::{
-    camera, capture, default_round, frame_check, full_market, glove, market, names, order,
-    play_two_seats, signing, start_game,
+    camera, capture, default_round, frame_check, full_market, game_two, glove, market, names,
+    order, play_two_seats, signing, stadium, start_game,
 };
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -23,6 +23,8 @@ enum Route {
     BuyRound(default_round::Args),
     /// Check public purchase-order information and the only available actions.
     Order(order::Args),
+    /// Replay the reviewed Expert continuation through both manager interfaces.
+    GameTwo(game_two::Args),
     /// Verify Press Box offer reading through the manager seat and X11.
     Market(market::Args),
     /// Verify signing, demotion and the buying handoff through both manager interfaces.
@@ -33,6 +35,8 @@ enum Route {
     Names(names::Args),
     /// Inspect both public Dugouts and start Game 2 from the completed Expert Buy Round.
     StartGame(start_game::Args),
+    /// Verify the game-two stadium and hand through the manager seats and X11.
+    Stadium(stadium::Args),
     /// Focused X11 replay of the Harbor Arcade framing accepted in #80.
     Camera(camera::Args),
     /// Verify both Glove fixtures through the manager seats and ordinary X11 window.
@@ -54,11 +58,13 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Route::BuyRound(args) => default_round::run(args),
         Route::Order(args) => order::run(args),
+        Route::GameTwo(args) => game_two::run(args),
         Route::Market(args) => market::run(args),
         Route::Signing(args) => signing::run(args),
         Route::FullMarket(args) => full_market::run(args),
         Route::Names(args) => names::run(args),
         Route::StartGame(args) => start_game::run(args),
+        Route::Stadium(args) => stadium::run(args),
         Route::Camera(args) => camera::run(args),
         Route::Glove(args) => glove::run(args),
         Route::Capture(args) => capture::run(args),

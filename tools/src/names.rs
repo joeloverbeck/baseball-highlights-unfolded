@@ -9,11 +9,12 @@
 //! replays the seat's own trace; its colours and bands are those of the market and
 //! signing routes, and nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, MODE, Run, at, last, list},
-    checks::{GOLD, Part, pixel, round, scale},
+    buy_round::{self, MODE, Run, Team, at, last, list},
+    checks::{GOLD, Part, pixel, scale},
     desktop::GAME_SIZE,
+    game_two::Chooser,
     market::{Band, CARD_BOXES, HEADER, annotation, card_boxes},
-    seat::{self, ManagerSeat, Target, Transcript, truthy},
+    seat::{self, Target, Transcript, truthy},
     signing::PENDING_DEMOTION,
     wait::{TIMEOUT, wait_for},
 };
@@ -94,64 +95,6 @@ fn named_label<'a>(reply: &'a Value, name: &str, player: &str) -> Result<&'a Val
     Ok(control)
 }
 
-/// One seat activation, Python's `Click`: what was pressed, its label and position,
-/// and the save's digest once it had.
-struct Click {
-    choice: bool,
-    name: String,
-    label: String,
-    point: (i64, i64),
-    save_digest: String,
-}
-
-/// Python's `native_game_two.activate` with a trace: press `target`, the first
-/// control of its name, which must be on screen, record the press, and return the
-/// observation that follows.
-fn choose(
-    seat: &mut ManagerSeat,
-    trace: &mut Vec<Click>,
-    save: &Path,
-    target: Target<'_>,
-) -> Result<Value> {
-    let (kind, name) = match target {
-        Target::Component(name) => ("component", name),
-        Target::Choice(name) => ("choice", name),
-    };
-    let before = seat.observe()?;
-    let mut control = None;
-    for item in seat::listed(&before)? {
-        if *at(item, &format!("/{kind}"))? == name {
-            control = Some(item);
-            break;
-        }
-    }
-    let control = match control {
-        Some(control) if truthy(at(control, "/on_screen")?) => control,
-        _ => anyhow::bail!("sf cannot reach {kind} {name}"),
-    };
-    let axis = |pointer| -> Result<i64> {
-        Ok(round(
-            at(control, pointer)?
-                .as_f64()
-                .context("A control's position is not a number")?,
-        ))
-    };
-    let point = (axis("/position/0")?, axis("/position/1")?);
-    let label = at(control, "/label")?
-        .as_str()
-        .context("A control's label is not text")?
-        .to_owned();
-    let after = seat.press(seat::revision(&before)?, target)?;
-    trace.push(Click {
-        choice: kind == "choice",
-        name: name.to_owned(),
-        label,
-        point,
-        save_digest: digest(save)?,
-    });
-    Ok(at(&after, "/observation")?.clone())
-}
-
 #[derive(clap::Args)]
 pub struct Args {
     /// Path to the audited owner-local collection
@@ -205,14 +148,19 @@ fn choose_starter(run: &Run, evidence: &Path, card: Value) -> Result<()> {
     let transcript_path = evidence.join("manager.jsonl");
     let transcript = Transcript::create(&transcript_path)?;
     let mut sf = run.open_seat_in(MODE, &transcript, evidence, &agent_save, "sf")?;
-    let mut choose = |seat: &mut ManagerSeat, target| choose(seat, &mut trace, &agent_save, target);
+    let mut seat = Chooser {
+        seat: &mut sf,
+        team: Team::Sf,
+        save: &agent_save,
+    };
+    let mut choose = |seat: &mut Chooser, target| seat.choose(&mut trace, target);
 
-    choose(&mut sf, Target::Choice("buy-first-sf"))?;
-    named_label(&sf.observe()?, "inspect-slot-5", "Frankie Foxx")?;
-    let market = choose(&mut sf, Target::Component("inspect-slot-5"))?;
+    choose(&mut seat, Target::Choice("buy-first-sf"))?;
+    named_label(&seat.seat.observe()?, "inspect-slot-5", "Frankie Foxx")?;
+    let market = choose(&mut seat, Target::Component("inspect-slot-5"))?;
     let sign = format!("sign-5-{}", at(&market, "/offers/4/player/card/instance")?);
-    named_label(&sf.observe()?, &sign, "Frankie Foxx")?;
-    let pending = choose(&mut sf, Target::Choice(&sign))?;
+    named_label(&seat.seat.observe()?, &sign, "Frankie Foxx")?;
+    let pending = choose(&mut seat, Target::Choice(&sign))?;
     let mut both = Vec::new();
     for player in list(&pending, "/rosters/0/in_play")? {
         if *at(player, "/name")? == "Rookie Natural" {
@@ -227,7 +175,7 @@ fn choose_starter(run: &Run, evidence: &Path, card: Value) -> Result<()> {
         both == rookies,
         "Expected the two distinct Rookie Natural starters"
     );
-    let visible = sf.observe()?;
+    let visible = seat.seat.observe()?;
     let [first, second] = ROOKIES
         .map(|(rookie, _)| named_label(&visible, &format!("inspect-{rookie}"), "Rookie Natural"));
     ensure!(
@@ -236,14 +184,14 @@ fn choose_starter(run: &Run, evidence: &Path, card: Value) -> Result<()> {
     );
     let before = fs::read(&agent_save)?;
     let inspect = format!("inspect-{identity}");
-    let inspection = choose(&mut sf, Target::Component(&inspect))?;
+    let inspection = choose(&mut seat, Target::Component(&inspect))?;
     ensure!(
         inspection == pending && fs::read(&agent_save)? == before,
         "Inspecting a starter changed the manager decision or save"
     );
     let demote = format!("demote-{identity}-{}", at(&card, "/instance")?);
-    named_label(&sf.observe()?, &demote, "Rookie Natural")?;
-    let committed = choose(&mut sf, Target::Choice(&demote))?;
+    named_label(&seat.seat.observe()?, &demote, "Rookie Natural")?;
+    let committed = choose(&mut seat, Target::Choice(&demote))?;
     ensure!(
         *last(&committed, "/events")?
             == json!({"event": "demoted", "seat": "san_francisco", "card": card}),
@@ -262,9 +210,9 @@ fn choose_starter(run: &Run, evidence: &Path, card: Value) -> Result<()> {
     let mut action = None;
     for entry in &trace {
         let before = fs::read(&desktop_save)?;
-        if entry.name == "buy-first-sf" {
+        if entry.target.name() == "buy-first-sf" {
             desktop.click(entry.point, 1)?;
-        } else if entry.name == "inspect-slot-5" {
+        } else if entry.target.name() == "inspect-slot-5" {
             let market = desktop.capture_when(GAME_SIZE, &path("market.png"), CARD_BOXES, None)?;
             let face = card_boxes(&market).context("The market shows no faces")?[4];
             desktop.press_directly(face.center())?;
@@ -274,7 +222,7 @@ fn choose_starter(run: &Run, evidence: &Path, card: Value) -> Result<()> {
                     .then_some("action")
             })?;
             action = annotation(&offer, face, scale, GOLD, Band::ACTION);
-        } else if entry.name == inspect {
+        } else if entry.target.name() == inspect {
             let pending_frame =
                 desktop.capture_when(GAME_SIZE, &path("pending.png"), PENDING_DEMOTION, None)?;
             let index = in_play
@@ -298,7 +246,7 @@ fn choose_starter(run: &Run, evidence: &Path, card: Value) -> Result<()> {
                 .with_context(|| format!("No rendered action for {}", entry.label))?;
             desktop.press_directly(point)?;
         }
-        if entry.choice {
+        if matches!(entry.target, Target::Choice(_)) {
             wait_for(&entry.label, TIMEOUT, || {
                 Ok((fs::read(&desktop_save)? != before).then_some(()))
             })?;

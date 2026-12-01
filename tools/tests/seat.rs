@@ -327,3 +327,26 @@ fn exact_fails_where_python_subscripts_failed() {
         ]
     );
 }
+
+#[test]
+fn refusal_gives_the_refusals_own_words_for_a_route_to_read() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("t.jsonl");
+    let transcript = Transcript::create(&path).unwrap();
+    let log = scratch.path().join("sf-agent.log");
+    // Glove's Python casefolded this text before looking for its reason.
+    let refused = r#"{"ok":false,"status":"refused","error":"Named control is UNAVAILABLE."}"#;
+    let mut seat = ManagerSeat::open(answering(&[refused]), "sf", &log, &transcript).unwrap();
+
+    let refusal = seat.refusal(4, "commit-glove-target").unwrap();
+
+    assert_eq!(
+        refusal,
+        format!(
+            "sf manager seat expected activated, received refused. Named control is UNAVAILABLE. \
+             See {} and {}",
+            log.display(),
+            path.display()
+        )
+    );
+}

@@ -407,8 +407,9 @@ impl Desktop {
         })
     }
 
-    /// Raise and focus the window, as every launch does.
-    fn raise(&self) -> Result<()> {
+    /// Raise and focus the window, as every launch does: the Python routes'
+    /// `xdotool("windowraise", window, "windowfocus", "--sync", window)`.
+    pub fn raise(&self) -> Result<()> {
         let window = self.window.to_string();
         xdotool(&["windowraise", &window, "windowfocus", "--sync", &window]).map(drop)
     }

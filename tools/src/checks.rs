@@ -21,7 +21,7 @@ pub struct FrameCheck {
 }
 
 pub const REGISTRY: &[FrameCheck] = {
-    use crate::glove;
+    use crate::{glove, stadium};
     &[
         FrameCheck {
             name: "order.chooser_ready",
@@ -165,6 +165,32 @@ pub const REGISTRY: &[FrameCheck] = {
             parts: crate::signing::FINISH_BUTTONS,
         },
         FrameCheck {
+            name: "glove.selection_none",
+            python: "native_glove.selection_is(image, None)",
+            parts: glove::SELECTION_NONE,
+        },
+        FrameCheck {
+            name: "glove.selection_1",
+            python: "native_glove.selection_is(image, 1)",
+            parts: glove::SELECTION_OF[0],
+        },
+        FrameCheck {
+            name: "glove.selection_2",
+            python: "native_glove.selection_is(image, 2)",
+            parts: glove::SELECTION_OF[1],
+        },
+        FrameCheck {
+            name: "order.observer_ready",
+            python: "native_purchase_order.order_ready(image, chooser=False)",
+            parts: crate::order::OBSERVER_READY,
+        },
+        FrameCheck {
+            name: "game_two.committed",
+            python: "native_game_two.replay_desktop's committed lambda \
+                     (field_frame_ready, native_glove.no_choices and pawn_at(image, 1))",
+            parts: crate::game_two::COMMITTED,
+        },
+        FrameCheck {
             name: "names.opening",
             python: "native_names.choose_starter's opening.png lambda ((10, 20) == (26, 41, 33))",
             parts: crate::names::OPENING,
@@ -183,6 +209,76 @@ pub const REGISTRY: &[FrameCheck] = {
             name: "buy_round.history",
             python: "native_buy_round.smoke's history.png lambda (not completed_matchup)",
             parts: crate::default_round::HISTORY,
+        },
+        FrameCheck {
+            name: "stadium.rendered",
+            python: "native_stadium.review_window's closure rendered",
+            parts: stadium::RENDERED,
+        },
+        FrameCheck {
+            name: "stadium.waiting",
+            python: "native_stadium.review_window's closure waiting_frame",
+            parts: stadium::WAITING,
+        },
+        FrameCheck {
+            name: "stadium.park",
+            python: "native_stadium.check_park",
+            parts: stadium::PARK,
+        },
+        FrameCheck {
+            name: "stadium.first_focused",
+            python: "native_stadium.review_window: outline(frame(), first, s, FOCUS)",
+            parts: stadium::FIRST_FOCUSED,
+        },
+        FrameCheck {
+            name: "stadium.first_disclosed",
+            python: "native_stadium.review_window: outline(frame(), first, s, GOLD)",
+            parts: stadium::FIRST_DISCLOSED,
+        },
+        FrameCheck {
+            name: "stadium.first_play_focused",
+            python: "native_stadium.review_window: action_span(frame(), first, s, FOCUS)",
+            parts: stadium::FIRST_PLAY_FOCUSED,
+        },
+        FrameCheck {
+            name: "stadium.dismissed",
+            python: "native_stadium.review_window: Escape keeps the face focused without Play",
+            parts: stadium::DISMISSED,
+        },
+        FrameCheck {
+            name: "stadium.second_opened",
+            python: "native_stadium.review_window: Tab reopening on a different face",
+            parts: stadium::SECOND_OPENED,
+        },
+        FrameCheck {
+            name: "stadium.hovered_1",
+            python: "native_stadium.review_window: Play, 32 and 14 units under face 1",
+            parts: stadium::HOVERED[0],
+        },
+        FrameCheck {
+            name: "stadium.hovered_2",
+            python: "native_stadium.review_window: Play, 32 and 14 units under face 2",
+            parts: stadium::HOVERED[1],
+        },
+        FrameCheck {
+            name: "stadium.hovered_3",
+            python: "native_stadium.review_window: Play, 32 and 14 units under face 3",
+            parts: stadium::HOVERED[2],
+        },
+        FrameCheck {
+            name: "stadium.hovered_4",
+            python: "native_stadium.review_window: Play, 32 and 14 units under face 4",
+            parts: stadium::HOVERED[3],
+        },
+        FrameCheck {
+            name: "stadium.hovered_5",
+            python: "native_stadium.review_window: Play, 32 and 14 units under face 5",
+            parts: stadium::HOVERED[4],
+        },
+        FrameCheck {
+            name: "stadium.hovered_6",
+            python: "native_stadium.review_window: Play, 32 and 14 units under face 6",
+            parts: stadium::HOVERED[5],
         },
     ]
 };
