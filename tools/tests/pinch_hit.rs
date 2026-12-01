@@ -8,9 +8,11 @@ mod common;
 use baseball_tools::{
     buy_round::Team,
     pinch_hit::{self, ON_DECK_HELP, RAIL, Rail},
+    wait,
 };
 use common::painted;
 use image::{Rgb, RgbImage};
+use std::time::Duration;
 
 type Point = (i64, i64);
 
@@ -302,8 +304,8 @@ fn each_pinch_hit_check_accepts_its_frame_and_names_the_failed_part() {
 }
 
 /// A 3840 × 2160 frame with every pixel of the box `from`–`to` a different colour,
-/// `first` at its corner and each of `points` painted: Pillow's `getcolors()` gives up
-/// past 256 colours, and Python's `outline_has` then raised a `TypeError` (#155).
+/// none of them a colour a check reads, then `first` at its corner and each of
+/// `points` painted: more than the 256 colours Pillow's `getcolors()` lists (#155).
 fn crowded((from, to): (Point, Point), first: [u8; 3], points: &[(Point, [u8; 3])]) -> RgbImage {
     let mut image = RgbImage::from_pixel(3840, 2160, Rgb(BOARD));
     let width = to.0 - from.0;
@@ -324,54 +326,99 @@ fn crowded((from, to): (Point, Point), first: [u8; 3], points: &[(Point, [u8; 3]
     image
 }
 
-/// The route's own reading of the keyboard frame fails where Python's raised, and the
-/// frame check, which has no error to give, rejects such a frame.
-#[test]
-fn an_outline_of_more_than_256_colours_fails_as_pythons_getcolors_did() {
-    // SF's On Deck outline and help paper at 3840 × 2160, from Python's table.
-    let image = crowded(
-        ((2554, 668), (2578, 755)),
-        POINTED,
-        &[((3204, 1599), PAPER)],
-    );
-    let error = ON_DECK_HELP.first_failure(Team::Sf, &image).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "'NoneType' object is not iterable: the outline (2554, 668, 2578, 755) has more \
-         than 256 colours, which Pillow's getcolors() does not list (#155)"
-    );
+/// SF's outgoing and On Deck outlines and help paper at 3840 × 2160, from Python's
+/// table.
+const SF_4K_OUTGOING: (Point, Point) = ((1912, 668), (1933, 755));
+const SF_4K_ON_DECK: (Point, Point) = ((2554, 668), (2578, 755));
+const SF_4K_HELP: Point = (3204, 1599);
 
-    let scratch = common::built();
-    let reject = common::save(scratch.path(), "reject.png", &image);
-    common::grades(
-        "pinch_hit.on_deck_help_sf",
-        &reject,
-        "reject",
-        Some("On Deck outline"),
-    );
+/// An outline box of more than 256 colours is not drawn yet, so each part that reads
+/// one fails, the negated `outgoing unfocused` included: a crowded outgoing box without
+/// the focus colour must not pass as an unfocused outline. The route's reading and the
+/// frame check name the same part (#155).
+#[test]
+fn each_part_reading_an_outline_of_more_than_256_colours_fails() {
+    let cases = [
+        (
+            crowded(SF_4K_ON_DECK, POINTED, &[(SF_4K_HELP, PAPER)]),
+            "On Deck outline",
+        ),
+        (
+            crowded(
+                SF_4K_OUTGOING,
+                BOARD,
+                &[(SF_4K_ON_DECK.0, POINTED), (SF_4K_HELP, PAPER)],
+            ),
+            "outgoing unfocused",
+        ),
+    ];
+    for (image, failed) in cases {
+        assert_eq!(
+            ON_DECK_HELP.first_failure(Team::Sf, &image).unwrap(),
+            Some(failed)
+        );
+        let scratch = common::built();
+        let reject = common::save(scratch.path(), "reject.png", &image);
+        common::grades("pinch_hit.on_deck_help_sf", &reject, "reject", Some(failed));
+    }
 }
 
-/// Python's `rail_ready` raised on NY's 3840 × 2160 frame whose outgoing outline still
-/// showed more than 256 colours of hand art, and the uncaught `TypeError` ended its
-/// wait at once (#155). The route's wait ends the same way and keeps that frame.
+/// NY's outgoing outline and Back to hand fill at 3840 × 2160, from Python's table.
+const NY_4K_OUTGOING: (Point, Point) = ((2264, 1010), (2280, 1070));
+const NY_4K_BACK_FILL: Point = (3308, 2004);
+
+/// The first frame grabbed after Options can still show more than 256 colours of hand
+/// art inside NY's 3840 × 2160 outgoing outline, as evidence
+/// `baseball-native-pinch-hit-uwmgllpf` did. That outline is not drawn yet, so the
+/// wait keeps grabbing and passes on the drawn rail (#155).
 #[test]
-fn a_rail_wait_on_an_outline_of_more_than_256_colours_ends_with_pythons_error() {
-    // NY's outgoing outline and Back to hand fill at 3840 × 2160, from Python's table.
-    let image = crowded(((2264, 1010), (2280, 1070)), GOLD, &[((3308, 2004), PANEL)]);
+fn a_rail_wait_keeps_grabbing_past_an_outline_of_more_than_256_colours() {
+    let crowded = crowded(NY_4K_OUTGOING, GOLD, &[(NY_4K_BACK_FILL, PANEL)]);
+    let drawn = painted(
+        (3840, 2160),
+        &[(NY_4K_OUTGOING.0, GOLD), (NY_4K_BACK_FILL, PANEL)],
+    );
     let scratch = tempfile::tempdir().unwrap();
     let path = scratch.path().join("rail.png");
     let mut grabs = 0;
-    let error = pinch_hit::capture(&path, &RAIL, Team::Ny, || {
+    let found = pinch_hit::capture(&path, &RAIL, Team::Ny, || {
         grabs += 1;
-        Ok(image.clone())
+        Ok(if grabs == 1 {
+            crowded.clone()
+        } else {
+            drawn.clone()
+        })
     })
+    .unwrap();
+    assert_eq!(grabs, 2);
+    assert_eq!(found, drawn);
+    assert_eq!(image::open(&path).unwrap().to_rgb8(), drawn);
+}
+
+/// A rail that never draws its outline times out naming the part it failed, and keeps
+/// the last frame. [`pinch_hit::capture`] waits [`wait::TIMEOUT`]; this reads each frame as
+/// it does, with a shorter wait.
+#[test]
+fn a_rail_wait_on_outlines_of_more_than_256_colours_times_out_naming_the_part() {
+    let crowded = crowded(NY_4K_OUTGOING, GOLD, &[(NY_4K_BACK_FILL, PANEL)]);
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("rail.png");
+    let error = wait::try_capture_until(
+        &path,
+        None,
+        false,
+        Duration::from_millis(400),
+        || Ok(crowded.clone()),
+        |image| RAIL.first_failure(Team::Ny, image),
+    )
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "'NoneType' object is not iterable: the outline (2264, 1010, 2280, 1070) has more \
-         than 256 colours, which Pillow's getcolors() does not list (#155) (last frame \
-         failed: None)"
+        format!(
+            "Timed out waiting for the expected frame. See {} (last frame failed: outgoing \
+             outline gold)",
+            path.display()
+        )
     );
-    assert_eq!(grabs, 1);
-    assert_eq!(image::open(&path).unwrap().to_rgb8(), image);
+    assert_eq!(image::open(&path).unwrap().to_rgb8(), crowded);
 }
