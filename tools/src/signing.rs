@@ -17,7 +17,7 @@ use crate::{
     pillow::{mean_difference, resize_bilinear},
     run::{self, Replay, Run, quit_all},
     seat::{self, ManagerSeat, Target, Transcript, exact, truthy},
-    wait::{TIMEOUT, wait_checked, wait_for},
+    wait::{self, TIMEOUT, checked_after, found_after, wait_for},
 };
 use anyhow::{Context, Result, ensure};
 use image::RgbImage;
@@ -489,9 +489,11 @@ fn check_demotion_scorecard(
 ) -> Result<()> {
     let scale = scale(size);
     let face = card_boxes(rest).context("The recovered demotion shows no faces")?[0];
+    let before = desktop.frame(size)?;
     desktop.move_pointer(face.center())?;
     let path = evidence.join("sf-recovered-scorecard.png");
-    let help_frame = desktop.capture_until(size, &path, |image| {
+    let grab = || desktop.frame(size);
+    let help_frame = wait::capture_until(&path, Some(&before), false, TIMEOUT, grab, |image| {
         annotation(image, face, scale, GOLD, Band::DEMOTION)
             .is_none()
             .then_some("action")
@@ -749,26 +751,33 @@ fn review_window(
         Ok(card_boxes(&frame()?))
     })?;
     let face = boxes[4];
-    frame()?.save(evidence.join(format!("{name}-market.png")))?;
+    // Each wait after an input refuses a reading found on the frame before it.
+    let market = frame()?;
+    market.save(evidence.join(format!("{name}-market.png")))?;
     if keyboard {
         desktop.press_directly(face.center())?;
     } else {
         desktop.move_pointer(face.center())?;
     }
-    let action = wait_for(&format!("{name} autograph Sign action"), TIMEOUT, || {
-        Ok(annotation(&frame()?, face, scale, GOLD, Band::ACTION))
+    let description = format!("{name} autograph Sign action");
+    let action = found_after(&description, &market, TIMEOUT, frame, |image| {
+        annotation(image, face, scale, GOLD, Band::ACTION)
     })?;
-    frame()?.save(evidence.join(format!("{name}-sign-offer.png")))?;
+    let offer = frame()?;
+    offer.save(evidence.join(format!("{name}-sign-offer.png")))?;
     let before = position(save)?;
-    if keyboard {
+    let committing = if keyboard {
         desktop.key(&["--delay", "140", "Tab", "Tab"])?;
-        wait_for("Sign keyboard focus", TIMEOUT, || {
-            Ok(annotation(&frame()?, face, scale, FOCUS, Band::ACTION))
+        found_after("Sign keyboard focus", &offer, TIMEOUT, frame, |image| {
+            annotation(image, face, scale, FOCUS, Band::ACTION)
         })?;
+        let focused = frame()?;
         desktop.key(&["Return", "Return"])?;
+        focused
     } else {
         desktop.press_directly(action)?;
-    }
+        offer
+    };
     let signed = new_position(save, &before, &format!("{name} signing committed"))?;
     frame()?.save(evidence.join(format!("{name}-signing-in-flight.png")))?;
     let club = format!("/clubs/{}", team.index());
@@ -787,36 +796,42 @@ fn review_window(
         desktop.move_pointer(top)?;
     }
 
-    let eligible = wait_checked(
+    let eligible = checked_after(
         "priority demotion faces with the complete market",
+        &committing,
         TIMEOUT,
-        || {
-            let image = frame()?;
-            Ok(if secondary_offers(&image) {
-                card_boxes(&image).ok_or("six framed faces")
+        frame,
+        |image| {
+            if secondary_offers(image) {
+                card_boxes(image).ok_or("six framed faces")
             } else {
                 Err("secondary offers")
-            })
+            }
         },
     )?;
     ensure!(
         eligible.len() == 6,
         "Six visible demotions must fit above the market"
     );
-    frame()?.save(evidence.join(format!("{name}-pending-demotion.png")))?;
+    let pending = frame()?;
+    pending.save(evidence.join(format!("{name}-pending-demotion.png")))?;
     let selected = if keyboard { 0 } else { 1 };
     let card = at(&signed, &format!("{club}/in_play/{selected}"))?.clone();
     let face = eligible[selected];
     if keyboard {
         desktop.key(&["--delay", "140", "Tab", "Tab", "Tab"])?;
-        wait_for("demotion keyboard focus", TIMEOUT, || {
-            Ok(annotation(&frame()?, face, scale, FOCUS, Band::DEMOTION))
-        })?;
+        found_after(
+            "demotion keyboard focus",
+            &pending,
+            TIMEOUT,
+            frame,
+            |image| annotation(image, face, scale, FOCUS, Band::DEMOTION),
+        )?;
         desktop.key(&["Return", "Return"])?;
     } else {
         desktop.move_pointer(face.center())?;
-        let action = wait_for("nearby Send to Minors", TIMEOUT, || {
-            Ok(annotation(&frame()?, face, scale, GOLD, Band::DEMOTION))
+        let action = found_after("nearby Send to Minors", &pending, TIMEOUT, frame, |image| {
+            annotation(image, face, scale, GOLD, Band::DEMOTION)
         })?;
         frame()?.save(evidence.join(format!("{name}-send-to-minors.png")))?;
         desktop.press_directly(action)?;

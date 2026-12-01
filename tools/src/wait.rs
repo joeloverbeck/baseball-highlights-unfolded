@@ -61,6 +61,39 @@ pub fn wait_checked<T>(
     .map_err(|error| anyhow!("{error} (last frame failed: {})", failed.unwrap_or("None")))
 }
 
+/// [`wait_for`] after an input, for a local pixel wait: `probe` reads each grabbed
+/// frame. It fails at once when `probe` already finds its reading on `before`, the
+/// frame grabbed just before the input, since a stale frame could then pass.
+pub fn found_after<T>(
+    description: &str,
+    before: &RgbImage,
+    timeout: Duration,
+    mut grab: impl FnMut() -> Result<RgbImage>,
+    mut probe: impl FnMut(&RgbImage) -> Option<T>,
+) -> Result<T> {
+    refuse_before(description, probe(before).is_some())?;
+    wait_for(description, timeout, || Ok(probe(&grab()?)))
+}
+
+/// [`found_after`] for a probe made of named parts, as [`wait_checked`]'s.
+pub fn checked_after<T>(
+    description: &str,
+    before: &RgbImage,
+    timeout: Duration,
+    mut grab: impl FnMut() -> Result<RgbImage>,
+    mut probe: impl FnMut(&RgbImage) -> Result<T, &'static str>,
+) -> Result<T> {
+    refuse_before(description, probe(before).is_ok())?;
+    wait_checked(description, timeout, || Ok(probe(&grab()?)))
+}
+
+fn refuse_before(description: &str, found: bool) -> Result<()> {
+    if found {
+        bail!("Found {description} before the input, so it cannot show it");
+    }
+    Ok(())
+}
+
 /// Grab frames until one passes every part of `parts`, and keep the last frame
 /// grabbed at `path`, whether or not the wait succeeded. A timeout names the first
 /// part the last frame failed.
