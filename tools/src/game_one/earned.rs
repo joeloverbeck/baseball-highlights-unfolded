@@ -13,8 +13,8 @@ use super::{
 use crate::{
     buy_round::{Team, position},
     checks::{
-        CONTROL_PAPER, GOLD, PANEL_COLOUR, Part, first_failure, more_colours_than, pixel, point,
-        round,
+        CONTROL_PAPER, DUGOUT_PAPER, GOLD, PANEL_COLOUR, Part, first_failure, more_colours_than,
+        pixel, point, round,
     },
     checks::{design_point, same_within, scale},
     glove::study_pixel,
@@ -629,7 +629,7 @@ fn dugout_page(image: &RgbImage, count: usize) -> bool {
     let size = image.dimensions();
     let (_, y) = point(size, 0.0, 0.34);
     let tiles = row_runs(image, y, PANEL, i64::from(size.0) / 35, None);
-    pixel(image, point(size, 0.40, 0.85)) == Some([247, 232, 204]) && tiles.len() == count
+    pixel(image, point(size, 0.40, 0.85)) == Some(DUGOUT_PAPER) && tiles.len() == count
 }
 
 /// The panel at `(x, 0.26)` of the frame.

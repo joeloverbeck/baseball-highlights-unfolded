@@ -135,6 +135,8 @@ pub const PAPER: image::Rgb<u8> = image::Rgb([235, 214, 176]);
 pub const GOLD: image::Rgb<u8> = image::Rgb([245, 199, 122]);
 pub const PANEL: image::Rgb<u8> = image::Rgb([32, 56, 62]);
 pub const FRAME: image::Rgb<u8> = image::Rgb([81, 107, 101]);
+/// The Dugout page's Close Dugout paper, also the closed panel's Inspect Dugout paper.
+pub const DUGOUT_PAPER: image::Rgb<u8> = image::Rgb([247, 232, 204]);
 /// Game one's desk colours: a disabled control, its gold and the help paper.
 pub const DISABLED: image::Rgb<u8> = image::Rgb([38, 58, 61]);
 pub const DESK_GOLD: image::Rgb<u8> = image::Rgb([255, 197, 125]);

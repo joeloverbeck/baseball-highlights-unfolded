@@ -9,16 +9,12 @@
 mod common;
 
 use baseball_tools::start_game::card_keys;
-use common::{built, holds};
+use common::{BOARD, DUGOUT_PAPER, GOLD, built, holds};
 use image::{Rgb, RgbImage};
 use serde_json::json;
 
 const BACKGROUND: Rgb<u8> = Rgb([12, 32, 36]);
 const FACES: [u32; 5] = [145, 342, 540, 738, 935];
-/// The table the game draws behind its panels.
-const TABLE: Rgb<u8> = Rgb([21, 40, 47]);
-/// The paper of the Close Dugout and Inspect Dugout buttons.
-const PAPER: Rgb<u8> = Rgb([247, 232, 204]);
 /// Close Dugout's paper, left of its label.
 const CLOSE: (u32, u32) = (432, 626);
 /// The closed panel's Inspect SF and Inspect NY Dugout buttons, beside their labels.
@@ -44,9 +40,9 @@ fn dugout() -> RgbImage {
     for x in FACES {
         image.put_pixel(x, 324, Rgb([230, 220, 200]));
     }
-    image.put_pixel(CLOSE.0, CLOSE.1, PAPER);
+    image.put_pixel(CLOSE.0, CLOSE.1, DUGOUT_PAPER);
     for (x, y) in INSPECT {
-        image.put_pixel(x, y, TABLE);
+        image.put_pixel(x, y, BOARD);
     }
     image
 }
@@ -105,29 +101,27 @@ fn an_open_dugout_covers_the_club_panel_with_five_faces() {
     );
 }
 
-/// Issue #142's mixed frame at 3840 × 2160: the five faces painted over the closed
-/// panel, whose Inspect SF (paper) and hovered Inspect NY (gold) buttons remain and
-/// whose Close Dugout has not been drawn.
+/// Issue #142's mixed 3840 × 2160 frame, in its colours at these 1080 × 720 points:
+/// the five faces painted over the closed panel, whose Inspect SF (paper) and hovered
+/// Inspect NY (gold) buttons remain and whose Close Dugout has not been drawn.
 #[test]
 fn a_half_drawn_dugout_is_not_yet_open() {
     let mut mixed = dugout();
-    mixed.put_pixel(CLOSE.0, CLOSE.1, TABLE);
-    mixed.put_pixel(INSPECT[0].0, INSPECT[0].1, PAPER);
-    mixed.put_pixel(INSPECT[1].0, INSPECT[1].1, Rgb([245, 199, 122]));
-    let mut frames = vec![
-        ("open.png".to_owned(), dugout()),
-        ("mixed.png".to_owned(), mixed),
-    ];
-    for (index, (x, y)) in INSPECT.into_iter().enumerate() {
-        let mut lingering = dugout();
-        lingering.put_pixel(x, y, PAPER);
-        frames.push((format!("inspect-{index}.png"), lingering));
-    }
-    let frames: Vec<_> = frames
-        .iter()
-        .map(|(name, frame)| (name.as_str(), frame.clone()))
-        .collect();
-    let scratch = evidence(&frames);
+    mixed.put_pixel(CLOSE.0, CLOSE.1, BOARD);
+    mixed.put_pixel(INSPECT[0].0, INSPECT[0].1, DUGOUT_PAPER);
+    mixed.put_pixel(INSPECT[1].0, INSPECT[1].1, GOLD);
+    let lingering = INSPECT.map(|(x, y)| {
+        let mut frame = dugout();
+        frame.put_pixel(x, y, DUGOUT_PAPER);
+        frame
+    });
+    let [sf, ny] = lingering;
+    let scratch = evidence(&[
+        ("open.png", dugout()),
+        ("mixed.png", mixed),
+        ("inspect-0.png", sf),
+        ("inspect-1.png", ny),
+    ]);
     let root = scratch.path();
     holds(
         root,
