@@ -7,8 +7,9 @@
 //! unchanged save while the page is hovered and clicked, and the saved first buyer.
 use crate::{
     buy_round::{self, Team, position},
-    checks::{GOLD, Part, more_colours_than, pixel, point},
+    checks::{GOLD, Part, more_colours_than, pixel, point, round, scale},
     desktop,
+    market::row_runs,
     run::{Run, quit_all},
     seat::{self, Target, controls},
     source::{Executable, evidence_directory},
@@ -57,7 +58,7 @@ const LEDGER: [u8; 3] = [36, 59, 64];
 pub const CHOOSER_READY: &[Part] = &[
     ("ledger", ledger),
     ("rendered offer", rendered_offer),
-    ("chooser buttons", |image| buttons(image, GOLD)),
+    ("chooser buttons", |image| chooser_buttons(image).is_some()),
 ];
 
 /// The same page as the waiting manager sees it, with both first-buyer buttons dark:
@@ -80,6 +81,27 @@ fn rendered_offer(image: &RgbImage) -> bool {
         point(size, 0.325, 0.285),
         8,
     )
+}
+
+/// The chooser's two gold first-buyer buttons: the centres of **SF buys first** and
+/// **NY buys first** on the row at 78 % of the height, when that row shows exactly two
+/// gold runs of at least 120 layout pixels in the right half.
+///
+/// The buttons keep their size with the layout's scale and sit at the content's right
+/// edge, so fractions of the width miss them on a client wider than 16:9 (#162). At
+/// scale 1 they are 161 pixels wide; at 3440 × 1440 (scale 2) 353 and at
+/// 3840 × 2160 (scale 3) 502.
+pub fn chooser_buttons(image: &RgbImage) -> Option<[i64; 2]> {
+    let (width, height) = image.dimensions();
+    let y = round(f64::from(height) * 0.78);
+    let half = (i64::from(width) / 2, i64::from(width));
+    let minimum = round(120.0 * scale((width, height)));
+    match row_runs(image, y, GOLD, minimum, Some(half))[..] {
+        [(sf_left, sf_right), (ny_left, ny_right)] => {
+            Some([(sf_left + sf_right) / 2, (ny_left + ny_right) / 2])
+        }
+        _ => None,
+    }
 }
 
 fn buttons(image: &RgbImage, colour: [u8; 3]) -> bool {

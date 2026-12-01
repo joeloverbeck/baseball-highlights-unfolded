@@ -39,15 +39,20 @@ const SCORECARD: [u8; 3] = [237, 220, 186];
 /// Python's `secondary_offer_faces`: the six replenished faces of the market below
 /// the demotion row, from the first and last rows between 53 % (60 % below wrapped
 /// eligible players) and 83 % of the height with exactly six frame runs of at least
-/// a nineteenth of the width, which must stand more than an eighth of the height
-/// apart.
+/// 55 layout pixels, which must stand more than an eighth of the height apart.
+///
+/// The faces keep their size with the layout's scale, as `demotion_faces` reads its
+/// wrapped rows. Python's minimum, a nineteenth of the width, missed them on a client
+/// wider than 16:9 (#162). Their top frame rows are 75 pixels wide at scale 1, 148 at
+/// 3440 × 1440 (scale 2) and 237 to 242 at 3840 × 2160 (scale 3).
 pub fn secondary_offer_faces(image: &RgbImage, wrapped: bool) -> Option<Vec<FaceBox>> {
-    let (width, height) = image.dimensions();
+    let height = image.height();
     let start = if wrapped { 0.60 } else { 0.53 };
+    let minimum = round(55.0 * scale(image.dimensions()));
     framed_faces(
         round(f64::from(height) * start)..round(f64::from(height) * 0.83),
         6,
-        |y| row_runs(image, y, FRAME, i64::from(width) / 19, None),
+        |y| row_runs(image, y, FRAME, minimum, None),
         |tall| tall as f64 > f64::from(height) / 8.0,
     )
 }
