@@ -484,6 +484,62 @@ impl Desktop {
         wait::capture_when(path, parts, before, false, TIMEOUT, || self.frame(size))
     }
 
+    /// Grab the frame, run `input`, then [`capture_from`](Self::capture_from) that
+    /// frame: checks that already held before the input cannot show it.
+    pub fn capture_after(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        parts: &[Part],
+        input: impl FnOnce() -> Result<()>,
+    ) -> Result<RgbImage> {
+        let before = self.frame(size)?;
+        input()?;
+        self.capture_from(size, path, parts, &before)
+    }
+
+    /// [`capture_after`](Self::capture_after) for a check that is not a named frame
+    /// check; see [`wait::capture_until`].
+    pub fn capture_until_after(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        input: impl FnOnce() -> Result<()>,
+        check: impl FnMut(&RgbImage) -> Option<&'static str>,
+    ) -> Result<RgbImage> {
+        let before = self.frame(size)?;
+        input()?;
+        self.capture_until_from(size, path, &before, check)
+    }
+
+    /// [`capture_when`](Self::capture_when) after an input, `before` the frame
+    /// grabbed just before it. That frame is kept beside the capture as
+    /// `…-before.png`, for `scripts/frame-check` to reject.
+    pub fn capture_from(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        parts: &[Part],
+        before: &RgbImage,
+    ) -> Result<RgbImage> {
+        before.save(wait::before_path(path))?;
+        self.capture_when(size, path, parts, Some(before))
+    }
+
+    /// [`capture_from`](Self::capture_from) for a check that is not a named frame
+    /// check; see [`wait::capture_until`].
+    pub fn capture_until_from(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        before: &RgbImage,
+        check: impl FnMut(&RgbImage) -> Option<&'static str>,
+    ) -> Result<RgbImage> {
+        before.save(wait::before_path(path))?;
+        let grab = || self.frame(size);
+        wait::capture_until(path, Some(before), false, TIMEOUT, grab, check)
+    }
+
     /// [`capture_when`](Self::capture_when) that fails at once once the game has
     /// exited, as game one's `opening_rendered` polled the game with every frame.
     pub fn capture_running(

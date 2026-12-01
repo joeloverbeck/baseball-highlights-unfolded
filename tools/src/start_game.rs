@@ -334,17 +334,23 @@ fn exercise_native(run: &Run, size: (u32, u32), expected: &str) -> Result<()> {
             format!("{report}\n"),
         )?;
         ensure!(got == size, "Client did not acquire {size:?} bounds");
-        let capture = |name: &str, parts: &[Part]| {
-            let path = evidence.join(format!("{label}-{team}-{name}.png"));
-            desktop.capture_when(size, &path, parts, None)
+        let path = |name: &str| evidence.join(format!("{label}-{team}-{name}.png"));
+        let capture =
+            |name: &str, parts: &[Part]| desktop.capture_when(size, &path(name), parts, None);
+        // The wait after an input that should change the display refuses checks that
+        // held on the frame before it. The passive and still-waiting captures expect
+        // no change.
+        let after = |name: &str, parts: &[Part], input: &dyn Fn() -> Result<()>| {
+            desktop.capture_after(size, &path(name), parts, input)
         };
         capture(
             "matchup",
             if team == "sf" { MATCHUP_SF } else { MATCHUP_NY },
         )?;
         for (pile, x) in [("sf", 0.19), ("ny", 0.81)] {
-            desktop.click(at(x, 0.72), 1)?;
-            let initial = capture(&format!("{pile}-dugout"), DUGOUT_FACES)?;
+            let initial = after(&format!("{pile}-dugout"), DUGOUT_FACES, &|| {
+                desktop.click(at(x, 0.72), 1)
+            })?;
             desktop.click(at(0.86, 0.47), 1)?;
             let passive = capture(&format!("{pile}-passive"), DUGOUT_FACES)?;
             ensure!(
@@ -355,17 +361,22 @@ fn exercise_native(run: &Run, size: (u32, u32), expected: &str) -> Result<()> {
                 digest(&save)? == before,
                 "Native public viewing changed the save"
             );
-            desktop.click(at(0.50, 0.87), 1)?;
-            capture(&format!("{pile}-closed"), CLUB_PANEL)?;
+            after(&format!("{pile}-closed"), CLUB_PANEL, &|| {
+                desktop.click(at(0.50, 0.87), 1)
+            })?;
         }
-        desktop.click(at(0.50, 0.68), 1)?;
         if team == "ny" {
+            desktop.click(at(0.50, 0.68), 1)?;
             capture("still-waiting", CLUB_PANEL)?;
             ensure!(digest(&save)? == before, "NY activated SF's Start Game 2");
         } else {
-            wait::for_digest(&save, expected, "the same Game 2 as the manager replay")?;
-            desktop.click(at(0.50, 0.68), 1)?;
-            capture("started", STARTED)?;
+            // Started is judged against the frame before the first click; the second
+            // click checks that a repeat cannot start the game again.
+            after("started", STARTED, &|| {
+                desktop.click(at(0.50, 0.68), 1)?;
+                wait::for_digest(&save, expected, "the same Game 2 as the manager replay")?;
+                desktop.click(at(0.50, 0.68), 1)
+            })?;
             ensure!(
                 digest(&save)? == expected,
                 "Starting twice changed the committed save"

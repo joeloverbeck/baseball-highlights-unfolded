@@ -421,6 +421,10 @@ struct Measured {
     selected_face: Option<FaceBox>,
     /// The eligible frame and its six replenished offers.
     demotion_market: Option<(RgbImage, Vec<Bounds>)>,
+    /// The frame before the last press, when that press only inspected a card in
+    /// this step's window: the Sign, Send to Minors or play action it revealed must
+    /// not already show there.
+    before_inspection: Option<RgbImage>,
 }
 
 /// The first named part of `checks` that `image` fails, for a wait on several
@@ -469,13 +473,32 @@ impl Window<'_> {
         desktop.capture_when(self.size, &self.run.evidence.join(name), parts, None)
     }
 
+    /// [`capture`](Self::capture) after an input: checks that held on `before`, the
+    /// frame grabbed just before it and kept beside the capture, cannot show it.
+    fn capture_after(
+        &self,
+        desktop: &Desktop,
+        name: &str,
+        parts: &[Part],
+        before: &RgbImage,
+    ) -> Result<RgbImage> {
+        desktop.capture_from(self.size, &self.run.evidence.join(name), parts, before)
+    }
+
+    /// Capture until `check` finds no failing part; after an input, `before` is the
+    /// frame grabbed just before it, as for [`capture_after`](Self::capture_after).
     fn capture_until(
         &self,
         desktop: &Desktop,
         name: &str,
+        before: Option<&RgbImage>,
         check: impl FnMut(&RgbImage) -> Option<&'static str>,
     ) -> Result<RgbImage> {
-        desktop.capture_until(self.size, &self.run.evidence.join(name), check)
+        let path = self.run.evidence.join(name);
+        match before {
+            Some(before) => desktop.capture_until_from(self.size, &path, before, check),
+            None => desktop.capture_until(self.size, &path, check),
+        }
     }
 
     fn close_all(windows: &mut Windows) -> Result<()> {
@@ -515,6 +538,8 @@ impl Window<'_> {
             );
         }
         let mut live_glove: Option<RgbImage> = None;
+        // The seat and frame before the last press, when that press only inspected.
+        let mut inspected: Option<(Team, RgbImage)> = None;
         for (step, entry) in trace.iter().enumerate() {
             let step = step + 1;
             let control = Control::of(entry.target.name())?;
@@ -527,18 +552,29 @@ impl Window<'_> {
             desktop.raise()?;
             let named = |name: &str| format!("{step:02}-{name}.png");
             let before = digest(self.save)?;
+            measured.before_inspection = inspected
+                .take()
+                .filter(|(team, _)| *team == entry.seat)
+                .map(|(_, frame)| frame);
             let target = self.aim(entry, control, desktop, &named, &mut measured, &stadium)?;
             if control == Control::StartGameTwo && self.small() {
                 let observer = Self::find(&windows, Team::Ny).context("the observer's window")?;
-                self.capture(observer, "ny-dugout-matchup.png", CLUB_PANEL)?;
+                let matchup = self.capture(observer, "ny-dugout-matchup.png", CLUB_PANEL)?;
                 observer.click(point(size, 0.19, 0.72), 1)?;
-                self.capture(observer, "ny-dugout-before-start.png", DUGOUT_FACES)?;
+                self.capture_after(
+                    observer,
+                    "ny-dugout-before-start.png",
+                    DUGOUT_FACES,
+                    &matchup,
+                )?;
                 ensure!(
                     digest(self.save)? == before,
                     "Reading SF's Dugout changed the save"
                 );
                 desktop.raise()?;
             }
+            // Each capture after the press refuses checks that held before it.
+            let unpressed = desktop.frame(size)?;
             if matches!(control, Control::GlovePreview(_) | Control::CommitGlove) {
                 desktop.click(target, 1)?;
             } else {
@@ -559,21 +595,33 @@ impl Window<'_> {
             match control {
                 Control::OpenDugout(team) => {
                     let name = named(&format!("opened-dugout-{team}"));
-                    self.capture(desktop, &name, DUGOUT_FACES)?;
+                    self.capture_after(desktop, &name, DUGOUT_FACES, &unpressed)?;
+                }
+                Control::CloseDugout => {
+                    let name = named("closed-dugout");
+                    self.capture_after(desktop, &name, CLUB_PANEL, &unpressed)?;
                 }
                 Control::InspectSlot(slot) => {
                     let face = measured.selected_face.context("the selected offer")?;
                     let name = named(&format!("{}-offer-{slot}", entry.seat.name()));
-                    self.capture_until(desktop, &name, |image| {
-                        annotation(image, face, scale(size), PAPER, Band::HELP)
-                            .is_none()
-                            .then_some("help")
+                    // A help reading spans the client, so another offer's help still
+                    // open satisfies it: the pressed face must also show its hover
+                    // outline, as in the Market route (#143).
+                    self.capture_until(desktop, &name, Some(&unpressed), |image| {
+                        if pixel(image, face.top_center()) != Some(GOLD) {
+                            Some("hover outline")
+                        } else {
+                            annotation(image, face, scale(size), PAPER, Band::HELP)
+                                .is_none()
+                                .then_some("help")
+                        }
                     })?;
                 }
                 Control::Sign => {
                     measured.offer_faces = None;
                     if entry.seat == Team::Sf {
-                        self.capture(desktop, &named("foxx-refill"), PENDING_DEMOTION)?;
+                        let name = named("foxx-refill");
+                        self.capture_after(desktop, &name, PENDING_DEMOTION, &unpressed)?;
                         let index = windows
                             .iter()
                             .position(|(team, _)| *team == Team::Sf)
@@ -597,7 +645,7 @@ impl Window<'_> {
                     let selected = selection_shown(Some(hit));
                     let number = hit.number();
                     let name = named(&format!("glove-preview-{number}-pressed"));
-                    self.capture(desktop, &name, selected)?;
+                    self.capture_after(desktop, &name, selected, &unpressed)?;
                     desktop.move_pointer((5, 4))?;
                     let name = named(&format!("glove-preview-{number}"));
                     let preview = self.capture(desktop, &name, selected)?;
@@ -609,9 +657,13 @@ impl Window<'_> {
                 }
                 _ if entry.target.name() == "play-FA-065" => {
                     let pending = named("glove-pending");
-                    live_glove = Some(self.capture(desktop, &pending, selection_shown(None))?);
+                    let none = selection_shown(None);
+                    live_glove = Some(self.capture_after(desktop, &pending, none, &unpressed)?);
                 }
                 _ => {}
+            }
+            if let Target::Component(_) = entry.target {
+                inspected = Some((entry.seat, unpressed));
             }
         }
 
@@ -645,6 +697,8 @@ impl Window<'_> {
         measured: &mut Measured,
         stadium: &stadium::Geometry,
     ) -> Result<(i64, i64)> {
+        let inspected = measured.before_inspection.take();
+        let inspected = inspected.as_ref();
         let (size, seat) = (self.size, entry.seat.name());
         let scale = scale(size);
         let identity = match control {
@@ -670,10 +724,12 @@ impl Window<'_> {
             Control::Sign => {
                 let face = measured.selected_face.context("the selected offer")?;
                 let sign = |image: &RgbImage| annotation(image, face, scale, GOLD, Band::ACTION);
-                let render =
-                    self.capture_until(desktop, &named(&format!("{seat}-signing")), |image| {
-                        sign(image).is_none().then_some("sign")
-                    })?;
+                let render = self.capture_until(
+                    desktop,
+                    &named(&format!("{seat}-signing")),
+                    inspected,
+                    |image| sign(image).is_none().then_some("sign"),
+                )?;
                 return sign(&render).context("the Sign action");
             }
             Control::Pass => {
@@ -753,6 +809,7 @@ impl Window<'_> {
             let prepared = self.capture_until(
                 desktop,
                 &named(&format!("{seat}-send-to-minors")),
+                inspected,
                 |image| action(image).is_none().then_some("send to minors"),
             )?;
             let (opened, offers) = measured
@@ -780,7 +837,8 @@ impl Window<'_> {
             .context("The card is beyond the six hand faces")?;
         if let Target::Component(_) = entry.target {
             let shown = &stadium.hand_faces[..held.min(6)];
-            let render = self.capture_until(desktop, &named(&format!("{seat}-hand")), |image| {
+            let hand = named(&format!("{seat}-hand"));
+            let render = self.capture_until(desktop, &hand, None, |image| {
                 failing(&[
                     ("lower board", field_frame_ready(image)),
                     ("hand faces", faces_visible(image, shown, stadium.scale)),
@@ -789,7 +847,8 @@ impl Window<'_> {
             check_park(&render, stadium.park)?;
             return Ok(face.center());
         }
-        let render = self.capture_until(desktop, &named(&format!("{seat}-play")), |image| {
+        let play = named(&format!("{seat}-play"));
+        let render = self.capture_until(desktop, &play, inspected, |image| {
             action_span(image, face, stadium.scale, GOLD)
                 .is_none()
                 .then_some("play action")

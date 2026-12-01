@@ -20,6 +20,7 @@ use crate::{
     wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, ensure};
+use image::RgbImage;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -212,23 +213,34 @@ fn choose_starter(run: &Run, evidence: &Path, card: &Value) -> Result<()> {
     let path = |name: &str| evidence.join(name);
     desktop.capture_when(GAME_SIZE, &path("opening.png"), OPENING, None)?;
     let mut action = None;
+    // The frame before the last committing press: the next capture shows its result
+    // and must not already hold there.
+    let mut unpressed = None;
+    let after_press = |name: &str, parts: &[Part], before: Option<RgbImage>| {
+        let path = path(name);
+        match before {
+            Some(before) => desktop.capture_from(GAME_SIZE, &path, parts, &before),
+            None => desktop.capture_when(GAME_SIZE, &path, parts, None),
+        }
+    };
     for entry in &trace {
         let before = fs::read(&desktop_save)?;
         if entry.target.name() == "buy-first-sf" {
+            unpressed = Some(desktop.frame(GAME_SIZE)?);
             desktop.click(entry.point, 1)?;
         } else if entry.target.name() == "inspect-slot-5" {
-            let market = desktop.capture_when(GAME_SIZE, &path("market.png"), CARD_BOXES, None)?;
+            let market = after_press("market.png", CARD_BOXES, unpressed.take())?;
             let face = card_boxes(&market).context("The market shows no faces")?[4];
-            desktop.press_directly(face.center())?;
-            let offer = desktop.capture_until(GAME_SIZE, &path("offer.png"), |image| {
-                annotation(image, face, scale, GOLD, Band::ACTION)
-                    .is_none()
-                    .then_some("action")
-            })?;
+            let press = || desktop.press_directly(face.center());
+            let offer =
+                desktop.capture_until_after(GAME_SIZE, &path("offer.png"), press, |image| {
+                    annotation(image, face, scale, GOLD, Band::ACTION)
+                        .is_none()
+                        .then_some("action")
+                })?;
             action = annotation(&offer, face, scale, GOLD, Band::ACTION);
         } else if entry.target.name() == inspect {
-            let pending_frame =
-                desktop.capture_when(GAME_SIZE, &path("pending.png"), PENDING_DEMOTION, None)?;
+            let pending_frame = after_press("pending.png", PENDING_DEMOTION, unpressed.take())?;
             let index = in_play
                 .iter()
                 .position(|played| *played == card)
@@ -237,8 +249,9 @@ fn choose_starter(run: &Run, evidence: &Path, card: &Value) -> Result<()> {
                 .context("The demotion shows no faces")?
                 .get(index)
                 .context("The demotion shows too few faces")?;
-            desktop.press_directly(face.center())?;
-            let selected = desktop.capture_until(GAME_SIZE, &path("selected.png"), |image| {
+            let press = || desktop.press_directly(face.center());
+            let path = path("selected.png");
+            let selected = desktop.capture_until_after(GAME_SIZE, &path, press, |image| {
                 annotation(image, face, scale, GOLD, Band::DEMOTION)
                     .is_none()
                     .then_some("action")
@@ -248,6 +261,7 @@ fn choose_starter(run: &Run, evidence: &Path, card: &Value) -> Result<()> {
             let point = action
                 .take()
                 .with_context(|| format!("No rendered action for {}", entry.label))?;
+            unpressed = Some(desktop.frame(GAME_SIZE)?);
             desktop.press_directly(point)?;
         }
         if matches!(entry.target, Target::Choice(_)) {
