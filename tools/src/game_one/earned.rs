@@ -20,7 +20,7 @@ use crate::{
     glove::study_pixel,
     json::{array, at, last, list, plain, text},
     market::{Band, CARD_BOXES, FaceBox, PAPER, annotation, card_boxes, row_runs},
-    order::CHOOSER_READY,
+    order::{CHOOSER_READY, chooser_buttons},
     run::{Run, quit_all},
     seat::{ManagerSeat, Target, Transcript, python_indented},
     signing::{FINISH_BUTTONS, demotion_faces, finish_buttons, secondary_offer_faces},
@@ -394,8 +394,9 @@ fn desktop(
         } else if name == "buy-first-sf" {
             contributors(current, &prefix)?
         } else if name == "buy-first-ny" {
-            shot("itemized-revenue", CHOOSER_READY)?;
-            point(size, 0.92, 0.80)
+            let page = shot("itemized-revenue", CHOOSER_READY)?;
+            let [_, ny] = chooser_buttons(&page).context("The chooser lost its buttons")?;
+            (ny, point(size, 0.0, 0.80).1)
         } else if name.starts_with("sign-") {
             signing(current, &prefix, &save, name, case.extras)?
         } else if name.starts_with("demote-") {

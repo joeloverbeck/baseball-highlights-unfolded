@@ -1,17 +1,20 @@
 //! `baseball-tools frame-check` grades retained captures as `scripts/frame_check.py`
 //! (ported from, deleted in #131) did: the same lines, the same exit status and the
 //! same `source.txt` tracing.
-//! The pictures are synthetic 1080 × 720 frames painted at the points Python's
-//! `native_purchase_order.order_ready(image, chooser=True)` samples.
+//! The pictures are synthetic 1080 × 720 frames painted where `order::CHOOSER_READY`
+//! reads the page.
 mod common;
 
 use common::{COMMIT, grade, traced};
 use image::{Rgb, RgbImage};
 use std::fs;
 
+/// Where the two first-buyer buttons cross row 562 of a real 1080 × 720 capture.
+const BUTTON_SPANS: [std::ops::Range<u32>; 2] = [720..881, 897..1059];
+
 /// A purchase-order page as the chooser sees it at 1080 × 720: the ledger at
 /// (30, 529), a many-coloured offer face over (329..351, 184..205) and both
-/// first-buyer buttons gold at (821, 562) and (994, 562).
+/// first-buyer buttons gold across row 562.
 fn order_page() -> RgbImage {
     let mut image = RgbImage::from_pixel(1080, 720, Rgb([12, 32, 36]));
     image.put_pixel(30, 529, Rgb([36, 59, 64]));
@@ -20,19 +23,22 @@ fn order_page() -> RgbImage {
             image.put_pixel(x, y, Rgb([(x * 7 % 256) as u8, (y * 11 % 256) as u8, 90]));
         }
     }
-    for x in [821, 994] {
-        image.put_pixel(x, 562, Rgb([245, 199, 122]));
-    }
+    paint_buttons(&mut image, [245, 199, 122]);
     image
 }
 
 /// The same page as the observer sees it: both buttons dark.
 fn observer_page() -> RgbImage {
     let mut image = order_page();
-    for x in [821, 994] {
-        image.put_pixel(x, 562, Rgb([26, 41, 33]));
-    }
+    paint_buttons(&mut image, [26, 41, 33]);
     image
+}
+
+/// Paint both first-buyer buttons `colour` across row 562.
+fn paint_buttons(image: &mut RgbImage, colour: [u8; 3]) {
+    for x in BUTTON_SPANS.into_iter().flatten() {
+        image.put_pixel(x, 562, Rgb(colour));
+    }
 }
 
 #[test]
