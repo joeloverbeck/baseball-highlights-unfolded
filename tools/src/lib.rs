@@ -9,6 +9,7 @@ pub mod buy_round;
 pub mod camera;
 pub mod capture;
 pub mod checks;
+pub mod cli;
 pub mod default_round;
 pub mod desktop;
 pub mod frame_check;

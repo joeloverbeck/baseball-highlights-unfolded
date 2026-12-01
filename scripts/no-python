@@ -1,0 +1,23 @@
+#!/bin/sh
+# Refuse tracked Python in the current repository (docs/foundation/engineering.md,
+# "Implementation languages"): no .py, .pyw or .pyi file in any case, and no other
+# file whose first line is a shebang naming python. Git matches the index's names and
+# contents with pathspecs, so any name matches, and prints a name with unusual
+# characters quoted. scripts/check runs this first; tools/tests/no_python.rs tests it.
+set -eu
+
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+named=$(git -c core.quotePath=false ls-files -- ':(glob,icase)**/*.py' \
+    ':(glob,icase)**/*.pyw' ':(glob,icase)**/*.pyi')
+if shebang=$(git -c core.quotePath=false grep --cached -I -n -E '^#!.*python' -- \
+    ':(exclude,glob,icase)**/*.py' ':(exclude,glob,icase)**/*.pyw' \
+    ':(exclude,glob,icase)**/*.pyi'); then :; else
+    status=$?
+    [ "$status" -eq 1 ] || exit "$status"
+fi
+found=$(printf '%s\n' "$shebang" | sed -n 's/^\(.*\):1:#!.*$/\1/p')
+if [ -n "$named$found" ]; then
+    printf 'Tracked Python files; write them in Rust or Bash instead:\n' >&2
+    printf '%s\n' "$named" "$found" | sed '/^$/d' >&2
+    exit 1
+fi

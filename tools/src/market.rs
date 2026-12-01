@@ -333,12 +333,12 @@ fn review_manager(run: &Run) -> Result<()> {
 
     let dismissed = sf.key(revision, "Escape", None)?;
     ensure!(
-        dismissed["table"]["market_inspection"].is_null()
+        at(&dismissed, "/table/market_inspection")?.is_null()
             && *at(&dismissed, "/table/focus/component")? == "inspect-slot-1",
         "Escape must keep focus while closing help on the same face"
     );
     ensure!(
-        sf.observe()?["table"]["market_inspection"].is_null(),
+        at(&sf.observe()?, "/table/market_inspection")?.is_null(),
         "The same focused target reopened without a change"
     );
     let second = sf.key(revision, "Tab", None)?;

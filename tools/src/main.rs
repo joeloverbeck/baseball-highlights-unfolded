@@ -1,62 +1,8 @@
-//! The native smoke harness behind `scripts/native-buy-round` with no flag, `--order`,
-//! `--game-two`, `--game-one` (its full route, `--opening`, `--save-case` and
-//! `--extra-inning`),
-//! `--pinch-hit`, `--runner-targets`, `--market`, `--full-market`, `--signing`,
-//! `--names` and `--start-game`, `scripts/native-stadium` with and without `--camera`,
-//! `scripts/native-glove`, `scripts/native-capture`, `scripts/play-two-seats` and
-//! `scripts/frame-check`.
-use baseball_tools::{
-    camera, capture, default_round, frame_check, full_market, game_one, game_two, glove, market,
-    names, order, pinch_hit, play_two_seats, runner_targets, signing, stadium, start_game,
-};
-use clap::{Parser, Subcommand};
+//! The `baseball-tools` executable: the [`Cli`] routes, after the interrupt handler.
+use baseball_tools::cli::Cli;
+use clap::Parser;
 use std::process::ExitCode;
 use unfolded_dev_tools::process;
-
-#[derive(Parser)]
-#[command(name = "baseball-tools")]
-struct Cli {
-    #[command(subcommand)]
-    command: Route,
-}
-
-#[derive(Subcommand)]
-enum Route {
-    /// Verify the reviewed Buy Round in the ordinary Ubuntu window.
-    BuyRound(default_round::Args),
-    /// Check public purchase-order information and the only available actions.
-    Order(order::Args),
-    /// Replay the reviewed Expert continuation through both manager interfaces.
-    GameTwo(game_two::Args),
-    /// Exercise Expert game one through the desktop and both manager seats.
-    GameOne(game_one::Args),
-    /// Compare the Dugout rail through both manager seats and ordinary desktop clicks.
-    PinchHit(pinch_hit::Args),
-    /// Exercise both runner decisions from genuine Expert deals through seats and desktop clicks.
-    RunnerTargets(runner_targets::Args),
-    /// Verify Press Box offer reading through the manager seat and X11.
-    Market(market::Args),
-    /// Verify signing, demotion and the buying handoff through both manager interfaces.
-    Signing(signing::Args),
-    /// Verify all original Free Agents in the Press Box and a purchase beyond the old art set.
-    FullMarket(full_market::Args),
-    /// Choose an exact same-name starter through the manager seat and Ubuntu window.
-    Names(names::Args),
-    /// Inspect both public Dugouts and start Game 2 from the completed Expert Buy Round.
-    StartGame(start_game::Args),
-    /// Verify the game-two stadium and hand through the manager seats and X11.
-    Stadium(stadium::Args),
-    /// Focused X11 replay of the Harbor Arcade framing accepted in #80.
-    Camera(camera::Args),
-    /// Verify both Glove fixtures through the manager seats and ordinary X11 window.
-    Glove(glove::Args),
-    /// Open a seeded deal or a copy of a save in the ordinary desktop app and capture it.
-    Capture(capture::Args),
-    /// Open both manager seats for the Expert playthrough.
-    PlayTwoSeats(play_two_seats::Args),
-    /// Grade a smoke's frame check against retained captures before rerunning the smoke.
-    FrameCheck(frame_check::Args),
-}
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -64,26 +10,7 @@ fn main() -> ExitCode {
         eprintln!("{error:#}");
         return ExitCode::FAILURE;
     }
-    let result = match cli.command {
-        Route::BuyRound(args) => default_round::run(args),
-        Route::Order(args) => order::run(args),
-        Route::GameTwo(args) => game_two::run(args),
-        Route::GameOne(args) => game_one::run(args),
-        Route::PinchHit(args) => pinch_hit::run(args),
-        Route::RunnerTargets(args) => runner_targets::run(args),
-        Route::Market(args) => market::run(args),
-        Route::Signing(args) => signing::run(args),
-        Route::FullMarket(args) => full_market::run(args),
-        Route::Names(args) => names::run(args),
-        Route::StartGame(args) => start_game::run(args),
-        Route::Stadium(args) => stadium::run(args),
-        Route::Camera(args) => camera::run(args),
-        Route::Glove(args) => glove::run(args),
-        Route::Capture(args) => capture::run(args),
-        Route::PlayTwoSeats(args) => play_two_seats::run(args),
-        Route::FrameCheck(args) => frame_check::run(args),
-    };
-    match result {
+    match cli.run() {
         Ok(code) => code,
         Err(error) => {
             eprintln!("{error:#}");

@@ -39,8 +39,9 @@ elif [ "${1-}" = --game-one ]; then
     screen=4096x2304
     deadline=15m
     for argument do
-        # The finish's two windows stand side by side.
-        case $argument in --long-extra-inning | --long-extra-inning=*) screen=8192x2304 ;; esac
+        # The finish's two windows stand side by side. --long-extra-inning is the only
+        # game-one flag that begins --l, so the harness takes any prefix of it.
+        case $argument in --l*) screen=8192x2304 ;; esac
     done
     # The Rust harness (#127–#131) replaced scripts/native_game_one.py here.
     rust game-one "$screen" "$@"

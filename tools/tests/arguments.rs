@@ -470,3 +470,48 @@ fn without_a_display_the_keyboard_only_runner_targets_says_how_to_launch() {
         "Launch through scripts/native-buy-round --runner-targets to start the isolated display.\n"
     );
 }
+
+/// argparse's long-option handling, which the Python routes had: a unique prefix
+/// names its flag, an ambiguous one is refused, an exact name beats a longer flag it
+/// begins, and a repeated option keeps its last value.
+mod parsing {
+    use baseball_tools::cli::Cli;
+    use clap::{ArgMatches, CommandFactory, error::ErrorKind};
+
+    fn game_one(args: &[&str]) -> Result<ArgMatches, clap::Error> {
+        let line = ["baseball-tools", "game-one"].iter().chain(args);
+        let matches = Cli::command().try_get_matches_from(line)?;
+        Ok(matches.subcommand_matches("game-one").unwrap().clone())
+    }
+
+    #[test]
+    fn a_unique_prefix_names_its_flag() {
+        let matches = game_one(&["--ext"]).unwrap();
+        assert!(matches.get_flag("extra_inning"));
+        let late = game_one(&["--l", "finish"]).unwrap();
+        assert!(late.contains_id("long_extra_inning"));
+    }
+
+    #[test]
+    fn an_ambiguous_prefix_is_refused() {
+        let error = game_one(&["--earned"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+        assert_eq!(error.exit_code(), 2);
+    }
+
+    #[test]
+    fn an_exact_name_beats_a_longer_flag_it_begins() {
+        let matches = game_one(&["--earned-buy-round"]).unwrap();
+        assert!(matches.get_flag("earned_buy_round"));
+        assert!(!matches.get_flag("earned_buy_round_after_extras"));
+    }
+
+    #[test]
+    fn a_repeated_option_keeps_its_last_value() {
+        let matches = game_one(&["--save-case", "tie", "--save-case", "lineup"]).unwrap();
+        assert_eq!(
+            matches.get_one::<String>("save_case").map(String::as_str),
+            Some("lineup")
+        );
+    }
+}
