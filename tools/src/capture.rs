@@ -11,7 +11,7 @@
 use crate::{
     checks::{Part, more_colours_than, round, scale},
     desktop::{self, Desktop, Launch},
-    source::{Executable, evidence_directory},
+    source::{Executable, collection, evidence_directory},
 };
 use anyhow::{Context, Result, ensure};
 use image::{RgbImage, imageops};
@@ -124,13 +124,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     println!("Capture evidence {}", root.display());
     built.record(&root)?;
     let executable = built.retain(&root)?.path;
-    let assets = args
-        .assets
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("local/issue-43/assets"));
-    let assets = assets
-        .canonicalize()
-        .or_else(|_| std::path::absolute(&assets))?;
+    let assets = collection(args.assets.as_deref())?;
     for size in sizes {
         open_and_capture(
             &executable,

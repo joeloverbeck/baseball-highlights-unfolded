@@ -257,6 +257,32 @@ fn without_a_display_game_one_says_how_to_launch() {
     );
 }
 
+/// `--pinch-hit` takes `--assets`, `--executable` and `--replay-from EVIDENCE`.
+#[test]
+fn pinch_hit_takes_only_the_python_routes_flags() {
+    assert!(refuse(&["pinch-hit", "--size", "1080x720"]).contains("unexpected argument '--size'"));
+    assert!(
+        refuse(&["pinch-hit", "--replay-from"])
+            .contains("a value is required for '--replay-from <EVIDENCE>'")
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args([
+            "pinch-hit",
+            "--replay-from",
+            "x",
+            "--executable",
+            "/bin/true",
+        ])
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Launch through scripts/native-buy-round --pinch-hit to start the isolated display.\n"
+    );
+}
+
 #[test]
 fn an_unknown_route_is_refused() {
     assert!(refuse(&["--game-one"]).contains("unexpected argument '--game-one'"));
