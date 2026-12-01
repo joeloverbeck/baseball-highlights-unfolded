@@ -372,6 +372,12 @@ fn save_projections_need_each_card_and_no_ink_below_it() {
         "ok",
         "ink beside the card's last row is not below it"
     );
+    // Paper down to row 473 leaves an empty strip; to 474, Pillow's crop refused.
+    let mut long = card();
+    fill(&mut long, (636, 400), (637, 474), PAPER);
+    assert_eq!(verdict(&long), "ok");
+    long.put_pixel(636, 474, PAPER);
+    assert_eq!(verdict(&long), "Coordinate 'lower' is less than 'upper'");
 }
 
 /// Python's `read_save_checkpoint` messages.

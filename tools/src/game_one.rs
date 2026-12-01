@@ -2251,6 +2251,11 @@ pub fn check_save_projections(image: &RgbImage, action_top: f64) -> Result<()> {
         );
         let (left, _) = design_point(size, 1137.0 + offset, 0.0);
         let (right, _) = design_point(size, 1490.0 + offset, 0.0);
+        // Pillow's `crop` refuses a box that ends above its start.
+        ensure!(
+            limit >= bottom + 2,
+            "Coordinate 'lower' is less than 'upper'"
+        );
         let below = pillow::crop(image, (left, bottom + 2, right, limit));
         // The projection uses dark warm ink against the cool blue-green board.
         ensure!(
