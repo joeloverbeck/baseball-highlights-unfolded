@@ -3,6 +3,7 @@
 //! frame: a patterned background, six frame-coloured faces framed on rows 100 and
 //! 300 and again on rows 400 and 520, a gold run on row 330 under the first face and
 //! two Finish-paper runs on row 76.
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use baseball_tools::{

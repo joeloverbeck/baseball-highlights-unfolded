@@ -4,6 +4,7 @@
 //! `ready`. The frames are synthetic 1080 × 720 desks painted at the client pixels
 //! Python's `extra_desk`, `design_point` and `OpeningDesk` give, and the expected
 //! verdicts are what Python's lambdas give for the same frames.
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use common::{BOARD, DESK_GOLD, DISABLED, GOLD, HELP_PAPER, PAPER, expect};

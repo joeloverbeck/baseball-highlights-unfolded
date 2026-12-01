@@ -3,6 +3,7 @@
 //! (81, 107, 101) runs of at least `width // 12` on two rows at least `height / 5`
 //! apart, the help paper (248, 238, 217) and the gold Sign action (245, 199, 122)
 //! in the bands `annotation` searches beneath a face.
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use baseball_tools::{

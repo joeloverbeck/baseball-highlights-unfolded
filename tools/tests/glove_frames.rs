@@ -9,6 +9,7 @@
 //! 2 at (957, 395), the batter's focus at (548, 506), the batter's help at (593, 205),
 //! the defender's at (285, 206), and the runners on first and second at (366, 364)
 //! and (313, 326).
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use common::{built, fill, grades, save};

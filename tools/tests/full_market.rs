@@ -2,6 +2,7 @@
 //! expected difference was read by `scripts/native_full_market.py`'s own `normalized`
 //! and `assert_face` arithmetic on identical images: a patterned 1080 × 720 frame and
 //! three fronts, a solid one, a doubled copy of the face at (103, 103) and a pattern.
+//! That Python file is readable at commit `ca9a65f`.
 use baseball_tools::{
     full_market::{Fronts, assert_face, closest, normalized},
     market::FaceBox,

@@ -1,0 +1,98 @@
+#!/bin/sh
+# Run native smoke routes one at a time and print a pass/fail table with each run's
+# evidence. A route that fails is rerun once on its own, and both runs are reported:
+# two X11 smokes sharing the machine can lose an input (#167).
+#
+#   scripts/native-routes --list         the route names
+#   scripts/native-routes --all          every route, about two hours
+#   scripts/native-routes ROUTE...       the named routes
+set -eu
+
+cd -- "$(dirname -- "$0")/.."
+
+routes='buy-round order market full-market signing names start-game game-two
+runner-targets pinch-hit game-one game-one-opening game-one-save-decline
+game-one-save-lineup game-one-save-on-deck game-one-save-tie game-one-extra
+game-one-late-recycle game-one-late-pinch-hit game-one-late-finish game-one-earned
+game-one-earned-after-extras glove stadium camera'
+
+# The owner-local inputs, from the main checkout when this is a linked worktree.
+local=local/issue-43
+if [ ! -d "$local" ]; then
+    common=$(git rev-parse --path-format=absolute --git-common-dir)
+    local=$(dirname -- "$common")/local/issue-43
+fi
+
+route() {
+    case $1 in
+    buy-round) scripts/native-buy-round ;;
+    order) scripts/native-buy-round --order ;;
+    market) scripts/native-buy-round --market ;;
+    full-market)
+        scripts/native-buy-round --full-market --assets "$local/assets" \
+            --printed-audit "$local/printed-market.csv" --provenance "$local/provenance.json"
+        ;;
+    signing) scripts/native-buy-round --signing ;;
+    names) scripts/native-buy-round --names ;;
+    start-game) scripts/native-buy-round --start-game ;;
+    game-two) scripts/native-buy-round --game-two ;;
+    runner-targets) scripts/native-buy-round --runner-targets ;;
+    pinch-hit) scripts/native-buy-round --pinch-hit ;;
+    game-one) scripts/native-buy-round --game-one ;;
+    game-one-opening) scripts/native-buy-round --game-one --opening ;;
+    game-one-save-*) scripts/native-buy-round --game-one --save-case "${1#game-one-save-}" ;;
+    game-one-extra) scripts/native-buy-round --game-one --extra-inning ;;
+    game-one-late-*) scripts/native-buy-round --game-one --long-extra-inning "${1#game-one-late-}" ;;
+    game-one-earned) scripts/native-buy-round --game-one --earned-buy-round ;;
+    game-one-earned-after-extras) scripts/native-buy-round --game-one --earned-buy-round-after-extras ;;
+    glove) scripts/native-glove ;;
+    stadium) scripts/native-stadium ;;
+    camera) scripts/native-stadium --camera ;;
+    esac
+}
+
+case ${1-} in
+--list) printf '%s\n' $routes; exit 0 ;;
+--all) set -- $routes ;;
+'' | -*) sed -n '2,8s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+esac
+for name in "$@"; do
+    case " $(printf '%s ' $routes)" in
+    *" $name "*) ;;
+    *) printf 'No route %s; see --list.\n' "$name" >&2; exit 2 ;;
+    esac
+done
+
+logs=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/baseball-native-routes.XXXXXXXX")
+printf 'Logs in %s\n' "$logs"
+
+# The first evidence path a run printed.
+evidence() {
+    grep -o -m 1 '/[^ ]*/baseball-[^ /]*' "$1" || printf -- '-'
+}
+
+failed=0
+table=''
+for name in "$@"; do
+    printf '\n== %s\n' "$name"
+    if route "$name" >"$logs/$name.log" 2>&1; then
+        result=pass
+        where=$(evidence "$logs/$name.log")
+    else
+        first=$(evidence "$logs/$name.log")
+        printf 'Failed; rerunning alone: %s\n' "$(tail -n 1 "$logs/$name.log")"
+        if route "$name" >"$logs/$name.rerun.log" 2>&1; then
+            result='pass on rerun'
+        else
+            result=FAIL
+            failed=1
+        fi
+        where="$first, then $(evidence "$logs/$name.rerun.log")"
+    fi
+    printf '%s\n' "$result"
+    table="$table$(printf '%-30s %-14s %s' "$name" "$result" "$where")
+"
+done
+
+printf '\n%s' "$table"
+exit "$failed"

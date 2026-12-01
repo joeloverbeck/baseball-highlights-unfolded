@@ -1,6 +1,7 @@
 //! A run that reuses an earlier run's retained executable names it in `source.txt` as
 //! `scripts/native_game_one.py --replay-from` did, and the grader traces that wording
 //! back to the commit that built the executable.
+//! That Python file is readable at commit `ca9a65f`.
 use baseball_tools::source::{self, Executable};
 use std::{fs, os::unix::fs::PermissionsExt};
 

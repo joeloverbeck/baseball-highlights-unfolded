@@ -14,7 +14,7 @@ use crate::{
     pillow,
     run::{Run, quit_all},
     seat::{self, Target, Transcript, truthy},
-    source::{Executable, evidence_directory},
+    source::{self, Executable, evidence_directory},
     stadium::SIZES,
     wait,
 };
@@ -74,9 +74,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let root = evidence_directory("baseball-native-runner-targets-")?;
     println!("Runner target evidence {}", root.display());
     executable.record(&root)?;
-    let assets = args.assets.as_deref();
+    let assets = source::game_collection(args.assets.as_deref());
     let manifest = assets
-        .unwrap_or(Path::new("local/issue-43/assets"))
+        .as_deref()
+        .unwrap_or(Path::new(source::COLLECTION))
         .join("SHA256SUMS");
     let inputs = [executable.path.as_path(), &manifest]
         .iter()
@@ -103,7 +104,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     };
     let run = Run {
         executable: &executable.path,
-        assets,
+        assets: assets.as_deref(),
         evidence: root.clone(),
     };
     for (scenario, seat, cases) in routes {

@@ -1,6 +1,7 @@
 //! The manager-seat client over a child's standard input and output, against scripted
 //! seats. The transcript lines are what Python's `json.dumps` wrote for the same
 //! replies in `scripts/native_game_two.py`'s `manager`.
+//! That Python file is readable at commit `ca9a65f`.
 use baseball_tools::seat::{ManagerSeat, Target, Transcript, exact};
 use serde_json::json;
 use std::{fs, path::Path, process::Command};

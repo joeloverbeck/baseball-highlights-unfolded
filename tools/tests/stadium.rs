@@ -2,6 +2,7 @@
 //! message below is what `scripts/native_stadium.py` computed or printed for the same
 //! input: its `geometry` for the three client sizes, and its checks on synthetic
 //! 1080 × 720 frames painted at the points they sample.
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use baseball_tools::{

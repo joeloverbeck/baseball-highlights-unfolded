@@ -4,6 +4,7 @@
 //! match-study (300, 786). The frames are synthetic, painted at the client pixels
 //! `native_glove.design_point((1080, 720), x, y)` gives, and the expected verdicts are
 //! what Python's predicates give for the same frames.
+//! That Python file is readable at commit `ca9a65f`.
 mod common;
 
 use common::{BOARD, GOLD, PANEL, PAPER, expect, fill};

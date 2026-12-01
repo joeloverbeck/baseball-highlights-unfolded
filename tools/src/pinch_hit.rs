@@ -73,12 +73,13 @@ pub fn inputs<'a>(manifest: &'a Path, replay_from: Option<&'a Path>) -> Inputs<'
 pub fn run(args: Args) -> Result<ExitCode> {
     let earlier = args.replay_from.as_deref();
     let manifest = source::collection(args.assets.as_deref())?.join("SHA256SUMS");
+    let assets = source::game_collection(args.assets.as_deref());
     let replay = Replay {
         launcher: "scripts/native-buy-round --pinch-hit",
         prefix: "baseball-native-pinch-hit-",
         label: "Pinch-hit evidence",
         executable: args.executable.as_deref(),
-        assets: args.assets.as_deref(),
+        assets: assets.as_deref(),
     };
     let inputs = inputs(&manifest, earlier);
     let (minimum, passed) = match earlier {
