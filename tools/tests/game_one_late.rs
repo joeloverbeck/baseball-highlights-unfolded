@@ -6,12 +6,9 @@
 //! verdicts are what Python's lambdas give for the same frames.
 mod common;
 
-use common::{BOARD, GOLD, PAPER, expect};
+use common::{BOARD, DESK_GOLD, DISABLED, GOLD, HELP_PAPER, PAPER, expect};
 use image::{Rgb, RgbImage};
 
-const DISABLED: Rgb<u8> = Rgb([38, 58, 61]);
-const DESK_GOLD: Rgb<u8> = Rgb([255, 197, 125]);
-const HELP_PAPER: Rgb<u8> = Rgb([248, 238, 217]);
 const SECOND_ROW: Rgb<u8> = Rgb([237, 220, 186]);
 /// `extra_commit_color`'s pixel, `extra_skip_color`'s and the help rows'.
 const COMMIT: (u32, u32) = (855, 666);
@@ -20,12 +17,9 @@ const FIRST: (u32, u32) = (388, 533);
 const SECOND: (u32, u32) = (388, 563);
 const OUTLINES: [(u32, u32); 2] = [(26, 390), (26, 445)];
 
+/// The 1080 × 720 board with each of `points` painted.
 fn painted(points: &[((u32, u32), Rgb<u8>)]) -> RgbImage {
-    let mut image = RgbImage::from_pixel(1080, 720, BOARD);
-    for &((x, y), colour) in points {
-        image.put_pixel(x, y, colour);
-    }
-    image
+    common::painted_on((1080, 720), BOARD, points)
 }
 
 #[test]

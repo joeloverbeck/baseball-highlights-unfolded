@@ -9,13 +9,10 @@ mod common;
 use baseball_tools::game_one::{
     ExtraDesk, check_save_projections, extra_outlined, read_save_checkpoint, regulation_hand,
 };
-use common::{BOARD, FRAME, GOLD, PANEL, PAPER, desk, expect, fill, noise, verdict};
+use common::{BOARD, DESK_GOLD, DISABLED, FRAME, GOLD, HELP_PAPER as HELP, PANEL, PAPER};
+use common::{desk, expect, fill, noise, verdict};
 use image::{Rgb, RgbImage};
 use std::fs;
-
-const HELP: Rgb<u8> = Rgb([248, 238, 217]);
-const DISABLED: Rgb<u8> = Rgb([38, 58, 61]);
-const DESK_GOLD: Rgb<u8> = Rgb([255, 197, 125]);
 
 /// Both Save targets with their actions at Python's `action_y=736`, client row 470.
 fn targets() -> RgbImage {

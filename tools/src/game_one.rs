@@ -11,7 +11,7 @@ use crate::{
     buy_round::{self, Chooser, Click, Inputs, Replay, Run, Team, Wording, at, last, list},
     buy_round::{plain, position, quit_all, text},
     checks::{Bounds, CONTROL_PAPER as SCOREBOOK_PAPER, Part, design_point, first_failure},
-    checks::{more_colours_than, pixel, round, same_within},
+    checks::{GOLD as SKIP_GOLD, more_colours_than, pixel, round, same_within},
     desktop::{Desktop, GAME_SIZE},
     game_two::controls_json,
     glove::{self, HitBox, no_choices, pawn_at, review},
@@ -59,9 +59,8 @@ pub struct Args {
     #[arg(long, conflicts_with_all = ["opening", "save_case"])]
     extra_inning: bool,
     /// Replay the 7–7 refill, a later blind pinch hit, or the 16–14 finish
-    #[arg(long, value_parser = LATE_EXTRA_CASES)]
-    #[arg(conflicts_with_all = ["opening", "save_case", "extra_inning"])]
-    long_extra_inning: Option<String>,
+    #[arg(long, value_enum, conflicts_with_all = ["opening", "save_case", "extra_inning"])]
+    long_extra_inning: Option<Late>,
     /// Client size for a focused case (default 1080x720). Repeat it with --opening or
     /// --save-case to check several sizes on one build
     #[arg(long, value_parser = client_size)]
@@ -121,7 +120,7 @@ enum Focus {
     Opening,
     Save(&'static SaveCase),
     Extra,
-    Late(&'static str),
+    Late(Late),
     Full,
 }
 
@@ -135,15 +134,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 .context("No such Save case")?,
         ),
         (false, None) if args.extra_inning => Focus::Extra,
-        (false, None) => match args.long_extra_inning {
-            Some(name) => Focus::Late(
-                LATE_EXTRA_CASES
-                    .into_iter()
-                    .find(|case| *case == name)
-                    .context("No such case")?,
-            ),
-            None => Focus::Full,
-        },
+        (false, None) => args.long_extra_inning.map_or(Focus::Full, Focus::Late),
     };
     let focused = !matches!(focus, Focus::Full);
     if !focused && (!args.size.is_empty() || args.replay_from.is_some()) {
@@ -185,7 +176,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     // finish's two windows stand side by side, 32 pixels apart.
     let (width, height) = chosen[0];
     let minimum = match focus {
-        Focus::Late("finish") => ((2 * width + 32).max(GAME_SIZE.0), height.max(GAME_SIZE.1)),
+        Focus::Late(Late::Finish) => ((2 * width + 32).max(GAME_SIZE.0), height.max(GAME_SIZE.1)),
         Focus::Full => SIZES[2],
         _ => largest.max(GAME_SIZE),
     };
@@ -205,9 +196,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
             case.name
         ),
         Focus::Extra => println!("Extra inning matched the manager save at {clients}."),
-        Focus::Late(case) => {
-            println!("Long extra inning {case} matched the manager save at {clients}.")
-        }
+        Focus::Late(case) => println!(
+            "Long extra inning {} matched the manager save at {clients}.",
+            case.name()
+        ),
         Focus::Full => println!(
             "Both manager seats and the minimum, default and maximized desktop clients agreed."
         ),
@@ -262,6 +254,15 @@ fn save_case(
 /// The client directory for `size` under `root`, named `WIDTHxHEIGHT`.
 fn client(root: &Path, (width, height): (u32, u32)) -> PathBuf {
     root.join(format!("{width}x{height}"))
+}
+
+/// Create the client directory `root` and its `desktop.json` holding `position`.
+/// Returns the save's path.
+fn desktop_save(root: &Path, position: &[u8]) -> Result<PathBuf> {
+    fs::create_dir(root)?;
+    let save = root.join("desktop.json");
+    fs::write(&save, position)?;
+    Ok(save)
 }
 
 /// A size as Python prints the tuple, `(1080, 720)`.
@@ -610,9 +611,7 @@ pub fn replay_desktop(
     home: Team,
 ) -> Result<()> {
     let reserving = visitor.other();
-    fs::create_dir(root)?;
-    let save = root.join("desktop.json");
-    fs::write(&save, &expected.initial)?;
+    let save = desktop_save(root, &expected.initial)?;
     let (width, height) = size;
     let desk = OpeningDesk::new(size);
     let description = format!("{} opening client", tuple(size));
@@ -1338,6 +1337,9 @@ pub const SAVE_CASES: [SaveCase; 4] = [
 pub type Extra = (&'static str, &'static str, bool);
 
 macro_rules! extra {
+    ($identity:literal) => {
+        extra!($identity, false)
+    };
     ($identity:literal, $pinch:literal) => {
         ($identity, concat!($identity, " outlined"), $pinch)
     };
@@ -1621,9 +1623,7 @@ pub fn regulation_desktop(
     size: (u32, u32),
     replay: &Regulation,
 ) -> Result<()> {
-    fs::create_dir(root)?;
-    let save = root.join("desktop.json");
-    fs::write(&save, &replay.opener)?;
+    let save = desktop_save(root, &replay.opener)?;
     let width = size.0;
     let stadium = geometry(size);
     let desk = OpeningDesk::new(size);
@@ -2074,9 +2074,7 @@ fn visitor_save_desktop(
     checkpoint: &Checkpoint,
 ) -> Result<()> {
     let committed = &checkpoint.committed;
-    fs::create_dir(root)?;
-    let save = root.join("desktop.json");
-    fs::write(&save, &checkpoint.pending)?;
+    let save = desktop_save(root, &checkpoint.pending)?;
     let at = |x, y| design_point(size, x, y);
     let description = format!("actual {} Save client", tuple(size));
     let open =
@@ -2228,8 +2226,7 @@ fn extra_inning_managers(run: &Run, root: &Path) -> Result<()> {
     let (_, sf, expected) = seal(run, root, &tied, Sealed::Hand, None)?;
     sf.quit()?;
     let (table, mut sf, _) = seal(run, root, &tied, Sealed::OnDeck, Some(&expected))?;
-    activate(&mut sf, Target::Component("inspect-ST-009"))?;
-    let revealed = activate(&mut sf, Target::Choice("commit-extra-ST-009"))?;
+    let revealed = extra_play(&mut sf, "ST-009", None)?;
     ensure!(
         at(&revealed, "/observation/decision")?.is_null() && names(&revealed, "choice")?.is_empty(),
         "SF cannot select NY's Glove target"
@@ -2372,9 +2369,7 @@ fn extra_inning_desktop(run: &Run, root: &Path, size: (u32, u32), checkpoint: &P
     let Checkpoint {
         pending, committed, ..
     } = read_save_checkpoint(checkpoint, false)?;
-    fs::create_dir(root)?;
-    let save = root.join("desktop.json");
-    fs::write(&save, &pending)?;
+    let save = desktop_save(root, &pending)?;
     let description = format!("actual extra-inning client {}", tuple(size));
     let open =
         |team: Team| Window::open(run, root, &save, team, team.name(), (size, 0), &description);
@@ -2393,27 +2388,45 @@ fn extra_inning_desktop(run: &Run, root: &Path, size: (u32, u32), checkpoint: &P
 
 /// `--long-extra-inning`'s cases: the 7–7 refill, a later blind pinch hit and the
 /// 16–14 finish.
-pub const LATE_EXTRA_CASES: [&str; 3] = ["recycle", "pinch-hit", "finish"];
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+pub enum Late {
+    Recycle,
+    PinchHit,
+    Finish,
+}
+
+impl Late {
+    /// The case's argument, as its evidence directory and success line name it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Recycle => "recycle",
+            Self::PinchHit => "pinch-hit",
+            Self::Finish => "finish",
+        }
+    }
+}
+
 /// The finish's pairs after the 10–10 tie, SF's card then NY's.
-const FINISH_PAIRS: [[u32; 2]; 7] = [
-    [12, 58],
-    [14, 60],
-    [13, 49],
-    [9, 57],
-    [8, 46],
-    [1, 60],
-    [15, 58],
+const FINISH_PAIRS: [[Extra; 2]; 7] = [
+    [extra!("ST-012"), extra!("ST-058")],
+    [extra!("ST-014"), extra!("ST-060")],
+    [extra!("ST-013"), extra!("ST-049")],
+    [extra!("ST-009"), extra!("ST-057")],
+    [extra!("ST-008"), extra!("ST-046")],
+    [extra!("ST-001"), extra!("ST-060")],
+    [extra!("ST-015"), extra!("ST-058")],
 ];
 /// The finish's save digest after each manager choice, in a checkpoint.
 const CHOICES: &str = "choices.json";
 
 /// `--long-extra-inning case`: its manager checkpoint, fresh or copied from
 /// `earlier`, then the desktop at `size`.
-fn long_extra(run: &Run, earlier: Option<&Path>, case: &str, size: (u32, u32)) -> Result<()> {
-    let name = format!("long-extra-{case}");
+fn long_extra(run: &Run, earlier: Option<&Path>, case: Late, size: (u32, u32)) -> Result<()> {
+    let name = format!("long-extra-{}", case.name());
     let checkpoint = run.evidence.join(&name);
     if let Some(earlier) = earlier {
-        restore_save_checkpoint(&earlier.join(&name), &checkpoint, false, case == "finish")?;
+        let finish = case == Late::Finish;
+        restore_save_checkpoint(&earlier.join(&name), &checkpoint, false, finish)?;
     } else {
         fs::create_dir(&checkpoint)?;
         late_extra_managers(run, &checkpoint, case)?;
@@ -2421,10 +2434,9 @@ fn long_extra(run: &Run, earlier: Option<&Path>, case: &str, size: (u32, u32)) -
     late_extra_desktop(run, &client(&run.evidence, size), size, &checkpoint, case)
 }
 
-/// `seat` commits ST-`serial`, from its hand or as a pinch hit from `source`.
-/// Returns the seat's reply after the commitment.
-fn extra_play(seat: &mut ManagerSeat, serial: u32, source: Option<&str>) -> Result<Value> {
-    let card = format!("ST-{serial:03}");
+/// `seat` commits `card`, from its hand or as a pinch hit from `source`. Returns
+/// the seat's reply after the commitment.
+fn extra_play(seat: &mut ManagerSeat, card: &str, source: Option<&str>) -> Result<Value> {
     activate(seat, Target::Component(&format!("inspect-{card}")))?;
     let Some(source) = source else {
         return activate(seat, Target::Choice(&format!("commit-extra-{card}")));
@@ -2433,9 +2445,9 @@ fn extra_play(seat: &mut ManagerSeat, serial: u32, source: Option<&str>) -> Resu
     activate(seat, Target::Choice(&format!("pinch-hit-{source}")))
 }
 
-/// The observation of `seat`'s reply to ST-`serial`'s [`extra_play`].
-fn extra_view(seat: &mut ManagerSeat, serial: u32, source: Option<&str>) -> Result<Value> {
-    Ok(at(&extra_play(seat, serial, source)?, "/observation")?.clone())
+/// The observation of `seat`'s reply to `card`'s [`extra_play`].
+fn extra_view(seat: &mut ManagerSeat, card: &str, source: Option<&str>) -> Result<Value> {
+    Ok(at(&extra_play(seat, card, source)?, "/observation")?.clone())
 }
 
 /// Seed 61's tie through the seats under `root`, then SF declines the Save and the
@@ -2443,7 +2455,7 @@ fn extra_view(seat: &mut ManagerSeat, serial: u32, source: Option<&str>) -> Resu
 /// The long route supplies the earned final position. The other route exercises a
 /// blind PH against an empty Lineup after one manager has already sealed their
 /// choice. The checkpoint's pending save is the desktop's start.
-fn late_extra_managers(run: &Run, root: &Path, case: &str) -> Result<()> {
+fn late_extra_managers(run: &Run, root: &Path, case: Late) -> Result<()> {
     let table = Table::within(
         run,
         root,
@@ -2453,13 +2465,13 @@ fn late_extra_managers(run: &Run, root: &Path, case: &str) -> Result<()> {
     let mut seats = table.both()?;
     let [sf, ny] = &mut seats;
     activate(sf, Target::Choice("decline-visitor-save"))?;
-    let pinch = case == "pinch-hit";
+    let pinch = case == Late::PinchHit;
     if pinch {
-        extra_play(sf, 13, None)?;
-        extra_play(ny, 51, None)?;
+        extra_play(sf, "ST-013", None)?;
+        extra_play(ny, "ST-051", None)?;
     }
-    extra_play(sf, 15, None)?;
-    extra_play(ny, 59, Some("lineup"))?;
+    extra_play(sf, "ST-015", None)?;
+    extra_play(ny, "ST-059", Some("lineup"))?;
     for base in if pinch { &[1, 2][..] } else { &[2] } {
         activate(ny, Target::Component(&format!("runner-base-{base}")))?;
     }
@@ -2468,22 +2480,22 @@ fn late_extra_managers(run: &Run, root: &Path, case: &str) -> Result<()> {
     let mut pending = Vec::new();
     if pinch {
         for (sf_card, ny_card, source) in [
-            (9, 57, None),
-            (1, 58, None),
-            (8, 55, None),
-            (14, 49, lineup),
-            (8, 60, None),
-            (6, 46, lineup),
-            (14, 59, lineup),
+            ("ST-009", "ST-057", None),
+            ("ST-001", "ST-058", None),
+            ("ST-008", "ST-055", None),
+            ("ST-014", "ST-049", lineup),
+            ("ST-008", "ST-060", None),
+            ("ST-006", "ST-046", lineup),
+            ("ST-014", "ST-059", lineup),
         ] {
             extra_play(sf, sf_card, source)?;
             extra_play(ny, ny_card, None)?;
-            if sf_card == 6 {
+            if sf_card == "ST-006" {
                 activate(ny, Target::Component("glove-hit-box-1"))?;
                 activate(ny, Target::Choice("commit-glove-target"))?;
             }
         }
-        extra_play(ny, 46, None)?;
+        extra_play(ny, "ST-046", None)?;
         let before = at(&sf.observe()?, "/observation")?.clone();
         let club = at(&before, "/rosters/0")?;
         ensure!(
@@ -2491,7 +2503,7 @@ fn late_extra_managers(run: &Run, root: &Path, case: &str) -> Result<()> {
             "SF must start the blind PH with a two-card Dugout and empty Lineup"
         );
         pending = fs::read(save)?;
-        let after = extra_view(sf, 12, lineup)?;
+        let after = extra_view(sf, "ST-012", lineup)?;
         let seen = list(&before, "/events")?.len();
         let events = list(&after, "/events")?.get(seen..).unwrap_or_default();
         // Python's `events[i]`: a missing event fails.
@@ -2504,10 +2516,16 @@ fn late_extra_managers(run: &Run, root: &Path, case: &str) -> Result<()> {
         );
     } else {
         let mut after = Value::Null;
-        for (sf_card, ny_card) in [(9, 57), (13, 51), (8, 55), (14, 49), (1, 58)] {
-            extra_play(sf, sf_card, (sf_card == 14).then_some("lineup"))?;
+        for (sf_card, ny_card) in [
+            ("ST-009", "ST-057"),
+            ("ST-013", "ST-051"),
+            ("ST-008", "ST-055"),
+            ("ST-014", "ST-049"),
+            ("ST-001", "ST-058"),
+        ] {
+            extra_play(sf, sf_card, (sf_card == "ST-014").then_some("lineup"))?;
             pending = fs::read(save)?;
-            after = extra_view(ny, ny_card, (ny_card == 58).then_some("lineup"))?;
+            after = extra_view(ny, ny_card, (ny_card == "ST-058").then_some("lineup"))?;
         }
         ensure!(
             each(&after, "/field/diamonds", "/score")? == json!([7, 7]),
@@ -2520,14 +2538,14 @@ fn late_extra_managers(run: &Run, root: &Path, case: &str) -> Result<()> {
                 == json!(["dugout", "played_extra_cards", "dugout"]),
             "The 7–7 draw must use both SF recycle pools and the NY Dugout"
         );
-        if case == "finish" {
-            extra_play(sf, 6, Some("on-deck"))?;
-            extra_play(ny, 59, None)?;
+        if case == Late::Finish {
+            extra_play(sf, "ST-006", Some("on-deck"))?;
+            extra_play(ny, "ST-059", None)?;
             pending = fs::read(save)?;
             let mut digests = Vec::new();
             for cards in FINISH_PAIRS {
-                for (seat, serial) in [&mut *sf, &mut *ny].into_iter().zip(cards) {
-                    after = extra_view(seat, serial, None)?;
+                for (seat, (card, ..)) in [&mut *sf, &mut *ny].into_iter().zip(cards) {
+                    after = extra_view(seat, card, None)?;
                     digests.push(format!("\"{}\"", digest(save)?));
                 }
             }
@@ -2552,12 +2570,6 @@ fn late_extra_managers(run: &Run, root: &Path, case: &str) -> Result<()> {
     )
 }
 
-/// `ST-serial` as a card [`select_extra`] can select and name.
-fn late_card(serial: u32) -> Extra {
-    let identity: &'static str = format!("ST-{serial:03}").leak();
-    (identity, format!("{identity} outlined").leak(), false)
-}
-
 /// The checkpoint's pending save on the desktop at `size` under `root`. The finish
 /// replays each manager choice in SF's and NY's windows side by side, reading SF's
 /// Dugout at 10–10 and the previous pair's help at 13–13. The other cases blindly
@@ -2567,21 +2579,19 @@ fn late_extra_desktop(
     root: &Path,
     size: (u32, u32),
     checkpoint: &Path,
-    case: &str,
+    case: Late,
 ) -> Result<()> {
     let Checkpoint {
         pending, committed, ..
     } = read_save_checkpoint(checkpoint, false)?;
-    fs::create_dir(root)?;
-    let save = root.join("desktop.json");
-    fs::write(&save, &pending)?;
+    let save = desktop_save(root, &pending)?;
     let desk = ExtraDesk::new(size);
     let open = |team: Team, x: u32| {
         let description = format!("actual {} × {} {} client", size.0, size.1, team.name());
         let at = (size, i32::try_from(x)?);
         Window::open(run, root, &save, team, team.name(), at, &description)
     };
-    if case == "finish" {
+    if case == Late::Finish {
         let digests: Vec<Value> =
             serde_json::from_str(&fs::read_to_string(checkpoint.join(CHOICES))?)?;
         ensure!(
@@ -2592,20 +2602,19 @@ fn late_extra_desktop(
         check_reading_header(&save, &windows[0])?;
         let mut step = 0;
         for cards in FINISH_PAIRS {
-            if cards == [1, 60] {
+            if cards.map(|(card, ..)| card) == ["ST-001", "ST-060"] {
                 check_previous_pair_help(&save, &windows[1])?;
             }
-            for ((team, window), serial) in TEAMS.into_iter().zip(&windows).zip(cards) {
+            for ((team, window), card) in TEAMS.into_iter().zip(&windows).zip(cards) {
                 window.desktop.raise()?;
                 let prefix = format!("{step:02}-{}-", team.name());
                 window.capture(&format!("{prefix}hand"), EXTRA_TICKET_READY)?;
-                select_extra(window, &save, team, late_card(serial), &prefix)?;
+                select_extra(window, &save, team, card, &prefix)?;
                 window
                     .desktop
                     .click(desk.at(desk.width - 130.0, 678.0), 1)?;
                 let seat = team.name().to_uppercase();
-                let description =
-                    format!("{seat} ST-{serial:03} matches manager choice {}", step + 1);
+                let description = format!("{seat} {} matches manager choice {}", card.0, step + 1);
                 let expected = digests[step].as_str().unwrap_or_default();
                 wait::for_digest(&save, expected, &description)?;
                 step += 1;
@@ -2616,15 +2625,15 @@ fn late_extra_desktop(
             window.desktop.close()?;
         }
     } else {
-        let recycle = case == "recycle";
-        let (team, serial) = if recycle {
-            (Team::Ny, 58)
+        let recycle = case == Late::Recycle;
+        let (team, card) = if recycle {
+            (Team::Ny, extra!("ST-058"))
         } else {
-            (Team::Sf, 12)
+            (Team::Sf, extra!("ST-012"))
         };
         let window = open(team, 0)?;
         window.capture("before-recycle", EXTRA_TICKET_READY)?;
-        select_extra(&window, &save, team, late_card(serial), "")?;
+        select_extra(&window, &save, team, card, "")?;
         window
             .desktop
             .click(desk.at(desk.width - 338.0, 678.0), 1)?;
@@ -2634,10 +2643,10 @@ fn late_extra_desktop(
         window.capture("in-progress", RECYCLE_IN_PROGRESS)?;
         if recycle {
             // The legal ticket works while the face-down packets are moving.
-            select_extra(&window, &save, team, late_card(59), "")?;
+            select_extra(&window, &save, team, extra!("ST-059"), "")?;
         } else {
             let id = window.desktop.window.to_string();
-            crate::desktop::xdotool(&["key", "--window", &id, "space"])?;
+            window.desktop.key(&["--window", &id, "space"])?;
         }
         let settled = if recycle {
             RECYCLE_SETTLED
@@ -2722,8 +2731,9 @@ fn check_previous_pair_help(save: &Path, window: &Window) -> Result<()> {
 /// Where NY's 13–13 desk shows hand help and the previous pair's thumbnails:
 /// Python's `check_previous_pair_help` points, in window pixels.
 struct PairHelp {
-    /// The help's first and second symbol rows.
+    /// The help's first symbol row.
     first: (i64, i64),
+    /// The help's second symbol row, on the second paper only when two rows show.
     second: (i64, i64),
     /// SF's and NY's thumbnail outlines, and the thumbnails themselves.
     outlines: [(i64, i64); 2],
@@ -2778,9 +2788,6 @@ fn showing_target<const INDEX: usize>(image: &RgbImage) -> bool {
         && differs(outline[1 - INDEX], SKIP_GOLD)
 }
 
-/// The Scorebook's skip gold, where the extra-inning desk marks a skip.
-const SKIP_GOLD: [u8; 3] = crate::checks::GOLD;
-
 /// Python's `extra_skip_color`.
 fn skip_colour(image: &RgbImage) -> Option<[u8; 3]> {
     let desk = ExtraDesk::new(image.dimensions());
@@ -2792,8 +2799,8 @@ fn ticket_ready(image: &RgbImage) -> bool {
     extra_shows(image, ExtraDesk::commit, DISABLED)
 }
 
-/// After the recycle: no skip gold, and Commit from hand `COMMIT`, gold once the
-/// ticket is selected or disabled.
+/// After the recycle: no skip gold, and Commit from hand gold when `SELECTED`, else
+/// disabled.
 fn recycle_settled<const SELECTED: bool>(image: &RgbImage) -> bool {
     let commit = if SELECTED { GOLD } else { DISABLED };
     differs(skip_colour(image), SKIP_GOLD) && extra_shows(image, ExtraDesk::commit, commit)
