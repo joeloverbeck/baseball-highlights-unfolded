@@ -39,15 +39,16 @@ elif [ "${1-}" = --game-one ]; then
     script=scripts/native_game_one.py
     screen=4096x2304x24
     deadline=15m
-    opening=
+    python=
     for argument do
         case "$argument" in
-            --long-extra-inning|--long-extra-inning=*) screen=8192x2304x24 ;;
-            --opening) opening=1 ;;
+            --long-extra-inning|--long-extra-inning=*) screen=8192x2304x24 python=1 ;;
+            --extra-inning|--earned-buy-round|--earned-buy-round-after-extras) python=1 ;;
         esac
     done
-    if [ -n "$opening" ]; then
-        # The Rust harness (#127) replaces scripts/native_game_one.py's opening case here.
+    if [ -z "$python" ]; then
+        # The Rust harness replaces scripts/native_game_one.py's opening (#127), its
+        # Visitor Save cases and its full route (#128) here.
         rust game-one 4096x2304 "$@"
     fi
 elif [ "${1-}" = --signing ]; then

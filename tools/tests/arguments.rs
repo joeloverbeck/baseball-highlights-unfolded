@@ -210,18 +210,46 @@ fn without_a_display_the_stadium_names_its_evidence_and_says_how_to_launch() {
     );
 }
 
-/// Game one runs only `--opening` in Rust so far; the wrapper sends other cases to
-/// Python.
+/// Game one runs `--opening`, `--save-case` and the full route in Rust so far; the
+/// wrapper sends the other cases to Python.
 #[test]
-fn game_one_takes_the_python_routes_opening_flags() {
-    assert!(refuse(&["game-one"]).contains("--opening"));
+fn game_one_takes_the_python_routes_flags() {
     assert!(
         refuse(&["game-one", "--opening", "--size", "1080x721"])
             .contains("invalid value '1080x721' for '--size <SIZE>'")
     );
     assert!(
-        refuse(&["game-one", "--opening", "--save-case", "tie"])
-            .contains("unexpected argument '--save-case'")
+        refuse(&["game-one", "--opening", "--save-case", "tie"]).contains("cannot be used with")
+    );
+    assert!(
+        refuse(&["game-one", "--save-case", "draw"])
+            .contains("[possible values: decline, lineup, on-deck, tie]")
+    );
+    assert!(
+        refuse(&["game-one", "--extra-inning"]).contains("unexpected argument '--extra-inning'")
+    );
+    for unfocused in [&["--size", "1080x720"][..], &["--replay-from", "x"]] {
+        let message = refuse(&[&["game-one"][..], unfocused].concat());
+        assert!(
+            message.contains("--size and --replay-from require a focused game-one case"),
+            "{message}"
+        );
+    }
+    let repeated = refuse(&[
+        "game-one",
+        "--save-case",
+        "tie",
+        "--size",
+        "1080x720",
+        "--size",
+        "3440x1440",
+        "--replay-from",
+        "x",
+    ]);
+    assert!(
+        repeated
+            .contains("Repeat --size only with --opening or --save-case, without --replay-from"),
+        "{repeated}"
     );
     let repeated = refuse(&[
         "game-one",
@@ -255,6 +283,33 @@ fn without_a_display_game_one_says_how_to_launch() {
         String::from_utf8(output.stderr).unwrap(),
         "Launch through scripts/native-buy-round --game-one to start the isolated display.\n"
     );
+}
+
+/// The full route and a repeated `--save-case` size are no argument errors.
+#[test]
+fn without_a_display_the_full_game_one_route_and_save_cases_say_how_to_launch() {
+    let launch =
+        "Launch through scripts/native-buy-round --game-one to start the isolated display.\n";
+    for args in [
+        &["game-one"][..],
+        &[
+            "game-one",
+            "--save-case",
+            "on-deck",
+            "--size",
+            "1080x720",
+            "--size",
+            "3840x2160",
+        ],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+            .args(args)
+            .env_remove("DISPLAY")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), launch);
+    }
 }
 
 #[test]

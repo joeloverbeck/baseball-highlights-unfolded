@@ -15,7 +15,7 @@ use crate::{
     market::HELP_ROWS,
     seat::{self, ManagerSeat, Target, named, python_indented, truthy},
     source::{Executable, evidence_directory},
-    stadium::{self, BASE_POINTS, BOARD, harbor},
+    stadium::{self, BASE_POINTS, harbor},
     wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -33,7 +33,7 @@ const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 const COMMIT: &str = "commit-glove-target";
 
 /// The Glove outcome cards' paper.
-const OUTCOME_PAPER: [u8; 3] = [235, 214, 176];
+pub const OUTCOME_PAPER: [u8; 3] = [235, 214, 176];
 const PANEL: [u8; 3] = [32, 56, 62];
 const FRAME: [u8; 3] = [81, 107, 101];
 const FOCUS: [u8; 3] = [255, 242, 205];
@@ -93,7 +93,7 @@ impl HitBox {
 }
 
 /// The pixel at match-study point `(x, y)`.
-fn study_pixel(image: &RgbImage, x: f64, y: f64) -> Option<[u8; 3]> {
+pub fn study_pixel(image: &RgbImage, x: f64, y: f64) -> Option<[u8; 3]> {
     pixel(image, design_point(image.dimensions(), x, y))
 }
 
@@ -104,7 +104,7 @@ fn border_at(image: &RgbImage, x: f64, y: f64, colours: &[[u8; 3]]) -> bool {
     (-2..=2).any(|offset| pixel(image, (x, y + offset)).is_some_and(|p| colours.contains(&p)))
 }
 
-fn faces_visible(image: &RgbImage) -> bool {
+pub fn faces_visible(image: &RgbImage) -> bool {
     [138.0, 974.0]
         .into_iter()
         .all(|x| border_at(image, x, 806.0, &[FRAME, FOCUS, GOLD]))
@@ -119,6 +119,12 @@ pub fn no_choices(image: &RgbImage) -> bool {
 /// Both outcome cards on paper, box `selected` (or neither) stroked and its action
 /// gold, the other's action the panel's.
 pub fn selection_is(image: &RgbImage, selected: Option<HitBox>) -> bool {
+    selection_at(image, selected, 648.0)
+}
+
+/// [`selection_is`] with the actions at match-study row `action_y`: Python's
+/// `action_y`, which game one's Visitor Save moves to 736.
+pub fn selection_at(image: &RgbImage, selected: Option<HitBox>, action_y: f64) -> bool {
     HitBox::BOTH.into_iter().all(|card| {
         let (chosen, delta) = (selected == Some(card), card.offset());
         study_pixel(image, 1140.0 + delta, 357.0) == Some(OUTCOME_PAPER)
@@ -128,7 +134,8 @@ pub fn selection_is(image: &RgbImage, selected: Option<HitBox>) -> bool {
                 348.0,
                 &[if chosen { GOLD } else { OUTCOME_PAPER }],
             )
-            && study_pixel(image, 1140.0 + delta, 648.0) == Some(if chosen { GOLD } else { PANEL })
+            && study_pixel(image, 1140.0 + delta, action_y)
+                == Some(if chosen { GOLD } else { PANEL })
     })
 }
 
@@ -176,14 +183,15 @@ macro_rules! review {
     ($ready:expr) => {
         &[
             ("lower board", |image| {
-                study_pixel(image, 18.0, 1030.0) == Some(BOARD)
+                $crate::glove::study_pixel(image, 18.0, 1030.0) == Some($crate::stadium::BOARD)
             }),
-            ("both faces", faces_visible),
-            ("stadium", harbor),
+            ("both faces", $crate::glove::faces_visible),
+            ("stadium", $crate::stadium::harbor),
             ("ready", $ready),
         ]
     };
 }
+pub(crate) use review;
 
 pub const NO_CHOICES: &[Part] = &[("no choices", no_choices)];
 pub const FACES_VISIBLE: &[Part] = &[("both faces", faces_visible)];

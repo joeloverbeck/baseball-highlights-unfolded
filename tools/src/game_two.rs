@@ -160,7 +160,7 @@ fn smoke(executable: &Path, assets: Option<&Path>, evidence: &Path) -> Result<()
 
 impl Chooser<'_> {
     /// Python's `play`: inspect `identity` in the hand, then play it.
-    fn play(&mut self, trace: &mut Vec<Click>, identity: &str) -> Result<Value> {
+    pub fn play(&mut self, trace: &mut Vec<Click>, identity: &str) -> Result<Value> {
         self.choose(trace, Target::Component(&format!("inspect-{identity}")))?;
         self.choose(trace, Target::Choice(&format!("play-{identity}")))
     }
