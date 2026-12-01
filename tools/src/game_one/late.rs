@@ -45,7 +45,8 @@ pub(super) const CHOICES: &str = "choices.json";
 const RECYCLE_AT_LEAST: Duration = Duration::from_millis(720 + 1300 + 240);
 
 /// Click Commit from hand at `point`, then wait until `save` holds `committed`.
-/// Returns when the last read of the earlier save began. The game writes the save
+/// Returns when the last read of the earlier save began, or the moment before the
+/// click when the first read already found the commit. The game writes the save
 /// before its revision changes and only then starts the motion, so this moment comes
 /// before the recycle starts.
 fn commit(window: &Window, save: &Path, committed: &[u8], point: (i64, i64)) -> Result<Instant> {
@@ -89,15 +90,15 @@ fn skip_recycle(window: &Window, unsaved: Instant) -> Result<()> {
     before.save(wait::before_path(&path))?;
     settled?;
     let elapsed = grabbed - unsaved;
-    println!(
-        "Space settled the recycle {:.3} s after the commit was saved; left alone it runs at least {:.3} s",
-        elapsed.as_secs_f64(),
-        RECYCLE_AT_LEAST.as_secs_f64()
-    );
     ensure!(
         elapsed < RECYCLE_AT_LEAST,
-        "The recycle settled {:.3} s after the commit was saved, too late to show that Space ended it",
+        "The recycle settled {:.3} s after the commit, too late to show that Space ended it",
         elapsed.as_secs_f64()
+    );
+    println!(
+        "Space settled the recycle within {:.3} s of the commit; left alone it runs at least {:.3} s",
+        elapsed.as_secs_f64(),
+        RECYCLE_AT_LEAST.as_secs_f64()
     );
     Ok(())
 }
