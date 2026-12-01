@@ -199,8 +199,8 @@ fn joint_reveal_recycles_blind_pinch_hit_before_refilling_the_hand() {
         let sequence = extra_draws(view, &events).expect("the joint reveal starts the shuffle");
         let labels = sequence
             .beats
-            .iter()
-            .map(|beat| beat.label.as_str())
+            .phases()
+            .map(|(beat, _)| beat.label.as_str())
             .collect::<Vec<_>>();
         assert_eq!(
             labels,

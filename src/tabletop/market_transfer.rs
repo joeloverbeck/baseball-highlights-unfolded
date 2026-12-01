@@ -1,4 +1,9 @@
 //! Play committed card movements through the visible Press Box zones.
+//!
+//! The cards one action moves fly together, as one step of the shared
+//! `unfolded_tabletop::card_queue`, whose settled report the seat reads as
+//! cards in motion. Their paths, faces, destinations and the Space skip stay
+//! here.
 
 use super::{
     Prints, Session,
@@ -8,7 +13,10 @@ use super::{
 use baseball_highlights_unfolded::{Card, Event, Observation, Seat};
 use bevy::{picking::prelude::Pickable, prelude::*};
 use std::f32::consts::PI;
-use unfolded_tabletop::card_motion::{CardMove, Departure, Lift, Turn};
+use unfolded_tabletop::{
+    card_motion::{CardMove, Departure, Lift, Turn},
+    card_queue::{CardQueue, Step},
+};
 
 const CARD_ASPECT: f32 = 1.393;
 const TRAVEL_SECONDS: f32 = 0.65;
@@ -31,19 +39,32 @@ struct Flight {
     destination: Zone,
     player: Card,
     path: CardMove,
-    elapsed: f32,
+}
+
+/// The flights of one action, which start and land together.
+struct Transfer {
+    flights: Vec<Flight>,
+}
+
+impl Step for Transfer {
+    fn seconds(&self) -> f32 {
+        self.flights
+            .iter()
+            .map(|flight| flight.path.duration)
+            .fold(0., f32::max)
+    }
 }
 
 #[derive(Resource, Default)]
 pub(super) struct Playback {
     previous: Option<Observation>,
     board: Option<Entity>,
-    flights: Vec<Flight>,
+    transfers: CardQueue<Transfer>,
 }
 
 impl Playback {
     pub(super) fn moving(&self) -> bool {
-        !self.flights.is_empty()
+        !self.transfers.is_settled()
     }
 }
 
@@ -100,7 +121,6 @@ fn draw_flight(
         destination: zone,
         player,
         path,
-        elapsed: 0.,
     }
 }
 
@@ -130,7 +150,7 @@ pub(super) fn draw(
     {
         return;
     }
-    playback.flights.clear();
+    playback.transfers = CardQueue::default();
     playback.board = Some(board);
     let current = session.game.observe(session.seat);
     let previous = playback.previous.replace(current);
@@ -196,7 +216,9 @@ pub(super) fn draw(
         _ => {}
     }
     set_destinations(offers, piles, &flights);
-    playback.flights = flights;
+    if !flights.is_empty() {
+        playback.transfers = CardQueue::new([Transfer { flights }]);
+    }
 }
 
 fn set_destinations(
@@ -238,14 +260,27 @@ pub(super) fn animate(
     if !playback.moving() {
         return;
     }
-    playback.flights.retain_mut(|flight| {
-        flight.elapsed += time.delta_secs();
-        if keys.just_pressed(KeyCode::Space) || flight.path.finished(flight.elapsed) {
-            commands.entity(flight.entity).despawn();
-            return false;
+    if keys.just_pressed(KeyCode::Space) {
+        playback.transfers.skip();
+    } else {
+        playback.transfers.advance(time.delta_secs());
+    }
+    if !playback.moving() {
+        for (transfer, _) in playback.transfers.phases() {
+            for flight in &transfer.flights {
+                commands.entity(flight.entity).despawn();
+            }
         }
+        playback.transfers = CardQueue::default();
+        set_destinations(offers, piles, &[]);
+        return;
+    }
+    let Some((transfer, elapsed)) = playback.transfers.current() else {
+        return;
+    };
+    for flight in &transfer.flights {
         if let Ok((mut node, mut image)) = animations.get_mut(flight.entity) {
-            let pose = flight.path.pose(flight.elapsed);
+            let pose = flight.path.pose(elapsed);
             let wide = (pose.rotation * Vec3::X).x;
             let width = pose.translation.z * wide.abs().max(0.013);
             let height = pose.translation.z * CARD_ASPECT;
@@ -261,9 +296,5 @@ pub(super) fn animate(
                 prints.back.clone()
             };
         }
-        true
-    });
-    if !playback.moving() {
-        set_destinations(offers, piles, &playback.flights);
     }
 }
