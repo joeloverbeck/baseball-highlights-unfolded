@@ -54,13 +54,13 @@ fn face(left: i64, top: i64, right: i64, bottom: i64) -> FaceBox {
 
 #[test]
 fn the_replenished_row_is_six_faces_far_enough_apart_below_the_middle() {
-    let faces = secondary_offer_faces(&frame(520)).unwrap();
+    let faces = secondary_offer_faces(&frame(520), false).unwrap();
     let lefts: Vec<_> = faces.iter().map(|face| face.left).collect();
     assert_eq!(lefts, [100, 250, 400, 550, 700, 850]);
     assert_eq!(faces[0], face(100, 400, 220, 520));
     assert_eq!(faces[5], face(850, 400, 970, 520));
     // Eighty rows apart is not more than an eighth of 720.
-    assert_eq!(secondary_offer_faces(&frame(480)), None);
+    assert_eq!(secondary_offer_faces(&frame(480), false), None);
 }
 
 #[test]

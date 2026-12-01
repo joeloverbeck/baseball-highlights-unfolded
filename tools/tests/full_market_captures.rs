@@ -68,7 +68,7 @@ fn retained_full_market_captures_print_the_routes_readings() {
         for capture in captures(&directory) {
             let image = open(&capture);
             let name = name(root, &capture);
-            let (cards, secondary) = (card_boxes(&image), secondary_offer_faces(&image));
+            let (cards, secondary) = (card_boxes(&image), secondary_offer_faces(&image, false));
             println!("cards {name}: {}", faces(cards.as_deref()));
             println!("secondary {name}: {}", faces(secondary.as_deref()));
             for (kind, found) in [("card", &cards), ("secondary", &secondary)] {
@@ -108,7 +108,7 @@ fn retained_names_captures_print_the_routes_readings() {
             println!("cards {name}: {}", faces(card_boxes(&image).as_deref()));
             println!(
                 "secondary {name}: {}",
-                faces(secondary_offer_faces(&image).as_deref())
+                faces(secondary_offer_faces(&image, false).as_deref())
             );
             println!(
                 "sign {name}: {}",

@@ -4,7 +4,8 @@
 //! Each capture is attributed to the commit that built its evidence through that
 //! evidence's `source.txt`. A capture from an older layout can mislead, so pass
 //! `--since` with the last commit that changed the layout. The lines and the exit
-//! status are those of `scripts/frame_check.py`.
+//! status are those of `scripts/frame_check.py`, from which this is ported (deleted
+//! in #131).
 use crate::{checks, source};
 use anyhow::{Context, Result};
 use std::{

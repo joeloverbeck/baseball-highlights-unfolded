@@ -92,7 +92,7 @@ fn retained_captures_print_the_routes_readings() {
                 holds(OBSERVER_READY, &image),
                 holds(CHOOSER_READY, &image),
                 boxes(card_boxes(&image).as_deref()),
-                boxes(secondary_offer_faces(&image).as_deref()),
+                boxes(secondary_offer_faces(&image, false).as_deref()),
                 finish.join(";"),
                 flag(selection_is(&image, None)),
                 flag(selection_is(&image, Some(HitBox::BOTH[0]))),

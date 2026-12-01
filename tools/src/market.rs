@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
+    ops::Range,
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -113,12 +114,32 @@ pub fn row_runs(
 /// width, which must stand at least a fifth of the height apart.
 pub fn card_boxes(image: &RgbImage) -> Option<Vec<FaceBox>> {
     let (width, height) = image.dimensions();
-    let baselines: Vec<_> = (0..round(f64::from(height) * 0.52))
-        .map(|y| (y, row_runs(image, y, FRAME, i64::from(width) / 12, None)))
-        .filter(|(_, runs)| runs.len() == 6)
+    framed_faces(
+        0..round(f64::from(height) * 0.52),
+        6,
+        |y| row_runs(image, y, FRAME, i64::from(width) / 12, None),
+        |tall| tall as f64 >= f64::from(height) / 5.0,
+    )
+}
+
+/// One row of faces as Python's `card_boxes`, `secondary_offer_faces` and
+/// `demotion_faces` read it: of `rows`, those where `runs` finds exactly `count`
+/// runs, which need at least two; the first and last of them bound the faces when
+/// `tall` accepts their distance. The faces are the first row's runs.
+pub fn framed_faces(
+    rows: Range<i64>,
+    count: usize,
+    runs: impl Fn(i64) -> Vec<(i64, i64)>,
+    tall: impl Fn(i64) -> bool,
+) -> Option<Vec<FaceBox>> {
+    let borders: Vec<_> = rows
+        .map(|y| (y, runs(y)))
+        .filter(|(_, found)| found.len() == count)
         .collect();
-    let ((top, runs), (bottom, _)) = (baselines.first()?, baselines.last()?);
-    if baselines.len() < 2 || ((bottom - top) as f64) < f64::from(height) / 5.0 {
+    let [(top, runs), .., (bottom, _)] = borders.as_slice() else {
+        return None;
+    };
+    if !tall(bottom - top) {
         return None;
     }
     Some(

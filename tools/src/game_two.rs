@@ -736,7 +736,7 @@ impl Window<'_> {
                     &named(&format!("{seat}-eligible")),
                     PENDING_DEMOTION,
                 )?;
-                let offers = secondary_offer_faces(&opened)
+                let offers = secondary_offer_faces(&opened, false)
                     .context("the replenished offers")?
                     .into_iter()
                     .map(FaceBox::bounds)

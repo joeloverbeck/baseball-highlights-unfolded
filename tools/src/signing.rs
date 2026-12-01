@@ -15,7 +15,7 @@ use crate::{
     },
     checks::{Bounds, CONTROL_PAPER, GOLD, Part, round, same_within, scale},
     desktop::Desktop,
-    market::{Band, FOCUS, FRAME, FaceBox, PAPER, annotation, card_boxes, row_runs},
+    market::{Band, FOCUS, FRAME, FaceBox, PAPER, annotation, card_boxes, framed_faces, row_runs},
     pillow::{mean_difference, resize_bilinear},
     seat::{self, ManagerSeat, Target, Transcript, exact, truthy},
     wait::{TIMEOUT, wait_checked, wait_for},
@@ -38,38 +38,62 @@ const LAUNCHER: &str = "scripts/native-buy-round --signing";
 pub const SCORECARD: [u8; 3] = [237, 220, 186];
 
 /// Python's `secondary_offer_faces`: the six replenished faces of the market below
-/// the demotion row, from the first and last rows between 53 % and 83 % of the
-/// height with exactly six frame runs of at least a nineteenth of the width, which
-/// must stand more than an eighth of the height apart.
-pub fn secondary_offer_faces(image: &RgbImage) -> Option<Vec<FaceBox>> {
+/// the demotion row, from the first and last rows between 53 % (60 % below wrapped
+/// eligible players) and 83 % of the height with exactly six frame runs of at least
+/// a nineteenth of the width, which must stand more than an eighth of the height
+/// apart.
+pub fn secondary_offer_faces(image: &RgbImage, wrapped: bool) -> Option<Vec<FaceBox>> {
     let (width, height) = image.dimensions();
-    let rows = round(f64::from(height) * 0.53)..round(f64::from(height) * 0.83);
-    let borders: Vec<_> = rows
-        .map(|y| (y, row_runs(image, y, FRAME, i64::from(width) / 19, None)))
-        .filter(|(_, runs)| runs.len() == 6)
-        .collect();
-    if borders.len() < 2 {
-        return None;
-    }
-    let ((top, runs), (bottom, _)) = (borders.first()?, borders.last()?);
-    if ((bottom - top) as f64) <= f64::from(height) / 8.0 {
-        return None;
-    }
-    Some(
-        runs.iter()
-            .map(|&(left, right)| FaceBox {
-                left,
-                top: *top,
-                right,
-                bottom: *bottom,
-            })
-            .collect(),
+    let start = if wrapped { 0.60 } else { 0.53 };
+    framed_faces(
+        round(f64::from(height) * start)..round(f64::from(height) * 0.83),
+        6,
+        |y| row_runs(image, y, FRAME, i64::from(width) / 19, None),
+        |tall| tall as f64 > f64::from(height) / 8.0,
     )
+}
+
+/// Python's `demotion_faces`: the `count` eligible players' faces, one row of up to
+/// eight and the rest wrapped below it. Each row's faces are the runs of frame, gold
+/// or focus on the first and last rows holding exactly that many, which must stand
+/// far enough apart.
+pub fn demotion_faces(image: &RgbImage, count: usize) -> Option<Vec<FaceBox>> {
+    if count < 1 {
+        return None;
+    }
+    let (width, height) = image.dimensions();
+    let wrapped = count > 6;
+    let mut rows = vec![(0.10, if wrapped { 0.36 } else { 0.52 }, count.min(8))];
+    if count > 8 {
+        rows.push((0.36, 0.56, count - 8));
+    }
+    let scale = scale(image.dimensions());
+    let (min_width, min_height) = if wrapped {
+        (round(55.0 * scale), round(85.0 * scale) as f64)
+    } else {
+        (i64::from(width) / 12, f64::from(height) / 5.0)
+    };
+    let mut faces = Vec::new();
+    for (start, end, count) in rows {
+        let runs = |y| {
+            let mut runs: Vec<_> = [FRAME, GOLD, FOCUS]
+                .into_iter()
+                .flat_map(|colour| row_runs(image, y, colour, min_width, None))
+                .collect();
+            runs.sort_unstable();
+            runs
+        };
+        let rows = round(f64::from(height) * start)..round(f64::from(height) * end);
+        faces.extend(framed_faces(rows, count, runs, |tall| {
+            tall as f64 > min_height
+        })?);
+    }
+    Some(faces)
 }
 
 /// Python's `secondary_offers`: the replenished market is visible.
 pub fn secondary_offers(image: &RgbImage) -> bool {
-    secondary_offer_faces(image).is_some()
+    secondary_offer_faces(image, false).is_some()
 }
 
 /// Python's `finish_buttons`: where to press each button on the Finish buying row,
@@ -133,7 +157,7 @@ pub fn scorecard_rows(help: &RgbImage, face: FaceBox, scale: f64) -> [bool; 2] {
 /// `check_demotion_scorecard`'s market: whether `help` leaves each replenished face
 /// of `rest` exactly as it was, or nothing when `rest` shows no replenished market.
 pub fn faces_kept(rest: &RgbImage, help: &RgbImage) -> Option<Vec<bool>> {
-    let offers = secondary_offer_faces(rest)?;
+    let offers = secondary_offer_faces(rest, false)?;
     Some(
         offers
             .into_iter()

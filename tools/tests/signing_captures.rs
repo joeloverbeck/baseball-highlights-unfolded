@@ -54,7 +54,7 @@ fn retained_captures_print_the_routes_readings() {
             println!("cards {name}: {}", faces(card_boxes(&image).as_deref()));
             println!(
                 "secondary {name}: {}",
-                faces(secondary_offer_faces(&image).as_deref())
+                faces(secondary_offer_faces(&image, false).as_deref())
             );
             let buttons: Vec<_> = finish_buttons(&image, scale)
                 .into_iter()

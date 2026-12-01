@@ -15,9 +15,7 @@ step() {
 # Python awaiting Rust replacements (docs/foundation/engineering.md, "Implementation
 # languages"). Remove a line when its replacement lands; never add one.
 python_remaining='scripts/build_game.py
-scripts/frame_check.py
 scripts/native_buy_round.py
-scripts/native_game_one.py
 scripts/native_game_start.py
 scripts/native_game_two.py
 scripts/native_glove.py
