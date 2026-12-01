@@ -210,8 +210,8 @@ fn without_a_display_the_stadium_names_its_evidence_and_says_how_to_launch() {
     );
 }
 
-/// Game one runs `--opening`, `--save-case` and the full route in Rust so far; the
-/// wrapper sends the other cases to Python.
+/// Game one runs `--opening`, `--save-case`, `--extra-inning` and the full route in
+/// Rust so far; the wrapper sends the other cases to Python.
 #[test]
 fn game_one_takes_the_python_routes_flags() {
     assert!(
@@ -225,8 +225,14 @@ fn game_one_takes_the_python_routes_flags() {
         refuse(&["game-one", "--save-case", "draw"])
             .contains("[possible values: decline, lineup, on-deck, tie]")
     );
+    assert!(refuse(&["game-one", "--extra-inning", "--opening"]).contains("cannot be used with"));
     assert!(
-        refuse(&["game-one", "--extra-inning"]).contains("unexpected argument '--extra-inning'")
+        refuse(&["game-one", "--extra-inning", "--save-case", "tie"])
+            .contains("cannot be used with")
+    );
+    assert!(
+        refuse(&["game-one", "--long-extra-inning", "finish"])
+            .contains("unexpected argument '--long-extra-inning'")
     );
     for unfocused in [&["--size", "1080x720"][..], &["--replay-from", "x"]] {
         let message = refuse(&[&["game-one"][..], unfocused].concat());
@@ -245,6 +251,20 @@ fn game_one_takes_the_python_routes_flags() {
         "3440x1440",
         "--replay-from",
         "x",
+    ]);
+    assert!(
+        repeated
+            .contains("Repeat --size only with --opening or --save-case, without --replay-from"),
+        "{repeated}"
+    );
+    // Python repeats a size only for --opening and --save-case.
+    let repeated = refuse(&[
+        "game-one",
+        "--extra-inning",
+        "--size",
+        "1080x720",
+        "--size",
+        "3440x1440",
     ]);
     assert!(
         repeated
@@ -285,13 +305,15 @@ fn without_a_display_game_one_says_how_to_launch() {
     );
 }
 
-/// The full route and a repeated `--save-case` size are no argument errors.
+/// The full route, `--extra-inning` with `--replay-from` and a repeated `--save-case`
+/// size are no argument errors.
 #[test]
 fn without_a_display_the_full_game_one_route_and_save_cases_say_how_to_launch() {
     let launch =
         "Launch through scripts/native-buy-round --game-one to start the isolated display.\n";
     for args in [
         &["game-one"][..],
+        &["game-one", "--extra-inning", "--replay-from", "x"],
         &[
             "game-one",
             "--save-case",

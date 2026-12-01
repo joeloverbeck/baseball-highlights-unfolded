@@ -1,7 +1,7 @@
 //! `scripts/native-buy-round --game-one`: Expert game one through the desktop and both
-//! manager seats. The full route, `--opening` and `--save-case` run here; the
-//! extra-inning and earned Buy Round cases are still `scripts/native_game_one.py`'s
-//! (#129–#131).
+//! manager seats. The full route, `--opening`, `--save-case` and `--extra-inning` run
+//! here; the long extra-inning and earned Buy Round cases are still
+//! `scripts/native_game_one.py`'s (#130, #131).
 //!
 //! Ported from `scripts/native_game_one.py`, which defines what is checked. The desk
 //! layout comes from [`OpeningDesk`], an independent reading of the accepted design
@@ -10,6 +10,7 @@
 use crate::{
     buy_round::{self, Chooser, Click, Inputs, Replay, Run, Team, Wording, at, last, list},
     buy_round::{plain, position, quit_all, text},
+    checks::GOLD as SCOREBOOK_GOLD,
     checks::{Bounds, CONTROL_PAPER as SCOREBOOK_PAPER, Part, design_point, first_failure},
     checks::{more_colours_than, pixel, round, same_within},
     desktop::{Desktop, GAME_SIZE},
@@ -55,6 +56,9 @@ pub struct Args {
     /// Exercise one Visitor Save case
     #[arg(long, value_parser = SAVE_CASES.map(|case| case.name))]
     save_case: Option<String>,
+    /// Exercise the first extra pair
+    #[arg(long, conflicts_with_all = ["opening", "save_case"])]
+    extra_inning: bool,
     /// Client size for a focused case (default 1080x720). Repeat it with --opening or
     /// --save-case to check several sizes on one build
     #[arg(long, value_parser = client_size)]
@@ -113,6 +117,7 @@ fn usage(message: &str) -> ExitCode {
 enum Focus {
     Opening,
     Save(&'static SaveCase),
+    Extra,
     Full,
 }
 
@@ -125,6 +130,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 .find(|case| case.name == name)
                 .context("No such Save case")?,
         ),
+        (false, None) if args.extra_inning => Focus::Extra,
         (false, None) => Focus::Full,
     };
     let focused = !matches!(focus, Focus::Full);
@@ -142,7 +148,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     if chosen.is_empty() {
         chosen.push(SIZES[0]);
     }
-    if chosen.len() > 1 && args.replay_from.is_some() {
+    if chosen.len() > 1 && (args.replay_from.is_some() || matches!(focus, Focus::Extra)) {
         return Ok(usage(
             "Repeat --size only with --opening or --save-case, without --replay-from",
         ));
@@ -171,6 +177,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     buy_round::replay_on(replay, minimum, inputs, |run| match focus {
         Focus::Opening => opening(run, earlier, &chosen),
         Focus::Save(case) => save_case(run, case, earlier, &chosen),
+        Focus::Extra => extra_inning(run, earlier, chosen[0]),
         Focus::Full => play_game_one(run),
     })?;
     let clients: Vec<String> = chosen.iter().map(|(w, h)| format!("{w}x{h}")).collect();
@@ -181,6 +188,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             "Visitor Save {} matched the manager save at {clients}.",
             case.name
         ),
+        Focus::Extra => println!("Extra inning matched the manager save at {clients}."),
         Focus::Full => println!(
             "Both manager seats and the minimum, default and maximized desktop clients agreed."
         ),
@@ -2129,6 +2137,199 @@ fn select_extra(
     Ok(image)
 }
 
+/// `--extra-inning`: the first extra pair's manager checkpoint, fresh or copied from
+/// `earlier`, then the desktop at `size`.
+fn extra_inning(run: &Run, earlier: Option<&Path>, size: (u32, u32)) -> Result<()> {
+    let checkpoint = run.evidence.join("extra-inning");
+    if let Some(earlier) = earlier {
+        restore_save_checkpoint(&earlier.join("extra-inning"), &checkpoint, false)?;
+    } else {
+        fs::create_dir(&checkpoint)?;
+        extra_inning_managers(run, &checkpoint)?;
+    }
+    extra_inning_desktop(run, &client(&run.evidence, size), size, &checkpoint)
+}
+
+/// Seed 61's tie through the seats under `root`, then NY seals ST-059 from each
+/// source in turn while SF's complete reply stays the same. After the On Deck pinch
+/// hit SF reveals ST-009 and NY's Glove cancels the first single, 3–2. The
+/// checkpoint is that reveal's save and the settled save.
+fn extra_inning_managers(run: &Run, root: &Path) -> Result<()> {
+    // Keep NY's known Glove for the pair. ST-051 closes regulation in its place.
+    let tied = root.join("tied.json");
+    fs::write(&tied, tied_regulation(run, &root.join("regulation"), true)?)?;
+    {
+        let transcript = Transcript::create(&root.join("visitor-save.jsonl"))?;
+        let mut sf = run.open_seat_in(&[], &transcript, root, &tied, "sf")?;
+        let view = activate(&mut sf, Target::Choice("decline-visitor-save"))?;
+        ensure!(
+            each(at(&view, "/observation")?, "/field/diamonds", "/score")? == json!([2, 2]),
+            "Seed 61 must reach extra innings at 2–2"
+        );
+        sf.quit()?;
+    }
+    let before_commit = fs::read(&tied)?;
+    let (mut expected, mut glove_route) = (None, None);
+    for source in ["hand", "on-deck", "lineup"] {
+        let case = root.join(source);
+        fs::create_dir(&case)?;
+        let save = case.join("managers.json");
+        fs::write(&save, &before_commit)?;
+        let transcript = Transcript::create(&case.join("seats.jsonl"))?;
+        let open = |team| run.open_seat_in(&[], &transcript, &case, &save, team);
+        let mut seats = vec![open("sf")?, open("ny")?];
+        let [sf, ny] = seats.as_mut_slice() else {
+            unreachable!("two seats were opened");
+        };
+        let before = sf.observe()?;
+        activate(ny, Target::Component("inspect-ST-059"))?;
+        if source != "hand" {
+            activate(ny, Target::Component("pinch-hit-options"))?;
+        }
+        ensure!(
+            sf.observe()? == before && fs::read(&save)? == before_commit,
+            "Inspecting a private choice changed the other seat or save"
+        );
+        let choice = match source {
+            "hand" => "commit-extra-ST-059".to_owned(),
+            _ => format!("pinch-hit-{source}"),
+        };
+        let waiting = activate(ny, Target::Choice(&choice))?;
+        ensure!(
+            at(&waiting, "/observation/decision")?.is_null()
+                && names(&waiting, "choice")?.is_empty(),
+            "NY must wait after sealing its commitment"
+        );
+        let outstanding = sf.observe()?;
+        let view = at(&outstanding, "/observation")?;
+        ensure!(
+            *at(view, "/extra_commitments")? == json!([false, true])
+                && !at(view, "/field")?
+                    .as_object()
+                    .context("The seat reported a field that is not an object")?
+                    .contains_key("extra_pair"),
+            "SF saw a card before sealing its own choice"
+        );
+        let expected = expected.get_or_insert_with(|| outstanding.clone());
+        ensure!(
+            outstanding == *expected,
+            "{source} changed the complete SF observation"
+        );
+        let sealed = fs::read(&save)?;
+        quit_all(seats)?;
+
+        let mut sf = open("sf")?;
+        ensure!(
+            sf.observe()? == outstanding && fs::read(&save)? == sealed,
+            "Reopening after {source} changed the outstanding seat or save"
+        );
+        if source != "on-deck" {
+            sf.quit()?;
+            continue;
+        }
+        activate(&mut sf, Target::Component("inspect-ST-009"))?;
+        let revealed = activate(&mut sf, Target::Choice("commit-extra-ST-009"))?;
+        ensure!(
+            at(&revealed, "/observation/decision")?.is_null()
+                && names(&revealed, "choice")?.is_empty(),
+            "SF cannot select NY's Glove target"
+        );
+        let pending = fs::read(&save)?;
+        sf.quit()?;
+
+        let mut ny = open("ny")?;
+        let view = at(&ny.observe()?, "/observation")?.clone();
+        let decision = at(&view, "/decision")?;
+        let [batter, defender] = list(&view, "/field/extra_pair")?.as_slice() else {
+            bail!("The seat reported an extra pair that is not two cards");
+        };
+        let aimed = || -> Result<bool> {
+            let targets = list(decision, "/targets")?;
+            Ok(targets.len() == 2
+                && targets
+                    .iter()
+                    .try_fold(true, |all, target| -> Result<bool> {
+                        Ok(all && at(target, "/target/card")? == batter)
+                    })?)
+        };
+        ensure!(
+            *at(batter, "/identity")? == "ST-009"
+                && *at(defender, "/identity")? == "ST-050"
+                && *at(decision, "/decision")? == "glove"
+                && aimed()?,
+            "NY must choose between SF's two revealed singles"
+        );
+        for (role, card) in [("defender", defender), ("batter", batter)] {
+            let component = format!("inspect-glove-{role}");
+            let inspected = activate(&mut ny, Target::Component(&component))?;
+            let reading = at(&inspected, "/table/glove_inspection")?;
+            ensure!(
+                truthy(reading) && at(reading, "/card")? == card && fs::read(&save)? == pending,
+                "Wrong card or changed save for {role} inspection"
+            );
+        }
+        activate(&mut ny, Target::Component("glove-hit-box-1"))?;
+        let result = activate(&mut ny, Target::Choice("commit-glove-target"))?;
+        ensure!(
+            each(at(&result, "/observation")?, "/field/diamonds", "/score")? == json!([3, 2]),
+            "SF must win 3–2 after NY cancels the first single"
+        );
+        ny.quit()?;
+        glove_route = Some((pending, fs::read(&save)?));
+    }
+    let Some((pending, committed)) = glove_route else {
+        unreachable!("the On Deck source runs the Glove route");
+    };
+    // The checkpoint is complete after the three privacy comparisons and the Glove route.
+    fs::write(root.join("managers.json"), &committed)?;
+    let glove = None;
+    write_save_checkpoint(
+        root,
+        &Checkpoint {
+            pending,
+            glove,
+            committed,
+        },
+    )
+}
+
+/// The checkpoint's reveal on the desktop at `size` under `root`: SF only observes
+/// it; NY's Glove offers both singles, selecting the first leaves the save, and Use
+/// Glove settles the managers' 3–2 save and its Scorebook.
+fn extra_inning_desktop(run: &Run, root: &Path, size: (u32, u32), checkpoint: &Path) -> Result<()> {
+    let Checkpoint {
+        pending, committed, ..
+    } = read_save_checkpoint(checkpoint, false)?;
+    fs::create_dir(root)?;
+    let save = root.join("desktop.json");
+    fs::write(&save, &pending)?;
+    let description = format!("actual extra-inning client {}", tuple(size));
+    let open =
+        |team: Team| Window::open(run, root, &save, team, team.name(), (size, 0), &description);
+    let window = open(Team::Sf)?;
+    window.capture("visitor-observes-joint-reveal", EXTRA_REVEAL)?;
+    ensure!(
+        fs::read(&save)? == pending,
+        "Visitor observation changed the pending reveal"
+    );
+    drop(window);
+    let window = open(Team::Ny)?;
+    let frame = window.capture("home-glove", EXTRA_GLOVE_PENDING)?;
+    check_save_projections(&frame, 779.0)?;
+    window
+        .desktop
+        .click(HitBox::BOTH[0].point(size, false), 1)?;
+    window.capture("home-glove-selected", EXTRA_GLOVE_SELECTED)?;
+    ensure!(
+        fs::read(&save)? == pending,
+        "Glove selection changed the save before confirmation"
+    );
+    window.desktop.click(design_point(size, 1310.0, 803.0), 1)?;
+    wait::for_save(&save, &committed, "the manager's settled extra-inning save")?;
+    window.capture("settled-scorebook", EXTRA_SETTLED)?;
+    Ok(())
+}
+
 /// An independent reading of the extra-inning desk: Python's `extra_desk`. The desk
 /// is at most 1280 units of the 1080 × 720 design wide, centred in the window.
 pub struct ExtraDesk {
@@ -2278,6 +2479,25 @@ pub const SAVE_GLOVE_SELECTED: &[Part] =
 /// `*-final`: the final Scorebook.
 pub const SAVE_FINAL: &[Part] =
     review!(|image| glove::study_pixel(image, 1142.0, 363.0) == Some(SCOREBOOK_PAPER));
+
+/// The extra-inning desktop's `take`: [`review!`] whose `ready` first needs the
+/// Scorebook's gold border at match-study (300, 786).
+macro_rules! scorebook {
+    ($ready:expr) => {
+        review!(|image| glove::border_at(image, 300.0, 786.0, &[SCOREBOOK_GOLD]) && $ready(image))
+    };
+}
+/// `visitor-observes-joint-reveal`: SF has no Glove choices.
+pub const EXTRA_REVEAL: &[Part] = scorebook!(no_choices);
+/// `home-glove`: both singles offered, neither selected, actions at row 803.
+pub const EXTRA_GLOVE_PENDING: &[Part] =
+    scorebook!(|image| glove::selection_at(image, None, 803.0));
+/// `home-glove-selected`: the first single selected.
+pub const EXTRA_GLOVE_SELECTED: &[Part] =
+    scorebook!(|image| glove::selection_at(image, Some(HitBox::BOTH[0]), 803.0));
+/// `settled-scorebook`: the settled Scorebook's paper.
+pub const EXTRA_SETTLED: &[Part] =
+    scorebook!(|image| glove::study_pixel(image, 1142.0, 363.0) == Some(SCOREBOOK_PAPER));
 
 /// Neither Glove preview has a confirmation button in this frame. Find the bottom of
 /// each paper card at its inner left edge and look for projection ink below it, down

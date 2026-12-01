@@ -1,5 +1,6 @@
 //! The native smoke harness behind `scripts/native-buy-round` with no flag, `--order`,
-//! `--game-two`, `--game-one` (its full route, `--opening` and `--save-case`),
+//! `--game-two`, `--game-one` (its full route, `--opening`, `--save-case` and
+//! `--extra-inning`),
 //! `--pinch-hit`, `--runner-targets`, `--market`, `--full-market`, `--signing`,
 //! `--names` and `--start-game`, `scripts/native-stadium` with and without `--camera`,
 //! `scripts/native-glove`, `scripts/native-capture`, `scripts/play-two-seats` and

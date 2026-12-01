@@ -97,7 +97,7 @@ pub fn study_pixel(image: &RgbImage, x: f64, y: f64) -> Option<[u8; 3]> {
 
 /// Any of the five pixels from two above to two below match-study `(x, y)` is one
 /// of `colours`.
-fn border_at(image: &RgbImage, x: f64, y: f64, colours: &[[u8; 3]]) -> bool {
+pub fn border_at(image: &RgbImage, x: f64, y: f64, colours: &[[u8; 3]]) -> bool {
     let (x, y) = design_point(image.dimensions(), x, y);
     (-2..=2).any(|offset| pixel(image, (x, y + offset)).is_some_and(|p| colours.contains(&p)))
 }
