@@ -20,6 +20,7 @@ use crate::{
     wait::{TIMEOUT, wait_for},
 };
 use anyhow::{Context, Result, ensure};
+use image::RgbImage;
 use serde_json::json;
 use std::{fs, path::PathBuf, process::ExitCode};
 
@@ -80,6 +81,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The six framed faces of a market or demotion `frame`.
+fn faces(frame: &RgbImage) -> Result<Vec<FaceBox>> {
+    card_boxes(frame).context("Six framed faces must share one readable row")
+}
+
 /// What `read_offer` waits for beneath the face it presses.
 #[derive(Clone, Copy)]
 enum Offer {
@@ -130,9 +136,20 @@ impl Smoke<'_> {
         })
     }
 
-    fn market_faces(&self, desktop: &Desktop, name: &str) -> Result<Vec<FaceBox>> {
-        let frame = desktop.capture_when(GAME_SIZE, &self.png(name), CARD_BOXES, None)?;
-        card_boxes(&frame).context("Six framed faces must share one readable row")
+    /// Capture `name` once `parts` hold. After an input, pass it as `input`: the
+    /// checks must not already hold on the frame grabbed before it.
+    fn capture(
+        &self,
+        desktop: &Desktop,
+        name: &str,
+        parts: &[Part],
+        input: Option<&dyn Fn() -> Result<()>>,
+    ) -> Result<RgbImage> {
+        let path = self.png(name);
+        match input {
+            Some(input) => desktop.capture_after(GAME_SIZE, &path, parts, input),
+            None => desktop.capture_when(GAME_SIZE, &path, parts, None),
+        }
     }
 
     /// Press `face`, then wait for `offer` beneath it and return where it is.
@@ -145,34 +162,43 @@ impl Smoke<'_> {
     ) -> Result<(i64, i64)> {
         let (colour, band, part) = offer.reading();
         let read = |image: &_| annotation(image, face, scale(GAME_SIZE), colour, band);
-        desktop.press_directly(face.center())?;
-        let frame = desktop.capture_until(GAME_SIZE, &self.png(name), |image| {
+        let press = || desktop.press_directly(face.center());
+        let frame = desktop.capture_until_after(GAME_SIZE, &self.png(name), press, |image| {
             read(image).is_none().then_some(part)
         })?;
         read(&frame).with_context(|| format!("No {part} beside the face in {name}.png"))
     }
 
-    fn pending_faces(&self, desktop: &Desktop, name: &str) -> Result<Vec<FaceBox>> {
-        let frame = desktop.capture_when(GAME_SIZE, &self.png(name), PENDING_DEMOTION, None)?;
-        card_boxes(&frame).context("Six framed faces must share one readable row")
-    }
-
-    /// Demote `team`'s second In Play face, require `expected` to reach its Minor
-    /// Leagues, then finish buying.
-    fn demote_and_pass(&self, desktop: &Desktop, team: Team, expected: &str) -> Result<()> {
+    /// Demote `team`'s second In Play face of `pending`, require `expected` to reach
+    /// its Minor Leagues, and return where Finish buying is.
+    fn demote(
+        &self,
+        desktop: &Desktop,
+        team: Team,
+        pending: &RgbImage,
+        expected: &str,
+    ) -> Result<(i64, i64)> {
         let seat = team.name();
-        let face = self.pending_faces(desktop, &format!("{seat}-pending"))?[1];
-        desktop.press_directly(face.center())?;
+        let face = faces(pending)?[1];
         let send = |image: &_| annotation(image, face, scale(GAME_SIZE), GOLD, Band::DEMOTION);
-        let frame =
-            desktop.capture_until(GAME_SIZE, &self.png(&format!("{seat}-demotion")), |image| {
-                send(image).is_none().then_some("Send to Minors")
-            })?;
-        desktop.press_directly(send(&frame).context("No Send to Minors beneath the face")?)?;
-        self.wait_until(
-            "/phase",
-            "Shopping",
-            &format!("{seat} to finish its demotion"),
+        let path = self.png(&format!("{seat}-demotion"));
+        let press = || desktop.press_directly(face.center());
+        let frame = desktop.capture_until_after(GAME_SIZE, &path, press, |image| {
+            send(image).is_none().then_some("Send to Minors")
+        })?;
+        let send = send(&frame).context("No Send to Minors beneath the face")?;
+        let frame = self.capture(
+            desktop,
+            &format!("{seat}-demoted"),
+            FINISH_BUTTONS,
+            Some(&|| {
+                desktop.press_directly(send)?;
+                self.wait_until(
+                    "/phase",
+                    "Shopping",
+                    &format!("{seat} to finish its demotion"),
+                )
+            }),
         )?;
         let position = position(&self.save)?;
         let club = at(&position, &format!("/clubs/{}", team.index()))?;
@@ -184,16 +210,10 @@ impl Smoke<'_> {
             list(club, "/lineup")?.len() + list(club, "/in_play")?.len() == 15,
             "{seat} did not return to 15 active players"
         );
-        let frame = desktop.capture_when(
-            GAME_SIZE,
-            &self.png(&format!("{seat}-demoted")),
-            FINISH_BUTTONS,
-            None,
-        )?;
-        let finish = *finish_buttons(&frame, scale(GAME_SIZE))
+        finish_buttons(&frame, scale(GAME_SIZE))
             .first()
-            .context("No Finish buying button")?;
-        desktop.press_directly(finish)
+            .copied()
+            .context("No Finish buying button")
     }
 
     fn run(&self) -> Result<()> {
@@ -204,10 +224,17 @@ impl Smoke<'_> {
             *at(&before, "/phase")? == "Order" && *at(&before, "/balances")? == json!([6, 7]),
             "Expected an order decision with SF $6 and NY $7"
         );
-        desktop.capture_when(GAME_SIZE, &self.png("opening"), OPENING, None)?;
-        desktop.click(SF_FIRST, 1)?;
-        self.wait_until("/buyer", Team::Sf.buyer(), "SF to buy first")?;
-        let offers = self.market_faces(&desktop, "sf-opening")?;
+        self.capture(&desktop, "opening", OPENING, None)?;
+        let market = self.capture(
+            &desktop,
+            "sf-opening",
+            CARD_BOXES,
+            Some(&|| {
+                desktop.click(SF_FIRST, 1)?;
+                self.wait_until("/buyer", Team::Sf.buyer(), "SF to buy first")
+            }),
+        )?;
+        let offers = faces(&market)?;
         let initial = self.bytes()?;
         self.read_offer(&desktop, offers[1], "rizzuto", Offer::Help)?;
         let sign_foxx = self.read_offer(&desktop, offers[4], "foxx", Offer::Sign)?;
@@ -220,8 +247,15 @@ impl Smoke<'_> {
             self.bytes()? == initial,
             "Secondary click changed the saved series"
         );
-        desktop.press_directly(sign_foxx)?;
-        self.wait_until("/phase", "Demotion", "Foxx to sign")?;
+        self.capture(
+            &desktop,
+            "refill",
+            PENDING_DEMOTION,
+            Some(&|| {
+                desktop.press_directly(sign_foxx)?;
+                self.wait_until("/phase", "Demotion", "Foxx to sign")
+            }),
+        )?;
         let after = position(&self.save)?;
         ensure!(
             *at(&after, "/balances")? == json!([2, 7])
@@ -232,7 +266,6 @@ impl Smoke<'_> {
             *at(last(&after, "/clubs/0/lineup")?, "/identity")? == "FA-065",
             "Foxx did not top SF's Lineup"
         );
-        self.pending_faces(&desktop, "refill")?;
         let pending = self.bytes()?;
         desktop.close()?;
 
@@ -245,15 +278,24 @@ impl Smoke<'_> {
             *at(&payload(&self.save)?, "/series")? == series,
             "Resumed a different series"
         );
-        self.demote_and_pass(&desktop, Team::Sf, "ST-004")?;
+        let resumed = self.capture(&desktop, "sf-pending", PENDING_DEMOTION, None)?;
+        let finish = self.demote(&desktop, Team::Sf, &resumed, "ST-004")?;
+        desktop.press_directly(finish)?;
         self.wait_until("/buyer", Team::Ny.buyer(), "NY to take over")?;
         desktop.close()?;
 
         let desktop = self.launch("ny.log", Some(Team::Ny))?;
-        let offers = self.market_faces(&desktop, "ny-opening")?;
-        let sign_maris = self.read_offer(&desktop, offers[4], "maris", Offer::Sign)?;
-        desktop.press_directly(sign_maris)?;
-        self.wait_until("/phase", "Demotion", "Maris to sign")?;
+        let market = self.capture(&desktop, "ny-opening", CARD_BOXES, None)?;
+        let sign_maris = self.read_offer(&desktop, faces(&market)?[4], "maris", Offer::Sign)?;
+        let pending = self.capture(
+            &desktop,
+            "ny-pending",
+            PENDING_DEMOTION,
+            Some(&|| {
+                desktop.press_directly(sign_maris)?;
+                self.wait_until("/phase", "Demotion", "Maris to sign")
+            }),
+        )?;
         let signed = position(&self.save)?;
         ensure!(
             *at(&signed, "/balances")? == json!([0, 0])
@@ -264,8 +306,16 @@ impl Smoke<'_> {
             *at(last(&signed, "/clubs/1/lineup")?, "/identity")? == "FA-067",
             "Maris did not top NY's Lineup"
         );
-        self.demote_and_pass(&desktop, Team::Ny, "ST-056")?;
-        self.wait_until("/phase", "Complete", "both managers to finish")?;
+        let finish = self.demote(&desktop, Team::Ny, &pending, "ST-056")?;
+        self.capture(
+            &desktop,
+            "finished",
+            FINISHED,
+            Some(&|| {
+                desktop.press_directly(finish)?;
+                self.wait_until("/phase", "Complete", "both managers to finish")
+            }),
+        )?;
         let complete = position(&self.save)?;
         ensure!(
             *at(&complete, "/balances")? == json!([0, 0]),
@@ -289,10 +339,13 @@ impl Smoke<'_> {
                 "Expected only {expected} in the Minor Leagues"
             );
         }
-        desktop.capture_when(GAME_SIZE, &self.png("finished"), FINISHED, None)?;
         let before_history = self.bytes()?;
-        desktop.click(ROUND_HISTORY, 1)?;
-        desktop.capture_when(GAME_SIZE, &self.png("history"), HISTORY, None)?;
+        self.capture(
+            &desktop,
+            "history",
+            HISTORY,
+            Some(&|| desktop.click(ROUND_HISTORY, 1)),
+        )?;
         ensure!(
             self.bytes()? == before_history,
             "Opening history changed the saved series"

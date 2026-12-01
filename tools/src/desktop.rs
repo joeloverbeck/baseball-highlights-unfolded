@@ -499,6 +499,21 @@ impl Desktop {
         self.capture_when(size, path, parts, Some(&before))
     }
 
+    /// [`capture_after`](Self::capture_after) for a check that is not a named frame
+    /// check; see [`wait::capture_until`].
+    pub fn capture_until_after(
+        &self,
+        size: (u32, u32),
+        path: &Path,
+        input: impl FnOnce() -> Result<()>,
+        check: impl FnMut(&RgbImage) -> Option<&'static str>,
+    ) -> Result<RgbImage> {
+        let before = self.before_input(size, path)?;
+        input()?;
+        let grab = || self.frame(size);
+        wait::capture_until(path, Some(&before), false, TIMEOUT, grab, check)
+    }
+
     /// Grab the frame before an input whose result will be captured at `path`, and
     /// keep it beside that capture as `…-before.png`, for `scripts/frame-check` to
     /// reject.

@@ -297,10 +297,18 @@ impl Decision {
         let desktop = Desktop::launch(launch.origin((0, 0)).startup(STARTUP_TIMEOUT))?;
         desktop.resize_to(size, Some((0, 0)), "runner decision client size")?;
         desktop.focus()?;
-        let check_rows = |selected: &BTreeSet<u8>, label: &str| -> Result<RgbImage> {
+        // After a click that toggles a row, pass it as `input`: the rows must not
+        // already read as selected on the frame before it.
+        let check_rows = |selected: &BTreeSet<u8>,
+                          label: &str,
+                          input: Option<&dyn Fn() -> Result<()>>|
+         -> Result<RgbImage> {
             let path = root.join(format!("{label}.png"));
             let rows = rows_check(base_count, selected);
-            let frame = desktop.capture_when(size, &path, rows, None)?;
+            let frame = match input {
+                Some(input) => desktop.capture_after(size, &path, rows, input)?,
+                None => desktop.capture_when(size, &path, rows, None)?,
+            };
             ensure!(
                 fs::read(&save)? == self.pending,
                 "Desktop preview committed an action"
@@ -310,7 +318,7 @@ impl Decision {
         let settled = |description: &str| wait::for_save(&save, expected, description);
 
         let mut selected = BTreeSet::new();
-        let initial = check_rows(&selected, "pending")?;
+        let initial = check_rows(&selected, "pending", None)?;
         // In the default Double Play client, focus the bottom (first-base) row, then
         // select it, tab to the footer and commit in one key burst. The submission
         // must reflect the toggle even before the next redraw.
@@ -331,12 +339,12 @@ impl Decision {
         }
         for (step, &base) in [1, 1].iter().chain(chosen).enumerate() {
             let y = 480.0 + 130.0 * f64::from(base_count - base);
-            desktop.click(design_point(size, 1510.0, y), 1)?;
             // Python's `selected.symmetric_difference_update({base})`.
             if !selected.remove(&base) {
                 selected.insert(base);
             }
-            let frame = check_rows(&selected, &format!("preview-{step}"))?;
+            let click = || desktop.click(design_point(size, 1510.0, y), 1);
+            let frame = check_rows(&selected, &format!("preview-{step}"), Some(&click))?;
             if self.scenario == Scenario::PickOff && step < 2 {
                 // Only the second-base caption changes when first is selected.
                 // The Rust board test checks its exact wording.
@@ -346,7 +354,8 @@ impl Decision {
                 );
                 if step == 0 {
                     desktop.click(design_point(size, 1510.0, 480.0), 1)?;
-                    check_rows(&selected, "disabled-second-base")?;
+                    // Second base is disabled, so the click must change nothing.
+                    check_rows(&selected, "disabled-second-base", None)?;
                 }
             }
         }
