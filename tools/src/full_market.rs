@@ -10,13 +10,13 @@
 //! comparison, its size and its threshold are that route's; nothing comes from the
 //! game's layout.
 use crate::{
-    buy_round::{
-        self, Inputs, Replay, Run, SIZES, TITLE, Team, at, list, position, quit_all, text,
-    },
+    buy_round::{SIZES, TITLE, Team, position},
     checks::{GOLD, pixel, round, scale},
     desktop::{self, GAME_SIZE},
+    json::{at, list, text},
     market::{Band, CARD_BOXES, FaceBox, PAPER, annotation, card_boxes, marks},
     pillow::{mean_difference, resize_bilinear},
+    run::{self, Inputs, Replay, Run, quit_all},
     seat::{self, ManagerSeat, Target, Transcript, truthy},
     signing::{choose_demotion, secondary_offer_faces},
     wait::{TIMEOUT, wait_checked, wait_for},
@@ -162,7 +162,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         executable: args.executable.as_deref(),
         assets: Some(&assets),
     };
-    buy_round::replay_on(replay, review_sizes[1], Inputs::Audited(&audited), |run| {
+    run::replay_on(replay, review_sizes[1], Inputs::Audited(&audited), |run| {
         if !args.smoke {
             let last_face = text(at(&provenance, "/FA-120")?, "/face")?;
             refuse_invalid_collections(run.executable, &assets, &run.evidence, last_face)?;

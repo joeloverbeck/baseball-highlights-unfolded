@@ -9,14 +9,13 @@
 //! help, the face-down piles and the $2 expiry. The colours, bands, pile midpoints
 //! and thresholds are that route's; nothing comes from the game's layout.
 use crate::{
-    buy_round::{
-        self, MODE, Replay, Run, SIZES, TITLE, Team, at, last, list, new_position, number,
-        position, quit_all, text,
-    },
+    buy_round::{self, MODE, SIZES, TITLE, Team, new_position, position},
     checks::{Bounds, CONTROL_PAPER, GOLD, Part, round, same_within, scale},
     desktop::Desktop,
+    json::{at, last, list, number, text},
     market::{Band, FOCUS, FRAME, FaceBox, PAPER, annotation, card_boxes, framed_faces, row_runs},
     pillow::{mean_difference, resize_bilinear},
+    run::{self, Replay, Run, quit_all},
     seat::{self, ManagerSeat, Target, Transcript, exact, truthy},
     wait::{TIMEOUT, wait_checked, wait_for},
 };
@@ -260,7 +259,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         executable: args.executable.as_deref(),
         assets: args.assets.as_deref(),
     };
-    buy_round::replay(replay, |run| {
+    run::replay(replay, |run| {
         review_managers(run)?;
         for size in SIZES {
             let (width, height) = size;

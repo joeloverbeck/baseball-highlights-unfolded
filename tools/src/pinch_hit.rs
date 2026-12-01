@@ -6,14 +6,16 @@
 //! points come from [`OpeningDesk`] and NY's from the 1920 × 1080 match study, never
 //! from the game's layout code.
 use crate::{
-    buy_round::{self, Inputs, Replay, Run, Team, Wording, at, list, plain},
+    buy_round::Team,
     checks::{GOLD as CONTROL_GOLD, Part, design_point, more_colours_than},
     desktop::{Desktop, GAME_SIZE},
     game_one::{
         GOLD, OpeningDesk, PANEL, POINTED, STARTUP_TIMEOUT, TITLE, activate, names, read_piles,
     },
+    json::{at, list, plain},
     market::{FOCUS, PAPER},
     pillow::{getcolors, getpixel},
+    run::{self, Inputs, Replay, Run, Wording},
     seat::{Target, Transcript, truthy},
     source,
     stadium::SIZES,
@@ -83,7 +85,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         Some(_) => (GAME_SIZE, REPLAYED),
         None => (SIZES[2], PASSED),
     };
-    buy_round::replay_on(replay, minimum, inputs, |run| match earlier {
+    run::replay_on(replay, minimum, inputs, |run| match earlier {
         Some(evidence) => replay_from(run, evidence),
         None => replay_all(run),
     })?;
@@ -160,7 +162,7 @@ fn deal_opener(run: &Run, evidence: &Path) -> Result<Vec<u8>> {
         activate(seat, Target::Component(&format!("inspect-{identity}")))?;
         activate(seat, Target::Choice(&format!("set-on-deck-{identity}")))?;
     }
-    buy_round::quit_all(vec![sf, ny])?;
+    run::quit_all(vec![sf, ny])?;
     Ok(fs::read(&save)?)
 }
 
@@ -316,7 +318,7 @@ fn manager_choice(
         "Reopening changed the PH play or save bytes"
     );
     reopened.quit()?;
-    buy_round::quit_all(vec![actor, observer])?;
+    run::quit_all(vec![actor, observer])?;
     Ok(committed)
 }
 

@@ -7,15 +7,19 @@
 //! accepted design review, never from the game's layout code; the regulation and Save
 //! desks are the match study's, as the Glove and stadium routes read it.
 use crate::{
-    buy_round::{self, Chooser, Click, Inputs, Replay, Run, Team, Wording, at, last, list},
-    buy_round::{plain, position, quit_all, text},
+    buy_round::position,
+    buy_round::{Chooser, Click, Team},
     checks::{Bounds, CONTROL_PAPER as SCOREBOOK_PAPER, Part, design_point, first_failure},
     checks::{GOLD as SKIP_GOLD, more_colours_than, pixel, round, same_within},
     desktop::{Desktop, GAME_SIZE},
     game_two::controls_json,
     glove::{self, HitBox, no_choices, pawn_at, review},
+    json::{at, last, list},
+    json::{plain, text},
     market::{FaceBox, HELP_ROWS, PAPER},
     pillow::{self, getpixel},
+    run::quit_all,
+    run::{self, Inputs, Replay, Run, Wording},
     seat::{self, ManagerSeat, Target, Transcript, listed, python_json, revision, truthy},
     source,
     stadium::{BOARD, SIZES, action_span, check_park, faces_visible, geometry, harbor_rendered},
@@ -192,7 +196,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         Focus::Full => SIZES[2],
         _ => largest.max(GAME_SIZE),
     };
-    buy_round::replay_on(replay, minimum, inputs, |run| match focus {
+    run::replay_on(replay, minimum, inputs, |run| match focus {
         Focus::Opening => opening(run, earlier, &chosen),
         Focus::Save(case) => save_case(run, case, earlier, &chosen),
         Focus::Extra => extra_inning(run, earlier, chosen[0]),

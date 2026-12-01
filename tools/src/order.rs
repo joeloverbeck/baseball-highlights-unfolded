@@ -6,9 +6,10 @@
 //! fixture's public revenue ledger, the chooser's two actions, an unchanged save while
 //! the page is hovered and clicked, and the saved first buyer.
 use crate::{
-    buy_round::{self, Run, Team, position, quit_all},
+    buy_round::{self, Team, position},
     checks::{GOLD, Part, more_colours_than, pixel, point},
     desktop,
+    run::{Run, quit_all},
     seat::{self, Target, controls},
     source::{Executable, evidence_directory},
     wait::{TIMEOUT, wait_for},

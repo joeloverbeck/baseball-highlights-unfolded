@@ -4,8 +4,8 @@
 //! `PATH` builds the "other game", so this test changes the process's environment and
 //! has a test binary to itself.
 use baseball_tools::{
-    buy_round::{self, Replay},
     game_one, pinch_hit,
+    run::{self, Replay},
 };
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use unfolded_dev_tools::digest;
@@ -52,7 +52,7 @@ fn a_pinch_hit_replay_builds_and_refuses_another_game_where_game_one_reuses_it()
         std::env::set_var("TMPDIR", &evidence);
     }
 
-    let refused = buy_round::replay_here(
+    let refused = run::replay_here(
         replay(),
         pinch_hit::inputs(&manifest, Some(&earlier)),
         |_| panic!("the replay should be refused before it starts"),
@@ -64,7 +64,7 @@ fn a_pinch_hit_replay_builds_and_refuses_another_game_where_game_one_reuses_it()
     );
 
     let mut launched = None;
-    buy_round::replay_here(
+    run::replay_here(
         replay(),
         game_one::inputs(&manifest, Some(&earlier)),
         |run| {

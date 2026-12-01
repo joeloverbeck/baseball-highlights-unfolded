@@ -6,9 +6,11 @@
 //! fixture's remaining public Dugout cards and drawn hands, a read-only Dugout
 //! inspection, Start Game 2 offered only to SF, and one committed game start.
 use crate::{
-    buy_round::{self, FIXTURE, HANDS, Run, array, position, purchase, quit_all},
+    buy_round::{self, FIXTURE, HANDS, position, purchase},
     checks::{Part, pixel, point},
     desktop::{self, Geometry},
+    json::array,
+    run::{Run, quit_all},
     seat::{ManagerSeat, Target, named, revision, truthy},
     source::{Executable, evidence_directory},
     wait,

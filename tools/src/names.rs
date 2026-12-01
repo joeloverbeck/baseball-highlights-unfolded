@@ -9,10 +9,12 @@
 //! replays the seat's own trace; its colours and bands are those of the market and
 //! signing routes, and nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, Chooser, Inputs, MODE, Replay, Run, Team, at, last, list, text},
+    buy_round::{self, Chooser, MODE, Team},
     checks::{GOLD, Part, pixel, scale},
     desktop::GAME_SIZE,
+    json::{at, last, list, text},
     market::{Band, CARD_BOXES, HEADER, annotation, card_boxes},
+    run::{self, Inputs, Replay, Run},
     seat::{self, Target, Transcript, truthy},
     signing::PENDING_DEMOTION,
     wait::{TIMEOUT, wait_for},
@@ -125,7 +127,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         executable: args.executable.as_deref(),
         assets: args.assets.as_deref(),
     };
-    buy_round::replay_on(replay, GAME_SIZE, Inputs::Fixture, |run| {
+    run::replay_on(replay, GAME_SIZE, Inputs::Fixture, |run| {
         for card in rookies() {
             let route = run.evidence.join(text(&card, "/identity")?);
             fs::create_dir(&route)?;

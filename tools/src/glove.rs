@@ -9,10 +9,11 @@
 //! keyboard travel, the primary Use Glove click and the resolved stadium. Its points
 //! are the selected 1920 × 1080 match study's, as `design_point` scales them.
 use crate::{
-    buy_round::{self, Run, purchase, quit_all},
+    buy_round::{self, purchase},
     checks::{Bounds, CONTROL_PAPER, GOLD, Part, design_point, design_rect, pixel, same_within},
     desktop::{self, Desktop},
     market::HELP_ROWS,
+    run::{Run, quit_all},
     seat::{self, ManagerSeat, Target, named, python_indented, truthy},
     source::{Executable, evidence_directory},
     stadium::{self, BASE_POINTS, harbor},

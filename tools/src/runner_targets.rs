@@ -6,11 +6,13 @@
 //! defined what is checked. Its points are the 1920 × 1080 match study's, as
 //! `design_point` scales them.
 use crate::{
-    buy_round::{Run, Team, at, list, quit_all},
+    buy_round::Team,
     checks::{Bounds, CONTROL_PAPER, GOLD, Part, design_point, design_rect, same_within},
     desktop::{self, Desktop},
     game_one::{STARTUP_TIMEOUT, TITLE, activate, names, read_piles},
+    json::{at, list},
     pillow::getpixel,
+    run::{Run, quit_all},
     seat::{self, Target, Transcript, truthy},
     source::{Executable, evidence_directory},
     stadium::SIZES,

@@ -11,12 +11,14 @@ use super::{
     publish, read_save_checkpoint, restore_save_checkpoint, write_save_checkpoint,
 };
 use crate::{
-    buy_round::{Run, Team, array, at, last, list, plain, position, quit_all, text},
+    buy_round::{Team, position},
     checks::{CONTROL_PAPER, GOLD, Part, first_failure, more_colours_than, pixel, point, round},
     checks::{design_point, same_within, scale},
     glove::study_pixel,
+    json::{array, at, last, list, plain, text},
     market::{Band, CARD_BOXES, FaceBox, PAPER, annotation, card_boxes, row_runs},
     order::CHOOSER_READY,
+    run::{Run, quit_all},
     seat::{ManagerSeat, Target, Transcript, python_indented},
     signing::{FINISH_BUTTONS, demotion_faces, finish_buttons, secondary_offer_faces},
     wait::{self, TIMEOUT},

@@ -10,15 +10,14 @@
 //! final saves byte for byte. Its colours, fractions and bands are that route's and
 //! its imports'; nothing comes from the game's layout.
 use crate::{
-    buy_round::{
-        self, Chooser, Click, FIXTURE, MODE, Run, SIZES, TITLE, Team, at, list, plain, position,
-        purchase,
-    },
+    buy_round::{self, Chooser, Click, FIXTURE, MODE, SIZES, TITLE, Team, position, purchase},
     checks::{Bounds, GOLD, Part, pixel, point, same_within, scale},
     desktop::{self, Desktop},
     glove::{HitBox, no_choices, pawn_at, selection_shown},
+    json::{at, list, plain},
     market::{Band, FaceBox, PAPER, annotation, card_boxes},
     order::{CHOOSER_READY, OBSERVER_READY},
+    run::{self, Run},
     seat::{Target, truthy},
     signing::{FINISH_BUTTONS, PENDING_DEMOTION, finish_buttons, secondary_offer_faces},
     source::{Executable, evidence_directory},
@@ -347,7 +346,7 @@ fn replay_managers(
         threatened == [(&json!("double"), foxx)],
         "Foxx's double must be the only pending threat"
     );
-    buy_round::quit_all(seats)
+    run::quit_all(seats)
 }
 
 /// What a recorded control is, read once from its name: the names and prefixes that

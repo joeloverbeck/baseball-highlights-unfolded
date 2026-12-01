@@ -7,8 +7,10 @@
 //! unaffordable $7 offer without one, and one explicit purchase. The colours and the
 //! bands searched beneath a face are that route's; nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, MODE, Replay, Run, SIZES, at, list, plain, text},
+    buy_round::{self, MODE, SIZES},
     checks::{Bounds, GOLD, Part, first_failure, pixel, round, scale},
+    json::{at, list, plain, text},
+    run::{self, Replay, Run},
     seat::{self, Target, Transcript, controls},
     wait::{TIMEOUT, wait_checked, wait_for},
 };
@@ -237,7 +239,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         executable: args.executable.as_deref(),
         assets: args.assets.as_deref(),
     };
-    buy_round::replay(replay, |run| {
+    run::replay(replay, |run| {
         review_manager(run)?;
         for (width, height) in SIZES {
             let native = run.evidence.join(format!("{width}x{height}"));
