@@ -32,7 +32,7 @@ const LAUNCHER: &str = "scripts/native-buy-round --market";
 pub const FRAME: [u8; 3] = [81, 107, 101];
 pub const FOCUS: [u8; 3] = [255, 242, 205];
 pub const PAPER: [u8; 3] = [248, 238, 217];
-const HEADER: [u8; 3] = [26, 41, 33];
+pub const HEADER: [u8; 3] = [26, 41, 33];
 const FOOTER: [u8; 3] = [21, 40, 47];
 
 /// One framed offer face, `right` exclusive, as `card_boxes` measured it.

@@ -15,7 +15,7 @@ use crate::{
     checks::{Bounds, GOLD, Part, round, same_within, scale},
     desktop::Desktop,
     market::{Band, FOCUS, FRAME, FaceBox, PAPER, annotation, card_boxes, row_runs},
-    pillow::{python_sum, resize_bilinear},
+    pillow::{mean_difference, resize_bilinear},
     seat::{self, ManagerSeat, Target, Transcript, exact, truthy},
     wait::{TIMEOUT, wait_checked, wait_for},
 };
@@ -197,15 +197,10 @@ pub fn face_down_differences(image: &RgbImage, size: (u32, u32), team: Team) -> 
     let bottom = boxes[0].bottom as f64;
     let deck = center_pattern(64.5 * depth, bottom - 69.0 * depth, 25.0, 35.0);
     let difference = |x: f64| {
-        let pile = center_pattern(x, bottom + 185.0 * depth, 26.0, 36.5);
-        let mut sums = [0u64; 3];
-        for (a, b) in deck.pixels().zip(pile.pixels()) {
-            for band in 0..3 {
-                sums[band] += u64::from(a.0[band].abs_diff(b.0[band]));
-            }
-        }
-        let count = f64::from(deck.width() * deck.height());
-        python_sum(&sums.map(|sum| sum as f64 / count)) / 3.0
+        mean_difference(
+            &deck,
+            &center_pattern(x, bottom + 185.0 * depth, 26.0, 36.5),
+        )
     };
     Ok([difference(lineup), difference(minors)])
 }
@@ -322,7 +317,7 @@ fn inspect(card: &Value) -> Result<String> {
 /// Python's `choose_demotion`: read the chosen In Play face, send exactly that
 /// player to the Minor Leagues by the seat's pointer or keyboard, and check the
 /// committed position; with `reject_repeated`, refuse the same demotion again.
-fn choose_demotion(
+pub fn choose_demotion(
     seat: &mut ManagerSeat,
     team: Team,
     save: &Path,

@@ -114,7 +114,20 @@ pub fn replay(
     assets: Option<&Path>,
     body: impl FnOnce(&Run) -> Result<()>,
 ) -> Result<()> {
-    desktop::check_display(launcher, SIZES[1])?;
+    replay_on(launcher, SIZES[1], prefix, label, executable, assets, body)
+}
+
+/// [`replay`] on a display of at least `minimum`.
+pub fn replay_on(
+    launcher: &str,
+    minimum: (u32, u32),
+    prefix: &str,
+    label: &str,
+    executable: Option<&Path>,
+    assets: Option<&Path>,
+    body: impl FnOnce(&Run) -> Result<()>,
+) -> Result<()> {
+    desktop::check_display(launcher, minimum)?;
     let evidence = evidence_directory(prefix)?;
     println!("{label} evidence in {}", evidence.display());
     let executable = Executable::select(executable, None)?;

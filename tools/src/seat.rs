@@ -34,8 +34,16 @@ pub struct Transcript(Rc<RefCell<(File, PathBuf)>>);
 
 impl Transcript {
     pub fn create(path: &Path) -> Result<Self> {
-        let file =
-            File::create(path).with_context(|| format!("Cannot write {}", path.display()))?;
+        Self::open(path, File::create(path))
+    }
+
+    /// Continue an earlier transcript at `path`, as Python's `open("a")`.
+    pub fn append(path: &Path) -> Result<Self> {
+        Self::open(path, File::options().append(true).create(true).open(path))
+    }
+
+    fn open(path: &Path, file: io::Result<File>) -> Result<Self> {
+        let file = file.with_context(|| format!("Cannot write {}", path.display()))?;
         Ok(Self(Rc::new(RefCell::new((file, path.to_owned())))))
     }
 

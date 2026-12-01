@@ -40,7 +40,9 @@ pub fn xdotool(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
-fn run(command: &mut Command, timeout: Duration) -> Result<Output> {
+/// Run `command` to completion with its output captured, refusing a run that takes
+/// longer than `timeout`, as Python's `subprocess.run(…, timeout=…)`.
+pub fn run(command: &mut Command, timeout: Duration) -> Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

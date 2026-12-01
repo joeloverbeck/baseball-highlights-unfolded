@@ -165,6 +165,11 @@ pub const REGISTRY: &[FrameCheck] = {
             parts: crate::signing::FINISH_BUTTONS,
         },
         FrameCheck {
+            name: "names.opening",
+            python: "native_names.choose_starter's opening.png lambda ((10, 20) == (26, 41, 33))",
+            parts: crate::names::OPENING,
+        },
+        FrameCheck {
             name: "buy_round.opening",
             python: "native_buy_round.smoke's opening.png lambda (red of (966, 628) > 230)",
             parts: crate::default_round::OPENING,

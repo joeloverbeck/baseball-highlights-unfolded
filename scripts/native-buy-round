@@ -54,8 +54,13 @@ elif [ "${1-}" = --market ]; then
     rust market 3840x2160 "$@"
 elif [ "${1-}" = --full-market ]; then
     shift
-    script=scripts/native_full_market.py
-    screen=3840x2160x24
+    # The Rust harness (#122) replaces scripts/native_full_market.py here.
+    rust full-market 3840x2160 "$@"
+elif [ "${1-}" = --names ]; then
+    shift
+    # The Rust harness (#122) runs the same-name starter check, which no flag
+    # reached while it was scripts/native_names.py.
+    rust names 1440x900 "$@"
 elif [ "${1-}" = --start-game ]; then
     shift
     # The Rust harness (#124) replaces scripts/native_game_start.py here.

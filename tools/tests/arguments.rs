@@ -79,6 +79,23 @@ fn signing_takes_only_the_python_routes_flags() {
 }
 
 #[test]
+fn full_market_takes_only_the_python_routes_flags() {
+    let audit = ["--assets", "a", "--printed-audit", "p", "--provenance", "v"];
+    let route = |extra: &[&[&str]]| refuse(&[&["full-market"][..], &extra.concat()].concat());
+    assert!(route(&[&audit[2..]]).contains("--assets <ASSETS>"));
+    assert!(route(&[&audit[..4]]).contains("--provenance <PROVENANCE>"));
+    assert!(route(&[&audit, &["--seats-only"]]).contains("unexpected argument '--seats-only'"));
+    assert!(route(&[&audit, &["--smoke", "extra"]]).contains("unexpected argument 'extra'"));
+}
+
+#[test]
+fn names_takes_only_the_python_routes_flags() {
+    assert!(refuse(&["names", "--smoke"]).contains("unexpected argument '--smoke'"));
+    assert!(refuse(&["names", "--assets"]).contains("a value is required for '--assets"));
+    assert!(refuse(&["names", "extra"]).contains("unexpected argument 'extra'"));
+}
+
+#[test]
 fn the_camera_takes_a_binary_and_a_collection() {
     assert!(
         refuse(&["camera", "--executable", "x"]).contains("unexpected argument '--executable'")
@@ -138,7 +155,7 @@ fn without_a_display(route: &str) -> String {
 
 #[test]
 fn without_a_display_each_route_says_how_to_launch() {
-    for route in ["order", "market", "signing"] {
+    for route in ["order", "market", "signing", "names"] {
         assert_eq!(
             without_a_display(route),
             format!(
