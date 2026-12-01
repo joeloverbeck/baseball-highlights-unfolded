@@ -183,3 +183,35 @@ fn grading_needs_a_glob_and_a_known_check() {
         "{stderr}"
     );
 }
+
+/// A glob that matches both sets, as `*-dugout*.png` matches `sf-dugout.png` and its
+/// `sf-dugout-before.png`, would print a WRONG verdict for a check that holds
+/// (#143 retro).
+#[test]
+fn a_capture_matched_as_both_accept_and_reject_is_refused_before_grading() {
+    let scratch = tempfile::tempdir().unwrap();
+    let built = traced(
+        Some(&format!("commit {COMMIT}")),
+        &scratch.path().join("built"),
+    );
+    order_page().save(built.join("order.png")).unwrap();
+    order_page().save(built.join("order-before.png")).unwrap();
+    let base = built.display();
+
+    let (status, stdout, stderr) = grade(&[
+        "order.chooser_ready",
+        "--accept",
+        &format!("{base}/order*.png"),
+        "--reject",
+        &format!("{base}/order-before.png"),
+    ]);
+
+    assert_eq!(status, 2);
+    assert_eq!(stdout, "");
+    assert!(
+        stderr.starts_with(&format!(
+            "error: {base}/order-before.png matches both an --accept and a --reject glob"
+        )),
+        "{stderr}"
+    );
+}

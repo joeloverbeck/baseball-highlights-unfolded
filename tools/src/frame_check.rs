@@ -76,6 +76,23 @@ pub fn run(args: Args) -> Result<ExitCode> {
         );
         return Ok(ExitCode::FAILURE);
     };
+    // A capture in both sets would grade WRONG in one of them though the check holds:
+    // `*-dugout*.png` also matches `sf-dugout-before.png`.
+    let mut accepted = std::collections::BTreeSet::new();
+    for pattern in &args.accept {
+        accepted.extend(matches(pattern)?);
+    }
+    for pattern in &args.reject {
+        if let Some(both) = matches(pattern)?
+            .into_iter()
+            .find(|path| accepted.contains(path))
+        {
+            let both = both.display();
+            return refuse(&format!(
+                "{both} matches both an --accept and a --reject glob; narrow one of them"
+            ));
+        }
+    }
     let mut wrong = 0;
     for (expected, patterns) in [("accept", &args.accept), ("reject", &args.reject)] {
         let mut graded = 0;

@@ -2,6 +2,8 @@
 # Run native smoke routes one at a time and print a pass/fail table with each run's
 # evidence. A route that fails is rerun once on its own, and both runs are reported:
 # two X11 smokes sharing the machine can lose an input (#167).
+# Each route builds the harness and the game from the checkout and records whether
+# it had uncommitted edits, so leave the checkout untouched until the table prints.
 #
 #   scripts/native-routes --list         the route names
 #   scripts/native-routes --all          every route, about two hours
