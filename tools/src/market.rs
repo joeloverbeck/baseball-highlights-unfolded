@@ -169,6 +169,9 @@ pub struct Band {
 
 impl Band {
     /// Python's `annotation(…, action=False)`: help, 27 to 56 pixels below the face.
+    /// Its reading spans the client and overlaps [`ACTION`](Self::ACTION)'s top
+    /// rows, so another face's open help or a focused action satisfies it. After
+    /// an input, also require this face's own outline or focus (#143).
     pub const HELP: Self = Self {
         rows: (27.0, 56.0),
         help: true,

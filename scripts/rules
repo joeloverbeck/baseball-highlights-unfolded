@@ -1,11 +1,14 @@
 #!/bin/sh
 # Print the text of constitution rules by ID, from the core and adopted modules.
 # Usage: scripts/rules PURP-3 WORK-1 ...
+# The last line names the rules printed, so output cut short by a capped pipe
+# shows by its missing last line.
 set -eu
 
 [ "$#" -gt 0 ] || { echo "usage: scripts/rules RULE-ID..." >&2; exit 2; }
 cd -- "$(dirname -- "$0")/../docs/principles"
 status=0
+printed=
 for id in "$@"; do
     text=$(awk -v heading="### $id " '
         FNR == 1 && found { exit }
@@ -18,6 +21,8 @@ for id in "$@"; do
         status=1
     else
         printf '%s\n\n' "$text"
+        printed="$printed $id"
     fi
 done
+echo "End of rules:$printed"
 exit "$status"
