@@ -28,6 +28,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
 const CHOICES: [&str; 3] = ["play-normally", "pinch-hit-on-deck", "pinch-hit-lineup"];
@@ -473,19 +474,23 @@ fn rail<const NY: bool>(image: &RgbImage) -> Rail {
 /// beneath, such as the hand's on the first frame after Options, so its outline is not
 /// drawn yet. Python raised there and ended the run; every part that reads such a box
 /// fails instead, so the route's wait goes on grabbing (#155).
-fn outline_shows(image: &RgbImage, (from, to): (Point, Point), target: [u8; 3]) -> Option<bool> {
+fn outline_colours_include(
+    image: &RgbImage,
+    (from, to): (Point, Point),
+    target: [u8; 3],
+) -> Option<bool> {
     getcolors(image, (from.0, from.1, to.0, to.1), 256).map(|colours| colours.contains(&target))
 }
 
 /// Whether `outline` is drawn with `target` among its colours.
 fn outline_has(image: &RgbImage, outline: (Point, Point), target: [u8; 3]) -> bool {
-    outline_shows(image, outline, target) == Some(true)
+    outline_colours_include(image, outline, target) == Some(true)
 }
 
 /// Whether `outline` is drawn without `target`. A box that is not drawn yet fails
 /// here too, never passing as an outline lacking `target`.
 fn outline_lacks(image: &RgbImage, outline: (Point, Point), target: [u8; 3]) -> bool {
-    outline_shows(image, outline, target) == Some(false)
+    outline_colours_include(image, outline, target) == Some(false)
 }
 
 /// The parts below are Python's closures split at their `and`s. A point off the frame
@@ -530,7 +535,7 @@ type Probe = (&'static str, fn(&RgbImage) -> Result<bool>);
 
 /// One of the capture predicates of Python's `desktop_choice`, for SF, then NY: its
 /// parts as the route reads them, and as frame checks, which have no error to give,
-/// so a part fails where Python raised.
+/// so a part fails where the route's reading raises.
 pub struct Check {
     probes: [&'static [Probe]; 2],
     pub parts: [&'static [Part]; 2],
@@ -538,7 +543,7 @@ pub struct Check {
 
 impl Check {
     /// The first of `team`'s parts that `image` fails, read in order and stopping
-    /// there, as Python's `and` did, or the error where Python raised.
+    /// there, as Python's `and` did, or the error where a part raises.
     pub fn first_failure(&self, team: Team, image: &RgbImage) -> Result<Option<&'static str>> {
         for (name, probe) in self.probes[team.index()] {
             if !probe(image)? {
@@ -557,7 +562,18 @@ pub fn capture(
     team: Team,
     grab: impl FnMut() -> Result<RgbImage>,
 ) -> Result<RgbImage> {
-    wait::try_capture_until(path, None, false, TIMEOUT, grab, |image| {
+    capture_within(path, check, team, TIMEOUT, grab)
+}
+
+/// [`capture`] with a wait of `timeout`.
+pub fn capture_within(
+    path: &Path,
+    check: &Check,
+    team: Team,
+    timeout: Duration,
+    grab: impl FnMut() -> Result<RgbImage>,
+) -> Result<RgbImage> {
+    wait::try_capture_until(path, None, false, timeout, grab, |image| {
         check.first_failure(team, image)
     })
 }

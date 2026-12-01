@@ -7,8 +7,7 @@ mod common;
 
 use baseball_tools::{
     buy_round::Team,
-    pinch_hit::{self, ON_DECK_HELP, RAIL, Rail},
-    wait,
+    pinch_hit::{self, KEYBOARD_FOCUS, ON_DECK_HELP, RAIL, Rail},
 };
 use common::painted;
 use image::{Rgb, RgbImage};
@@ -340,10 +339,20 @@ const SF_4K_HELP: Point = (3204, 1599);
 fn each_part_reading_an_outline_of_more_than_256_colours_fails() {
     let cases = [
         (
+            &KEYBOARD_FOCUS,
+            "keyboard_focus_sf",
+            crowded(SF_4K_OUTGOING, FOCUS, &[]),
+            "outgoing focus",
+        ),
+        (
+            &ON_DECK_HELP,
+            "on_deck_help_sf",
             crowded(SF_4K_ON_DECK, POINTED, &[(SF_4K_HELP, PAPER)]),
             "On Deck outline",
         ),
         (
+            &ON_DECK_HELP,
+            "on_deck_help_sf",
             crowded(
                 SF_4K_OUTGOING,
                 BOARD,
@@ -352,14 +361,16 @@ fn each_part_reading_an_outline_of_more_than_256_colours_fails() {
             "outgoing unfocused",
         ),
     ];
-    for (image, failed) in cases {
-        assert_eq!(
-            ON_DECK_HELP.first_failure(Team::Sf, &image).unwrap(),
-            Some(failed)
-        );
+    for (check, name, image, failed) in cases {
+        assert_eq!(check.first_failure(Team::Sf, &image).unwrap(), Some(failed));
         let scratch = common::built();
         let reject = common::save(scratch.path(), "reject.png", &image);
-        common::grades("pinch_hit.on_deck_help_sf", &reject, "reject", Some(failed));
+        common::grades(
+            &format!("pinch_hit.{name}"),
+            &reject,
+            "reject",
+            Some(failed),
+        );
     }
 }
 
@@ -368,8 +379,7 @@ const NY_4K_OUTGOING: (Point, Point) = ((2264, 1010), (2280, 1070));
 const NY_4K_BACK_FILL: Point = (3308, 2004);
 
 /// The first frame grabbed after Options can still show more than 256 colours of hand
-/// art inside NY's 3840 × 2160 outgoing outline, as evidence
-/// `baseball-native-pinch-hit-uwmgllpf` did. That outline is not drawn yet, so the
+/// art inside NY's 3840 × 2160 outgoing outline. That outline is not drawn yet, so the
 /// wait keeps grabbing and passes on the drawn rail (#155).
 #[test]
 fn a_rail_wait_keeps_grabbing_past_an_outline_of_more_than_256_colours() {
@@ -396,22 +406,17 @@ fn a_rail_wait_keeps_grabbing_past_an_outline_of_more_than_256_colours() {
 }
 
 /// A rail that never draws its outline times out naming the part it failed, and keeps
-/// the last frame. [`pinch_hit::capture`] waits [`wait::TIMEOUT`]; this reads each frame as
-/// it does, with a shorter wait.
+/// the last frame. The route's [`pinch_hit::capture`] waits 12 s; this waits less.
 #[test]
 fn a_rail_wait_on_outlines_of_more_than_256_colours_times_out_naming_the_part() {
     let crowded = crowded(NY_4K_OUTGOING, GOLD, &[(NY_4K_BACK_FILL, PANEL)]);
     let scratch = tempfile::tempdir().unwrap();
     let path = scratch.path().join("rail.png");
-    let error = wait::try_capture_until(
-        &path,
-        None,
-        false,
-        Duration::from_millis(400),
-        || Ok(crowded.clone()),
-        |image| RAIL.first_failure(Team::Ny, image),
-    )
-    .unwrap_err();
+    let error =
+        pinch_hit::capture_within(&path, &RAIL, Team::Ny, Duration::from_millis(400), || {
+            Ok(crowded.clone())
+        })
+        .unwrap_err();
     assert_eq!(
         error.to_string(),
         format!(
