@@ -135,8 +135,8 @@ fn named_repository_paths_exist_or_are_pinned() {
 #[test]
 fn named_paths_are_cut_at_their_ends() {
     assert_eq!(
-        named("see `scripts/check`, tools/src/run.rs:42 and src/seat/."),
-        ["scripts/check", "tools/src/run.rs", "src/seat/"]
+        named("see `scripts/check`, tools/src/run.rs:42 and src/tabletop/."),
+        ["scripts/check", "tools/src/run.rs", "src/tabletop/"]
     );
     assert!(named("scripts/native_*.py and docs/<page>.md and tests/").is_empty());
     assert!(named("art/x.png, unfolded-tabletop/src/lib.rs, my_tools/x").is_empty());
