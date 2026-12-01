@@ -7,6 +7,8 @@
 //! game_one_save_captures -- --ignored --nocapture` reads every PNG in the
 //! regulation clients (`regulation/WxH`), the Save clients (`CASE/WxH`) and the fresh
 //! desktop under each evidence directory, and prints lines starting `R `.
+mod common;
+
 use baseball_tools::{
     buy_round::Team,
     checks::GOLD,
@@ -15,12 +17,9 @@ use baseball_tools::{
     },
     stadium::{action_span, check_park, geometry},
 };
+use common::verdict;
 use image::RgbImage;
 use std::path::{Path, PathBuf};
-
-fn verdict(result: anyhow::Result<()>) -> String {
-    result.map_or_else(|error| error.to_string(), |()| "ok".to_owned())
-}
 
 fn pngs(directory: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(directory)

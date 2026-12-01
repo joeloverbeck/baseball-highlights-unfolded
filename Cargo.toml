@@ -66,5 +66,30 @@ opt-level = 3
 [profile.dev.package.unfolded-dev-tools]
 opt-level = 3
 
+# Every wait keeps its last frame as a PNG. Unoptimised, png's adaptive filter took
+# about 1.4 s to encode a 3840 x 2160 capture against Pillow's 0.4 s, which carried
+# the full game-one route past its wrapper's deadline (#128). The game links these
+# crates too, for decoding images.
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.adler2]
+opt-level = 3
+
+[profile.dev.package.simd-adler32]
+opt-level = 3
+
 [patch.crates-io]
 wgpu-hal = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "9665cae14ee26d93730179c489cbe646d163c7a5" }

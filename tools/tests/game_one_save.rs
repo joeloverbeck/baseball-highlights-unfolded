@@ -9,7 +9,7 @@ mod common;
 use baseball_tools::game_one::{
     ExtraDesk, check_save_projections, extra_outlined, read_save_checkpoint, regulation_hand,
 };
-use common::{built, grade, save};
+use common::{built, fill, grade, save, verdict};
 use image::{Rgb, RgbImage};
 use std::fs;
 
@@ -21,19 +21,6 @@ const FRAME: Rgb<u8> = Rgb([81, 107, 101]);
 const HELP: Rgb<u8> = Rgb([248, 238, 217]);
 const DISABLED: Rgb<u8> = Rgb([38, 58, 61]);
 const DESK_GOLD: Rgb<u8> = Rgb([255, 197, 125]);
-
-fn fill(
-    image: &mut RgbImage,
-    (left, top): (u32, u32),
-    (right, bottom): (u32, u32),
-    colour: Rgb<u8>,
-) {
-    for y in top..bottom {
-        for x in left..right {
-            image.put_pixel(x, y, colour);
-        }
-    }
-}
 
 /// Paint `(left, top)..(right, bottom)` with more than 50 colours.
 fn noise(image: &mut RgbImage, (left, top): (u32, u32), (right, bottom): (u32, u32)) {
@@ -353,10 +340,7 @@ fn save_projections_need_each_card_and_no_ink_below_it() {
         }
         image
     };
-    let verdict = |image: &RgbImage| {
-        check_save_projections(image, 745.0)
-            .map_or_else(|error| error.to_string(), |()| "ok".into())
-    };
+    let verdict = |image: &RgbImage| verdict(check_save_projections(image, 745.0));
     assert_eq!(verdict(&card()), "ok");
     let mut missing = card();
     fill(&mut missing, (856, 262), (857, 400), BOARD);
@@ -387,9 +371,7 @@ fn save_projections_need_each_card_and_no_ink_below_it() {
 fn a_replay_needs_a_complete_distinct_manager_checkpoint() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
-    let message = |glove| {
-        read_save_checkpoint(root, glove).map_or_else(|error| error.to_string(), |_| "ok".into())
-    };
+    let message = |glove| verdict(read_save_checkpoint(root, glove).map(drop));
     let missing = format!("Missing completed manager evidence in {}", root.display());
     let incomplete = format!("Incomplete manager checkpoint in {}", root.display());
     assert_eq!(message(false), missing);

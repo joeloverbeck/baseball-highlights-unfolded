@@ -17,7 +17,7 @@ use crate::{
     seat::{Target, Transcript, truthy},
     source,
     stadium::SIZES,
-    wait::{self, TIMEOUT, wait_for},
+    wait::{self, TIMEOUT},
 };
 use anyhow::{Context, Result, ensure};
 use image::RgbImage;
@@ -382,9 +382,7 @@ fn desktop_choice(
         rail.pinch_hit
     };
     desktop.click(action, 1)?;
-    wait_for("desktop PH matches the manager save", TIMEOUT, || {
-        Ok((fs::read(&save)? == expected).then_some(()))
-    })
+    wait::for_save(&save, expected, "desktop PH matches the manager save")
 }
 
 type Point = (i64, i64);

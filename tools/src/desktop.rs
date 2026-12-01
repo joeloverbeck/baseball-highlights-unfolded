@@ -492,7 +492,11 @@ impl Desktop {
         parts: &[Part],
     ) -> Result<RgbImage> {
         use std::os::unix::process::ExitStatusExt;
+        // Python grabbed the frame, then polled the game in its check. Its root-window
+        // grab could not fail once the game had gone; a window grab can, so the poll
+        // decides first whatever the grab returned.
         let grab = || {
+            let frame = grab(&self.connection, self.window, size);
             if let Completion::Exited(status) = self.game.wait(Duration::ZERO)? {
                 // Python's `poll()`: the exit code, or minus the signal.
                 let code = status.code().or(status.signal().map(|signal| -signal));
@@ -502,7 +506,7 @@ impl Desktop {
                     self.log.display()
                 );
             }
-            grab(&self.connection, self.window, size)
+            frame
         };
         wait::capture_when(path, parts, None, false, TIMEOUT, grab)
     }

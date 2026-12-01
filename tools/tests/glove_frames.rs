@@ -11,7 +11,7 @@
 //! and (313, 326).
 mod common;
 
-use common::{built, grade, save};
+use common::{built, fill, grade, save};
 use image::{Rgb, RgbImage};
 use std::path::Path;
 
@@ -22,19 +22,6 @@ const PANEL: Rgb<u8> = Rgb([32, 56, 62]);
 const FRAME: Rgb<u8> = Rgb([81, 107, 101]);
 const FOCUS: Rgb<u8> = Rgb([255, 242, 205]);
 const HELP: Rgb<u8> = Rgb([248, 238, 217]);
-
-fn fill(
-    image: &mut RgbImage,
-    (left, top): (u32, u32),
-    (right, bottom): (u32, u32),
-    colour: Rgb<u8>,
-) {
-    for y in top..bottom {
-        for x in left..right {
-            image.put_pixel(x, y, colour);
-        }
-    }
-}
 
 /// A resolved desk: the board, both face borders, a rendered park and no outcome
 /// cards.

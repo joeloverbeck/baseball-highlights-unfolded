@@ -14,7 +14,7 @@ use crate::{
     seat::{self, Target, Transcript, truthy},
     source::{Executable, evidence_directory},
     stadium::SIZES,
-    wait::{TIMEOUT, wait_for},
+    wait,
 };
 use anyhow::{Context, Result, ensure};
 use image::RgbImage;
@@ -304,11 +304,7 @@ impl Decision {
             );
             Ok(frame)
         };
-        let settled = |description: &str| {
-            wait_for(description, TIMEOUT, || {
-                Ok((fs::read(&save)? == expected).then_some(()))
-            })
-        };
+        let settled = |description: &str| wait::for_save(&save, expected, description);
 
         let mut selected = BTreeSet::new();
         let initial = check_rows(&selected, "pending")?;
