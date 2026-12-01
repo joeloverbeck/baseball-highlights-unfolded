@@ -10,7 +10,6 @@
 use crate::{
     buy_round::{self, Chooser, Click, Inputs, Replay, Run, Team, Wording, at, last, list},
     buy_round::{plain, position, quit_all, text},
-    checks::GOLD as SCOREBOOK_GOLD,
     checks::{Bounds, CONTROL_PAPER as SCOREBOOK_PAPER, Part, design_point, first_failure},
     checks::{more_colours_than, pixel, round, same_within},
     desktop::{Desktop, GAME_SIZE},
@@ -1756,6 +1755,43 @@ pub fn tied_regulation(run: &Run, root: &Path, home_reserves: bool) -> Result<Ve
     Ok(fs::read(&save)?)
 }
 
+/// Both seats on one save: a new case directory `root` with its `managers.json` and
+/// the `seats.jsonl` both seats write.
+struct Table<'a> {
+    run: &'a Run<'a>,
+    root: PathBuf,
+    save: PathBuf,
+    transcript: Transcript,
+}
+
+impl<'a> Table<'a> {
+    /// Create `root`, its save holding `position`.
+    fn create(run: &'a Run<'a>, root: &Path, position: &[u8]) -> Result<Self> {
+        fs::create_dir(root)?;
+        let save = root.join("managers.json");
+        fs::write(&save, position)?;
+        let transcript = Transcript::create(&root.join("seats.jsonl"))?;
+        let root = root.to_owned();
+        Ok(Self {
+            run,
+            root,
+            save,
+            transcript,
+        })
+    }
+
+    /// `team`'s seat, its log `<team>-agent.log` under `root`.
+    fn open(&self, team: &str) -> Result<ManagerSeat> {
+        let Self { run, root, .. } = self;
+        run.open_seat_in(&[], &self.transcript, root, &self.save, team)
+    }
+
+    /// SF's seat, then NY's.
+    fn both(&self) -> Result<[ManagerSeat; 2]> {
+        Ok([self.open("sf")?, self.open("ny")?])
+    }
+}
+
 /// `case`'s Visitor Save from `pending` through both seats under `root`: privacy, the
 /// read-only piles, the exact On Deck reading, the Glove target when there is one,
 /// the runs, wins and prompt both seats see, and reopening. Returns the save at the
@@ -1766,15 +1802,10 @@ pub fn visitor_save_managers(
     pending: &[u8],
     case: &SaveCase,
 ) -> Result<Checkpoint> {
-    fs::create_dir(root)?;
-    let save = root.join("managers.json");
-    fs::write(&save, pending)?;
-    let transcript = Transcript::create(&root.join("seats.jsonl"))?;
-    let open = |team: &str| run.open_seat_in(&[], &transcript, root, &save, team);
-    let mut seats = vec![open("sf")?, open("ny")?];
-    let [sf, ny] = seats.as_mut_slice() else {
-        unreachable!("two seats were opened");
-    };
+    let table = Table::create(run, root, pending)?;
+    let save = table.save.clone();
+    let mut seats = table.both()?;
+    let [sf, ny] = &mut seats;
     let visitor = at(&sf.observe()?, "/observation")?.clone();
     let home = at(&ny.observe()?, "/observation")?.clone();
     // Python's `.get`: a missing or null face is None.
@@ -1853,13 +1884,13 @@ pub fn visitor_save_managers(
         )?;
     }
     let committed = fs::read(&save)?;
-    let mut reopened = open("sf")?;
+    let mut reopened = table.open("sf")?;
     ensure!(
         *at(&reopened.observe()?, "/observation")? == result && fs::read(&save)? == committed,
         "Reopening must keep the final result and save bytes"
     );
     reopened.quit()?;
-    quit_all(seats)?;
+    quit_all(seats.into())?;
     Ok(Checkpoint {
         pending: pending.to_vec(),
         glove,
@@ -1912,8 +1943,9 @@ fn check_tie(
     Ok(())
 }
 
-/// A Visitor Save's manager checkpoint: the save before the Save, the save at its
-/// Glove target when the Save leaves one, and the committed save.
+/// A manager checkpoint: the save the desktop starts from, the save at a Visitor
+/// Save's Glove target when the Save leaves one, and the committed save. For a
+/// Visitor Save it starts before the Save; for the first extra pair, at the reveal.
 pub struct Checkpoint {
     pub pending: Vec<u8>,
     pub glove: Option<Vec<u8>>,
@@ -2024,18 +2056,7 @@ fn visitor_save_desktop(
     let next = checkpoint.glove.as_ref().unwrap_or(committed);
     wait::for_save(&save, next, case.source.choice())?;
     if let Some(glove) = &checkpoint.glove {
-        let image = window.capture("glove-pending", SAVE_GLOVE_PENDING)?;
-        check_save_projections(&image, 745.0)?;
-        window
-            .desktop
-            .click(HitBox::BOTH[1].point(size, false), 1)?;
-        window.capture("glove-selected", SAVE_GLOVE_SELECTED)?;
-        ensure!(
-            fs::read(&save)? == *glove,
-            "Selecting a Save target changed the save"
-        );
-        window.desktop.click(at(1702.0, 720.0), 1)?;
-        wait::for_save(&save, committed, "Use Glove")?;
+        SAVE_GLOVE.choose(&window, &save, glove, committed)?;
     }
     capture_result(&window, "visitor", Team::Sf, &save, case, committed)?;
     drop(window);
@@ -2168,129 +2189,145 @@ fn extra_inning_managers(run: &Run, root: &Path) -> Result<()> {
         );
         sf.quit()?;
     }
-    let before_commit = fs::read(&tied)?;
-    let (mut expected, mut glove_route) = (None, None);
-    for source in ["hand", "on-deck", "lineup"] {
-        let case = root.join(source);
-        fs::create_dir(&case)?;
-        let save = case.join("managers.json");
-        fs::write(&save, &before_commit)?;
-        let transcript = Transcript::create(&case.join("seats.jsonl"))?;
-        let open = |team| run.open_seat_in(&[], &transcript, &case, &save, team);
-        let mut seats = vec![open("sf")?, open("ny")?];
-        let [sf, ny] = seats.as_mut_slice() else {
-            unreachable!("two seats were opened");
-        };
-        let before = sf.observe()?;
-        activate(ny, Target::Component("inspect-ST-059"))?;
-        if source != "hand" {
-            activate(ny, Target::Component("pinch-hit-options"))?;
-        }
-        ensure!(
-            sf.observe()? == before && fs::read(&save)? == before_commit,
-            "Inspecting a private choice changed the other seat or save"
-        );
-        let choice = match source {
-            "hand" => "commit-extra-ST-059".to_owned(),
-            _ => format!("pinch-hit-{source}"),
-        };
-        let waiting = activate(ny, Target::Choice(&choice))?;
-        ensure!(
-            at(&waiting, "/observation/decision")?.is_null()
-                && names(&waiting, "choice")?.is_empty(),
-            "NY must wait after sealing its commitment"
-        );
-        let outstanding = sf.observe()?;
-        let view = at(&outstanding, "/observation")?;
-        ensure!(
-            *at(view, "/extra_commitments")? == json!([false, true])
-                && !at(view, "/field")?
-                    .as_object()
-                    .context("The seat reported a field that is not an object")?
-                    .contains_key("extra_pair"),
-            "SF saw a card before sealing its own choice"
-        );
-        let expected = expected.get_or_insert_with(|| outstanding.clone());
-        ensure!(
-            outstanding == *expected,
-            "{source} changed the complete SF observation"
-        );
-        let sealed = fs::read(&save)?;
-        quit_all(seats)?;
+    let tied = fs::read(&tied)?;
+    let (_, sf, expected) = seal(run, root, &tied, Sealed::Hand, None)?;
+    sf.quit()?;
+    let (table, mut sf, _) = seal(run, root, &tied, Sealed::OnDeck, Some(&expected))?;
+    activate(&mut sf, Target::Component("inspect-ST-009"))?;
+    let revealed = activate(&mut sf, Target::Choice("commit-extra-ST-009"))?;
+    ensure!(
+        at(&revealed, "/observation/decision")?.is_null() && names(&revealed, "choice")?.is_empty(),
+        "SF cannot select NY's Glove target"
+    );
+    let pending = fs::read(&table.save)?;
+    sf.quit()?;
 
-        let mut sf = open("sf")?;
-        ensure!(
-            sf.observe()? == outstanding && fs::read(&save)? == sealed,
-            "Reopening after {source} changed the outstanding seat or save"
-        );
-        if source != "on-deck" {
-            sf.quit()?;
-            continue;
-        }
-        activate(&mut sf, Target::Component("inspect-ST-009"))?;
-        let revealed = activate(&mut sf, Target::Choice("commit-extra-ST-009"))?;
-        ensure!(
-            at(&revealed, "/observation/decision")?.is_null()
-                && names(&revealed, "choice")?.is_empty(),
-            "SF cannot select NY's Glove target"
-        );
-        let pending = fs::read(&save)?;
-        sf.quit()?;
-
-        let mut ny = open("ny")?;
-        let view = at(&ny.observe()?, "/observation")?.clone();
-        let decision = at(&view, "/decision")?;
-        let [batter, defender] = list(&view, "/field/extra_pair")?.as_slice() else {
-            bail!("The seat reported an extra pair that is not two cards");
-        };
-        let aimed = || -> Result<bool> {
-            let targets = list(decision, "/targets")?;
-            Ok(targets.len() == 2
-                && targets
-                    .iter()
-                    .try_fold(true, |all, target| -> Result<bool> {
-                        Ok(all && at(target, "/target/card")? == batter)
-                    })?)
-        };
-        ensure!(
-            *at(batter, "/identity")? == "ST-009"
-                && *at(defender, "/identity")? == "ST-050"
-                && *at(decision, "/decision")? == "glove"
-                && aimed()?,
-            "NY must choose between SF's two revealed singles"
-        );
-        for (role, card) in [("defender", defender), ("batter", batter)] {
-            let component = format!("inspect-glove-{role}");
-            let inspected = activate(&mut ny, Target::Component(&component))?;
-            let reading = at(&inspected, "/table/glove_inspection")?;
-            ensure!(
-                truthy(reading) && at(reading, "/card")? == card && fs::read(&save)? == pending,
-                "Wrong card or changed save for {role} inspection"
-            );
-        }
-        activate(&mut ny, Target::Component("glove-hit-box-1"))?;
-        let result = activate(&mut ny, Target::Choice("commit-glove-target"))?;
-        ensure!(
-            each(at(&result, "/observation")?, "/field/diamonds", "/score")? == json!([3, 2]),
-            "SF must win 3–2 after NY cancels the first single"
-        );
-        ny.quit()?;
-        glove_route = Some((pending, fs::read(&save)?));
-    }
-    let Some((pending, committed)) = glove_route else {
-        unreachable!("the On Deck source runs the Glove route");
+    let mut ny = table.open("ny")?;
+    let view = at(&ny.observe()?, "/observation")?.clone();
+    let decision = at(&view, "/decision")?;
+    let [batter, defender] = list(&view, "/field/extra_pair")?.as_slice() else {
+        bail!("The seat reported an extra pair that is not two cards");
     };
+    let aimed = || -> Result<bool> {
+        let targets = list(decision, "/targets")?;
+        Ok(targets.len() == 2
+            && targets
+                .iter()
+                .try_fold(true, |all, target| -> Result<bool> {
+                    Ok(all && at(target, "/target/card")? == batter)
+                })?)
+    };
+    ensure!(
+        *at(batter, "/identity")? == "ST-009"
+            && *at(defender, "/identity")? == "ST-050"
+            && *at(decision, "/decision")? == "glove"
+            && aimed()?,
+        "NY must choose between SF's two revealed singles"
+    );
+    for (role, card) in [("defender", defender), ("batter", batter)] {
+        let component = format!("inspect-glove-{role}");
+        let inspected = activate(&mut ny, Target::Component(&component))?;
+        let reading = at(&inspected, "/table/glove_inspection")?;
+        ensure!(
+            truthy(reading) && at(reading, "/card")? == card && fs::read(&table.save)? == pending,
+            "Wrong card or changed save for {role} inspection"
+        );
+    }
+    activate(&mut ny, Target::Component("glove-hit-box-1"))?;
+    let result = activate(&mut ny, Target::Choice("commit-glove-target"))?;
+    ensure!(
+        each(at(&result, "/observation")?, "/field/diamonds", "/score")? == json!([3, 2]),
+        "SF must win 3–2 after NY cancels the first single"
+    );
+    ny.quit()?;
+    let committed = fs::read(&table.save)?;
+    let (_, sf, _) = seal(run, root, &tied, Sealed::Lineup, Some(&expected))?;
+    sf.quit()?;
     // The checkpoint is complete after the three privacy comparisons and the Glove route.
     fs::write(root.join("managers.json"), &committed)?;
-    let glove = None;
     write_save_checkpoint(
         root,
         &Checkpoint {
             pending,
-            glove,
+            glove: None,
             committed,
         },
     )
+}
+
+/// Where NY's sealed ST-059 comes from: the hand, or a pinch hit from On Deck or the
+/// Lineup. Python's `source`, which names its case directory.
+#[derive(Clone, Copy, PartialEq)]
+enum Sealed {
+    Hand,
+    OnDeck,
+    Lineup,
+}
+
+impl Sealed {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Hand => "hand",
+            Self::OnDeck => "on-deck",
+            Self::Lineup => "lineup",
+        }
+    }
+}
+
+/// NY seals ST-059 from `source` on a copy of `tied` in `root/<source>` while SF
+/// waits, and SF's complete reply equals `expected` when given. Returns the case's
+/// table, SF reopened on the sealed save, and that reply.
+fn seal<'a>(
+    run: &'a Run,
+    root: &Path,
+    tied: &[u8],
+    source: Sealed,
+    expected: Option<&Value>,
+) -> Result<(Table<'a>, ManagerSeat, Value)> {
+    let name = source.name();
+    let table = Table::create(run, &root.join(name), tied)?;
+    let mut seats = table.both()?;
+    let [sf, ny] = &mut seats;
+    let before = sf.observe()?;
+    activate(ny, Target::Component("inspect-ST-059"))?;
+    if source != Sealed::Hand {
+        activate(ny, Target::Component("pinch-hit-options"))?;
+    }
+    ensure!(
+        sf.observe()? == before && fs::read(&table.save)? == tied,
+        "Inspecting a private choice changed the other seat or save"
+    );
+    let choice = match source {
+        Sealed::Hand => "commit-extra-ST-059".to_owned(),
+        _ => format!("pinch-hit-{name}"),
+    };
+    let waiting = activate(ny, Target::Choice(&choice))?;
+    ensure!(
+        at(&waiting, "/observation/decision")?.is_null() && names(&waiting, "choice")?.is_empty(),
+        "NY must wait after sealing its commitment"
+    );
+    let outstanding = sf.observe()?;
+    let view = at(&outstanding, "/observation")?;
+    ensure!(
+        *at(view, "/extra_commitments")? == json!([false, true])
+            && !at(view, "/field")?
+                .as_object()
+                .context("The seat reported a field that is not an object")?
+                .contains_key("extra_pair"),
+        "SF saw a card before sealing its own choice"
+    );
+    ensure!(
+        expected.is_none_or(|expected| outstanding == *expected),
+        "{name} changed the complete SF observation"
+    );
+    let sealed = fs::read(&table.save)?;
+    quit_all(seats.into())?;
+    let mut sf = table.open("sf")?;
+    ensure!(
+        sf.observe()? == outstanding && fs::read(&table.save)? == sealed,
+        "Reopening after {name} changed the outstanding seat or save"
+    );
+    Ok((table, sf, outstanding))
 }
 
 /// The checkpoint's reveal on the desktop at `size` under `root`: SF only observes
@@ -2314,18 +2351,7 @@ fn extra_inning_desktop(run: &Run, root: &Path, size: (u32, u32), checkpoint: &P
     );
     drop(window);
     let window = open(Team::Ny)?;
-    let frame = window.capture("home-glove", EXTRA_GLOVE_PENDING)?;
-    check_save_projections(&frame, 779.0)?;
-    window
-        .desktop
-        .click(HitBox::BOTH[0].point(size, false), 1)?;
-    window.capture("home-glove-selected", EXTRA_GLOVE_SELECTED)?;
-    ensure!(
-        fs::read(&save)? == pending,
-        "Glove selection changed the save before confirmation"
-    );
-    window.desktop.click(design_point(size, 1310.0, 803.0), 1)?;
-    wait::for_save(&save, &committed, "the manager's settled extra-inning save")?;
+    EXTRA_GLOVE.choose(&window, &save, &pending, &committed)?;
     window.capture("settled-scorebook", EXTRA_SETTLED)?;
     Ok(())
 }
@@ -2471,33 +2497,100 @@ pub const SAVE_SOURCES: &[Part] = review!(|image| {
 /// `on-deck-help`: help paper beside the hovered On Deck source.
 pub const SAVE_ON_DECK_HELP: &[Part] =
     review!(|image| glove::study_pixel(image, 1700.0, 843.0) == Some(PAPER));
+/// The match-study rows of the Glove actions: Python's `action_y` on the Visitor
+/// Save's desk and on the first extra pair's.
+const SAVE_ACTION_ROW: u16 = 736;
+const EXTRA_ACTION_ROW: u16 = 803;
+
+/// Python's `selection_is(image, BOX or None, action_y=ROW)`, 0 for neither box.
+fn targets<const ROW: u16, const BOX: usize>(image: &RgbImage) -> bool {
+    let selected = BOX.checked_sub(1).map(|index| HitBox::BOTH[index]);
+    glove::selection_at(image, selected, f64::from(ROW))
+}
+
+/// The final Scorebook's paper at match-study (1142, 363).
+fn final_scorebook(image: &RgbImage) -> bool {
+    glove::study_pixel(image, 1142.0, 363.0) == Some(SCOREBOOK_PAPER)
+}
+
 /// `glove-pending`: both Save targets offered, neither selected.
-pub const SAVE_GLOVE_PENDING: &[Part] = review!(|image| glove::selection_at(image, None, 736.0));
+pub const SAVE_GLOVE_PENDING: &[Part] = review!(targets::<SAVE_ACTION_ROW, 0>);
 /// `glove-selected`: the second Save target selected.
-pub const SAVE_GLOVE_SELECTED: &[Part] =
-    review!(|image| glove::selection_at(image, Some(HitBox::BOTH[1]), 736.0));
+pub const SAVE_GLOVE_SELECTED: &[Part] = review!(targets::<SAVE_ACTION_ROW, 2>);
 /// `*-final`: the final Scorebook.
-pub const SAVE_FINAL: &[Part] =
-    review!(|image| glove::study_pixel(image, 1142.0, 363.0) == Some(SCOREBOOK_PAPER));
+pub const SAVE_FINAL: &[Part] = review!(final_scorebook);
 
 /// The extra-inning desktop's `take`: [`review!`] whose `ready` first needs the
 /// Scorebook's gold border at match-study (300, 786).
 macro_rules! scorebook {
     ($ready:expr) => {
-        review!(|image| glove::border_at(image, 300.0, 786.0, &[SCOREBOOK_GOLD]) && $ready(image))
+        review!(|image| {
+            glove::border_at(image, 300.0, 786.0, &[crate::checks::GOLD]) && $ready(image)
+        })
     };
 }
 /// `visitor-observes-joint-reveal`: SF has no Glove choices.
 pub const EXTRA_REVEAL: &[Part] = scorebook!(no_choices);
-/// `home-glove`: both singles offered, neither selected, actions at row 803.
-pub const EXTRA_GLOVE_PENDING: &[Part] =
-    scorebook!(|image| glove::selection_at(image, None, 803.0));
+/// `home-glove`: both singles offered, neither selected.
+pub const EXTRA_GLOVE_PENDING: &[Part] = scorebook!(targets::<EXTRA_ACTION_ROW, 0>);
 /// `home-glove-selected`: the first single selected.
-pub const EXTRA_GLOVE_SELECTED: &[Part] =
-    scorebook!(|image| glove::selection_at(image, Some(HitBox::BOTH[0]), 803.0));
+pub const EXTRA_GLOVE_SELECTED: &[Part] = scorebook!(targets::<EXTRA_ACTION_ROW, 1>);
 /// `settled-scorebook`: the settled Scorebook's paper.
-pub const EXTRA_SETTLED: &[Part] =
-    scorebook!(|image| glove::study_pixel(image, 1142.0, 363.0) == Some(SCOREBOOK_PAPER));
+pub const EXTRA_SETTLED: &[Part] = scorebook!(final_scorebook);
+
+/// One desk's Glove choice on the desktop, Python's Visitor Save and extra-inning
+/// steps: the pending and selected captures, the match-study row the projections
+/// end above, the target, the confirmation's match-study point, and the messages
+/// for a save the selection changed and for the wait for the settled save.
+struct GloveSteps {
+    captures: [(&'static str, &'static [Part]); 2],
+    floor: f64,
+    target: HitBox,
+    confirm: (f64, f64),
+    messages: [&'static str; 2],
+}
+
+const SAVE_GLOVE: GloveSteps = GloveSteps {
+    captures: [
+        ("glove-pending", SAVE_GLOVE_PENDING),
+        ("glove-selected", SAVE_GLOVE_SELECTED),
+    ],
+    floor: 745.0,
+    target: HitBox::BOTH[1],
+    confirm: (1702.0, 720.0),
+    messages: ["Selecting a Save target changed the save", "Use Glove"],
+};
+
+const EXTRA_GLOVE: GloveSteps = GloveSteps {
+    captures: [
+        ("home-glove", EXTRA_GLOVE_PENDING),
+        ("home-glove-selected", EXTRA_GLOVE_SELECTED),
+    ],
+    floor: 779.0,
+    target: HitBox::BOTH[0],
+    confirm: (1310.0, EXTRA_ACTION_ROW as f64),
+    messages: [
+        "Glove selection changed the save before confirmation",
+        "the manager's settled extra-inning save",
+    ],
+};
+
+impl GloveSteps {
+    /// Capture both targets and check their projections, select the target and
+    /// require that `save` still holds `held`, then confirm and wait for `settled`.
+    fn choose(&self, window: &Window, save: &Path, held: &[u8], settled: &[u8]) -> Result<()> {
+        let [(pending, unselected), (selected, chosen)] = self.captures;
+        let [changed, settling] = self.messages;
+        check_save_projections(&window.capture(pending, unselected)?, self.floor)?;
+        let point = self.target.point(window.size, false);
+        window.desktop.click(point, 1)?;
+        window.capture(selected, chosen)?;
+        ensure!(fs::read(save)? == held, "{changed}");
+        let (x, y) = self.confirm;
+        window.desktop.click(design_point(window.size, x, y), 1)?;
+        wait::for_save(save, settled, settling)
+    }
+}
 
 /// Neither Glove preview has a confirmation button in this frame. Find the bottom of
 /// each paper card at its inner left edge and look for projection ink below it, down

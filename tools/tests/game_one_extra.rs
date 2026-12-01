@@ -6,57 +6,23 @@
 //! what Python's predicates give for the same frames.
 mod common;
 
-use common::{built, fill, grade, save};
-use image::{Rgb, RgbImage};
+use common::{BOARD, GOLD, PANEL, PAPER, expect, fill};
+use image::RgbImage;
 
-const BOARD: Rgb<u8> = Rgb([21, 40, 47]);
-const PAPER: Rgb<u8> = Rgb([235, 214, 176]);
-const GOLD: Rgb<u8> = Rgb([245, 199, 122]);
-const PANEL: Rgb<u8> = Rgb([32, 56, 62]);
-const FRAME: Rgb<u8> = Rgb([81, 107, 101]);
-
-/// A 1080 × 720 regulation desk as `capture_review` waits for it: the lower board at
-/// (10, 636), both face borders at (78, 510) and (548, 510) and a rendered park,
-/// with the Scorebook's gold border at (169, 498).
+/// The shared regulation desk with the Scorebook's gold border at (169, 498), here
+/// two pixels below it.
 fn desk() -> RgbImage {
-    let mut image = RgbImage::from_pixel(1080, 720, BOARD);
-    for x in [78, 548] {
-        image.put_pixel(x, 510, FRAME);
-    }
-    for y in 143..483 {
-        for x in 22..604 {
-            image.put_pixel(x, y, Rgb([(x * 7 % 251) as u8, (y * 5 % 241) as u8, 90]));
-        }
-    }
+    let mut image = common::desk();
     image.put_pixel(169, 500, GOLD);
     image
 }
 
-/// Both singles on paper at (641, 257) and (862, 257), stroked at (737, 252) and
-/// (957, 252), their actions at row 803, (641, 508) and (862, 508), on the panel.
+/// [`desk`] with both singles offered and their actions at Python's `action_y=803`,
+/// client row 508.
 fn singles() -> RgbImage {
-    let mut image = desk();
-    for (x, stroke) in [(641, 737), (862, 957)] {
-        image.put_pixel(x, 257, PAPER);
-        image.put_pixel(stroke, 252, PAPER);
-        image.put_pixel(x, 508, PANEL);
-    }
+    let mut image = common::targets(508);
+    image.put_pixel(169, 500, GOLD);
     image
-}
-
-/// Grade `image` against `check` with `verdict`, and require that verdict, naming
-/// the part that `failed` for a rejection.
-fn expect(check: &str, image: &RgbImage, verdict: &str, failed: Option<&str>) {
-    let scratch = built();
-    let capture = save(scratch.path(), "capture.png", image);
-    let (status, stdout, _) = grade(&[check, &format!("--{verdict}"), &capture]);
-    let reason = failed.map_or(String::new(), |part| format!(" (failed: {part})"));
-    assert_eq!(
-        stdout,
-        format!("ok       {verdict} {capture}{reason}\nFrame check holds for {check}.\n"),
-        "{check}"
-    );
-    assert_eq!(status, 0, "{check}");
 }
 
 /// Without the gold border, every extra-inning capture's `ready` fails.

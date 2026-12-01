@@ -9,66 +9,17 @@ mod common;
 use baseball_tools::game_one::{
     ExtraDesk, check_save_projections, extra_outlined, read_save_checkpoint, regulation_hand,
 };
-use common::{built, fill, grade, save, verdict};
+use common::{BOARD, FRAME, GOLD, PANEL, PAPER, desk, expect, fill, noise, verdict};
 use image::{Rgb, RgbImage};
 use std::fs;
 
-const BOARD: Rgb<u8> = Rgb([21, 40, 47]);
-const PAPER: Rgb<u8> = Rgb([235, 214, 176]);
-const GOLD: Rgb<u8> = Rgb([245, 199, 122]);
-const PANEL: Rgb<u8> = Rgb([32, 56, 62]);
-const FRAME: Rgb<u8> = Rgb([81, 107, 101]);
 const HELP: Rgb<u8> = Rgb([248, 238, 217]);
 const DISABLED: Rgb<u8> = Rgb([38, 58, 61]);
 const DESK_GOLD: Rgb<u8> = Rgb([255, 197, 125]);
 
-/// Paint `(left, top)..(right, bottom)` with more than 50 colours.
-fn noise(image: &mut RgbImage, (left, top): (u32, u32), (right, bottom): (u32, u32)) {
-    for y in top..bottom {
-        for x in left..right {
-            image.put_pixel(x, y, Rgb([(x * 7 % 251) as u8, (y * 5 % 241) as u8, 90]));
-        }
-    }
-}
-
-/// A 1080 × 720 regulation desk as `capture_review` waits for it: the lower board at
-/// (10, 636), both face borders at (78, 510) and (548, 510) and a rendered park
-/// (22, 143)–(604, 483).
-fn desk() -> RgbImage {
-    let mut image = RgbImage::from_pixel(1080, 720, BOARD);
-    for x in [78, 548] {
-        image.put_pixel(x, 510, FRAME);
-    }
-    noise(&mut image, (22, 143), (604, 483));
-    image
-}
-
-/// Both Save targets on paper at (641, 257) and (862, 257), stroked at (737, 252)
-/// and (957, 252), their actions at Python's `action_y=736`, (641, 470) and
-/// (862, 470), on the panel.
+/// Both Save targets with their actions at Python's `action_y=736`, client row 470.
 fn targets() -> RgbImage {
-    let mut image = desk();
-    for (x, stroke, action) in [(641, 737, 641), (862, 957, 862)] {
-        image.put_pixel(x, 257, PAPER);
-        image.put_pixel(stroke, 252, PAPER);
-        image.put_pixel(action, 470, PANEL);
-    }
-    image
-}
-
-/// Grade `image` against `check` with `verdict` and require it, naming the part
-/// that `failed` for a rejection.
-fn expect(check: &str, image: &RgbImage, verdict: &str, failed: Option<&str>) {
-    let scratch = built();
-    let capture = save(scratch.path(), "capture.png", image);
-    let (status, stdout, _) = grade(&[check, &format!("--{verdict}"), &capture]);
-    let reason = failed.map_or(String::new(), |part| format!(" (failed: {part})"));
-    assert_eq!(
-        stdout,
-        format!("ok       {verdict} {capture}{reason}\nFrame check holds for {check}.\n"),
-        "{check}"
-    );
-    assert_eq!(status, 0, "{check}");
+    common::targets(470)
 }
 
 #[test]
