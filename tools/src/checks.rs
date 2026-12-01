@@ -18,6 +18,9 @@ pub const CONTROL_PAPER: [u8; 3] = [235, 214, 176];
 /// The panel of the completed Buy Round's matchup and of the reopened Dugouts' club
 /// panel and tiles (Python's `club_panel`).
 pub const PANEL_COLOUR: [u8; 3] = [36, 60, 64];
+/// The paper of the Dugout page's Close Dugout button and of the closed panel's
+/// Inspect Dugout buttons.
+pub const DUGOUT_PAPER: [u8; 3] = [247, 232, 204];
 
 pub struct FrameCheck {
     pub name: &'static str,

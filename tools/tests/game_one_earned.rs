@@ -7,14 +7,13 @@
 //! That Python file is readable at commit `ca9a65f`.
 mod common;
 
-use common::{FRAME, PAPER, expect, fill};
+use common::{DUGOUT_PAPER, FRAME, PAPER, expect, fill};
 use image::{Rgb, RgbImage};
 
 const SIZE: (u32, u32) = (1080, 720);
 const BOARD: Rgb<u8> = Rgb([1, 2, 3]);
 const GOLD: Rgb<u8> = Rgb([245, 199, 122]);
 const PANEL: Rgb<u8> = Rgb([36, 60, 64]);
-const DUGOUT_PAPER: Rgb<u8> = Rgb([247, 232, 204]);
 
 fn board() -> RgbImage {
     RgbImage::from_pixel(SIZE.0, SIZE.1, BOARD)
