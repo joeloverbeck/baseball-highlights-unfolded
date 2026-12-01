@@ -34,4 +34,4 @@ Once done, call the Skill tool with "code-review" to review the work.
 
 Commit your work to the branch selected at activation.
 
-When handing off a visual decision, include a copyable command for the exact tested executable and its assets and scratch save. State the shortest route from launch to the decision, naming the visible controls, the expected result, and any window size needed to judge it.
+When handing off a visual decision, give one short copyable command for the exact tested executable, its assets and a fresh save: a game-one or pinch-hit run's `open.sh` in its evidence directory, with the game's arguments, such as `EVIDENCE/open.sh --seed 2`. State the shortest route from launch to the decision, naming the visible controls, the expected result, and any window size needed to judge it.

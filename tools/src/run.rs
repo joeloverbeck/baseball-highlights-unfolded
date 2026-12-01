@@ -4,7 +4,7 @@ use crate::{
     buy_round::{FIXTURE, MODE, SIZES, TITLE, fixture},
     desktop::{self, Desktop, Launch},
     seat::{self, ManagerSeat, Transcript},
-    source::{Executable, evidence_directory},
+    source::{self, Executable, evidence_directory},
 };
 use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path, path::PathBuf};
@@ -102,6 +102,9 @@ pub fn replay_here(
     executable.record(&evidence)?;
     if let Some(manifest) = manifest {
         executable = executable.retain(&evidence)?;
+        if let Some(assets) = manifest.parent() {
+            source::write_opener(&evidence, assets)?;
+        }
         let listed =
             fs::read(manifest).with_context(|| format!("Cannot read {}", manifest.display()))?;
         fs::write(evidence.join("assets.sha256"), listed)?;

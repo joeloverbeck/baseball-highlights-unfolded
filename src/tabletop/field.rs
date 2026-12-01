@@ -32,6 +32,9 @@ pub(super) struct Layout {
     design: Vec2,
     origin: Vec2,
     scale: f32,
+    /// The opening desk is drawn: on the game-one opening, and for the read-only
+    /// Buy Row, Dugout and On Deck readings opened during pinch hit, the game-one end,
+    /// extra commitments, runner choice and the extra pair (`for_view`).
     pub(super) opening: bool,
     extra: bool,
     buy_row: bool,

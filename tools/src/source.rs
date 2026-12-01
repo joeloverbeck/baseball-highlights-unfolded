@@ -9,6 +9,7 @@ use std::{
     collections::HashSet,
     fs,
     io::{BufRead, BufReader},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -152,6 +153,31 @@ impl Executable {
             origin: self.origin.clone(),
         })
     }
+}
+
+/// Write `open.sh` beside a retained executable: it opens that game with `assets` on a
+/// fresh save inside the evidence directory, printing the save's path, and passes its
+/// arguments to the game (`--seed 2`). Given `--save FILE`, it opens that save
+/// instead. A handoff names this one short command (#104).
+pub fn write_opener(evidence: &Path, assets: &Path) -> Result<()> {
+    let assets = format!("'{}'", assets.display().to_string().replace('\'', r"'\''"));
+    let script = format!(
+        "#!/bin/sh\n\
+         # Open this run's game and card collection; arguments go to the game.\n\
+         set -eu\n\
+         here=$(cd -- \"$(dirname -- \"$0\")\" && pwd)\n\
+         game=\"$here/{RETAINED}\"\n\
+         case \" $* \" in\n\
+         *\" --save \"*) exec \"$game\" --assets {assets} \"$@\" ;;\n\
+         esac\n\
+         save=$(mktemp -d \"$here/open.XXXXXX\")/game.json\n\
+         printf 'Save %s\\n' \"$save\"\n\
+         exec \"$game\" --assets {assets} --save \"$save\" \"$@\"\n"
+    );
+    let path = evidence.join("open.sh");
+    fs::write(&path, script)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    Ok(())
 }
 
 /// Build the ordinary Ubuntu game with Cargo and return its executable. Diagnostics

@@ -9,6 +9,8 @@ mod market_transfer;
 mod revenue;
 mod shuffle;
 mod stage;
+#[cfg(test)]
+mod test_support;
 
 use baseball_highlights_unfolded::{
     CardId, Game, GloveReview, Seat,

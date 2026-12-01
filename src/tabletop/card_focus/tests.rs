@@ -1,11 +1,9 @@
 use super::*;
-use crate::tabletop::{Prints, controls::draw};
+use crate::tabletop::{controls::draw, test_support};
 use baseball_highlights_unfolded::{Game, Seat::SanFrancisco};
-use bevy::input::ButtonState;
 use std::{fs, path::Path};
 
-/// The seed-2 opening drawn for SF with a hand card selected and the Buy Row
-/// open. Image handles suffice for keyboard dispatch, with no renderer or art.
+/// The seed-2 opening drawn for SF with a hand card selected and the Buy Row open.
 fn opening_buy_row(path: &Path) -> (App, Entity) {
     let game = Game::open_game_one(path, Some(2)).unwrap();
     let view = game.observe(SanFrancisco);
@@ -13,45 +11,22 @@ fn opening_buy_row(path: &Path) -> (App, Entity) {
     let faces = hand
         .iter()
         .map(|card| card.identity)
-        .chain(view.offers.iter().map(|offer| offer.player.card.identity))
-        .map(|identity| (identity, Handle::default()))
-        .collect();
+        .chain(view.offers.iter().map(|offer| offer.player.card.identity));
     let selected = Target::new(&view, Source::Hand(0, hand[0]));
-    let mut app = App::new();
-    app.insert_resource(Session {
-        game,
-        seat: SanFrancisco,
-    })
-    .insert_resource(Prints { faces, ..default() })
-    .insert_resource(Interface {
+    let (mut app, window) = test_support::tabletop(game, SanFrancisco, faces);
+    app.insert_resource(Interface {
         opening_card: Some(selected),
         selection: Some(Selection::BuyRow),
         ..default()
     })
-    .init_resource::<Time>()
-    .init_resource::<Interaction>()
-    .add_message::<KeyboardInput>()
-    .add_message::<KeyboardFocusLost>()
     .add_systems(Update, (draw, interact).chain());
-    let window = app
-        .world_mut()
-        .spawn((Window::default(), PrimaryWindow))
-        .id();
     app.update();
     (app, window)
 }
 
+/// Press `key_code` and update once.
 fn press(app: &mut App, window: Entity, key_code: KeyCode, logical_key: Key) {
-    app.world_mut()
-        .write_message(KeyboardInput {
-            key_code,
-            logical_key,
-            state: ButtonState::Pressed,
-            text: None,
-            repeat: false,
-            window,
-        })
-        .unwrap();
+    test_support::press(app, window, key_code, logical_key);
     app.update();
 }
 
