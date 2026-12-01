@@ -193,6 +193,53 @@ fn without_a_display_the_stadium_names_its_evidence_and_says_how_to_launch() {
     );
 }
 
+/// Game one runs only `--opening` in Rust so far; the wrapper sends other cases to
+/// Python.
+#[test]
+fn game_one_takes_the_python_routes_opening_flags() {
+    assert!(refuse(&["game-one"]).contains("--opening"));
+    assert!(
+        refuse(&["game-one", "--opening", "--size", "1080x721"])
+            .contains("invalid value '1080x721' for '--size <SIZE>'")
+    );
+    assert!(
+        refuse(&["game-one", "--opening", "--save-case", "tie"])
+            .contains("unexpected argument '--save-case'")
+    );
+    let repeated = refuse(&[
+        "game-one",
+        "--opening",
+        "--size",
+        "1080x720",
+        "--size",
+        "3440x1440",
+        "--replay-from",
+        "x",
+    ]);
+    assert!(
+        repeated
+            .contains("Repeat --size only with --opening or --save-case, without --replay-from"),
+        "{repeated}"
+    );
+}
+
+/// A repeated size counts once, so it is no repeat, and the route goes on to look
+/// for its display.
+#[test]
+fn without_a_display_game_one_says_how_to_launch() {
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args(["game-one", "--opening", "--replay-from", "x"])
+        .args(["--size", "1080x720", "--size", "1080x720"])
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Launch through scripts/native-buy-round --game-one to start the isolated display.\n"
+    );
+}
+
 #[test]
 fn an_unknown_route_is_refused() {
     assert!(refuse(&["--game-one"]).contains("unexpected argument '--game-one'"));

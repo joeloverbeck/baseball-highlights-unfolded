@@ -39,11 +39,17 @@ elif [ "${1-}" = --game-one ]; then
     script=scripts/native_game_one.py
     screen=4096x2304x24
     deadline=15m
+    opening=
     for argument do
         case "$argument" in
             --long-extra-inning|--long-extra-inning=*) screen=8192x2304x24 ;;
+            --opening) opening=1 ;;
         esac
     done
+    if [ -n "$opening" ]; then
+        # The Rust harness (#127) replaces scripts/native_game_one.py's opening case here.
+        rust game-one 4096x2304 "$@"
+    fi
 elif [ "${1-}" = --signing ]; then
     shift
     # The Rust harness (#121) replaces scripts/native_signing.py's route here.
