@@ -293,3 +293,35 @@ fn without_a_display_the_default_buy_round_says_how_to_launch() {
         "Launch through scripts/native-buy-round to start the isolated display.\n"
     );
 }
+
+#[test]
+fn runner_targets_takes_only_the_python_routes_flags() {
+    assert!(
+        refuse(&["runner-targets", "--size", "1080x720"]).contains("unexpected argument '--size'")
+    );
+    assert!(refuse(&["runner-targets", "--assets"]).contains("a value is required for '--assets"));
+    assert!(
+        refuse(&["runner-targets", "--keyboard-only", "extra"])
+            .contains("unexpected argument 'extra'")
+    );
+}
+
+/// Python checks the display first, with or without `--keyboard-only`.
+#[test]
+fn without_a_display_runner_targets_says_how_to_launch() {
+    for keyboard in [&[][..], &["--keyboard-only"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+            .args(["runner-targets", "--executable", "/bin/true"])
+            .args(keyboard)
+            .env_remove("DISPLAY")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            "Launch through scripts/native-buy-round --runner-targets to start the isolated \
+             display.\n"
+        );
+    }
+}

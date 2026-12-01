@@ -21,7 +21,7 @@ pub struct FrameCheck {
 }
 
 pub const REGISTRY: &[FrameCheck] = {
-    use crate::{game_one, glove, stadium};
+    use crate::{game_one, glove, runner_targets, stadium};
     &[
         FrameCheck {
             name: "order.chooser_ready",
@@ -339,6 +339,36 @@ pub const REGISTRY: &[FrameCheck] = {
             name: "game_one.buy_help_shown",
             python: "native_game_one.replay_desktop: settled_buy_help(…, bool)",
             parts: game_one::BUY_HELP_SHOWN,
+        },
+        FrameCheck {
+            name: "runner_targets.one_clear",
+            python: "native_runner_targets.desktop_result's visible: one base, none selected",
+            parts: runner_targets::ONE_CLEAR,
+        },
+        FrameCheck {
+            name: "runner_targets.one_first",
+            python: "native_runner_targets.desktop_result's visible: one base, first selected",
+            parts: runner_targets::ONE_FIRST,
+        },
+        FrameCheck {
+            name: "runner_targets.two_clear",
+            python: "native_runner_targets.desktop_result's visible: two bases, none selected",
+            parts: runner_targets::TWO_CLEAR,
+        },
+        FrameCheck {
+            name: "runner_targets.two_first",
+            python: "native_runner_targets.desktop_result's visible: two bases, first selected",
+            parts: runner_targets::TWO_FIRST,
+        },
+        FrameCheck {
+            name: "runner_targets.two_second",
+            python: "native_runner_targets.desktop_result's visible: two bases, second selected",
+            parts: runner_targets::TWO_SECOND,
+        },
+        FrameCheck {
+            name: "runner_targets.two_both",
+            python: "native_runner_targets.desktop_result's visible: two bases, both selected",
+            parts: runner_targets::TWO_BOTH,
         },
     ]
 };

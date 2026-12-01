@@ -24,7 +24,6 @@ scripts/native_glove.py
 scripts/native_market.py
 scripts/native_pinch_hit.py
 scripts/native_purchase_order.py
-scripts/native_runner_targets.py
 scripts/native_signing.py
 scripts/native_stadium.py'
 

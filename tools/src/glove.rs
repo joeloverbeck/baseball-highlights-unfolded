@@ -32,8 +32,9 @@ const LAUNCHER: &str = "scripts/native-glove";
 const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 const COMMIT: &str = "commit-glove-target";
 
-/// The Glove outcome cards' paper.
-const OUTCOME_PAPER: [u8; 3] = [235, 214, 176];
+/// The Glove outcome cards' paper: Python's `native_glove.PAPER`, which the runner
+/// rows share.
+pub const OUTCOME_PAPER: [u8; 3] = [235, 214, 176];
 const PANEL: [u8; 3] = [32, 56, 62];
 const FRAME: [u8; 3] = [81, 107, 101];
 const FOCUS: [u8; 3] = [255, 242, 205];
