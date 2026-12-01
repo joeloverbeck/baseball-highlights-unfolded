@@ -403,6 +403,66 @@ pub const REGISTRY: &[FrameCheck] = {
             parts: game_one::EXTRA_SETTLED,
         },
         FrameCheck {
+            name: "game_one.extra_ticket_ready",
+            python: "native_game_one.extra_ticket_ready",
+            parts: game_one::EXTRA_TICKET_READY,
+        },
+        FrameCheck {
+            name: "game_one.blind_pinch_hit",
+            python: "native_game_one.late_extra_desktop: capture(\"blind-pinch-hit\", …)",
+            parts: game_one::BLIND_PINCH_HIT,
+        },
+        FrameCheck {
+            name: "game_one.recycle_in_progress",
+            python: "native_game_one.late_extra_desktop: capture(\"in-progress\", …)",
+            parts: game_one::RECYCLE_IN_PROGRESS,
+        },
+        FrameCheck {
+            name: "game_one.recycle_settled",
+            python: "native_game_one.late_extra_desktop: capture(\"settled\", …) for recycle",
+            parts: game_one::RECYCLE_SETTLED,
+        },
+        FrameCheck {
+            name: "game_one.pinch_hit_settled",
+            python: "native_game_one.late_extra_desktop: capture(\"settled\", …) for pinch-hit",
+            parts: game_one::PINCH_HIT_SETTLED,
+        },
+        FrameCheck {
+            name: "game_one.dugout_header",
+            python: "native_game_one.check_reading_header: capture_when(…sf-dugout-10-10.png, …)",
+            parts: game_one::DUGOUT_HEADER,
+        },
+        FrameCheck {
+            name: "game_one.final_tickets",
+            python: "native_game_one.late_extra_desktop: capture_when(…{seat}-final.png, …)",
+            parts: game_one::FINAL_TICKETS,
+        },
+        FrameCheck {
+            name: "game_one.help_cleared",
+            python: "native_game_one.check_previous_pair_help's clear",
+            parts: game_one::HELP_CLEARED,
+        },
+        FrameCheck {
+            name: "game_one.private_help",
+            python: "native_game_one.check_previous_pair_help: capture(\"private-help\", …)",
+            parts: game_one::PRIVATE_HELP,
+        },
+        FrameCheck {
+            name: "game_one.average_help",
+            python: "native_game_one.check_previous_pair_help: capture(\"average-help\", …)",
+            parts: game_one::AVERAGE_HELP,
+        },
+        FrameCheck {
+            name: "game_one.sf_thumbnail_help",
+            python: "native_game_one.check_previous_pair_help's showing_target, SF",
+            parts: game_one::THUMBNAIL_HELP[0],
+        },
+        FrameCheck {
+            name: "game_one.ny_thumbnail_help",
+            python: "native_game_one.check_previous_pair_help's showing_target, NY",
+            parts: game_one::THUMBNAIL_HELP[1],
+        },
+        FrameCheck {
             name: "pinch_hit.hand_sf",
             python: "native_pinch_hit.desktop_choice's hand_ready, SF",
             parts: pinch_hit::HAND.parts[0],

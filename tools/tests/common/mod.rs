@@ -128,9 +128,18 @@ pub fn boxes(found: Option<&[FaceBox]>) -> String {
 
 /// A `size` frame in a colour no check reads, with `colour` at each of `points`.
 pub fn painted(size: (u32, u32), points: &[((u32, u32), [u8; 3])]) -> image::RgbImage {
-    let mut image = image::RgbImage::from_pixel(size.0, size.1, image::Rgb([1, 2, 3]));
+    painted_on(size, image::Rgb([1, 2, 3]), points)
+}
+
+/// A `size` frame of `background`, with `colour` at each of `points`.
+pub fn painted_on<C: Copy + Into<image::Rgb<u8>>>(
+    size: (u32, u32),
+    background: image::Rgb<u8>,
+    points: &[((u32, u32), C)],
+) -> image::RgbImage {
+    let mut image = image::RgbImage::from_pixel(size.0, size.1, background);
     for &((x, y), colour) in points {
-        image.put_pixel(x, y, image::Rgb(colour));
+        image.put_pixel(x, y, colour.into());
     }
     image
 }
@@ -183,6 +192,10 @@ pub const PAPER: image::Rgb<u8> = image::Rgb([235, 214, 176]);
 pub const GOLD: image::Rgb<u8> = image::Rgb([245, 199, 122]);
 pub const PANEL: image::Rgb<u8> = image::Rgb([32, 56, 62]);
 pub const FRAME: image::Rgb<u8> = image::Rgb([81, 107, 101]);
+/// Game one's desk colours: a disabled control, its gold and the help paper.
+pub const DISABLED: image::Rgb<u8> = image::Rgb([38, 58, 61]);
+pub const DESK_GOLD: image::Rgb<u8> = image::Rgb([255, 197, 125]);
+pub const HELP_PAPER: image::Rgb<u8> = image::Rgb([248, 238, 217]);
 
 /// Paint `(left, top)..(right, bottom)` with more than 50 colours.
 pub fn noise(image: &mut image::RgbImage, (left, top): (u32, u32), (right, bottom): (u32, u32)) {
