@@ -534,10 +534,18 @@ fn review_window(run: &Run, evidence: &Path, save: &Path, size: (u32, u32)) -> R
         "Tab focus on the actual Sign action",
         &focused_band(second, Band::ACTION),
     )?;
+    // The help band overlaps the action's top rows and spans the client, so the
+    // focused Sign action alone satisfies it: focus must also have left the action
+    // (#143).
     after_keys(
         &["shift+Tab"],
         "reverse Tab focus on the same offer's help",
-        &focused_band(second, Band::HELP),
+        &|image| {
+            if focused_band(second, Band::ACTION)(image).is_ok() {
+                return Err("action unfocused");
+            }
+            focused_band(second, Band::HELP)(image)
+        },
     )?;
     after_keys(
         &["Escape"],

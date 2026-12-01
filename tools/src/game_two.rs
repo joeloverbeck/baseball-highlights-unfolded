@@ -607,10 +607,17 @@ impl Window<'_> {
                 Control::InspectSlot(slot) => {
                     let face = measured.selected_face.context("the selected offer")?;
                     let name = named(&format!("{}-offer-{slot}", entry.seat.name()));
+                    // A help reading spans the client, so another offer's help still
+                    // open satisfies it: the pressed face must also show its hover
+                    // outline, as in the Market route (#143).
                     self.capture_until(desktop, &name, Some(&unpressed), |image| {
-                        annotation(image, face, scale(size), PAPER, Band::HELP)
-                            .is_none()
-                            .then_some("help")
+                        if pixel(image, face.top_center()) != Some(GOLD) {
+                            Some("hover outline")
+                        } else {
+                            annotation(image, face, scale(size), PAPER, Band::HELP)
+                                .is_none()
+                                .then_some("help")
+                        }
                     })?;
                 }
                 Control::Sign => {
