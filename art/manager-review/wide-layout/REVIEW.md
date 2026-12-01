@@ -53,4 +53,4 @@ Decisions for the owner to judge in the native app:
 
 Existing issues seen during verification and unchanged by D: when SF is Home, the header's "Home" label overlaps "NY 0", and the Buy Row's two-row symbol help clips its last line at 3840 × 2160.
 
-The smoke helper `OpeningDesk` in `scripts/native_game_one.py` re-derives D's rules from this review, not from the Rust code. The maximized test values match the selected board's measurements: a 1691 × 980 park and 501 × 697 faces.
+The smoke helper `OpeningDesk`, first in `scripts/native_game_one.py` and since #127 in `tools/src/game_one.rs`, re-derives D's rules from this review, not from the Rust code. The maximized test values match the selected board's measurements: a 1691 × 980 park and 501 × 697 faces.
