@@ -2,17 +2,18 @@
 //! through the manager seats and the ordinary X11 window at 1080 × 720 and
 //! 3840 × 2160, for each of the two outcomes SF can cancel.
 //!
-//! Ported from `scripts/native_glove.py`, which defined what is checked: public
-//! inspection and hand privacy, each preview's projection, one commitment through
-//! the seat, stale and wrong-seat refusals, reopening and recovery, and on the
-//! desktop the observer's refusal, help, previews that leave the live desk alone,
-//! keyboard travel, the primary Use Glove click and the resolved stadium. Its points
-//! are the selected 1920 × 1080 match study's, as `design_point` scales them.
+//! Python's `scripts/native_glove.py`, readable at commit `ca9a65f`, defined what is
+//! checked: public inspection and hand privacy, each preview's projection, one
+//! commitment through the seat, stale and wrong-seat refusals, reopening and recovery,
+//! and on the desktop the observer's refusal, help, previews that leave the live desk
+//! alone, keyboard travel, the primary Use Glove click and the resolved stadium. Its
+//! points are the selected 1920 × 1080 match study's, as `design_point` scales them.
 use crate::{
-    buy_round::{self, Run, purchase, quit_all},
+    buy_round::{self, purchase},
     checks::{Bounds, CONTROL_PAPER, GOLD, Part, design_point, design_rect, pixel, same_within},
     desktop::{self, Desktop},
-    market::HELP_ROWS,
+    market::{FOCUS, FRAME, HELP_ROWS},
+    run::{Run, quit_all},
     seat::{self, ManagerSeat, Target, named, python_indented, truthy},
     source::{Executable, evidence_directory},
     stadium::{self, BASE_POINTS, harbor},
@@ -33,13 +34,11 @@ const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 const COMMIT: &str = "commit-glove-target";
 
 const PANEL: [u8; 3] = [32, 56, 62];
-const FRAME: [u8; 3] = [81, 107, 101];
-const FOCUS: [u8; 3] = [255, 242, 205];
 
 /// A match-study box, `(left, top, right, bottom)`, as Python's `design_rect` takes it.
-pub type Study = (f64, f64, f64, f64);
+type Study = (f64, f64, f64, f64);
 /// What a native preview must leave alone: the stadium, score and runners.
-pub const LIVE: Study = (0.0, 0.0, 1073.0, 1040.0);
+const LIVE: Study = (0.0, 0.0, 1073.0, 1040.0);
 /// The park, which must not move while the Glove resolves.
 pub const PARK: Study = (42.0, 158.0, 1070.0, 440.0);
 

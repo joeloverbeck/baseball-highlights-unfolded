@@ -6,7 +6,7 @@
 //! (235, 214, 176) on row `round(76 × 1.111…)` = 84.
 mod common;
 
-use common::{built, paint, verdicts, window};
+use common::{built, holds, paint, verdicts, window};
 use image::{Rgb, RgbImage};
 
 #[test]
@@ -45,7 +45,6 @@ fn the_opening_waits_for_a_lit_sf_first_button() {
 #[test]
 fn round_history_replaces_the_completed_matchup() {
     let scratch = built();
-    let base = scratch.path().display();
     let mut finished = window();
     finished.put_pixel(51, 208, Rgb([36, 60, 64]));
     finished.save(scratch.path().join("finished.png")).unwrap();
@@ -53,30 +52,17 @@ fn round_history_replaces_the_completed_matchup() {
     history.put_pixel(51, 208, Rgb([36, 60, 65]));
     history.save(scratch.path().join("history.png")).unwrap();
 
-    let finished_png = format!("{base}/finished.png");
-    let history_png = format!("{base}/history.png");
-    assert_eq!(
-        verdicts("buy_round.finished", &finished_png, &history_png),
-        (
-            0,
-            format!(
-                "ok       accept {finished_png}\n\
-                 ok       reject {history_png} (failed: completed matchup)\n\
-                 Frame check holds for buy_round.finished.\n"
-            )
-        )
+    let (finished, history) = ("finished.png", "history.png");
+    let root = scratch.path();
+    holds(
+        root,
+        "buy_round.finished",
+        finished,
+        history,
+        "completed matchup",
     );
-    assert_eq!(
-        verdicts("buy_round.history", &history_png, &finished_png),
-        (
-            0,
-            format!(
-                "ok       accept {history_png}\n\
-                 ok       reject {finished_png} (failed: history over the matchup)\n\
-                 Frame check holds for buy_round.history.\n"
-            )
-        )
-    );
+    let failed = "history over the matchup";
+    holds(root, "buy_round.history", history, finished, failed);
 }
 
 /// The demotion board at 1280 × 800: six 120-pixel faces from x = 100, 150 apart,
@@ -106,7 +92,6 @@ fn demotion_board(replenished: bool, buttons: u32) -> RgbImage {
 #[test]
 fn the_pending_demotion_and_its_finish_row_are_graded_at_the_routes_size() {
     let scratch = built();
-    let base = scratch.path().display();
     demotion_board(true, 2)
         .save(scratch.path().join("pending.png"))
         .unwrap();
@@ -116,36 +101,21 @@ fn the_pending_demotion_and_its_finish_row_are_graded_at_the_routes_size() {
     demotion_board(true, 1)
         .save(scratch.path().join("one-button.png"))
         .unwrap();
-    let pending = format!("{base}/pending.png");
-
-    assert_eq!(
-        verdicts(
-            "signing.pending_demotion",
-            &pending,
-            &format!("{base}/unreplenished.png")
-        ),
-        (
-            0,
-            format!(
-                "ok       accept {pending}\n\
-                 ok       reject {base}/unreplenished.png (failed: secondary offers)\n\
-                 Frame check holds for signing.pending_demotion.\n"
-            )
-        )
+    let root = scratch.path();
+    let failed = "secondary offers";
+    holds(
+        root,
+        "signing.pending_demotion",
+        "pending.png",
+        "unreplenished.png",
+        failed,
     );
-    assert_eq!(
-        verdicts(
-            "signing.finish_buttons",
-            &pending,
-            &format!("{base}/one-button.png")
-        ),
-        (
-            0,
-            format!(
-                "ok       accept {pending}\n\
-                 ok       reject {base}/one-button.png (failed: two finish buttons)\n\
-                 Frame check holds for signing.finish_buttons.\n"
-            )
-        )
+    let failed = "two finish buttons";
+    holds(
+        root,
+        "signing.finish_buttons",
+        "pending.png",
+        "one-button.png",
+        failed,
     );
 }

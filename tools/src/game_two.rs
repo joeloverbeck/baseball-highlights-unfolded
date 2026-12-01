@@ -2,23 +2,22 @@
 //! buy order through Foxx's Glove against Maris, replayed through both manager seats
 //! and then through the ordinary X11 window at 1080 × 720 and 3840 × 2160.
 //!
-//! Ported from `scripts/native_game_two.py`, which defined what is checked: the
-//! waiting manager's read-only order page, both purchases and demotions, the public
-//! Dugouts, Game 2's private hands, both Glove previews and the committed field
-//! through the seats; then every control the seats pressed, pressed again in the
+//! Python's `scripts/native_game_two.py`, readable at commit `ca9a65f`, defined what is
+//! checked: the waiting manager's read-only order page, both purchases and demotions,
+//! the public Dugouts, Game 2's private hands, both Glove previews and the committed
+//! field through the seats; then every control the seats pressed, pressed again in the
 //! window at the point the frame shows it, with the save's digest after each and the
-//! final saves byte for byte. Its colours, fractions and bands are that route's and
-//! its imports'; nothing comes from the game's layout.
+//! final saves byte for byte. Its colours, fractions and bands are that route's and its
+//! imports'; nothing comes from the game's layout.
 use crate::{
-    buy_round::{
-        self, Chooser, Click, FIXTURE, MODE, Run, SIZES, TITLE, Team, at, list, plain, position,
-        purchase,
-    },
+    buy_round::{self, Chooser, Click, FIXTURE, MODE, SIZES, TITLE, Team, position, purchase},
     checks::{Bounds, GOLD, Part, pixel, point, same_within, scale},
     desktop::{self, Desktop},
     glove::{HitBox, no_choices, pawn_at, selection_shown},
+    json::{at, list, plain},
     market::{Band, FaceBox, PAPER, annotation, card_boxes},
     order::{CHOOSER_READY, OBSERVER_READY},
+    run::{self, Run},
     seat::{Target, truthy},
     signing::{FINISH_BUTTONS, PENDING_DEMOTION, finish_buttons, secondary_offer_faces},
     source::{Executable, evidence_directory},
@@ -41,7 +40,7 @@ const LAUNCHER: &str = "scripts/native-buy-round --game-two";
 
 /// Python's closure `field_frame_ready`: the board shows just below the park, so the
 /// lower part of a cold reopen's resized client is painted.
-pub fn field_frame_ready(image: &RgbImage) -> bool {
+fn field_frame_ready(image: &RgbImage) -> bool {
     let (left, _, right, bottom) = stadium::geometry(image.dimensions()).park;
     pixel(
         image,
@@ -347,7 +346,7 @@ fn replay_managers(
         threatened == [(&json!("double"), foxx)],
         "Foxx's double must be the only pending threat"
     );
-    buy_round::quit_all(seats)
+    run::quit_all(seats)
 }
 
 /// What a recorded control is, read once from its name: the names and prefixes that

@@ -2,21 +2,24 @@
 //! seats, then through the ordinary X11 window at 1080 × 720, 1280 × 800 and
 //! 3840 × 2160, with the Harbor Arcade anchored throughout.
 //!
-//! Ported from `scripts/native_stadium.py`, which defined what is checked: the opening
-//! hands and prompts, keyboard travel between a face, its help and its Play control,
-//! pointer travel across the clearance beneath each face, the bases left visible by
-//! hand help, and one legal opener that leaves the stadium in place. Every box below
-//! is that route's independent reading of the selected 1920 × 1080 match study;
-//! nothing comes from the game's layout code. `scripts/native-buy-round --game-two`
-//! reads the stadium with these functions, as Python's game-two route imported them.
+//! Python's `scripts/native_stadium.py`, readable at commit `ca9a65f`, defined what is
+//! checked: the opening hands and prompts, keyboard travel between a face, its help and
+//! its Play control, pointer travel across the clearance beneath each face, the bases
+//! left visible by hand help, and one legal opener that leaves the stadium in place.
+//! Every box below is that route's independent reading of the selected 1920 × 1080
+//! match study; nothing comes from the game's layout code. `scripts/native-buy-round
+//! --game-two` reads the stadium with these functions, as Python's game-two route
+//! imported them.
 use crate::{
     buy_round::control_position,
-    buy_round::{self, FIXTURE, HANDS, Hand, MODE, Run, array, at, is_none, purchase, quit_all},
+    buy_round::{self, FIXTURE, HANDS, Hand, MODE, purchase},
     checks::{Bounds, GOLD, Part, design_rect, first_failure, more_colours_than},
     checks::{pixel, round, same_within},
     desktop,
+    json::{array, at, is_none},
     market::{FOCUS, FRAME, FaceBox, row_runs},
     pillow::crop_resize,
+    run::{Run, quit_all},
     seat::{self, Target, Transcript, named},
     source::{Executable, evidence_directory},
     start_game::card_keys,

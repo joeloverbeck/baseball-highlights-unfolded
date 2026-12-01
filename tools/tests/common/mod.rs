@@ -3,7 +3,6 @@
 //! executables and run them.
 // Each test crate uses only some of these.
 #![allow(dead_code)]
-use baseball_tools::market::FaceBox;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -80,11 +79,6 @@ pub fn paint(image: &mut image::RgbImage, y: u32, xs: std::ops::Range<u32>, colo
     }
 }
 
-/// A reading's point as Python prints it, `(x, y)` or `None`.
-pub fn point(found: Option<(i64, i64)>) -> String {
-    found.map_or("None".to_owned(), |(x, y)| format!("({x}, {y})"))
-}
-
 /// `baseball-tools frame-check check --accept accept --reject reject`: its exit
 /// status and output.
 pub fn verdicts(check: &str, accept: &str, reject: &str) -> (i32, String) {
@@ -92,82 +86,31 @@ pub fn verdicts(check: &str, accept: &str, reject: &str) -> (i32, String) {
     (status, stdout)
 }
 
-/// A retained capture, as RGB.
-pub fn open(path: &Path) -> image::RgbImage {
-    image::open(path).unwrap().to_rgb8()
-}
-
-/// Each face's `left`, `top`, `right` and `bottom`, joined by `within`.
-fn sides(faces: &[FaceBox], within: &str) -> Vec<String> {
-    faces
-        .iter()
-        .map(|f| {
-            [f.left, f.top, f.right, f.bottom]
-                .map(|side| side.to_string())
-                .join(within)
-        })
-        .collect()
-}
-
-/// Faces as Python prints a list of boxes, `[(left, top, right, bottom), …]`, or
-/// `None`.
-pub fn faces(found: Option<&[FaceBox]>) -> String {
-    found.map_or("None".to_owned(), |faces| {
-        let faces: Vec<_> = sides(faces, ", ")
-            .iter()
-            .map(|f| format!("({f})"))
-            .collect();
-        format!("[{}]", faces.join(", "))
-    })
-}
-
-/// Faces as the game-two readings print them, `left,top,right,bottom;…`, or `-`.
-pub fn boxes(found: Option<&[FaceBox]>) -> String {
-    found.map_or("-".to_owned(), |faces| sides(faces, ",").join(";"))
-}
-
 /// A `size` frame in a colour no check reads, with `colour` at each of `points`.
-pub fn painted(size: (u32, u32), points: &[((u32, u32), [u8; 3])]) -> image::RgbImage {
+pub fn painted<P>(size: (u32, u32), points: &[((P, P), [u8; 3])]) -> image::RgbImage
+where
+    P: Copy + TryInto<u32, Error: std::fmt::Debug>,
+{
     painted_on(size, image::Rgb([1, 2, 3]), points)
 }
 
 /// A `size` frame of `background`, with `colour` at each of `points`.
-pub fn painted_on<C: Copy + Into<image::Rgb<u8>>>(
+pub fn painted_on<P, C>(
     size: (u32, u32),
     background: image::Rgb<u8>,
-    points: &[((u32, u32), C)],
-) -> image::RgbImage {
+    points: &[((P, P), C)],
+) -> image::RgbImage
+where
+    P: Copy + TryInto<u32, Error: std::fmt::Debug>,
+    C: Copy + Into<image::Rgb<u8>>,
+{
     let mut image = image::RgbImage::from_pixel(size.0, size.1, background);
     for &((x, y), colour) in points {
-        image.put_pixel(x, y, colour.into());
+        image.put_pixel(x.try_into().unwrap(), y.try_into().unwrap(), colour.into());
     }
     image
 }
 
-/// The client directories, those holding `marker`, under each of the `:`-separated
-/// evidence `roots`, depth first in sorted order.
-pub fn clients(roots: &str, marker: &str) -> Vec<PathBuf> {
-    fn walk(root: &Path, marker: &str, found: &mut Vec<PathBuf>) {
-        if root.join(marker).is_file() {
-            found.push(root.to_owned());
-        }
-        let Ok(entries) = fs::read_dir(root) else {
-            return;
-        };
-        let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-        children.sort();
-        for child in children.into_iter().filter(|child| child.is_dir()) {
-            walk(&child, marker, found);
-        }
-    }
-    let mut found = Vec::new();
-    for root in roots.split(':').filter(|root| !root.is_empty()) {
-        walk(Path::new(root), marker, &mut found);
-    }
-    found
-}
-
-/// A reading's result as its message, or `ok`.
 pub fn verdict(result: anyhow::Result<()>) -> String {
     result.map_or_else(|error| error.to_string(), |()| "ok".to_owned())
 }
@@ -240,11 +183,37 @@ pub fn targets(action: u32) -> image::RgbImage {
 pub fn expect(check: &str, image: &image::RgbImage, verdict: &str, failed: Option<&str>) {
     let scratch = built();
     let capture = save(scratch.path(), "capture.png", image);
-    let (status, stdout, _) = grade(&[check, &format!("--{verdict}"), &capture]);
+    grades(check, &capture, verdict, failed);
+}
+
+/// `check` gives `verdict`, `accept` or `reject`, on the capture at `capture`, with
+/// `failed` as the first part a rejected frame failed.
+pub fn grades(check: &str, capture: &str, verdict: &str, failed: Option<&str>) {
+    let (status, stdout, _) = grade(&[check, &format!("--{verdict}"), capture]);
     let reason = failed.map_or(String::new(), |part| format!(" (failed: {part})"));
     assert_eq!(
         stdout,
         format!("ok       {verdict} {capture}{reason}\nFrame check holds for {check}.\n"),
+        "{check} on {capture}"
+    );
+    assert_eq!(status, 0, "{check}");
+}
+
+/// `check` accepts `root/accept` and rejects `root/reject` at its part `failed`.
+pub fn holds(root: &Path, check: &str, accept: &str, reject: &str, failed: &str) {
+    let base = root.display();
+    let (status, stdout) = verdicts(
+        check,
+        &format!("{base}/{accept}"),
+        &format!("{base}/{reject}"),
+    );
+    assert_eq!(
+        stdout,
+        format!(
+            "ok       accept {base}/{accept}\n\
+             ok       reject {base}/{reject} (failed: {failed})\n\
+             Frame check holds for {check}.\n"
+        ),
         "{check}"
     );
     assert_eq!(status, 0, "{check}");

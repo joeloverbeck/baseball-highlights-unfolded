@@ -1,7 +1,8 @@
 //! `scripts/play-two-seats`: open both manager seats for the Expert playthrough on
 //! the caller's own display, with distinct window titles and one shared save.
 //!
-//! Ported from the Python `scripts/play-two-seats`, which defined what it does. It
+//! Python's `scripts/play-two-seats`, readable at commit `ca9a65f`, defined what
+//! it does. It
 //! runs outside the isolated display, so unlike the smokes it leaves the game's
 //! environment and the window size alone, and keeps no evidence beyond the seat logs.
 use crate::{

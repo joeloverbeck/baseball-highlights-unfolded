@@ -3,20 +3,25 @@
 //! both manager seats and then the desktop, choice by choice, with resume, the
 //! first demotion reopened (and, after the extras, recovered) and the Scorebook.
 //!
-//! Ported from `scripts/native_game_one.py`'s `earned_buy_managers`,
-//! `earned_demotion` and `earned_buy_desktop` (deleted in #131), which defined what
-//! is checked. Each Python lambda is one part, `ready`.
+//! Python's `scripts/native_game_one.py`'s `earned_buy_managers`,
+//! `earned_demotion` and `earned_buy_desktop`, readable at commit `ca9a65f`, defined what is
+//! checked. Each Python lambda is one part, `ready`.
 use super::{
     CHOICES, Late, TEAMS, Window, activate, client, desktop_save, each, late_extra_managers,
     publish, read_save_checkpoint, restore_save_checkpoint, write_save_checkpoint,
 };
 use crate::{
-    buy_round::{Run, Team, array, at, last, list, plain, position, quit_all, text},
-    checks::{CONTROL_PAPER, GOLD, Part, first_failure, more_colours_than, pixel, point, round},
+    buy_round::{Team, position},
+    checks::{
+        CONTROL_PAPER, GOLD, PANEL_COLOUR, Part, first_failure, more_colours_than, pixel, point,
+        round,
+    },
     checks::{design_point, same_within, scale},
     glove::study_pixel,
+    json::{array, at, last, list, plain, text},
     market::{Band, CARD_BOXES, FaceBox, PAPER, annotation, card_boxes, row_runs},
     order::CHOOSER_READY,
+    run::{Run, quit_all},
     seat::{ManagerSeat, Target, Transcript, python_indented},
     signing::{FINISH_BUTTONS, demotion_faces, finish_buttons, secondary_offer_faces},
     wait::{self, TIMEOUT},
@@ -28,7 +33,7 @@ use std::{fs, path::Path};
 use unfolded_dev_tools::digest;
 
 /// The panel of the completed Buy Round and of each reopened Dugout's tiles.
-const PANEL: [u8; 3] = [36, 60, 64];
+const PANEL: [u8; 3] = PANEL_COLOUR;
 /// Where the pointer rests between readings.
 const REST: (i64, i64) = (8, 10);
 
@@ -48,7 +53,7 @@ struct Signing {
 /// launch arguments, whether the 16–14 finish precedes it, what the game earns (the
 /// final runs and revenue, the next game's host and the first buyer) and each team's
 /// signings in buying order.
-pub struct Earned {
+pub(super) struct Earned {
     name: &'static str,
     seed: &'static [&'static str],
     extras: bool,
@@ -60,7 +65,7 @@ pub struct Earned {
 }
 
 /// `--earned-buy-round`: seed 53's regulation, NY buying twice.
-pub const REGULATION: Earned = Earned {
+pub(super) const REGULATION: Earned = Earned {
     name: "earned-buy-round",
     seed: &["--seed", "53"],
     extras: false,
@@ -81,7 +86,7 @@ pub const REGULATION: Earned = Earned {
 };
 
 /// `--earned-buy-round-after-extras`: seed 61's 16–14 finish, each team buying once.
-pub const AFTER_EXTRAS: Earned = Earned {
+pub(super) const AFTER_EXTRAS: Earned = Earned {
     name: "earned-buy-round-after-extras",
     seed: &[],
     extras: true,

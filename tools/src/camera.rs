@@ -3,7 +3,7 @@
 //! park in each frame by its clear sky, never from the game's layout code.
 use crate::{
     desktop::{Desktop, Launch, xdotool},
-    source::{self, evidence_directory},
+    source::{Executable, evidence_directory},
     wait,
 };
 use anyhow::{Result, anyhow, bail};
@@ -37,11 +37,8 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
-    let binary = match args.binary {
-        Some(path) => path.canonicalize()?,
-        None => source::build()?,
-    };
-    review(&binary, args.assets.as_deref())?;
+    let executable = Executable::select(args.binary.as_deref(), None)?;
+    review(&executable, args.assets.as_deref())?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -300,7 +297,8 @@ fn check_center(park: Bounds, shape: Bounds, evidence: &Path) -> Result<()> {
     Ok(())
 }
 
-fn review(binary: &Path, assets: Option<&Path>) -> Result<()> {
+fn review(executable: &Executable, assets: Option<&Path>) -> Result<()> {
+    let binary = executable.path.as_path();
     let (display, screen) = RustConnection::connect(None)?;
     let config = display.setup();
     let screen = &config.roots[screen];
@@ -313,6 +311,7 @@ fn review(binary: &Path, assets: Option<&Path>) -> Result<()> {
     }
     let evidence = evidence_directory("baseball-native-camera.")?;
     println!("Camera evidence in {}", evidence.display());
+    executable.record(&evidence)?;
     let digest = || digest(binary).map(|hash| format!("{hash}  {}", binary.display()));
     let expected_build = digest()?;
     fs::write(

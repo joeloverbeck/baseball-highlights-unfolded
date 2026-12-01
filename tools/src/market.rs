@@ -1,15 +1,19 @@
 //! `scripts/native-buy-round --market`: read the Press Box's six offers through the
 //! manager seat and the ordinary X11 window at 1080 × 720 and 3840 × 2160.
 //!
-//! Ported from `scripts/native_market.py`, which defined what is checked: six stable
-//! offers at their printed prices, help beside each face across a non-committing gap,
-//! pointer and keyboard travel between a face, its help and its Sign action, the
-//! unaffordable $7 offer without one, and one explicit purchase. The colours and the
-//! bands searched beneath a face are that route's; nothing comes from the game's layout.
+//! Python's `scripts/native_market.py`, readable at commit `ca9a65f`, defined what is
+//! checked: six stable offers at their printed prices, help beside each face across a
+//! non-committing gap, pointer and keyboard travel between a face, its help and its
+//! Sign action, the unaffordable $7 offer without one, and one explicit purchase. The
+//! colours and the bands searched beneath a face are that route's; nothing comes from
+//! the game's layout.
 use crate::{
-    buy_round::{self, MODE, Replay, Run, SIZES, at, list, plain, text},
+    buy_round::{self, MODE, SIZES},
     checks::{Bounds, GOLD, Part, first_failure, pixel, round, scale},
+    json::{at, list, plain, text},
+    run::{self, Replay, Run},
     seat::{self, Target, Transcript, controls},
+    stadium::BOARD,
     wait::{TIMEOUT, wait_checked, wait_for},
 };
 use anyhow::{Context, Result, ensure};
@@ -35,7 +39,6 @@ pub const PAPER: [u8; 3] = [248, 238, 217];
 /// The alternating paper of symbol-help rows, [`PAPER`] first (src/tabletop/card_help.rs).
 pub const HELP_ROWS: [[u8; 3]; 2] = [PAPER, [237, 220, 186]];
 pub const HEADER: [u8; 3] = [26, 41, 33];
-const FOOTER: [u8; 3] = [21, 40, 47];
 
 /// One framed offer face, `right` exclusive, as `card_boxes` measured it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,7 +218,8 @@ pub const RENDERED: &[Part] = &[
     ("footer", |image| {
         let (width, height) = image.dimensions();
         let footer = pixel(image, (i64::from(width) - 10, i64::from(height) - 10));
-        footer == Some(FOOTER) || footer == Some(HEADER)
+        // The footer shows the board or the header's colour.
+        footer == Some(BOARD) || footer == Some(HEADER)
     }),
 ];
 
@@ -237,7 +241,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         executable: args.executable.as_deref(),
         assets: args.assets.as_deref(),
     };
-    buy_round::replay(replay, |run| {
+    run::replay(replay, |run| {
         review_manager(run)?;
         for (width, height) in SIZES {
             let native = run.evidence.join(format!("{width}x{height}"));
@@ -333,12 +337,12 @@ fn review_manager(run: &Run) -> Result<()> {
 
     let dismissed = sf.key(revision, "Escape", None)?;
     ensure!(
-        dismissed["table"]["market_inspection"].is_null()
+        at(&dismissed, "/table/market_inspection")?.is_null()
             && *at(&dismissed, "/table/focus/component")? == "inspect-slot-1",
         "Escape must keep focus while closing help on the same face"
     );
     ensure!(
-        sf.observe()?["table"]["market_inspection"].is_null(),
+        at(&sf.observe()?, "/table/market_inspection")?.is_null(),
         "The same focused target reopened without a change"
     );
     let second = sf.key(revision, "Tab", None)?;

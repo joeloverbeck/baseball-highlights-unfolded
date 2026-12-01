@@ -6,10 +6,9 @@
 mod common;
 
 use baseball_tools::start_game::card_keys;
-use common::{built, grade};
+use common::{built, holds};
 use image::{Rgb, RgbImage};
 use serde_json::json;
-use std::path::Path;
 
 const BACKGROUND: Rgb<u8> = Rgb([12, 32, 36]);
 const FACES: [u32; 5] = [145, 342, 540, 738, 935];
@@ -42,26 +41,6 @@ fn evidence(frames: &[(&str, RgbImage)]) -> tempfile::TempDir {
         frame.save(scratch.path().join(name)).unwrap();
     }
     scratch
-}
-
-fn holds(root: &Path, check: &str, accept: &str, reject: &str, failed: &str) {
-    let base = root.display();
-    let (status, stdout, _) = grade(&[
-        check,
-        "--accept",
-        &format!("{base}/{accept}"),
-        "--reject",
-        &format!("{base}/{reject}"),
-    ]);
-    assert_eq!(
-        stdout,
-        format!(
-            "ok       accept {base}/{accept}\n\
-             ok       reject {base}/{reject} (failed: {failed})\n\
-             Frame check holds for {check}.\n"
-        )
-    );
-    assert_eq!(status, 0);
 }
 
 #[test]

@@ -12,7 +12,7 @@ use baseball_tools::{
     pillow::resize_bilinear,
     signing::{check_face_down, face_down_differences, finish_buttons, secondary_offer_faces},
 };
-use common::{built, grade};
+use common::{built, holds, paint, verdicts};
 use image::{Rgb, RgbImage};
 
 fn base(x: u32, y: u32) -> Rgb<u8> {
@@ -21,12 +21,6 @@ fn base(x: u32, y: u32) -> Rgb<u8> {
         ((x * y) % 251) as u8,
         ((x + 2 * y) % 256) as u8,
     ])
-}
-
-fn paint(image: &mut RgbImage, y: u32, xs: std::ops::Range<u32>, colour: [u8; 3]) {
-    for x in xs {
-        image.put_pixel(x, y, Rgb(colour));
-    }
 }
 
 fn frame(secondary_bottom: u32) -> RgbImage {
@@ -129,13 +123,6 @@ fn piles_showing_the_deck_back_pass() {
     check_face_down(&image, (1080, 720), Team::Sf).unwrap();
 }
 
-/// `frame-check check --accept accept --reject reject`, which must hold.
-fn graded(check: &str, accept: &str, reject: &str) -> String {
-    let (status, stdout, _) = grade(&[check, "--accept", accept, "--reject", reject]);
-    assert_eq!(status, 0, "{check}");
-    stdout
-}
-
 #[test]
 fn frame_check_grades_the_pending_demotion_and_its_buttons() {
     let scratch = built();
@@ -152,41 +139,31 @@ fn frame_check_grades_the_pending_demotion_and_its_buttons() {
         .unwrap();
 
     assert_eq!(
-        graded(
+        verdicts(
             "signing.pending_demotion",
             &format!("{base}/pending.png"),
             &format!("{base}/[ct]*.png")
         ),
-        format!(
-            "ok       accept {base}/pending.png\n\
-             ok       reject {base}/close.png (failed: secondary offers)\n\
-             ok       reject {base}/topless.png (failed: six framed faces)\n\
-             Frame check holds for signing.pending_demotion.\n"
+        (
+            0,
+            format!(
+                "ok       accept {base}/pending.png\n\
+                 ok       reject {base}/close.png (failed: secondary offers)\n\
+                 ok       reject {base}/topless.png (failed: six framed faces)\n\
+                 Frame check holds for signing.pending_demotion.\n"
+            )
         )
     );
-    assert_eq!(
-        graded(
-            "signing.secondary_offers",
-            &format!("{base}/topless.png"),
-            &format!("{base}/close.png")
-        ),
-        format!(
-            "ok       accept {base}/topless.png\n\
-             ok       reject {base}/close.png (failed: secondary offers)\n\
-             Frame check holds for signing.secondary_offers.\n"
-        )
-    );
-    assert_eq!(
-        graded(
-            "signing.finish_buttons",
-            &format!("{base}/pending.png"),
-            &format!("{base}/one-button.png")
-        ),
-        format!(
-            "ok       accept {base}/pending.png\n\
-             ok       reject {base}/one-button.png (failed: two finish buttons)\n\
-             Frame check holds for signing.finish_buttons.\n"
-        )
+    let root = scratch.path();
+    let check = "signing.secondary_offers";
+    holds(root, check, "topless.png", "close.png", "secondary offers");
+    let check = "signing.finish_buttons";
+    holds(
+        root,
+        check,
+        "pending.png",
+        "one-button.png",
+        "two finish buttons",
     );
 }
 

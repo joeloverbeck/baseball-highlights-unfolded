@@ -2,15 +2,17 @@
 //! Expert deals, through the manager seats and desktop clicks, and the seed-7 Double
 //! Play keyboard commitment.
 //!
-//! Ported from `scripts/native_runner_targets.py` as it was at `d92fb09`, which
+//! Python's `scripts/native_runner_targets.py`, as it was at commit `d92fb09`,
 //! defined what is checked. Its points are the 1920 × 1080 match study's, as
 //! `design_point` scales them.
 use crate::{
-    buy_round::{Run, Team, at, list, quit_all},
+    buy_round::Team,
     checks::{Bounds, CONTROL_PAPER, GOLD, Part, design_point, design_rect, same_within},
     desktop::{self, Desktop},
     game_one::{STARTUP_TIMEOUT, TITLE, activate, names, read_piles},
-    pillow::getpixel,
+    json::{at, list},
+    pillow,
+    run::{Run, quit_all},
     seat::{self, Target, Transcript, truthy},
     source::{Executable, evidence_directory},
     stadium::SIZES,
@@ -366,7 +368,8 @@ pub fn caption_kept(frame: &RgbImage, initial: &RgbImage) -> bool {
 /// Whether `image` shows `colour` at the study point (`x`, `y`). Pillow's `getpixel`
 /// raised off the frame; a predicate has no error to give, so there it never matches.
 fn shows(image: &RgbImage, x: f64, y: f64, colour: [u8; 3]) -> bool {
-    getpixel(image, design_point(image.dimensions(), x, y)).is_ok_and(|seen| seen == colour)
+    let point = design_point(image.dimensions(), x, y);
+    pillow::shows(image, point, colour).is_ok_and(|shown| shown)
 }
 
 /// Python's `check_rows` `visible` with `BASES` occupied bases, those in the mask

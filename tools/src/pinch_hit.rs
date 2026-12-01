@@ -2,18 +2,20 @@
 //! manager seats and the Dugout rail, with the SF On Deck substitution and the NY
 //! blind Lineup substitution.
 //!
-//! Ported from `scripts/native_pinch_hit.py`, which defined what is checked. SF's
-//! points come from [`OpeningDesk`] and NY's from the 1920 × 1080 match study, never
-//! from the game's layout code.
+//! Python's `scripts/native_pinch_hit.py`, readable at commit `ca9a65f`, defined what
+//! is checked. SF's points come from [`OpeningDesk`] and NY's from the 1920 × 1080
+//! match study, never from the game's layout code.
 use crate::{
-    buy_round::{self, Inputs, Replay, Run, Team, Wording, at, list, plain},
+    buy_round::Team,
     checks::{GOLD as CONTROL_GOLD, Part, design_point, more_colours_than},
     desktop::{Desktop, GAME_SIZE},
     game_one::{
-        GOLD, OpeningDesk, PANEL, POINTED, STARTUP_TIMEOUT, TITLE, activate, names, read_piles,
+        DESK_GOLD, OpeningDesk, PANEL, POINTED, STARTUP_TIMEOUT, TITLE, activate, names, read_piles,
     },
+    json::{at, list, plain},
     market::{FOCUS, PAPER},
-    pillow::{getcolors, getpixel},
+    pillow::{getcolors, shows},
+    run::{self, Inputs, Replay, Run, Wording},
     seat::{Target, Transcript, truthy},
     source,
     stadium::SIZES,
@@ -83,7 +85,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         Some(_) => (GAME_SIZE, REPLAYED),
         None => (SIZES[2], PASSED),
     };
-    buy_round::replay_on(replay, minimum, inputs, |run| match earlier {
+    run::replay_on(replay, minimum, inputs, |run| match earlier {
         Some(evidence) => replay_from(run, evidence),
         None => replay_all(run),
     })?;
@@ -160,7 +162,7 @@ fn deal_opener(run: &Run, evidence: &Path) -> Result<Vec<u8>> {
         activate(seat, Target::Component(&format!("inspect-{identity}")))?;
         activate(seat, Target::Choice(&format!("set-on-deck-{identity}")))?;
     }
-    buy_round::quit_all(vec![sf, ny])?;
+    run::quit_all(vec![sf, ny])?;
     Ok(fs::read(&save)?)
 }
 
@@ -316,7 +318,7 @@ fn manager_choice(
         "Reopening changed the PH play or save bytes"
     );
     reopened.quit()?;
-    buy_round::quit_all(vec![actor, observer])?;
+    run::quit_all(vec![actor, observer])?;
     Ok(committed)
 }
 
@@ -423,7 +425,7 @@ impl Rail {
                 hand: (x, y),
                 sample: ((x - 15, y - 15), (x + 15, y + 15)),
                 ready: desk.hand(349, 230),
-                ready_colour: GOLD,
+                ready_colour: DESK_GOLD,
                 options: desk.footer(970, 682),
                 outgoing: (rail(360, 225), rail(367, 255)),
                 on_deck: (rail(601, 225), rail(609, 255)),
@@ -478,12 +480,6 @@ fn outline_has(image: &RgbImage, (from, to): (Point, Point), target: [u8; 3]) ->
     Ok(colours.contains(&target))
 }
 
-/// Whether the pixel at `point` is `colour`, failing off the frame as Pillow's
-/// `getpixel` raised.
-fn shows(image: &RgbImage, point: Point, colour: [u8; 3]) -> Result<bool> {
-    Ok(getpixel(image, point)? == colour)
-}
-
 /// The parts below are Python's closures split at their `and`s, failing where
 /// Python raised.
 fn hand<const NY: bool>(image: &RgbImage) -> Result<bool> {
@@ -497,7 +493,7 @@ fn selected<const NY: bool>(image: &RgbImage) -> Result<bool> {
 }
 
 fn outgoing_gold<const NY: bool>(image: &RgbImage) -> Result<bool> {
-    outline_has(image, rail::<NY>(image).outgoing, GOLD)
+    outline_has(image, rail::<NY>(image).outgoing, DESK_GOLD)
 }
 
 fn back_fill<const NY: bool>(image: &RgbImage) -> Result<bool> {

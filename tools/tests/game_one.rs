@@ -287,18 +287,9 @@ fn each_opening_check_accepts_its_frame_and_names_the_failed_part() {
     ];
     for (check, accept, reject, failed) in cases {
         let scratch = common::built();
-        let accept = common::save(scratch.path(), "accept.png", &accept);
-        let reject = common::save(scratch.path(), "reject.png", &reject);
-        let (status, stdout) = common::verdicts(check, &accept, &reject);
-        assert_eq!(
-            stdout,
-            format!(
-                "ok       accept {accept}\nok       reject {reject} (failed: {failed})\n\
-                 Frame check holds for {check}.\n"
-            ),
-            "{check}"
-        );
-        assert_eq!(status, 0, "{check}");
+        common::save(scratch.path(), "accept.png", &accept);
+        common::save(scratch.path(), "reject.png", &reject);
+        common::holds(scratch.path(), check, "accept.png", "reject.png", failed);
     }
 }
 

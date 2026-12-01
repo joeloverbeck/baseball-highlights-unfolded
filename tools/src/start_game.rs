@@ -2,15 +2,18 @@
 //! Game 2 from the completed Expert Buy Round, through both manager seats and, unless
 //! `--seats-only`, the ordinary X11 window at 1080 × 720 and 3840 × 2160.
 //!
-//! Ported from `scripts/native_game_start.py`, which defined what is checked: the
-//! fixture's remaining public Dugout cards and drawn hands, a read-only Dugout
-//! inspection, Start Game 2 offered only to SF, and one committed game start.
+//! Python's `scripts/native_game_start.py`, readable at commit `ca9a65f`, defined what
+//! is checked: the fixture's remaining public Dugout cards and drawn hands, a read-only
+//! Dugout inspection, Start Game 2 offered only to SF, and one committed game start.
 use crate::{
-    buy_round::{self, FIXTURE, HANDS, Run, array, position, purchase, quit_all},
-    checks::{Part, pixel, point},
+    buy_round::{self, FIXTURE, HANDS, position, purchase},
+    checks::{PANEL_COLOUR, Part, pixel, point},
     desktop::{self, Geometry},
+    json::array,
+    run::{Run, quit_all},
     seat::{ManagerSeat, Target, named, revision, truthy},
     source::{Executable, evidence_directory},
+    stadium::BOARD,
     wait,
 };
 use anyhow::{Context, Result, ensure};
@@ -46,7 +49,7 @@ const DUGOUTS: [Cards; 2] = [
 
 /// Python's `club_panel`: the club panel's colour at (0.04, 0.26).
 fn club_panel(image: &RgbImage) -> bool {
-    pixel(image, point(image.dimensions(), 0.04, 0.26)) == Some([36, 60, 64])
+    pixel(image, point(image.dimensions(), 0.04, 0.26)) == Some(PANEL_COLOUR)
 }
 
 /// Python's `gold`: Start Game 2 lit at (0.43, 0.68), a threshold rather than the
@@ -60,7 +63,7 @@ fn start_lit(image: &RgbImage) -> bool {
 fn five_faces(image: &RgbImage) -> bool {
     [0.134, 0.317, 0.5, 0.683, 0.866].into_iter().all(|x| {
         pixel(image, point(image.dimensions(), x, 0.45))
-            .is_some_and(|colour| ![[21, 40, 47], [36, 60, 64], [64, 94, 99]].contains(&colour))
+            .is_some_and(|colour| ![BOARD, PANEL_COLOUR, [64, 94, 99]].contains(&colour))
     })
 }
 

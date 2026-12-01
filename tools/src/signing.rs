@@ -2,21 +2,20 @@
 //! through both manager interfaces, the seats and the ordinary X11 window at
 //! 1080 × 720 and 3840 × 2160.
 //!
-//! Ported from `scripts/native_signing.py`, which defined what is checked: Foxx's
-//! signing and Maris's refill, the exact demotion by pointer and keyboard, the
-//! refusals of a waiting seat, an ineligible card, a repeated demotion and a stale
-//! signing, the round history, recovery of a pending demotion with its Scorecard
-//! help, the face-down piles and the $2 expiry. The colours, bands, pile midpoints
-//! and thresholds are that route's; nothing comes from the game's layout.
+//! Python's `scripts/native_signing.py`, readable at commit `ca9a65f`, defined what is
+//! checked: Foxx's signing and Maris's refill, the exact demotion by pointer and
+//! keyboard, the refusals of a waiting seat, an ineligible card, a repeated demotion
+//! and a stale signing, the round history, recovery of a pending demotion with its
+//! Scorecard help, the face-down piles and the $2 expiry. The colours, bands, pile
+//! midpoints and thresholds are that route's; nothing comes from the game's layout.
 use crate::{
-    buy_round::{
-        self, MODE, Replay, Run, SIZES, TITLE, Team, at, last, list, new_position, number,
-        position, quit_all, text,
-    },
+    buy_round::{self, MODE, SIZES, TITLE, Team, new_position, position},
     checks::{Bounds, CONTROL_PAPER, GOLD, Part, round, same_within, scale},
     desktop::Desktop,
+    json::{at, last, list, number, text},
     market::{Band, FOCUS, FRAME, FaceBox, PAPER, annotation, card_boxes, framed_faces, row_runs},
     pillow::{mean_difference, resize_bilinear},
+    run::{self, Replay, Run, quit_all},
     seat::{self, ManagerSeat, Target, Transcript, exact, truthy},
     wait::{TIMEOUT, wait_checked, wait_for},
 };
@@ -35,7 +34,7 @@ use unfolded_dev_tools::process::pause;
 const LAUNCHER: &str = "scripts/native-buy-round --signing";
 
 /// The second Scorecard row of a demotion's help; the first is [`PAPER`].
-pub const SCORECARD: [u8; 3] = [237, 220, 186];
+const SCORECARD: [u8; 3] = [237, 220, 186];
 
 /// Python's `secondary_offer_faces`: the six replenished faces of the market below
 /// the demotion row, from the first and last rows between 53 % (60 % below wrapped
@@ -128,7 +127,7 @@ pub const FINISH_BUTTONS: &[Part] = &[("two finish buttons", |image| {
 
 /// `capture_motion`'s region of a client of `size`: all but its outer fourteenth on
 /// each side, its top eighth and its bottom tenth.
-pub fn motion_region((width, height): (u32, u32)) -> Bounds {
+fn motion_region((width, height): (u32, u32)) -> Bounds {
     (
         width / 14,
         height / 8,
@@ -145,7 +144,7 @@ pub fn moved(moving: &RgbImage, rest: &RgbImage, size: (u32, u32)) -> bool {
 
 /// `check_demotion_scorecard`'s rows: whether `help` shows each Scorecard row, the
 /// [`PAPER`] row and then the [`SCORECARD`] row, beside the action beneath `face`.
-pub fn scorecard_rows(help: &RgbImage, face: FaceBox, scale: f64) -> [bool; 2] {
+fn scorecard_rows(help: &RgbImage, face: FaceBox, scale: f64) -> [bool; 2] {
     let left = face.right + round(14.0 * scale);
     let range = Some((left, left + round(412.0 * scale)));
     [(PAPER, 18.0), (SCORECARD, 70.0)].map(|(colour, top)| {
@@ -156,7 +155,7 @@ pub fn scorecard_rows(help: &RgbImage, face: FaceBox, scale: f64) -> [bool; 2] {
 
 /// `check_demotion_scorecard`'s market: whether `help` leaves each replenished face
 /// of `rest` exactly as it was, or nothing when `rest` shows no replenished market.
-pub fn faces_kept(rest: &RgbImage, help: &RgbImage) -> Option<Vec<bool>> {
+fn faces_kept(rest: &RgbImage, help: &RgbImage) -> Option<Vec<bool>> {
     let offers = secondary_offer_faces(rest, false)?;
     Some(
         offers
@@ -260,7 +259,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         executable: args.executable.as_deref(),
         assets: args.assets.as_deref(),
     };
-    buy_round::replay(replay, |run| {
+    run::replay(replay, |run| {
         review_managers(run)?;
         for size in SIZES {
             let (width, height) = size;

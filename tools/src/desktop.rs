@@ -43,7 +43,8 @@ fn grab(
 /// The window every launch opens before a route resizes it.
 pub const GAME_SIZE: (u32, u32) = (1280, 800);
 
-/// Run xdotool, as the Python harness did, refusing a call that takes over five seconds.
+/// Run xdotool, refusing a call that takes over five seconds. The Python harness
+/// defined this (`scripts/native_*.py`, readable at commit `ca9a65f`).
 pub fn xdotool(args: &[&str]) -> Result<String> {
     let output = run(Command::new("xdotool").args(args), Duration::from_secs(5))?;
     if !output.status.success() {
@@ -171,7 +172,7 @@ pub fn check_display(launcher: &str, minimum: (u32, u32)) -> Result<()> {
 
 /// The name of the Vulkan adapter the game's log reports, checked against
 /// `WGPU_ADAPTER_NAME` when that is set.
-pub fn vulkan_adapter(log: &Path) -> Result<String> {
+fn vulkan_adapter(log: &Path) -> Result<String> {
     let text = std::fs::read_to_string(log)?;
     let marker = "AdapterInfo { name: \"";
     let name = text

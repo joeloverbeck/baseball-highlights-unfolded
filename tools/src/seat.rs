@@ -67,7 +67,8 @@ impl Transcript {
     }
 }
 
-/// The game's manager-seat command for `seat`, as the Python harness launched it.
+/// The game's manager-seat command for `seat`. The Python harness defined it
+/// (`scripts/native_*.py`, readable at commit `ca9a65f`).
 pub fn command(
     executable: &Path,
     save: &Path,
@@ -210,7 +211,7 @@ pub fn named<'a>(reply: &'a Value, target: Target<&str>) -> Option<&'a Value> {
 /// A seat's answer that was not the status asked for, such as `refused`; Python's
 /// `RuntimeError` from `receive`.
 #[derive(Debug)]
-pub struct Refusal(String);
+struct Refusal(String);
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -462,6 +463,12 @@ pub fn truthy(value: &Value) -> bool {
 /// One JSON text rewritten as Python's `json.dumps(json.loads(text))` writes it:
 /// members in their order, `", "` and `": "` between them, every character outside
 /// printable ASCII escaped, and numbers as Python reads and prints them.
+///
+/// It stays, rather than serde_json's compact text, because text is read byte for
+/// byte: game one's Save leak check searches the observation for `"identity": "…"`
+/// as Python wrote it, the `controls.json` that game two writes keeps Python's escaping, and
+/// `tools/tests/seat.rs` asserts each transcript line. Python defined the format
+/// (`scripts/native_*.py`, readable at commit `ca9a65f`).
 pub fn python_json(text: &str) -> Result<String> {
     let mut out = String::with_capacity(text.len() + text.len() / 8);
     let mut rest = text.trim();

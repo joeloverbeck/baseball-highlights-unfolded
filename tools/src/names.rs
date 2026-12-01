@@ -2,17 +2,19 @@
 //! the two Rookie Naturals in turn, through the manager seat and then the ordinary
 //! X11 window, and reopen the save as that same physical instance.
 //!
-//! Ported from `scripts/native_names.py`, which defined what is checked: the seat's
-//! labels name players without collector numbers, the two starters are distinct and
-//! apart, inspecting one changes nothing, demoting one removes exactly it, and the
-//! window's presses reproduce each of the seat's saves byte for byte. The window
-//! replays the seat's own trace; its colours and bands are those of the market and
-//! signing routes, and nothing comes from the game's layout.
+//! Python's `scripts/native_names.py`, readable at commit `ca9a65f`, defined what is
+//! checked: the seat's labels name players without collector numbers, the two starters
+//! are distinct and apart, inspecting one changes nothing, demoting one removes exactly
+//! it, and the window's presses reproduce each of the seat's saves byte for byte. The
+//! window replays the seat's own trace; its colours and bands are those of the market
+//! and signing routes, and nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, Chooser, Inputs, MODE, Replay, Run, Team, at, last, list, text},
+    buy_round::{self, Chooser, MODE, Team},
     checks::{GOLD, Part, pixel, scale},
     desktop::GAME_SIZE,
+    json::{at, last, list, text},
     market::{Band, CARD_BOXES, HEADER, annotation, card_boxes},
+    run::{self, Inputs, Replay, Run},
     seat::{self, Target, Transcript, truthy},
     signing::PENDING_DEMOTION,
     wait::{TIMEOUT, wait_for},
@@ -125,7 +127,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         executable: args.executable.as_deref(),
         assets: args.assets.as_deref(),
     };
-    buy_round::replay_on(replay, GAME_SIZE, Inputs::Fixture, |run| {
+    run::replay_on(replay, GAME_SIZE, Inputs::Fixture, |run| {
         for card in rookies() {
             let route = run.evidence.join(text(&card, "/identity")?);
             fs::create_dir(&route)?;
