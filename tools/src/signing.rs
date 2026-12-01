@@ -10,7 +10,8 @@
 //! and thresholds are that route's; nothing comes from the game's layout.
 use crate::{
     buy_round::{
-        self, MODE, Run, SIZES, TITLE, Team, at, last, list, new_position, position, quit_all,
+        self, MODE, Replay, Run, SIZES, TITLE, Team, at, last, list, new_position, number,
+        position, quit_all, text,
     },
     checks::{Bounds, GOLD, Part, round, same_within, scale},
     desktop::Desktop,
@@ -230,44 +231,38 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
-    buy_round::replay(
-        LAUNCHER,
-        "baseball-native-signing.",
-        "Signing",
-        args.executable.as_deref(),
-        args.assets.as_deref(),
-        |run| {
-            review_managers(run)?;
-            for size in SIZES {
-                let (width, height) = size;
-                let directory = run.evidence.join(format!("{width}x{height}"));
-                fs::create_dir(&directory)?;
-                let save = directory.join("series.json");
-                fs::copy(buy_round::fixture(), &save)?;
-                let transcript = Transcript::create(&directory.join("order.jsonl"))?;
-                let mut sf = run.open_seat_in(MODE, &transcript, &directory, &save, "sf")?;
-                sf.activate(Target::Choice("buy-first-sf"))?;
-                sf.quit()?;
-                for team in [Team::Sf, Team::Ny] {
-                    let keyboard = (team == Team::Sf) == (size == SIZES[1]);
-                    let (signed, _) =
-                        review_window(run, &directory, size, team, &save, keyboard, keyboard)?;
-                    review_recovery_and_pass(run, &directory, &save, size, team, &signed)?;
-                }
+    let replay = Replay {
+        launcher: LAUNCHER,
+        prefix: "baseball-native-signing.",
+        label: "Signing",
+        executable: args.executable.as_deref(),
+        assets: args.assets.as_deref(),
+    };
+    buy_round::replay(replay, |run| {
+        review_managers(run)?;
+        for size in SIZES {
+            let (width, height) = size;
+            let directory = run.evidence.join(format!("{width}x{height}"));
+            fs::create_dir(&directory)?;
+            let save = directory.join("series.json");
+            fs::copy(buy_round::fixture(), &save)?;
+            let transcript = Transcript::create(&directory.join("order.jsonl"))?;
+            let mut sf = run.open_seat_in(MODE, &transcript, &directory, &save, "sf")?;
+            sf.activate(Target::Choice("buy-first-sf"))?;
+            sf.quit()?;
+            for team in [Team::Sf, Team::Ny] {
+                let keyboard = (team == Team::Sf) == (size == SIZES[1]);
+                let (signed, _) =
+                    review_window(run, &directory, size, team, &save, keyboard, keyboard)?;
+                review_recovery_and_pass(run, &directory, &save, size, team, &signed)?;
             }
-            Ok(())
-        },
-    )?;
+        }
+        Ok(())
+    })?;
     println!(
         "Signing, exact demotion, transfer and recovery checks passed through both interfaces."
     );
     Ok(ExitCode::SUCCESS)
-}
-
-fn number(value: &Value, pointer: &str) -> Result<f64> {
-    at(value, pointer)?
-        .as_f64()
-        .with_context(|| format!("The seat or save reported no number at {pointer}"))
 }
 
 /// A control that must be there, as Python's subscript of `control(…)` required.
@@ -298,9 +293,7 @@ fn offers_signing(reply: &Value) -> Result<bool> {
 }
 
 fn expected_demote(card: &Value) -> Result<String> {
-    let identity = at(card, "/identity")?
-        .as_str()
-        .context("A card reported no identity")?;
+    let identity = text(card, "/identity")?;
     let instance = at(card, "/instance")?
         .as_u64()
         .context("A card reported no instance")?;
@@ -308,10 +301,7 @@ fn expected_demote(card: &Value) -> Result<String> {
 }
 
 fn inspect(card: &Value) -> Result<String> {
-    let identity = at(card, "/identity")?
-        .as_str()
-        .context("A card reported no identity")?;
-    Ok(format!("inspect-{identity}"))
+    Ok(format!("inspect-{}", text(card, "/identity")?))
 }
 
 /// Python's `choose_demotion`: read the chosen In Play face, send exactly that

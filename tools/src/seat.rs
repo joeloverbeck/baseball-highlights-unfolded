@@ -165,11 +165,6 @@ impl<N: AsRef<str>> Target<N> {
 /// member that is read. As in Python's `and`, a control with another component is
 /// not read further.
 pub fn exact<'a>(reply: &'a Value, target: Target<&str>) -> Result<Option<&'a Value>> {
-    let member = |control: &'a Value, name: &str| {
-        control
-            .get(name)
-            .with_context(|| format!("A control the seat listed has no {name}"))
-    };
     let (component, choice) = target.members();
     for control in listed(reply)? {
         if *member(control, "component")? == json!(component)
@@ -179,6 +174,31 @@ pub fn exact<'a>(reply: &'a Value, target: Target<&str>) -> Result<Option<&'a Va
         }
     }
     Ok(None)
+}
+
+/// The first control that lists `name` under any of `members`, on screen or not:
+/// Python's `next((control for control in reply["table"]["controls"] if name in
+/// (control["component"], control["choice"])), None)` with those members. It fails
+/// where those subscripts did: on a reply without controls, or on a control, up to
+/// the one found, without one of `members`.
+pub fn first<'a>(reply: &'a Value, name: &str, members: &[&str]) -> Result<Option<&'a Value>> {
+    for control in listed(reply)? {
+        let read = members
+            .iter()
+            .map(|key| member(control, key))
+            .collect::<Result<Vec<_>>>()?;
+        if read.iter().any(|&value| value == name) {
+            return Ok(Some(control));
+        }
+    }
+    Ok(None)
+}
+
+/// A control's `name` member, which Python subscripted.
+fn member<'a>(control: &'a Value, name: &str) -> Result<&'a Value> {
+    control
+        .get(name)
+        .with_context(|| format!("A control the seat listed has no {name}"))
 }
 
 /// Python's `named`: the first control `reply` lists on screen for `target`.

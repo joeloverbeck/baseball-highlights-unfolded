@@ -2,12 +2,13 @@
 //! reading and seat handling they share: Python's `native_game_two.FIXTURE`, `manager`
 //! and `purchase`, `native_game_start.HANDS` and `native_buy_round.position`.
 use crate::{
+    checks::round,
     desktop::{self, Desktop, Launch},
     seat::{self, ManagerSeat, Target, Transcript},
     source::{Executable, evidence_directory, root},
     wait::{TIMEOUT, wait_for},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{fs, path::Path, path::PathBuf};
 use unfolded_dev_tools::digest;
@@ -116,6 +117,20 @@ pub fn last<'a>(value: &'a Value, pointer: &str) -> Result<&'a Value> {
         .with_context(|| format!("The seat or save reported an empty {pointer}"))
 }
 
+/// The string at `pointer`, failing when it is missing or not a string.
+pub fn text<'a>(value: &'a Value, pointer: &str) -> Result<&'a str> {
+    at(value, pointer)?
+        .as_str()
+        .with_context(|| format!("The seat or save reported no text at {pointer}"))
+}
+
+/// The number at `pointer`, failing when it is missing or not a number.
+pub fn number(value: &Value, pointer: &str) -> Result<f64> {
+    at(value, pointer)?
+        .as_f64()
+        .with_context(|| format!("The seat or save reported no number at {pointer}"))
+}
+
 /// The array `value` must be, which Python indexed without a default: `what` names
 /// it when it is not one.
 pub fn array<'a>(value: &'a Value, what: &str) -> Result<&'a [Value]> {
@@ -157,54 +172,73 @@ pub fn new_position(save: &Path, from: &Value, description: &str) -> Result<Valu
     })
 }
 
-/// The frame of a route that replays the fixture: check the display, make the
-/// evidence directory named `prefix…` and announce it as `label`'s, select and
-/// record the game, run `body`, and then require the same game and write
-/// `inputs.sha256`.
-pub fn replay(
-    launcher: &str,
-    prefix: &str,
-    label: &str,
-    executable: Option<&Path>,
-    assets: Option<&Path>,
-    body: impl FnOnce(&Run) -> Result<()>,
-) -> Result<()> {
-    replay_on(launcher, SIZES[1], prefix, label, executable, assets, body)
+/// What a route's replay frame is given: the launcher its display message names, the
+/// prefix of its evidence directory and the label it announces it with, and the game
+/// and art the route was asked to use.
+pub struct Replay<'a> {
+    pub launcher: &'a str,
+    pub prefix: &'a str,
+    pub label: &'a str,
+    pub executable: Option<&'a Path>,
+    pub assets: Option<&'a Path>,
 }
 
-/// [`replay`] on a display of at least `minimum`.
+/// What a replay records in `inputs.sha256` after the game.
+pub enum Inputs<'a> {
+    /// The fixture, read once the replay is over; only the game must not change.
+    Fixture,
+    /// Files that must not change, nor the game, from the start of the replay to its
+    /// end: Python's `inputs` in `native_full_market.py`.
+    Audited(&'a [PathBuf]),
+}
+
+/// The frame of a route that replays the fixture: check the display, make the
+/// evidence directory and announce it, select and record the game, run `body`, and
+/// then require the same game and write `inputs.sha256`.
+pub fn replay(replay: Replay, body: impl FnOnce(&Run) -> Result<()>) -> Result<()> {
+    replay_on(replay, SIZES[1], Inputs::Fixture, body)
+}
+
+/// [`replay`] on a display of at least `minimum`, recording `inputs`.
 pub fn replay_on(
-    launcher: &str,
+    replay: Replay,
     minimum: (u32, u32),
-    prefix: &str,
-    label: &str,
-    executable: Option<&Path>,
-    assets: Option<&Path>,
+    inputs: Inputs,
     body: impl FnOnce(&Run) -> Result<()>,
 ) -> Result<()> {
-    desktop::check_display(launcher, minimum)?;
-    let evidence = evidence_directory(prefix)?;
-    println!("{label} evidence in {}", evidence.display());
-    let executable = Executable::select(executable, None)?;
+    desktop::check_display(replay.launcher, minimum)?;
+    let evidence = evidence_directory(replay.prefix)?;
+    println!("{} evidence in {}", replay.label, evidence.display());
+    let executable = Executable::select(replay.executable, None)?;
     executable.record(&evidence)?;
-    let built = digest(&executable.path)?;
+    let (audited, changed) = match inputs {
+        Inputs::Fixture => (&[][..], "The executable changed during the replay"),
+        Inputs::Audited(paths) => (paths, "An audited input changed during the replay"),
+    };
+    let read: Vec<&Path> = std::iter::once(executable.path.as_path())
+        .chain(audited.iter().map(PathBuf::as_path))
+        .collect();
+    let digests = || {
+        read.iter()
+            .map(|path| digest(path))
+            .collect::<Result<Vec<_>>>()
+    };
+    let before = digests()?;
     body(&Run {
         executable: &executable.path,
-        assets,
+        assets: replay.assets,
         evidence: evidence.clone(),
     })?;
-    ensure!(
-        digest(&executable.path)? == built,
-        "The executable changed during the replay"
-    );
-    fs::write(
-        evidence.join("inputs.sha256"),
-        format!(
-            "{built}  {}\n{}  {FIXTURE}\n",
-            executable.path.display(),
-            digest(&fixture())?
-        ),
-    )?;
+    ensure!(digests()? == before, "{changed}");
+    let mut lines: String = read
+        .iter()
+        .zip(&before)
+        .map(|(path, digest)| format!("{digest}  {}\n", path.display()))
+        .collect();
+    if let Inputs::Fixture = inputs {
+        lines += &format!("{}  {FIXTURE}\n", digest(&fixture())?);
+    }
+    fs::write(evidence.join("inputs.sha256"), lines)?;
     Ok(())
 }
 
@@ -294,6 +328,51 @@ pub fn quit_all(mut seats: Vec<ManagerSeat>) -> Result<()> {
         seat.quit()?;
     }
     Ok(())
+}
+
+/// One control a manager seat pressed: Python's `Click`, recorded in `controls.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Click {
+    pub seat: Team,
+    /// The control, by its component or its choice: Python's `kind` and `name`.
+    pub target: Target<String>,
+    pub label: String,
+    pub point: (i64, i64),
+    /// The save's digest after the press.
+    pub save_digest: String,
+}
+
+/// One manager seat that records each control it presses: Python's `choose_sf` and
+/// `choose_ny`, `native_game_two.activate` with the run's trace.
+pub struct Chooser<'a> {
+    pub seat: &'a mut ManagerSeat,
+    pub team: Team,
+    pub save: &'a Path,
+}
+
+impl Chooser<'_> {
+    /// Press `target`, as [`ManagerSeat::activate`] does, and record it in `trace`.
+    pub fn choose(&mut self, trace: &mut Vec<Click>, target: Target<&str>) -> Result<Value> {
+        let (control, observation) = self.seat.activate_control(target)?;
+        let position = list(&control, "/position")?;
+        let axis = |value: &Value| {
+            value
+                .as_f64()
+                .map(round)
+                .context("The control's position is not numeric")
+        };
+        let [x, y] = position.as_slice() else {
+            bail!("The control's position is not a point");
+        };
+        trace.push(Click {
+            seat: self.team,
+            target: target.owned(),
+            label: text(&control, "/label")?.to_owned(),
+            point: (axis(x)?, axis(y)?),
+            save_digest: digest(self.save)?,
+        });
+        Ok(observation)
+    }
 }
 
 /// Python's `native_game_two.purchase`: through `choose`, which activates a control

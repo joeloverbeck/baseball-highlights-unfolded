@@ -9,6 +9,8 @@
 //! per face that the route measures on `02-sf-market.png`, `08-ny-market.png`,
 //! `05-sf-eligible.png` and `10-ny-eligible.png`: help and Sign beside an offer and
 //! Send to Minors beneath a demotion face.
+mod common;
+
 use baseball_tools::{
     checks::{GOLD, first_failure, scale},
     game_two::{COMMITTED, field_frame_ready},
@@ -19,6 +21,7 @@ use baseball_tools::{
     stadium::{Geometry, action_span, check_park, faces_visible, geometry},
     start_game::{CLUB_PANEL, DUGOUT_FACES},
 };
+use common::boxes;
 use image::RgbImage;
 use std::{env, path::Path};
 
@@ -28,16 +31,6 @@ fn flag(value: bool) -> u8 {
 
 fn point(found: Option<(i64, i64)>) -> String {
     found.map_or("-".to_owned(), |(x, y)| format!("{x},{y}"))
-}
-
-fn boxes(found: Option<Vec<FaceBox>>) -> String {
-    found.map_or("-".to_owned(), |faces| {
-        faces
-            .iter()
-            .map(|face| format!("{},{},{},{}", face.left, face.top, face.right, face.bottom))
-            .collect::<Vec<_>>()
-            .join(";")
-    })
 }
 
 fn holds(parts: &[baseball_tools::checks::Part], image: &RgbImage) -> u8 {
@@ -98,8 +91,8 @@ fn retained_captures_print_the_routes_readings() {
                 holds(DUGOUT_FACES, &image),
                 holds(OBSERVER_READY, &image),
                 holds(CHOOSER_READY, &image),
-                boxes(card_boxes(&image)),
-                boxes(secondary_offer_faces(&image)),
+                boxes(card_boxes(&image).as_deref()),
+                boxes(secondary_offer_faces(&image).as_deref()),
                 finish.join(";"),
                 flag(selection_is(&image, None)),
                 flag(selection_is(&image, Some(HitBox::BOTH[0]))),

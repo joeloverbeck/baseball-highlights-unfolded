@@ -17,28 +17,13 @@ mod common;
 use baseball_tools::{
     checks::{GOLD, first_failure, pixel, scale},
     full_market::{Fronts, closest, normalized},
-    market::{Band, FaceBox, PAPER, annotation, card_boxes},
+    market::{Band, PAPER, annotation, card_boxes},
     names::OPENING,
     signing::secondary_offer_faces,
 };
-use common::point;
-use image::RgbImage;
+use common::{faces, open, point};
 use serde_json::Value;
 use std::{env, fs, path::Path};
-
-fn faces(found: &Option<Vec<FaceBox>>) -> String {
-    found.as_ref().map_or("None".to_owned(), |faces| {
-        let faces: Vec<_> = faces
-            .iter()
-            .map(|f| format!("({}, {}, {}, {})", f.left, f.top, f.right, f.bottom))
-            .collect();
-        format!("[{}]", faces.join(", "))
-    })
-}
-
-fn open(path: &Path) -> RgbImage {
-    image::open(path).unwrap().to_rgb8()
-}
 
 fn captures(directory: &Path) -> Vec<std::path::PathBuf> {
     let mut captures: Vec<_> = glob::glob(&format!("{}/*.png", directory.display()))
@@ -84,8 +69,8 @@ fn retained_full_market_captures_print_the_routes_readings() {
             let image = open(&capture);
             let name = name(root, &capture);
             let (cards, secondary) = (card_boxes(&image), secondary_offer_faces(&image));
-            println!("cards {name}: {}", faces(&cards));
-            println!("secondary {name}: {}", faces(&secondary));
+            println!("cards {name}: {}", faces(cards.as_deref()));
+            println!("secondary {name}: {}", faces(secondary.as_deref()));
             for (kind, found) in [("card", &cards), ("secondary", &secondary)] {
                 for (index, face) in found.iter().flatten().enumerate() {
                     let (difference, identity) = closest(&image, *face, &fronts, scale).unwrap();
@@ -120,10 +105,10 @@ fn retained_names_captures_print_the_routes_readings() {
             let name = name(root, &capture);
             let opening = first_failure(OPENING, &image).is_none();
             println!("opening {name}: {}", if opening { "True" } else { "False" });
-            println!("cards {name}: {}", faces(&card_boxes(&image)));
+            println!("cards {name}: {}", faces(card_boxes(&image).as_deref()));
             println!(
                 "secondary {name}: {}",
-                faces(&secondary_offer_faces(&image))
+                faces(secondary_offer_faces(&image).as_deref())
             );
             println!(
                 "sign {name}: {}",

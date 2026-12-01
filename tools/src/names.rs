@@ -9,10 +9,9 @@
 //! replays the seat's own trace; its colours and bands are those of the market and
 //! signing routes, and nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, MODE, Run, Team, at, last, list},
+    buy_round::{self, Chooser, Inputs, MODE, Replay, Run, Team, at, last, list, text},
     checks::{GOLD, Part, pixel, scale},
     desktop::GAME_SIZE,
-    game_two::Chooser,
     market::{Band, CARD_BOXES, HEADER, annotation, card_boxes},
     seat::{self, Target, Transcript, truthy},
     signing::PENDING_DEMOTION,
@@ -29,11 +28,34 @@ use unfolded_dev_tools::digest;
 
 const LAUNCHER: &str = "scripts/native-buy-round --names";
 
-/// The two Rookie Natural starters SF holds, `(identity, instance)`.
-const ROOKIES: [(&str, u64); 2] = [("ST-004", 10), ("ST-005", 102)];
+/// Python's `ROOKIES`: the cards of the two Rookie Natural starters SF holds.
+fn rookies() -> [Value; 2] {
+    [("ST-004", 10), ("ST-005", 102)]
+        .map(|(identity, instance)| json!({"identity": identity, "instance": instance}))
+}
 
 /// The route's opening capture: the window's header shows its final colour.
 pub const OPENING: &[Part] = &[("header", |image| pixel(image, (10, 20)) == Some(HEADER))];
+
+/// The first code point of each run of ten Unicode decimal digits (category Nd), as
+/// Python 3.14's `unicodedata` (Unicode 16.0) lists them: `\d` matches exactly these.
+const DIGIT_ZEROS: [u32; 76] = [
+    0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
+    0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+    0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10,
+    0x104a0, 0x10d30, 0x10d40, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0,
+    0x11650, 0x116c0, 0x116d0, 0x116da, 0x11730, 0x118e0, 0x11950, 0x11bf0, 0x11c50, 0x11d50,
+    0x11da0, 0x11f50, 0x16130, 0x16a60, 0x16ac0, 0x16b50, 0x16d70, 0x1ccf0, 0x1d7ce, 0x1d7d8,
+    0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e5f1, 0x1e950, 0x1fbf0,
+];
+
+/// Python's `\d`: a decimal digit of any script, but not a superscript, a circled
+/// digit or a Roman numeral, which `char::is_numeric` also accepts.
+fn decimal(c: char) -> bool {
+    DIGIT_ZEROS
+        .iter()
+        .any(|&zero| (zero..zero + 10).contains(&u32::from(c)))
+}
 
 /// Whether `label` shows a collector number: Python's
 /// `re.search(r"\b(?:ST|FA)-\d{3}\b", label)`, whose word characters and digits are
@@ -45,7 +67,7 @@ pub fn collector_number(label: &str) -> bool {
         let mut after = rest.chars().skip(3);
         (rest.starts_with("ST-") || rest.starts_with("FA-"))
             && !word(label[..start].chars().next_back())
-            && (0..3).all(|_| after.next().is_some_and(char::is_numeric))
+            && (0..3).all(|_| after.next().is_some_and(decimal))
             && !word(after.next())
     })
 }
@@ -67,21 +89,11 @@ fn repr(text: &str) -> String {
 /// component or choice, which must be on screen with `player` in its label and no
 /// collector number.
 fn named_label<'a>(reply: &'a Value, name: &str, player: &str) -> Result<&'a Value> {
-    let mut found = None;
-    for control in seat::listed(reply)? {
-        let (component, choice) = (at(control, "/component")?, at(control, "/choice")?);
-        if *component == name || *choice == name {
-            found = Some(control);
-            break;
-        }
-    }
-    let control = match found {
+    let control = match seat::first(reply, name, &["component", "choice"])? {
         Some(control) if truthy(at(control, "/on_screen")?) => control,
         _ => anyhow::bail!("The named control {name} is off screen"),
     };
-    let label = at(control, "/label")?
-        .as_str()
-        .context("A control's label is not text")?;
+    let label = text(control, "/label")?;
     ensure!(
         label.contains(player),
         "Expected {player} in the control label, found {}",
@@ -106,26 +118,21 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
-    buy_round::replay_on(
-        LAUNCHER,
-        GAME_SIZE,
-        "baseball-native-names.",
-        "Native name",
-        args.executable.as_deref(),
-        args.assets.as_deref(),
-        |run| {
-            for (identity, instance) in ROOKIES {
-                let route = run.evidence.join(identity);
-                fs::create_dir(&route)?;
-                choose_starter(
-                    run,
-                    &route,
-                    json!({"identity": identity, "instance": instance}),
-                )?;
-            }
-            Ok(())
-        },
-    )?;
+    let replay = Replay {
+        launcher: LAUNCHER,
+        prefix: "baseball-native-names.",
+        label: "Native name",
+        executable: args.executable.as_deref(),
+        assets: args.assets.as_deref(),
+    };
+    buy_round::replay_on(replay, GAME_SIZE, Inputs::Fixture, |run| {
+        for card in rookies() {
+            let route = run.evidence.join(text(&card, "/identity")?);
+            fs::create_dir(&route)?;
+            choose_starter(run, &route, &card)?;
+        }
+        Ok(())
+    })?;
     println!(
         "Each Rookie Natural could be selected in the native window and reopened as the same physical instance."
     );
@@ -135,11 +142,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
 /// Python's `choose_starter`: sign Foxx and demote `card` through the seat, then
 /// replay the seat's presses in the window on a second copy of the fixture, each
 /// press reaching the seat's save exactly, and reopen that save in a seat.
-fn choose_starter(run: &Run, evidence: &Path, card: Value) -> Result<()> {
-    let identity = at(&card, "/identity")?
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
+fn choose_starter(run: &Run, evidence: &Path, card: &Value) -> Result<()> {
+    let identity = text(card, "/identity")?;
     let agent_save = evidence.join("agent.json");
     let desktop_save = evidence.join("desktop.json");
     fs::copy(buy_round::fixture(), &agent_save)?;
@@ -167,17 +171,15 @@ fn choose_starter(run: &Run, evidence: &Path, card: Value) -> Result<()> {
             both.push(at(player, "/card")?.clone());
         }
     }
-    let rookies: Vec<_> = ROOKIES
-        .iter()
-        .map(|(identity, instance)| json!({"identity": identity, "instance": instance}))
-        .collect();
     ensure!(
-        both == rookies,
+        both == rookies(),
         "Expected the two distinct Rookie Natural starters"
     );
     let visible = seat.seat.observe()?;
-    let [first, second] = ROOKIES
-        .map(|(rookie, _)| named_label(&visible, &format!("inspect-{rookie}"), "Rookie Natural"));
+    let [first, second] = rookies().map(|rookie| {
+        let inspect = format!("inspect-{}", text(&rookie, "/identity")?);
+        named_label(&visible, &inspect, "Rookie Natural")
+    });
     ensure!(
         at(first?, "/position")? != at(second?, "/position")?,
         "The two starters share one inspect location"
@@ -189,7 +191,7 @@ fn choose_starter(run: &Run, evidence: &Path, card: Value) -> Result<()> {
         inspection == pending && fs::read(&agent_save)? == before,
         "Inspecting a starter changed the manager decision or save"
     );
-    let demote = format!("demote-{identity}-{}", at(&card, "/instance")?);
+    let demote = format!("demote-{identity}-{}", at(card, "/instance")?);
     named_label(&seat.seat.observe()?, &demote, "Rookie Natural")?;
     let committed = choose(&mut seat, Target::Choice(&demote))?;
     ensure!(
@@ -227,7 +229,7 @@ fn choose_starter(run: &Run, evidence: &Path, card: Value) -> Result<()> {
                 desktop.capture_when(GAME_SIZE, &path("pending.png"), PENDING_DEMOTION, None)?;
             let index = in_play
                 .iter()
-                .position(|played| **played == card)
+                .position(|played| *played == card)
                 .context("The starter is not In Play")?;
             let face = *card_boxes(&pending_frame)
                 .context("The demotion shows no faces")?

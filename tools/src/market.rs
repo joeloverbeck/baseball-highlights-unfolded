@@ -7,7 +7,7 @@
 //! unaffordable $7 offer without one, and one explicit purchase. The colours and the
 //! bands searched beneath a face are that route's; nothing comes from the game's layout.
 use crate::{
-    buy_round::{self, MODE, Run, SIZES},
+    buy_round::{self, MODE, Replay, Run, SIZES, at, list, plain, text},
     checks::{Bounds, GOLD, Part, first_failure, pixel, round, scale},
     seat::{self, Target, Transcript, controls},
     wait::{TIMEOUT, wait_checked, wait_for},
@@ -208,38 +208,34 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
-    buy_round::replay(
-        LAUNCHER,
-        "baseball-native-market.",
-        "Press Box",
-        args.executable.as_deref(),
-        args.assets.as_deref(),
-        |run| {
-            review_manager(run)?;
-            for (width, height) in SIZES {
-                let native = run.evidence.join(format!("{width}x{height}"));
-                fs::create_dir(&native)?;
-                let save = native.join("series.json");
-                fs::copy(run.evidence.join("manager.json"), &save)?;
-                review_window(run, &native, &save, (width, height))?;
-            }
-            Ok(())
-        },
-    )?;
+    let replay = Replay {
+        launcher: LAUNCHER,
+        prefix: "baseball-native-market.",
+        label: "Press Box",
+        executable: args.executable.as_deref(),
+        assets: args.assets.as_deref(),
+    };
+    buy_round::replay(replay, |run| {
+        review_manager(run)?;
+        for (width, height) in SIZES {
+            let native = run.evidence.join(format!("{width}x{height}"));
+            fs::create_dir(&native)?;
+            let save = native.join("series.json");
+            fs::copy(run.evidence.join("manager.json"), &save)?;
+            review_window(run, &native, &save, (width, height))?;
+        }
+        Ok(())
+    })?;
     println!("Verified Press Box inspection through the manager seat and both X11 client sizes.");
     Ok(ExitCode::SUCCESS)
 }
 
-fn text<'a>(value: &'a Value, pointer: &str) -> &'a str {
-    value.pointer(pointer).and_then(Value::as_str).unwrap_or("")
-}
-
-fn marks(inspection: &Value) -> Vec<&str> {
-    inspection["symbols"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|symbol| symbol["mark"].as_str().unwrap_or(""))
+/// Python's `[symbol["mark"] for symbol in inspection["symbols"]]`: the marks an
+/// inspection discloses, failing where those subscripts did.
+pub fn marks(inspection: &Value) -> Result<Vec<&Value>> {
+    list(inspection, "/symbols")?
+        .iter()
+        .map(|symbol| at(symbol, "/mark"))
         .collect()
 }
 
@@ -262,10 +258,9 @@ pub fn offer_row(initial: &Value) -> Result<()> {
     let baselines = offers
         .iter()
         .map(|offer| {
-            offer["position"][1]
-                .as_f64()
-                .map(round)
-                .with_context(|| format!("Offer {} reports no position", text(offer, "/component")))
+            offer["position"][1].as_f64().map(round).with_context(|| {
+                format!("Offer {} reports no position", plain(&offer["component"]))
+            })
         })
         .collect::<Result<BTreeSet<_>>>()?;
     ensure!(
@@ -298,7 +293,7 @@ fn review_manager(run: &Run) -> Result<()> {
 
     let first = sf.key(revision, "Tab", None)?;
     ensure!(
-        text(&first, "/table/focus/component") == "inspect-slot-1",
+        *at(&first, "/table/focus/component")? == "inspect-slot-1",
         "Tab must focus the first face"
     );
     let reading = &first["table"]["market_inspection"];
@@ -306,7 +301,7 @@ fn review_manager(run: &Run) -> Result<()> {
         reading["name"] == "Bucky Cano" && reading["budget"] == "$1 short",
         "The unaffordable $7 offer must explain the shortfall against $6"
     );
-    ensure!(marks(reading) == ["A"], "Cano bears only the Average mark");
+    ensure!(marks(reading)? == ["A"], "Cano bears only the Average mark");
     ensure!(
         controls(&first).all(|control| !control["choice"]
             .as_str()
@@ -317,7 +312,7 @@ fn review_manager(run: &Run) -> Result<()> {
     let dismissed = sf.key(revision, "Escape", None)?;
     ensure!(
         dismissed["table"]["market_inspection"].is_null()
-            && text(&dismissed, "/table/focus/component") == "inspect-slot-1",
+            && *at(&dismissed, "/table/focus/component")? == "inspect-slot-1",
         "Escape must keep focus while closing help on the same face"
     );
     ensure!(
@@ -326,22 +321,22 @@ fn review_manager(run: &Run) -> Result<()> {
     );
     let second = sf.key(revision, "Tab", None)?;
     ensure!(
-        text(&second, "/table/focus/component") == "inspect-slot-2",
+        *at(&second, "/table/focus/component")? == "inspect-slot-2",
         "The next face should open again after Escape"
     );
     let help_shown = sf.key(revision, "Tab", None)?;
     ensure!(
-        text(&help_shown, "/table/focus/component") == "offer-help-2",
+        *at(&help_shown, "/table/focus/component")? == "offer-help-2",
         "The disclosure must be reachable from the face"
     );
     let sign_shown = sf.key(revision, "Tab", None)?;
     ensure!(
-        text(&sign_shown, "/table/focus/choice").starts_with("sign-2-"),
+        text(&sign_shown, "/table/focus/choice")?.starts_with("sign-2-"),
         "Tab must continue from the disclosure to the explicit Sign action"
     );
     let back = sf.key(revision, "Shift+Tab", None)?;
     ensure!(
-        text(&back, "/table/focus/component") == "offer-help-2",
+        *at(&back, "/table/focus/component")? == "offer-help-2",
         "Reverse Tab must return from Sign to the same disclosure"
     );
 
@@ -356,12 +351,12 @@ fn review_manager(run: &Run) -> Result<()> {
     let foxx = sf.observe()?;
     let inspection = &foxx["table"]["market_inspection"];
     ensure!(
-        marks(inspection) == ["S", "PH"],
+        marks(inspection)? == ["S", "PH"],
         "Foxx bears Slow and PH marks"
     );
     let (runner, pinch) = (
-        text(inspection, "/symbols/0/meaning"),
-        text(inspection, "/symbols/1/meaning"),
+        text(inspection, "/symbols/0/meaning")?,
+        text(inspection, "/symbols/1/meaning")?,
     );
     ensure!(
         runner.contains("already on base")

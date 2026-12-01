@@ -10,14 +10,15 @@
 //! comparison, its size and its threshold are that route's; nothing comes from the
 //! game's layout.
 use crate::{
-    buy_round::{Run, SIZES, TITLE, Team, at, list, position, quit_all},
+    buy_round::{
+        self, Inputs, Replay, Run, SIZES, TITLE, Team, at, list, position, quit_all, text,
+    },
     checks::{GOLD, pixel, round, scale},
-    desktop::{self, GAME_SIZE, check_display},
-    market::{Band, CARD_BOXES, FaceBox, PAPER, annotation, card_boxes},
+    desktop::{self, GAME_SIZE},
+    market::{Band, CARD_BOXES, FaceBox, PAPER, annotation, card_boxes, marks},
     pillow::{mean_difference, resize_bilinear},
     seat::{self, ManagerSeat, Target, Transcript, truthy},
     signing::{choose_demotion, secondary_offer_faces},
-    source::{Executable, evidence_directory},
     wait::{TIMEOUT, wait_checked, wait_for},
 };
 use anyhow::{Context, Result, ensure};
@@ -145,73 +146,54 @@ pub fn run(args: Args) -> Result<ExitCode> {
         fronts.push((identity.to_owned(), normalized(&front)));
     }
 
-    let evidence = evidence_directory("baseball-full-market.")?;
-    println!("Full market evidence in {}", evidence.display());
     let review_sizes = if args.smoke {
         [SIZES[0], GAME_SIZE]
     } else {
         SIZES
     };
-    check_display(LAUNCHER, review_sizes[1])?;
-    let executable = Executable::select(args.executable.as_deref(), None)?;
-    executable.record(&evidence)?;
-    let inputs = [
-        executable.path.clone(),
+    let audited = [
         assets.join("SHA256SUMS"),
         args.printed_audit.clone(),
         args.provenance.clone(),
     ];
-    let digests = inputs
-        .iter()
-        .map(|path| digest(path))
-        .collect::<Result<Vec<_>>>()?;
-    if !args.smoke {
-        let last_face = text(at(&provenance, "/FA-120")?, "/face")?;
-        refuse_invalid_collections(&executable.path, &assets, &evidence, last_face)?;
-    }
-    let run = Run {
-        executable: &executable.path,
+    let replay = Replay {
+        launcher: LAUNCHER,
+        prefix: "baseball-full-market.",
+        label: "Full market",
+        executable: args.executable.as_deref(),
         assets: Some(&assets),
-        evidence: evidence.clone(),
     };
-    let pages = if args.smoke { 2..=2 } else { 1..=10 };
-    for page in pages {
-        let group = evidence.join(format!("page-{page}"));
-        fs::create_dir(&group)?;
-        let row = &prints[(page - 1) * 6..page * 6];
-        let ready = review_manager(&run, page, &group, row)?;
-        let mut sizes = review_sizes.to_vec();
-        if page == 2 && !args.smoke {
-            sizes.push(GAME_SIZE);
+    buy_round::replay_on(replay, review_sizes[1], Inputs::Audited(&audited), |run| {
+        if !args.smoke {
+            let last_face = text(at(&provenance, "/FA-120")?, "/face")?;
+            refuse_invalid_collections(run.executable, &assets, &run.evidence, last_face)?;
         }
-        for size in sizes {
-            let case = group.join(format!("{}x{}", size.0, size.1));
-            fs::create_dir(&case)?;
-            let save = case.join("series.json");
-            fs::copy(&ready, &save)?;
-            let page = Page {
-                number: page,
-                prints: row,
-                fronts: &fronts,
-                refill: &prints[12],
-            };
-            review_window(&run, &page, &save, &case, size)?;
+        let pages = if args.smoke { 2..=2 } else { 1..=10 };
+        for page in pages {
+            let group = run.evidence.join(format!("page-{page}"));
+            fs::create_dir(&group)?;
+            let row = &prints[(page - 1) * 6..page * 6];
+            let ready = review_manager(run, page, &group, row)?;
+            let mut sizes = review_sizes.to_vec();
+            if page == 2 && !args.smoke {
+                sizes.push(GAME_SIZE);
+            }
+            for size in sizes {
+                let case = group.join(format!("{}x{}", size.0, size.1));
+                fs::create_dir(&case)?;
+                let save = case.join("series.json");
+                fs::copy(&ready, &save)?;
+                let page = Page {
+                    number: page,
+                    prints: row,
+                    fronts: &fronts,
+                    refill: &prints[12],
+                };
+                review_window(run, &page, &save, &case, size)?;
+            }
         }
-    }
-    ensure!(
-        inputs
-            .iter()
-            .map(|path| digest(path))
-            .collect::<Result<Vec<_>>>()?
-            == digests,
-        "An audited input changed during the replay"
-    );
-    let lines: String = inputs
-        .iter()
-        .zip(&digests)
-        .map(|(path, digest)| format!("{digest}  {}\n", path.display()))
-        .collect();
-    fs::write(evidence.join("inputs.sha256"), lines)?;
+        Ok(())
+    })?;
     if args.smoke {
         println!("Verified six page-2 offers, the same-slot refill, and the completed Buy Round.");
     } else {
@@ -222,19 +204,11 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn text<'a>(value: &'a Value, pointer: &str) -> Result<&'a str> {
-    at(value, pointer)?
-        .as_str()
-        .with_context(|| format!("The seat or save reported no text at {pointer}"))
-}
-
-/// Python's `review_args(page)`: the launch mode that opens the Press Box at `page`.
-fn review(page: usize) -> [String; 2] {
-    ["--review-market".to_owned(), page.to_string()]
-}
-
-fn mode(review: &[String; 2]) -> [&str; 2] {
-    [&review[0], &review[1]]
+/// Python's `review_args(page)`: the launch mode that opens the Press Box at `page`,
+/// one of the ten pages.
+fn market_page(page: usize) -> [&'static str; 2] {
+    const PAGES: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+    ["--review-market", PAGES[page - 1]]
 }
 
 /// Python's `read_offer`: the offer in `slot` must be reachable at its printed name
@@ -243,13 +217,7 @@ fn mode(review: &[String; 2]) -> [&str; 2] {
 fn read_offer(seat: &mut ManagerSeat, slot: usize, print: &Print) -> Result<Value> {
     let initial = seat.observe()?;
     let component = format!("inspect-slot-{slot}");
-    let mut control = None;
-    for row in seat::listed(&initial)? {
-        if *at(row, "/component")? == component.as_str() {
-            control = Some(row);
-            break;
-        }
-    }
+    let control = seat::first(&initial, &component, &["component"])?;
     let (identity, name, cost) = (
         field(print, "identity")?,
         field(print, "name")?,
@@ -279,24 +247,16 @@ fn read_offer(seat: &mut ManagerSeat, slot: usize, print: &Print) -> Result<Valu
         .get(slot - 1)
         .context("The seat reported fewer offers")?;
     let reading = at(&inspected, "/table/market_inspection")?;
-    let marks = || -> Result<bool> {
-        let shown = list(reading, "/symbols")?
-            .iter()
-            .map(|symbol| at(symbol, "/mark").cloned())
-            .collect::<Result<Vec<_>>>()?;
-        let printed: Vec<_> = field(print, "marks")?
-            .split_whitespace()
-            .map(|m| json!(m))
-            .collect();
-        Ok(shown == printed)
-    };
     ensure!(
         *at(offer, "/player/card/identity")? == identity
             && *at(offer, "/cost")? == cost.parse::<i64>()?
             && truthy(reading)
             && *at(reading, "/slot")? == slot
             && *at(reading, "/name")? == name
-            && marks()?
+            && marks(reading)?
+                == field(print, "marks")?
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
             && at(&inspected, "/observation")? == at(&initial, "/observation")?,
         "{identity} inspection differs from its print"
     );
@@ -308,8 +268,7 @@ fn read_offer(seat: &mut ManagerSeat, slot: usize, print: &Print) -> Result<Valu
 fn review_manager(run: &Run, page: usize, evidence: &Path, prints: &[Print]) -> Result<PathBuf> {
     let save = evidence.join("manager.json");
     let transcript = Transcript::create(&evidence.join("manager.jsonl"))?;
-    let review = review(page);
-    let mut sf = run.open_seat_in(&mode(&review), &transcript, evidence, &save, "sf")?;
+    let mut sf = run.open_seat_in(&market_page(page), &transcript, evidence, &save, "sf")?;
     sf.activate(Target::Choice("buy-first-sf"))?;
     let before = fs::read(&save)?;
     let mut instances = HashSet::new();
@@ -337,9 +296,8 @@ fn finish_review(
 ) -> Result<PathBuf> {
     let save = evidence.join("finished.json");
     fs::copy(starting_save, &save)?;
-    let review = review(2);
     let transcript = Transcript::create(&evidence.join("finish.jsonl"))?;
-    let open = |team: &str| run.open_seat_in(&mode(&review), &transcript, evidence, &save, team);
+    let open = |team: &str| run.open_seat_in(&market_page(2), &transcript, evidence, &save, team);
     let (mut sf, mut ny) = (open("sf")?, open("ny")?);
     let pending = sf.observe()?;
     ensure!(
@@ -401,9 +359,9 @@ fn review_window(
 ) -> Result<()> {
     let (width, height) = size;
     let scale = scale(size);
-    let review = review(page.number);
+    let mode = market_page(page.number);
     let log = evidence.join("desktop.log");
-    let desktop = run.launch_in(&mode(&review), TITLE, save, &log, "sf")?;
+    let desktop = run.launch_in(&mode, TITLE, save, &log, "sf")?;
     desktop.resize_to(
         size,
         Some((0, 0)),
@@ -499,7 +457,7 @@ fn review_window(
     if let Some(replacement) = replacement.filter(|_| size == GAME_SIZE) {
         let finished = finish_review(run, evidence, save, &replacement, page.refill)?;
         let log = evidence.join("finished-desktop.log");
-        let desktop = run.launch_in(&mode(&review), TITLE, &finished, &log, "sf")?;
+        let desktop = run.launch_in(&mode, TITLE, &finished, &log, "sf")?;
         let path = evidence.join("buying-complete.png");
         let image = desktop.capture_when(GAME_SIZE, &path, CARD_BOXES, None)?;
         let face = card_boxes(&image).context("Six framed faces must share one readable row")?[3];
@@ -543,8 +501,7 @@ fn refuse_invalid_collections(
     copy_tree(assets, &bad)?;
     let save = scratch.path().join("refused.json");
     let common_back = "images/card-backs/backurl-omruwvLU2jpg.jpg";
-    let first_page = review(1);
-    let first_page: &[&str] = &mode(&first_page);
+    let first_page: &[&str] = &market_page(1);
     for (path, missing, diagnostic, options) in [
         (last_face, true, "FA-120", &[][..]),
         (last_face, false, "FA-120", first_page),

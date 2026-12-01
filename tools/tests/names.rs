@@ -20,6 +20,9 @@ fn a_collector_number_is_found_as_pythons_pattern_finds_it() {
         ("Send FA-12 3", false),
         ("é ST-004", true),
         ("ST-004é", false),
+        ("ST-00²", false),
+        ("ST-ⅠⅡⅢ", false),
+        ("FA-𝟎𝟏𝟐", true),
     ] {
         assert_eq!(collector_number(label), found, "{label}");
     }
