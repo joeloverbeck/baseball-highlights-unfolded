@@ -198,17 +198,27 @@ pub enum Inputs<'a> {
     /// Files that must not change, nor the game, from the start of the replay to its
     /// end: Python's `inputs` in `native_full_market.py`.
     Audited(&'a [PathBuf]),
-    /// The art's manifest, copied as `assets.sha256`, and the evidence to replay from:
-    /// Python's game-one frame, which also retains the game, taken from that evidence
-    /// when it retained one. Both digests go in `inputs.sha256` before the replay, and
-    /// the earlier evidence must have recorded the same. The route words each failure.
-    Retained(&'a Path, Option<&'a Path>, &'a Wording),
+    /// The art's `manifest`, copied as `assets.sha256`, and the evidence to replay
+    /// from: the frame of Python's game-one and pinch-hit routes, which also retains
+    /// the game. Both digests go in `inputs.sha256` before the replay, and the earlier
+    /// evidence must have recorded the same. The route words each failure.
+    Retained {
+        manifest: &'a Path,
+        replay_from: Option<&'a Path>,
+        wording: &'a Wording,
+        /// Whether a replay without `--executable` launches the game that `replay_from`
+        /// retained, as game one's Python did, or builds this checkout, as pinch hit's
+        /// did, so that evidence recorded with another game is refused.
+        reuse_game: bool,
+    },
 }
 
 /// How a retained replay's route words earlier evidence without digests or with
 /// another game or manifest, and either changing during the replay.
 pub struct Wording {
-    pub missing: &'static str,
+    /// The message for evidence without `inputs.sha256`, which the evidence's path
+    /// follows.
+    pub missing_prefix: &'static str,
     pub mismatch: &'static str,
     pub changed: &'static str,
 }
@@ -228,23 +238,37 @@ pub fn replay_on(
     body: impl FnOnce(&Run) -> Result<()>,
 ) -> Result<()> {
     desktop::check_display(replay.launcher, minimum)?;
+    replay_here(replay, inputs, body)
+}
+
+/// [`replay_on`] on the display that is there, unchecked: what follows the display
+/// check, which refuses evidence of another game before the first window.
+pub fn replay_here(
+    replay: Replay,
+    inputs: Inputs,
+    body: impl FnOnce(&Run) -> Result<()>,
+) -> Result<()> {
     let evidence = evidence_directory(replay.prefix)?;
     println!("{} {}", replay.label, evidence.display());
     let changed = match inputs {
         Inputs::Fixture => "The executable changed during the replay",
         Inputs::Audited(_) => "An audited input changed during the replay",
-        Inputs::Retained(_, _, wording) => wording.changed,
+        Inputs::Retained { wording, .. } => wording.changed,
     };
-    let (audited, manifest, replay_from) = match inputs {
-        Inputs::Audited(paths) => (paths, None, None),
-        Inputs::Retained(manifest, replay_from, wording) => {
-            let replay_from = replay_from.map(|from| (from, wording));
-            (&[][..], Some(manifest), replay_from)
-        }
-        Inputs::Fixture => (&[][..], None, None),
+    let audited = match inputs {
+        Inputs::Audited(paths) => paths,
+        _ => &[],
     };
-    let earlier = replay_from.map(|(from, _)| from);
-    let mut executable = Executable::select(replay.executable, earlier)?;
+    let (manifest, reused) = match inputs {
+        Inputs::Retained {
+            manifest,
+            replay_from,
+            reuse_game,
+            ..
+        } => (Some(manifest), replay_from.filter(|_| reuse_game)),
+        _ => (None, None),
+    };
+    let mut executable = Executable::select(replay.executable, reused)?;
     executable.record(&evidence)?;
     if let Some(manifest) = manifest {
         executable = executable.retain(&evidence)?;
@@ -276,12 +300,17 @@ pub fn replay_on(
     if manifest.is_some() {
         record()?;
     }
-    if let Some((earlier, wording)) = replay_from {
+    if let Inputs::Retained {
+        replay_from: Some(earlier),
+        wording,
+        ..
+    } = inputs
+    {
         let inputs = earlier.join("inputs.sha256");
         ensure!(
             inputs.is_file(),
             "{} {}",
-            wording.missing,
+            wording.missing_prefix,
             earlier.display()
         );
         let text = fs::read_to_string(inputs)?;

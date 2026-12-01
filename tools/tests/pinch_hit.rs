@@ -4,7 +4,10 @@
 //! `OpeningDesk`, NY's from `native_glove.design_point` on the 1920 × 1080 study.
 mod common;
 
-use baseball_tools::{buy_round::Team, pinch_hit::Rail};
+use baseball_tools::{
+    buy_round::Team,
+    pinch_hit::{self, ON_DECK_HELP, RAIL, Rail},
+};
 use image::{Rgb, RgbImage};
 
 type Point = (i64, i64);
@@ -313,30 +316,45 @@ fn each_pinch_hit_check_accepts_its_frame_and_names_the_failed_part() {
     }
 }
 
-/// SF's 3840 × 2160 desk with every pixel of the On Deck outline a different colour,
-/// one of them the hover colour: Pillow's `getcolors()` gives up past 256 colours,
-/// and Python's `outline_has` then raised a `TypeError`.
-fn crowded_outline() -> RgbImage {
+/// A 3840 × 2160 frame with every pixel of the box `from`–`to` a different colour,
+/// `first` at its corner and each of `points` painted: Pillow's `getcolors()` gives up
+/// past 256 colours, and Python's `outline_has` then raised a `TypeError` (#155).
+fn crowded((from, to): (Point, Point), first: [u8; 3], points: &[(Point, [u8; 3])]) -> RgbImage {
     let mut image = RgbImage::from_pixel(3840, 2160, Rgb(BOARD));
-    for y in 668..755 {
-        for x in 2554..2578 {
-            let i = (y - 668) * 24 + (x - 2554);
-            image.put_pixel(x, y, Rgb([(i % 256) as u8, (i / 256) as u8, 77]));
+    let width = to.0 - from.0;
+    for y in from.1..to.1 {
+        for x in from.0..to.0 {
+            let i = (y - from.1) * width + (x - from.0);
+            image.put_pixel(
+                x as u32,
+                y as u32,
+                Rgb([(i % 256) as u8, (i / 256) as u8, 77]),
+            );
         }
     }
-    image.put_pixel(2554, 668, Rgb(POINTED));
-    image.put_pixel(3204, 1599, Rgb(PAPER));
+    image.put_pixel(from.0 as u32, from.1 as u32, Rgb(first));
+    for &((x, y), colour) in points {
+        image.put_pixel(x as u32, y as u32, Rgb(colour));
+    }
     image
 }
 
 /// The route's own reading of the keyboard frame fails where Python's raised, and the
-/// waits' check never accepts such a frame.
+/// frame check, which has no error to give, rejects such a frame.
 #[test]
 fn an_outline_of_more_than_256_colours_fails_as_pythons_getcolors_did() {
-    let image = crowded_outline();
-    let rail = Rail::new(Team::Sf, (3840, 2160));
-    let error = rail.on_deck_help(&image).unwrap_err();
-    assert_eq!(error.to_string(), "'NoneType' object is not iterable");
+    // SF's On Deck outline and help paper at 3840 × 2160, from Python's table.
+    let image = crowded(
+        ((2554, 668), (2578, 755)),
+        POINTED,
+        &[((3204, 1599), PAPER)],
+    );
+    let error = ON_DECK_HELP.first_failure(Team::Sf, &image).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "'NoneType' object is not iterable: the outline (2554, 668, 2578, 755) has more \
+         than 256 colours, which Pillow's getcolors() does not list (#155)"
+    );
 
     let scratch = common::built();
     let reject = common::save(scratch.path(), "reject.png", &image);
@@ -351,13 +369,27 @@ fn an_outline_of_more_than_256_colours_fails_as_pythons_getcolors_did() {
     assert_eq!(status, 0);
 }
 
-/// Python's `getpixel` raised on a point off the frame; a reading fails the same way.
-/// Here NY's hovered On Deck outline is on the frame and its help paper is not.
+/// Python's `rail_ready` raised on NY's 3840 × 2160 frame whose outgoing outline still
+/// showed more than 256 colours of hand art, and the uncaught `TypeError` ended its
+/// wait at once (#155). The route's wait ends the same way and keeps that frame.
 #[test]
-fn a_help_point_off_the_frame_fails_as_pythons_getpixel_did() {
-    let rail = Rail::new(Team::Ny, (1080, 720));
-    let mut small = RgbImage::from_pixel(900, 400, Rgb(BOARD));
-    small.put_pixel(778, 350, Rgb(CONTROL_GOLD));
-    let error = rail.on_deck_help(&small).unwrap_err();
-    assert_eq!(error.to_string(), "image index out of range");
+fn a_rail_wait_on_an_outline_of_more_than_256_colours_ends_with_pythons_error() {
+    // NY's outgoing outline and Back to hand fill at 3840 × 2160, from Python's table.
+    let image = crowded(((2264, 1010), (2280, 1070)), GOLD, &[((3308, 2004), PANEL)]);
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("rail.png");
+    let mut grabs = 0;
+    let error = pinch_hit::capture(&path, &RAIL, Team::Ny, || {
+        grabs += 1;
+        Ok(image.clone())
+    })
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "'NoneType' object is not iterable: the outline (2264, 1010, 2280, 1070) has more \
+         than 256 colours, which Pillow's getcolors() does not list (#155) (last frame \
+         failed: None)"
+    );
+    assert_eq!(grabs, 1);
+    assert_eq!(image::open(&path).unwrap().to_rgb8(), image);
 }

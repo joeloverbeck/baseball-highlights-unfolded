@@ -5,7 +5,6 @@
 //! Each entry records the Python check it replaces. The helpers reproduce Pillow's
 //! and Python's arithmetic exactly, including `round`'s ties to even.
 use image::RgbImage;
-use std::collections::HashSet;
 
 pub type Part = (&'static str, fn(&RgbImage) -> bool);
 
@@ -346,52 +345,52 @@ pub const REGISTRY: &[FrameCheck] = {
         FrameCheck {
             name: "pinch_hit.hand_sf",
             python: "native_pinch_hit.desktop_choice's hand_ready, SF",
-            parts: pinch_hit::HAND[0],
+            parts: pinch_hit::HAND.parts[0],
         },
         FrameCheck {
             name: "pinch_hit.hand_ny",
             python: "native_pinch_hit.desktop_choice's hand_ready, NY",
-            parts: pinch_hit::HAND[1],
+            parts: pinch_hit::HAND.parts[1],
         },
         FrameCheck {
             name: "pinch_hit.selected_sf",
             python: "native_pinch_hit.desktop_choice's selected/returned lambda, SF",
-            parts: pinch_hit::SELECTED[0],
+            parts: pinch_hit::SELECTED.parts[0],
         },
         FrameCheck {
             name: "pinch_hit.selected_ny",
             python: "native_pinch_hit.desktop_choice's selected/returned lambda, NY",
-            parts: pinch_hit::SELECTED[1],
+            parts: pinch_hit::SELECTED.parts[1],
         },
         FrameCheck {
             name: "pinch_hit.rail_sf",
             python: "native_pinch_hit.desktop_choice's rail_ready, SF",
-            parts: pinch_hit::RAIL[0],
+            parts: pinch_hit::RAIL.parts[0],
         },
         FrameCheck {
             name: "pinch_hit.rail_ny",
             python: "native_pinch_hit.desktop_choice's rail_ready, NY",
-            parts: pinch_hit::RAIL[1],
+            parts: pinch_hit::RAIL.parts[1],
         },
         FrameCheck {
             name: "pinch_hit.keyboard_focus_sf",
             python: "native_pinch_hit.desktop_choice's keyboard-focus lambda, SF",
-            parts: pinch_hit::KEYBOARD_FOCUS[0],
+            parts: pinch_hit::KEYBOARD_FOCUS.parts[0],
         },
         FrameCheck {
             name: "pinch_hit.keyboard_focus_ny",
             python: "native_pinch_hit.desktop_choice's keyboard-focus lambda, NY",
-            parts: pinch_hit::KEYBOARD_FOCUS[1],
+            parts: pinch_hit::KEYBOARD_FOCUS.parts[1],
         },
         FrameCheck {
             name: "pinch_hit.on_deck_help_sf",
             python: "native_pinch_hit.desktop_choice's on_deck_help, SF",
-            parts: pinch_hit::ON_DECK_HELP[0],
+            parts: pinch_hit::ON_DECK_HELP.parts[0],
         },
         FrameCheck {
             name: "pinch_hit.on_deck_help_ny",
             python: "native_pinch_hit.desktop_choice's on_deck_help, NY",
-            parts: pinch_hit::ON_DECK_HELP[1],
+            parts: pinch_hit::ON_DECK_HELP.parts[1],
         },
         FrameCheck {
             name: "runner_targets.one_clear",
@@ -503,14 +502,5 @@ pub fn more_colours_than(
     (right, bottom): (i64, i64),
     most: usize,
 ) -> bool {
-    let mut colours = HashSet::new();
-    for y in top..bottom {
-        for x in left..right {
-            colours.insert(pixel(image, (x, y)).unwrap_or([0, 0, 0]));
-            if colours.len() > most {
-                return true;
-            }
-        }
-    }
-    false
+    crate::pillow::getcolors(image, (left, top, right, bottom), most).is_none()
 }

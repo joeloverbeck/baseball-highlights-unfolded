@@ -36,6 +36,15 @@ fn git(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
+/// The owner-local art collection `assets`, by default `local/issue-43/assets`, made
+/// absolute. Its manifest is the `SHA256SUMS` inside it.
+pub fn collection(assets: Option<&Path>) -> Result<PathBuf> {
+    let assets = assets.unwrap_or(Path::new("local/issue-43/assets"));
+    Ok(assets
+        .canonicalize()
+        .or_else(|_| std::path::absolute(assets))?)
+}
+
 /// A new evidence directory named `{prefix}` and eight random characters, as
 /// Python's `tempfile.mkdtemp(prefix=…)` made it, kept after the run.
 pub fn evidence_directory(prefix: &str) -> Result<PathBuf> {

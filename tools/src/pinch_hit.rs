@@ -13,16 +13,16 @@ use crate::{
         GOLD, OpeningDesk, PANEL, POINTED, STARTUP_TIMEOUT, TITLE, activate, names, read_piles,
     },
     market::{FOCUS, PAPER},
-    pillow::{crop, getpixel},
+    pillow::{getcolors, getpixel},
     seat::{Target, Transcript, truthy},
+    source,
     stadium::SIZES,
-    wait::{TIMEOUT, wait_for},
+    wait::{self, TIMEOUT, wait_for},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use image::RgbImage;
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -46,7 +46,7 @@ pub struct Args {
 /// Python's pinch-hit replay messages. Python read a missing `inputs.sha256` with
 /// `FileNotFoundError`.
 const WORDING: Wording = Wording {
-    missing: "Missing PH input digests in",
+    missing_prefix: "Missing PH input digests in",
     mismatch: "Replay evidence requires the binary and asset manifest used by the full PH run",
     changed: "The executable and collection manifest must stay fixed throughout the PH replay",
 };
@@ -56,10 +56,21 @@ const PASSED: &str = "Normal play, On Deck and blind Lineup passed. Both desktop
 const REPLAYED: &str = "NY's 1080x720 replay verified On Deck hover and return to hand. The \
                         Lineup choice matched the manager save.";
 
+/// What the pinch-hit replay records and compares: its manifest and the earlier
+/// evidence, worded as Python's were. Python built this checkout unless given
+/// `--executable`, so evidence recorded with another game is refused.
+pub fn inputs<'a>(manifest: &'a Path, replay_from: Option<&'a Path>) -> Inputs<'a> {
+    Inputs::Retained {
+        manifest,
+        replay_from,
+        wording: &WORDING,
+        reuse_game: false,
+    }
+}
+
 pub fn run(args: Args) -> Result<ExitCode> {
     let earlier = args.replay_from.as_deref();
-    let default = PathBuf::from("local/issue-43/assets");
-    let manifest = args.assets.as_ref().unwrap_or(&default).join("SHA256SUMS");
+    let manifest = source::collection(args.assets.as_deref())?.join("SHA256SUMS");
     let replay = Replay {
         launcher: "scripts/native-buy-round --pinch-hit",
         prefix: "baseball-native-pinch-hit-",
@@ -67,7 +78,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         executable: args.executable.as_deref(),
         assets: args.assets.as_deref(),
     };
-    let inputs = Inputs::Retained(&manifest, earlier, &WORDING);
+    let inputs = inputs(&manifest, earlier);
     let (minimum, passed) = match earlier {
         Some(_) => (GAME_SIZE, REPLAYED),
         None => (SIZES[2], PASSED),
@@ -330,38 +341,37 @@ fn desktop_choice(
     desktop.resize_to(size, Some((0, 0)), "pinch-hit client size")?;
     desktop.focus()?;
     let rail = Rail::new(team, size);
-    let seat = team.index();
-    let capture = |name: &str, parts: &[Part]| {
+    let capture = |name: &str, check: &Check| {
         let path = evidence.join(format!("{name}.png"));
-        desktop.capture_when(size, &path, parts, None)
+        self::capture(&path, check, team, || desktop.frame(size))
     };
-    capture("hand", HAND[seat])?;
+    capture("hand", &HAND)?;
     desktop.click(rail.hand, 1)?;
-    capture("selected", SELECTED[seat])?;
+    capture("selected", &SELECTED)?;
     desktop.click(rail.options, 1)?;
-    capture("rail", RAIL[seat])?;
+    capture("rail", &RAIL)?;
     desktop.key(&["--clearmodifiers", "Tab"])?;
-    let keyboard = capture("keyboard-focus", KEYBOARD_FOCUS[seat])?;
+    let keyboard = capture("keyboard-focus", &KEYBOARD_FOCUS)?;
     ensure!(
-        !rail.on_deck_help(&keyboard)?,
+        ON_DECK_HELP.first_failure(team, &keyboard)?.is_some(),
         "The outgoing keyboard-focus frame passed the On Deck hover check"
     );
     desktop.click(rail.back, 1)?;
     if team == Team::Ny {
         // The pointer is away from the hand. Enter reads the face that Back restored
         // to focus.
-        capture("returned-hand", HAND[seat])?;
+        capture("returned-hand", &HAND)?;
         desktop.key(&["--clearmodifiers", "Return"])?;
     }
-    capture("returned", SELECTED[seat])?;
+    capture("returned", &SELECTED)?;
     ensure!(
         fs::read(&save)? == pending,
         "Back to hand changed the committed position"
     );
     desktop.click(rail.options, 1)?;
-    capture("rail", RAIL[seat])?;
+    capture("rail", &RAIL)?;
     desktop.move_pointer(rail.face)?;
-    capture("symbols", ON_DECK_HELP[seat])?;
+    capture("symbols", &ON_DECK_HELP)?;
     ensure!(
         fs::read(&save)? == pending,
         "The desktop rail wrote the save before commitment"
@@ -448,32 +458,6 @@ impl Rail {
             }
         }
     }
-
-    /// Python's `outline_has`: whether any colour of `outline` is `target`. Pillow's
-    /// `getcolors()` lists at most 256 colours and returns `None` past them, which
-    /// Python then failed to iterate.
-    pub fn outline_has(
-        image: &RgbImage,
-        (from, to): (Point, Point),
-        target: [u8; 3],
-    ) -> Result<bool> {
-        let colours: HashSet<_> = crop(image, (from.0, from.1, to.0, to.1))
-            .pixels()
-            .map(|p| p.0)
-            .collect();
-        if colours.len() > 256 {
-            bail!("'NoneType' object is not iterable");
-        }
-        Ok(colours.contains(&target))
-    }
-
-    /// Python's `on_deck_help`: the On Deck face owns the hover and its help paper,
-    /// and the outgoing face has no keyboard focus.
-    pub fn on_deck_help(&self, image: &RgbImage) -> Result<bool> {
-        Ok(Self::outline_has(image, self.on_deck, self.hover_colour)?
-            && !Self::outline_has(image, self.outgoing, FOCUS)?
-            && getpixel(image, self.help)? == PAPER)
-    }
 }
 
 /// The rail of seat `NY` (SF when false) at `image`'s size.
@@ -482,63 +466,126 @@ fn rail<const NY: bool>(image: &RgbImage) -> Rail {
     Rail::new(team, image.dimensions())
 }
 
-/// The parts below are Python's closures split at their `and`s. A predicate has no
-/// error to give, so where Python raised, a part fails.
-fn hand<const NY: bool>(image: &RgbImage) -> bool {
+/// Python's `outline_has`: whether any colour of `outline` is `target`. Pillow's
+/// `getcolors()` lists at most 256 colours and returns `None` past them, which Python
+/// then failed to iterate. That ends the route's wait as it ended Python's (#155).
+fn outline_has(image: &RgbImage, (from, to): (Point, Point), target: [u8; 3]) -> Result<bool> {
+    let outline = (from.0, from.1, to.0, to.1);
+    let colours = getcolors(image, outline, 256).with_context(|| {
+        format!(
+            "'NoneType' object is not iterable: the outline {outline:?} has more than 256 \
+             colours, which Pillow's getcolors() does not list (#155)"
+        )
+    })?;
+    Ok(colours.contains(&target))
+}
+
+/// Whether the pixel at `point` is `colour`, failing off the frame as Pillow's
+/// `getpixel` raised.
+fn shows(image: &RgbImage, point: Point, colour: [u8; 3]) -> Result<bool> {
+    Ok(getpixel(image, point)? == colour)
+}
+
+/// The parts below are Python's closures split at their `and`s, failing where
+/// Python raised.
+fn hand<const NY: bool>(image: &RgbImage) -> Result<bool> {
     let (from, to) = rail::<NY>(image).sample;
-    more_colours_than(image, from, to, 50)
+    Ok(more_colours_than(image, from, to, 50))
 }
 
-fn selected<const NY: bool>(image: &RgbImage) -> bool {
+fn selected<const NY: bool>(image: &RgbImage) -> Result<bool> {
     let rail = rail::<NY>(image);
-    getpixel(image, rail.ready).is_ok_and(|seen| seen == rail.ready_colour)
+    shows(image, rail.ready, rail.ready_colour)
 }
 
-fn outgoing_gold<const NY: bool>(image: &RgbImage) -> bool {
-    Rail::outline_has(image, rail::<NY>(image).outgoing, GOLD).unwrap_or(false)
+fn outgoing_gold<const NY: bool>(image: &RgbImage) -> Result<bool> {
+    outline_has(image, rail::<NY>(image).outgoing, GOLD)
 }
 
-fn back_fill<const NY: bool>(image: &RgbImage) -> bool {
-    getpixel(image, rail::<NY>(image).back_fill).is_ok_and(|seen| seen == PANEL)
+fn back_fill<const NY: bool>(image: &RgbImage) -> Result<bool> {
+    shows(image, rail::<NY>(image).back_fill, PANEL)
 }
 
-fn outgoing_focus<const NY: bool>(image: &RgbImage) -> bool {
-    Rail::outline_has(image, rail::<NY>(image).outgoing, FOCUS).unwrap_or(false)
+fn outgoing_focus<const NY: bool>(image: &RgbImage) -> Result<bool> {
+    outline_has(image, rail::<NY>(image).outgoing, FOCUS)
 }
 
-fn on_deck_outline<const NY: bool>(image: &RgbImage) -> bool {
+fn on_deck_outline<const NY: bool>(image: &RgbImage) -> Result<bool> {
     let rail = rail::<NY>(image);
-    Rail::outline_has(image, rail.on_deck, rail.hover_colour).unwrap_or(false)
+    outline_has(image, rail.on_deck, rail.hover_colour)
 }
 
-fn outgoing_unfocused<const NY: bool>(image: &RgbImage) -> bool {
-    Rail::outline_has(image, rail::<NY>(image).outgoing, FOCUS).is_ok_and(|has| !has)
+fn outgoing_unfocused<const NY: bool>(image: &RgbImage) -> Result<bool> {
+    Ok(!outline_has(image, rail::<NY>(image).outgoing, FOCUS)?)
 }
 
-fn help_paper<const NY: bool>(image: &RgbImage) -> bool {
-    getpixel(image, rail::<NY>(image).help).is_ok_and(|seen| seen == PAPER)
+fn help_paper<const NY: bool>(image: &RgbImage) -> Result<bool> {
+    shows(image, rail::<NY>(image).help, PAPER)
+}
+
+/// A part that can fail, as Python's closure raised.
+type Probe = (&'static str, fn(&RgbImage) -> Result<bool>);
+
+/// One of the capture predicates of Python's `desktop_choice`, for SF, then NY: its
+/// parts as the route reads them, and as frame checks, which have no error to give,
+/// so a part fails where Python raised.
+pub struct Check {
+    probes: [&'static [Probe]; 2],
+    pub parts: [&'static [Part]; 2],
+}
+
+impl Check {
+    /// The first of `team`'s parts that `image` fails, read in order and stopping
+    /// there, as Python's `and` did, or the error where Python raised.
+    pub fn first_failure(&self, team: Team, image: &RgbImage) -> Result<Option<&'static str>> {
+        for (name, probe) in self.probes[team.index()] {
+            if !probe(image)? {
+                return Ok(Some(name));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Grab frames until one passes `team`'s parts of `check`, and keep the last at
+/// `path`. A frame on which Python's closure raised ends the wait with that error.
+pub fn capture(
+    path: &Path,
+    check: &Check,
+    team: Team,
+    grab: impl FnMut() -> Result<RgbImage>,
+) -> Result<RgbImage> {
+    wait::try_capture_until(path, None, false, TIMEOUT, grab, |image| {
+        check.first_failure(team, image)
+    })
 }
 
 /// A check's parts for SF, then NY.
 macro_rules! seats {
     ($($name:literal: $part:ident),+) => {
-        [&[$(($name, $part::<false>)),+], &[$(($name, $part::<true>)),+]]
+        Check {
+            probes: [&[$(($name, $part::<false>)),+], &[$(($name, $part::<true>)),+]],
+            parts: [
+                &[$(($name, |image| $part::<false>(image).unwrap_or(false))),+],
+                &[$(($name, |image| $part::<true>(image).unwrap_or(false))),+],
+            ],
+        }
     };
 }
 
 /// `hand_ready`: the hand shows more than 50 colours.
-pub const HAND: [&[Part]; 2] = seats!("hand": hand);
+pub const HAND: Check = seats!("hand": hand);
 /// The selected face's ready point: `selected.png` and `returned.png`.
-pub const SELECTED: [&[Part]; 2] = seats!("selected": selected);
+pub const SELECTED: Check = seats!("selected": selected);
 /// `rail_ready`.
-pub const RAIL: [&[Part]; 2] = seats!(
+pub const RAIL: Check = seats!(
     "outgoing outline gold": outgoing_gold,
     "Back to hand panel": back_fill
 );
 /// `keyboard-focus.png`: the outgoing outline has keyboard focus.
-pub const KEYBOARD_FOCUS: [&[Part]; 2] = seats!("outgoing focus": outgoing_focus);
+pub const KEYBOARD_FOCUS: Check = seats!("outgoing focus": outgoing_focus);
 /// `on_deck_help`.
-pub const ON_DECK_HELP: [&[Part]; 2] = seats!(
+pub const ON_DECK_HELP: Check = seats!(
     "On Deck outline": on_deck_outline,
     "outgoing unfocused": outgoing_unfocused,
     "help paper": help_paper

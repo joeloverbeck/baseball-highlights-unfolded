@@ -12,6 +12,7 @@ use crate::{
     market::{HELP_ROWS, PAPER},
     pillow::getpixel,
     seat::{ManagerSeat, Target, Transcript, listed, revision, truthy},
+    source,
     stadium::SIZES,
     wait::{TIMEOUT, wait_for},
 };
@@ -64,9 +65,20 @@ fn client_size(text: &str) -> Result<(u32, u32), String> {
     })
 }
 
+/// What game one's replay records and compares: its manifest and the earlier evidence,
+/// worded as Python's were. Python launched the game that evidence retained.
+pub fn inputs<'a>(manifest: &'a Path, replay_from: Option<&'a Path>) -> Inputs<'a> {
+    Inputs::Retained {
+        manifest,
+        replay_from,
+        wording: &WORDING,
+        reuse_game: true,
+    }
+}
+
 /// Python's game-one replay messages.
 const WORDING: Wording = Wording {
-    missing: "Missing game-one input digests in",
+    missing_prefix: "Missing game-one input digests in",
     mismatch: "Replay evidence requires the recorded executable and asset manifest. \
                Run the case without --replay-from to record fresh manager evidence.",
     changed: "The executable and collection manifest must stay fixed throughout the replay",
@@ -101,12 +113,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         chosen.iter().map(|size| size.0).max().unwrap_or_default(),
         chosen.iter().map(|size| size.1).max().unwrap_or_default(),
     );
-    let assets = args
-        .assets
-        .unwrap_or_else(|| PathBuf::from("local/issue-43/assets"));
-    let assets = assets
-        .canonicalize()
-        .or_else(|_| std::path::absolute(&assets))?;
+    let assets = source::collection(args.assets.as_deref())?;
     let manifest = assets.join("SHA256SUMS");
     let replay = Replay {
         launcher: LAUNCHER,
@@ -116,7 +123,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         assets: Some(&assets),
     };
     let earlier = args.replay_from.as_deref();
-    let inputs = Inputs::Retained(&manifest, earlier, &WORDING);
+    let inputs = inputs(&manifest, earlier);
     // Python's `max(largest, GAME_SIZE)` compares the tuples, not each axis.
     buy_round::replay_on(replay, largest.max(GAME_SIZE), inputs, |run| {
         ensure!(

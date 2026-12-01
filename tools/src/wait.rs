@@ -92,10 +92,27 @@ pub fn capture_until(
     before: Option<&RgbImage>,
     settled: bool,
     timeout: Duration,
-    mut grab: impl FnMut() -> Result<RgbImage>,
+    grab: impl FnMut() -> Result<RgbImage>,
     mut check: impl FnMut(&RgbImage) -> Option<&'static str>,
 ) -> Result<RgbImage> {
-    if before.is_some_and(|before| check(before).is_none()) {
+    try_capture_until(path, before, settled, timeout, grab, |image| {
+        Ok(check(image))
+    })
+}
+
+/// [`capture_until`] for a check that can fail, as a Python check that raised did: the
+/// error ends the wait at once, and the frame it was raised on is kept.
+pub fn try_capture_until(
+    path: &Path,
+    before: Option<&RgbImage>,
+    settled: bool,
+    timeout: Duration,
+    mut grab: impl FnMut() -> Result<RgbImage>,
+    mut check: impl FnMut(&RgbImage) -> Result<Option<&'static str>>,
+) -> Result<RgbImage> {
+    if let Some(before) = before
+        && check(before)?.is_none()
+    {
         bail!(
             "The checks for {} already held before the input, so they cannot show it",
             path.display()
@@ -105,16 +122,14 @@ pub fn capture_until(
     let description = format!("the expected frame. See {}", path.display());
     let result = wait_checked(&description, timeout, || {
         let frame = grab()?;
-        let found = if settled && latest.as_ref() != Some(&frame) {
-            Err("settled")
+        let failed = if settled && latest.as_ref() != Some(&frame) {
+            Ok(Some("settled"))
         } else {
-            match check(&frame) {
-                Some(part) => Err(part),
-                None => Ok(frame.clone()),
-            }
+            check(&frame)
         };
+        let found = failed.map(|failed| failed.map_or_else(|| Ok(frame.clone()), Err));
         latest = Some(frame);
-        Ok(found)
+        found
     });
     if let Some(frame) = &latest {
         frame.save(path)?;
