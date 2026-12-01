@@ -36,31 +36,14 @@ elif [ "${1-}" = --pinch-hit ]; then
     rust pinch-hit 4096x2304 "$@"
 elif [ "${1-}" = --game-one ]; then
     shift
-    script=scripts/native_game_one.py
     screen=4096x2304
     deadline=15m
-    # Python's flags and the prefixes argparse accepts for them (a prefix of a flag
-    # Rust runs too is ambiguous or that flag's, so it stays with Rust).
-    python=
     for argument do
-        flag=${argument%%=*}
-        case $flag in --?*) ;; *) continue ;; esac
         # The finish's two windows stand side by side.
-        case --long-extra-inning in "$flag"*) screen=8192x2304 ;; esac
-        shared=
-        for rust in --assets --executable --opening --save-case --extra-inning --size \
-            --replay-from --long-extra-inning; do
-            case $rust in "$flag"*) shared=1 ;; esac
-        done
-        [ -z "$shared" ] || continue
-        case --earned-buy-round-after-extras in "$flag"*) python=1 ;; esac
+        case $argument in --long-extra-inning | --long-extra-inning=*) screen=8192x2304 ;; esac
     done
-    if [ -z "$python" ]; then
-        # The Rust harness replaces scripts/native_game_one.py's opening (#127), its
-        # Visitor Save cases and its full route (#128), its first extra pair (#129)
-        # and its long extra inning (#130) here.
-        rust game-one "$screen" "$@"
-    fi
+    # The Rust harness (#127–#131) replaces scripts/native_game_one.py here.
+    rust game-one "$screen" "$@"
 elif [ "${1-}" = --signing ]; then
     shift
     # The Rust harness (#121) replaces scripts/native_signing.py's route here.
@@ -90,6 +73,3 @@ else
     # The Rust harness (#118) replaces scripts/native_buy_round.py's route here.
     rust buy-round 1440x900 "$@"
 fi
-
-exec timeout "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 ${screen}x24 -dpi 96" \
-    python3 -B "$script" "$@"

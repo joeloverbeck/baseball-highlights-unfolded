@@ -1,7 +1,6 @@
 //! `scripts/native-buy-round --game-one`: Expert game one through the desktop and both
-//! manager seats. The full route, `--opening`, `--save-case`, `--extra-inning` and
-//! `--long-extra-inning` run here; the earned Buy Round cases are still
-//! `scripts/native_game_one.py`'s (#131).
+//! manager seats: the full route, `--opening`, `--save-case`, `--extra-inning`,
+//! `--long-extra-inning` and, in [`earned`], the earned Buy Rounds.
 //!
 //! Ported from `scripts/native_game_one.py`, which defines what is checked. The desk
 //! layout comes from [`OpeningDesk`], an independent reading of the accepted design
@@ -35,6 +34,8 @@ use std::{
 };
 use unfolded_dev_tools::{digest, process::pause};
 
+pub mod earned;
+
 const LAUNCHER: &str = "scripts/native-buy-round --game-one";
 /// The manager seats, in the order the route opens them.
 const TEAMS: [Team; 2] = [Team::Sf, Team::Ny];
@@ -61,6 +62,14 @@ pub struct Args {
     /// Replay the 7–7 refill, a later blind pinch hit, or the 16–14 finish
     #[arg(long, value_enum, conflicts_with_all = ["opening", "save_case", "extra_inning"])]
     long_extra_inning: Option<Late>,
+    /// Replay and resume the seed-53 regulation Buy Round
+    #[arg(long, conflicts_with_all = ["opening", "save_case", "extra_inning", "long_extra_inning"])]
+    earned_buy_round: bool,
+    /// Replay and resume the seed-61 Buy Round after the 16–14 finish
+    #[arg(long, conflicts_with_all = [
+        "opening", "save_case", "extra_inning", "long_extra_inning", "earned_buy_round",
+    ])]
+    earned_buy_round_after_extras: bool,
     /// Client size for a focused case (default 1080x720). Repeat it with --opening or
     /// --save-case to check several sizes on one build
     #[arg(long, value_parser = client_size)]
@@ -121,6 +130,8 @@ enum Focus {
     Save(&'static SaveCase),
     Extra,
     Late(Late),
+    /// An earned Buy Round, after the extra innings when true.
+    Earned(bool),
     Full,
 }
 
@@ -134,6 +145,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 .context("No such Save case")?,
         ),
         (false, None) if args.extra_inning => Focus::Extra,
+        (false, None) if args.earned_buy_round => Focus::Earned(false),
+        (false, None) if args.earned_buy_round_after_extras => Focus::Earned(true),
         (false, None) => args.long_extra_inning.map_or(Focus::Full, Focus::Late),
     };
     let focused = !matches!(focus, Focus::Full);
@@ -185,6 +198,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         Focus::Save(case) => save_case(run, case, earlier, &chosen),
         Focus::Extra => extra_inning(run, earlier, chosen[0]),
         Focus::Late(case) => long_extra(run, earlier, case, chosen[0]),
+        Focus::Earned(after_extras) => earned::buy_round(run, earlier, after_extras, chosen[0]),
         Focus::Full => play_game_one(run),
     })?;
     let clients: Vec<String> = chosen.iter().map(|(w, h)| format!("{w}x{h}")).collect();
@@ -200,6 +214,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             "Long extra inning {} matched the manager save at {clients}.",
             case.name()
         ),
+        Focus::Earned(_) => println!("Earned Buy Round matched the manager save at {clients}."),
         Focus::Full => println!(
             "Both manager seats and the minimum, default and maximized desktop clients agreed."
         ),

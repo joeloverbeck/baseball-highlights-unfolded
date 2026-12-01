@@ -210,9 +210,8 @@ fn without_a_display_the_stadium_names_its_evidence_and_says_how_to_launch() {
     );
 }
 
-/// Game one runs `--opening`, `--save-case`, `--extra-inning`, `--long-extra-inning`
-/// and the full route in Rust so far; the wrapper sends the earned Buy Round cases to
-/// Python.
+/// Game one takes Python's flags: one focused case at most, `--size` and
+/// `--replay-from`.
 #[test]
 fn game_one_takes_the_python_routes_flags() {
     assert!(
@@ -243,10 +242,31 @@ fn game_one_takes_the_python_routes_flags() {
         refuse(&["game-one", "--long-extra-inning", "draw"])
             .contains("[possible values: recycle, pinch-hit, finish]")
     );
-    assert!(
-        refuse(&["game-one", "--earned-buy-round"])
-            .contains("unexpected argument '--earned-buy-round'")
-    );
+    for earned in ["--earned-buy-round", "--earned-buy-round-after-extras"] {
+        for other in [
+            &["--opening"][..],
+            &["--save-case", "tie"],
+            &["--extra-inning"],
+            &["--long-extra-inning", "finish"],
+        ] {
+            let message = refuse(&[&["game-one", earned][..], other].concat());
+            assert!(message.contains("cannot be used with"), "{message}");
+        }
+        let sizes = ["--size", "1080x720", "--size", "3440x1440"];
+        let repeated = refuse(&[&["game-one", earned][..], &sizes].concat());
+        assert!(
+            repeated.contains(
+                "Repeat --size only with --opening or --save-case, without --replay-from"
+            ),
+            "{repeated}"
+        );
+    }
+    let both = [
+        "game-one",
+        "--earned-buy-round",
+        "--earned-buy-round-after-extras",
+    ];
+    assert!(refuse(&both).contains("cannot be used with"));
     for unfocused in [&["--size", "1080x720"][..], &["--replay-from", "x"]] {
         let message = refuse(&[&["game-one"][..], unfocused].concat());
         assert!(
@@ -315,8 +335,8 @@ fn without_a_display_game_one_says_how_to_launch() {
     );
 }
 
-/// The full route, `--extra-inning` and `--long-extra-inning` with `--replay-from` or
-/// one size, and a repeated `--save-case` size are no argument errors.
+/// The full route, `--extra-inning`, `--long-extra-inning` and the earned Buy Rounds
+/// with `--replay-from` or one size, and a repeated `--save-case` size are no argument errors.
 #[test]
 fn without_a_display_the_full_game_one_route_and_save_cases_say_how_to_launch() {
     let launch =
@@ -337,6 +357,13 @@ fn without_a_display_the_full_game_one_route_and_save_cases_say_how_to_launch() 
             "pinch-hit",
             "--size",
             "3840x2160",
+        ],
+        &["game-one", "--earned-buy-round", "--replay-from", "x"],
+        &[
+            "game-one",
+            "--earned-buy-round-after-extras",
+            "--size",
+            "3440x1440",
         ],
         &[
             "game-one",

@@ -23,7 +23,7 @@ pub struct FrameCheck {
 }
 
 pub const REGISTRY: &[FrameCheck] = {
-    use crate::{game_one, glove, pinch_hit, runner_targets, stadium};
+    use crate::{game_one, game_one::earned, glove, pinch_hit, runner_targets, stadium};
     &[
         FrameCheck {
             name: "order.chooser_ready",
@@ -461,6 +461,56 @@ pub const REGISTRY: &[FrameCheck] = {
             name: "game_one.ny_thumbnail_help",
             python: "native_game_one.check_previous_pair_help's showing_target, NY",
             parts: game_one::THUMBNAIL_HELP[1],
+        },
+        FrameCheck {
+            name: "game_one.earned_final_scorebook",
+            python: "native_game_one.earned_buy_desktop: capture(\"final-scorebook\", …)",
+            parts: earned::FINAL_SCOREBOOK,
+        },
+        FrameCheck {
+            name: "game_one.earned_order_buttons",
+            python: "native_game_one.earned_buy_desktop's order_buttons (buy-first-sf)",
+            parts: earned::ORDER_BUTTONS,
+        },
+        FrameCheck {
+            name: "game_one.eligible_and_six_offers_5",
+            python: "native_game_one.earned_demotion: capture(\"5-eligible-and-six-offers\", …)",
+            parts: earned::ELIGIBLE_AND_OFFERS[0],
+        },
+        FrameCheck {
+            name: "game_one.eligible_and_six_offers_6",
+            python: "native_game_one.earned_demotion: capture(\"6-eligible-and-six-offers\", …)",
+            parts: earned::ELIGIBLE_AND_OFFERS[1],
+        },
+        FrameCheck {
+            name: "game_one.eligible_and_six_offers_11",
+            python: "native_game_one.earned_demotion: capture(\"11-eligible-and-six-offers\", …)",
+            parts: earned::ELIGIBLE_AND_OFFERS[2],
+        },
+        FrameCheck {
+            name: "game_one.eligible_and_six_offers_14",
+            python: "native_game_one.earned_demotion: capture(\"14-eligible-and-six-offers\", …)",
+            parts: earned::ELIGIBLE_AND_OFFERS[3],
+        },
+        FrameCheck {
+            name: "game_one.completed_buy_round",
+            python: "native_game_one.earned_buy_desktop: capture(\"completed-buy-round\", …)",
+            parts: earned::COMPLETED_BUY_ROUND,
+        },
+        FrameCheck {
+            name: "game_one.completed_page",
+            python: "native_game_one.earned_buy_desktop's completed_page",
+            parts: earned::COMPLETED_PAGE,
+        },
+        FrameCheck {
+            name: "game_one.sf_dugout_page",
+            python: "native_game_one.earned_buy_desktop's dugout_page, count=14",
+            parts: earned::DUGOUT_PAGES[0],
+        },
+        FrameCheck {
+            name: "game_one.ny_dugout_page",
+            python: "native_game_one.earned_buy_desktop's dugout_page, count=11",
+            parts: earned::DUGOUT_PAGES[1],
         },
         FrameCheck {
             name: "pinch_hit.hand_sf",
