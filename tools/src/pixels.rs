@@ -1,7 +1,8 @@
-//! Count the colours retained captures show at match-study points, to choose a frame
-//! check's points before writing it (#157 retro). Captures are grouped by file name,
-//! so `visitor-final.png` from every run and size counts together. Each point is in
-//! the selected 1920 × 1080 match study, scaled and centred as the checks read it.
+//! Count the colours retained captures show at match-study or raw client points, to
+//! choose a frame check's points before writing it (#157 retro, #197 retro). Captures
+//! are grouped by file name, so `visitor-final.png` from every run and size counts
+//! together. By default each point is in the selected 1920 × 1080 match study; pass
+//! `--space raw` for literal client pixels.
 use crate::{
     checks,
     frame_check::{self, Skip},
@@ -9,11 +10,22 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use std::{collections::BTreeMap, process::ExitCode};
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Space {
+    /// 1920 × 1080 match-study coordinates, scaled and centred on each capture
+    Study,
+    /// Literal client pixels from the capture's top-left corner
+    Raw,
+}
+
 #[derive(clap::Args)]
 pub struct Args {
-    /// A match-study point `X,Y`; repeat for more
+    /// A point `X,Y` in `--space`; repeat for more
     #[arg(long, value_name = "X,Y", value_parser = point, required = true)]
     at: Vec<(f64, f64)>,
+    /// Coordinate space for `--at` points (default `study`)
+    #[arg(long, value_enum, default_value_t = Space::Study)]
+    space: Space,
     /// Skip captures built before this commit, as `frame-check --since` does
     #[arg(long, value_name = "COMMIT")]
     since: Option<String>,
@@ -30,8 +42,11 @@ fn point(text: &str) -> Result<(f64, f64)> {
 }
 
 /// A colour as `r,g,b`, or `outside` for a point beyond the capture.
-fn colour(image: &image::RgbImage, (x, y): (f64, f64)) -> String {
-    let (x, y) = checks::design_point(image.dimensions(), x, y);
+fn colour(image: &image::RgbImage, space: Space, (x, y): (f64, f64)) -> String {
+    let (x, y) = match space {
+        Space::Study => checks::design_point(image.dimensions(), x, y),
+        Space::Raw => (checks::round(x), checks::round(y)),
+    };
     match (u32::try_from(x), u32::try_from(y)) {
         (Ok(x), Ok(y)) if x < image.width() && y < image.height() => {
             let [red, green, blue] = image.get_pixel(x, y).0;
@@ -66,7 +81,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 .entry(name.into_owned())
                 .or_insert_with(|| vec![BTreeMap::new(); args.at.len()]);
             for (tally, &at) in points.iter_mut().zip(&args.at) {
-                *tally.entry(colour(&image, at)).or_default() += 1;
+                *tally.entry(colour(&image, args.space, at)).or_default() += 1;
             }
         }
     }

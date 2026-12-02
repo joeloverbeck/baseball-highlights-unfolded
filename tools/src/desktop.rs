@@ -469,6 +469,11 @@ impl Desktop {
 
     /// Raise and focus the window, as every launch does: the Python routes'
     /// `xdotool("windowraise", window, "windowfocus", "--sync", window)`.
+    ///
+    /// In Xvfb without a compositor, raising a window that overlaps another does not
+    /// replace the covered window's pixels on screen until the raised window presents
+    /// fresh frames; follow with [`wait_for_n_frames`](Self::wait_for_n_frames) before
+    /// reading pixels from a newly raised overlapping window.
     pub fn raise(&self) -> Result<()> {
         let window = self.window.to_string();
         xdotool(&["windowraise", &window, "windowfocus", "--sync", &window]).map(drop)

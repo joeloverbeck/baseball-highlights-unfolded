@@ -66,6 +66,12 @@ fn a_supplied_executable_wins_over_a_retained_one() {
             supplied.canonicalize().unwrap().display()
         )
     );
+    // A bare binary outside an evidence directory has no sibling source.txt, so
+    // frame-check cannot trace its captures to a commit.
+    let run = scratch.path().join("run");
+    fs::create_dir(&run).unwrap();
+    chosen.record(&run).unwrap();
+    assert_eq!(source::built_from(&run.join("frame.png")), None);
 }
 
 /// `open.sh` hands the retained game its collection and a fresh save, or the save the

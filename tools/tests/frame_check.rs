@@ -431,3 +431,53 @@ fn captures_without_a_baseline_are_refused() {
         "{stderr}"
     );
 }
+
+#[test]
+fn with_before_ignores_before_matches_in_accept_and_rejects_each_sibling() {
+    let scratch = tempfile::tempdir().unwrap();
+    let built = traced(
+        Some(&format!("commit {COMMIT}")),
+        &scratch.path().join("built"),
+    );
+    order_page().save(built.join("order-sf.png")).unwrap();
+    observer_page()
+        .save(built.join("order-sf-before.png"))
+        .unwrap();
+    let base = built.display();
+
+    let (status, stdout, _) = grade(&[
+        "order.chooser_ready",
+        "--with-before",
+        "--accept",
+        &format!("{base}/order-*.png"),
+    ]);
+    assert_eq!(
+        stdout,
+        format!(
+            "ok       accept {base}/order-sf.png\n\
+             ok       reject {base}/order-sf-before.png (failed: chooser buttons)\n\
+             Frame check holds for order.chooser_ready.\n"
+        )
+    );
+    assert_eq!(status, 0);
+
+    // An accepted capture with no `…-before.png` sibling fails.
+    order_page().save(built.join("order-ny.png")).unwrap();
+    let (status, stdout, _) = grade(&[
+        "order.chooser_ready",
+        "--with-before",
+        "--accept",
+        &format!("{base}/order-*.png"),
+    ]);
+    assert_eq!(
+        stdout,
+        format!(
+            "ok       accept {base}/order-ny.png\n\
+             ok       accept {base}/order-sf.png\n\
+             WRONG    missing before frame {base}/order-ny-before.png\n\
+             ok       reject {base}/order-sf-before.png (failed: chooser buttons)\n\
+             1 wrong verdicts for order.chooser_ready.\n"
+        )
+    );
+    assert_eq!(status, 1);
+}
