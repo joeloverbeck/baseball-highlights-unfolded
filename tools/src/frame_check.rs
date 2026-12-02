@@ -21,8 +21,9 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// The check's name, e.g. order.chooser_ready
-    check: String,
+    /// One check's name, e.g. order.chooser_ready, or several with --baseline
+    #[arg(value_name = "CHECK", required = true)]
+    checks: Vec<String>,
     /// Captures the check must accept; repeat for more
     #[arg(long, value_name = "GLOB")]
     accept: Vec<String>,
@@ -56,7 +57,7 @@ pub struct Args {
 }
 
 fn refuse(message: &str) -> Result<ExitCode> {
-    eprintln!("error: {message}\n\nUsage: baseball-tools frame-check [OPTIONS] <CHECK>");
+    eprintln!("error: {message}\n\nUsage: baseball-tools frame-check [OPTIONS] <CHECK>...");
     Ok(ExitCode::from(2))
 }
 
@@ -170,6 +171,9 @@ struct VerdictCounts {
 
 pub fn run(args: Args) -> Result<ExitCode> {
     let comparing = args.baseline.is_some() || args.baseline_harness.is_some();
+    if !comparing && args.checks.len() > 1 {
+        return refuse("multiple checks need --baseline");
+    }
     if !comparing && !args.captures.is_empty() {
         return refuse("--captures needs --baseline");
     }
@@ -180,21 +184,25 @@ pub fn run(args: Args) -> Result<ExitCode> {
         return refuse("--with-before needs at least one --accept glob");
     }
     // Python's grader fails to import an unknown check: exit status 1, not a usage error.
-    let Some(check) = checks::find(&args.check) else {
-        let known: Vec<_> = checks::REGISTRY.iter().map(|check| check.name).collect();
-        eprintln!(
-            "Unknown frame check {}; the known checks are {}",
-            args.check,
-            known.join(", ")
-        );
-        return Ok(ExitCode::FAILURE);
-    };
+    let mut resolved = Vec::with_capacity(args.checks.len());
+    for name in &args.checks {
+        let Some(check) = checks::find(name) else {
+            let known: Vec<_> = checks::REGISTRY.iter().map(|check| check.name).collect();
+            eprintln!(
+                "Unknown frame check {name}; the known checks are {}",
+                known.join(", ")
+            );
+            return Ok(ExitCode::FAILURE);
+        };
+        resolved.push(check);
+    }
     if let Some(harness) = &args.baseline_harness {
-        return compare(check, &args, &Baseline::supplied(harness));
+        return compare(&resolved, &args, &Baseline::supplied(harness));
     }
     if let Some(commit) = &args.baseline {
-        return compare(check, &args, &Baseline::build(commit)?);
+        return compare(&resolved, &args, &Baseline::build(commit)?);
     }
+    let check = resolved[0];
     let is_before = |path: &Path| {
         path.file_name()
             .and_then(|name| name.to_str())
@@ -302,78 +310,91 @@ pub fn run(args: Args) -> Result<ExitCode> {
         }
     }
     if wrong == 0 {
-        println!("Frame check holds for {}.", args.check);
+        println!("Frame check holds for {}.", check.name);
         Ok(ExitCode::SUCCESS)
     } else {
-        println!("{wrong} wrong verdicts for {}.", args.check);
+        println!("{wrong} wrong verdicts for {}.", check.name);
         Ok(ExitCode::FAILURE)
     }
 }
 
-/// `--baseline`: grade every capture `--captures` matches with `check` and with the
-/// baseline's check, and print each capture whose verdict changed. Holds, with exit
-/// status 0, when no verdict changed. Captures only one build grades are counted.
-fn compare(check: &checks::FrameCheck, args: &Args, baseline: &Baseline) -> Result<ExitCode> {
+/// `--baseline`: grade every capture `--captures` matches with each check and with
+/// the baseline's check, and print each capture whose verdict changed. Holds, with
+/// exit status 0, when no check's verdict changed. Captures only one build grades
+/// are counted.
+fn compare(checks: &[&checks::FrameCheck], args: &Args, baseline: &Baseline) -> Result<ExitCode> {
     let since = args.since.as_deref();
     let mut captures = BTreeSet::new();
     for pattern in &args.captures {
         captures.extend(matches(pattern)?);
     }
     let (before, now) = std::thread::scope(|scope| {
-        let before = scope.spawn(|| baseline.verdicts(&args.check, &args.captures, since));
-        let now = grade_all(check, &captures, args.list_skipped, since);
+        let before = scope.spawn(|| {
+            checks
+                .iter()
+                .map(|check| baseline.verdicts(check.name, &args.captures, since))
+                .collect::<Result<Vec<_>>>()
+        });
+        let now = grade_all(checks, &captures, args.list_skipped, since);
         let before = before.join().expect("the baseline grading thread panicked");
         Ok::<_, anyhow::Error>((before?, now?))
     })?;
-    let mut changed = 0;
-    let mut both = 0;
-    for (path, verdict) in &now {
-        let Some(was) = before.get(path) else {
-            continue;
-        };
-        both += 1;
-        let path = path.display();
-        match (was, verdict) {
-            (None, Some(part)) => println!("changed  accept -> reject {path} (failed: {part})"),
-            (Some(part), None) => println!("changed  reject -> accept {path} (failed: {part})"),
-            _ => continue,
-        }
-        changed += 1;
-    }
-    let one = now.len() + before.len() - 2 * both;
-    if one > 0 {
-        let captures = if one == 1 { "capture" } else { "captures" };
-        println!("note     {one} {captures} graded by only one build");
-    }
     let name = &baseline.name;
-    if both == 0 {
-        println!("No capture was graded by both builds of {}.", args.check);
-        Ok(ExitCode::FAILURE)
-    } else if changed == 0 {
-        println!(
-            "No verdict changed for {} since {name}: {both} graded.",
-            args.check
-        );
-        Ok(ExitCode::SUCCESS)
-    } else {
-        println!(
-            "{changed} of {both} verdicts changed for {} since {name}.",
-            args.check
-        );
-        Ok(ExitCode::FAILURE)
+    let mut all_hold = true;
+    for ((check, before), now) in checks.iter().zip(&before).zip(&now) {
+        let mut changed = 0;
+        let mut both = 0;
+        for (path, verdict) in now {
+            let Some(was) = before.get(path) else {
+                continue;
+            };
+            both += 1;
+            let path = path.display();
+            match (was, verdict) {
+                (None, Some(part)) => println!("changed  accept -> reject {path} (failed: {part})"),
+                (Some(part), None) => println!("changed  reject -> accept {path} (failed: {part})"),
+                _ => continue,
+            }
+            changed += 1;
+        }
+        let one = now.len() + before.len() - 2 * both;
+        if one > 0 {
+            let captures = if one == 1 { "capture" } else { "captures" };
+            println!("note     {one} {captures} graded by only one build");
+        }
+        if both == 0 {
+            println!("No capture was graded by both builds of {}.", check.name);
+            all_hold = false;
+        } else if changed == 0 {
+            println!(
+                "No verdict changed for {} since {name}: {both} graded.",
+                check.name
+            );
+        } else {
+            println!(
+                "{changed} of {both} verdicts changed for {} since {name}.",
+                check.name
+            );
+            all_hold = false;
+        }
     }
+    Ok(if all_hold {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
-/// `check`'s verdict on each of `captures` it does not skip, printing the skips as
-/// grading does.
+/// Each check's verdict on every capture in `captures` it does not skip, decoding
+/// each PNG once and printing the skips as grading does.
 fn grade_all(
-    check: &checks::FrameCheck,
+    checks: &[&checks::FrameCheck],
     captures: &BTreeSet<PathBuf>,
     list_skipped: bool,
     since: Option<&str>,
-) -> Result<BTreeMap<PathBuf, Verdict>> {
+) -> Result<Vec<BTreeMap<PathBuf, Verdict>>> {
     let mut skipped = [0usize; 3];
-    let mut verdicts = BTreeMap::new();
+    let mut verdicts = vec![BTreeMap::new(); checks.len()];
     for path in captures {
         if let Some(skip) = Skip::of(path, since)? {
             skipped[skip.index()] += 1;
@@ -382,8 +403,13 @@ fn grade_all(
             }
             continue;
         }
-        let failed = first_failure(check, path)?.map(str::to_owned);
-        verdicts.insert(path.clone(), failed);
+        let image = image::open(path)
+            .with_context(|| format!("Cannot read {}", path.display()))?
+            .to_rgb8();
+        for (check, table) in checks.iter().zip(&mut verdicts) {
+            let failed = checks::first_failure(check.parts, &image).map(str::to_owned);
+            table.insert(path.clone(), failed);
+        }
     }
     if !list_skipped {
         for line in Skip::counts(skipped, since) {

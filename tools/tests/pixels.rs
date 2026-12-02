@@ -104,3 +104,52 @@ fn raw_space_reads_literal_client_pixels() {
     );
     assert_eq!(status, 0);
 }
+
+#[test]
+fn fraction_space_and_verbose_list_each_capture_path() {
+    let scratch = tempfile::tempdir().unwrap();
+    let commit = format!("commit {COMMIT}");
+    let first = traced(Some(&commit), &scratch.path().join("a"));
+    let second = traced(Some(&commit), &scratch.path().join("b"));
+    let mut painted = frame(false);
+    // (0.50, 0.95) on 1080 × 720 is client (540, 684).
+    painted.put_pixel(540, 684, PAPER);
+    painted.save(first.join("matchup.png")).unwrap();
+    frame(false).save(second.join("matchup.png")).unwrap();
+    let root = scratch.path().display();
+    let captures = format!("{root}/*/matchup.png");
+
+    let (status, stdout) = pixels(&[
+        "--space",
+        "fraction",
+        "--verbose",
+        "--at",
+        "0.5,0.95",
+        &captures,
+    ]);
+    assert_eq!(
+        stdout,
+        format!(
+            "{root}/a/matchup.png (0.5, 0.95): 235,214,176\n\
+             {root}/b/matchup.png (0.5, 0.95): 21,40,47\n\
+             matchup.png (0.5, 0.95): 21,40,47 ×1; 235,214,176 ×1\n"
+        )
+    );
+    assert_eq!(status, 0);
+}
+
+#[test]
+fn an_unmatched_later_glob_fails_before_reading_earlier_captures() {
+    let scratch = tempfile::tempdir().unwrap();
+    let commit = format!("commit {COMMIT}");
+    let run = traced(Some(&commit), &scratch.path().join("a"));
+    // A corrupt PNG would error if opened before the second glob is checked.
+    fs::write(run.join("broken.png"), b"not a png").unwrap();
+    let root = scratch.path().display();
+    let broken = format!("{root}/a/broken.png");
+    let missing = format!("{root}/missing/*.png");
+
+    let (status, stdout) = pixels(&["--at", "1142,363", &broken, &missing]);
+    assert_eq!(stdout, format!("no capture matched {missing}\n"));
+    assert_eq!(status, 1);
+}

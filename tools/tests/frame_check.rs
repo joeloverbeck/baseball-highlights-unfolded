@@ -514,3 +514,40 @@ fn with_before_ignores_before_matches_in_accept_and_rejects_each_sibling() {
     );
     assert_eq!(status, 1);
 }
+
+#[test]
+fn baseline_compares_several_checks_in_one_pass_and_plain_grading_refuses_them() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (_, captures) = both_pages(&scratch);
+    let harness = env!("CARGO_BIN_EXE_baseball-tools");
+
+    let (status, stdout, _) = grade(&[
+        "order.chooser_ready",
+        "order.observer_ready",
+        "--captures",
+        &captures,
+        "--baseline-harness",
+        harness,
+    ]);
+    assert_eq!(
+        stdout,
+        format!(
+            "No verdict changed for order.chooser_ready since {harness}: 2 graded.\n\
+             No verdict changed for order.observer_ready since {harness}: 2 graded.\n"
+        )
+    );
+    assert_eq!(status, 0);
+
+    let (status, stdout, stderr) = grade(&[
+        "order.chooser_ready",
+        "order.observer_ready",
+        "--accept",
+        &captures,
+    ]);
+    assert_eq!(status, 2);
+    assert_eq!(stdout, "");
+    assert!(
+        stderr.starts_with("error: multiple checks need --baseline"),
+        "{stderr}"
+    );
+}
