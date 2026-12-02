@@ -4,7 +4,9 @@
 //! part is `ready`. The frames are synthetic 1080 × 720 clients painted at the pixels
 //! Python's `design_point`, `point`, `row_runs`, `demotion_faces` and
 //! `secondary_offer_faces` read, and the verdicts are what Python's lambdas give.
-//! That Python file is readable at commit `ca9a65f`.
+//! That Python file is readable at commit `ca9a65f`. `game_one.earned_buy_row` has no
+//! Python lambda: it adds to `card_boxes`'s faces a part that both layouts of the
+//! first-buyer buttons fail (#163).
 mod common;
 
 use common::{DUGOUT_PAPER, FRAME, PAPER, expect, fill};
@@ -39,13 +41,19 @@ fn the_final_scorebook_shows_its_paper() {
     expect(check, &image, "reject", Some("ready"));
 }
 
+/// SF's two gold order buttons at the foot: runs of 100 from x 600 and 800 on row 657,
+/// which `order_buttons` reads on rows from 655 below 709, every second.
+fn foot_buttons(image: &mut RgbImage) {
+    fill(image, (600, 657), (700, 658), GOLD);
+    fill(image, (800, 657), (900, 658), GOLD);
+}
+
 #[test]
 fn sf_reads_two_order_buttons_in_the_right_half() {
     let check = "game_one.earned_order_buttons";
     // Rows from 655 below 709, every second; runs of at least 81 from x 540.
     let mut image = board();
-    fill(&mut image, (600, 657), (700, 658), GOLD);
-    fill(&mut image, (800, 657), (900, 658), GOLD);
+    foot_buttons(&mut image);
     expect(check, &image, "accept", None);
     let mut odd = board();
     fill(&mut odd, (600, 656), (700, 657), GOLD);
@@ -68,24 +76,18 @@ fn the_buy_row_waits_for_the_first_buyer_buttons_to_go() {
     expect(check, &market, "accept", None);
     // The chooser's two buttons still drawn below the offers (#163). After the extras
     // they stand at the foot, where `order_buttons` scans rows from 655.
+    let gone = Some("first-buyer buttons gone");
     let mut mixed = market.clone();
-    fill(&mut mixed, (600, 657), (700, 658), GOLD);
-    fill(&mut mixed, (800, 657), (900, 658), GOLD);
-    expect(check, &mixed, "reject", Some("first-buyer buttons gone"));
+    foot_buttons(&mut mixed);
+    expect(check, &mixed, "reject", gone);
     // In regulation they stand on the row at 78 %, 562, as runs of at least 120.
     let mut regulation = market.clone();
     fill(&mut regulation, (720, 562), (880, 563), GOLD);
     fill(&mut regulation, (896, 562), (1050, 563), GOLD);
-    expect(
-        check,
-        &regulation,
-        "reject",
-        Some("first-buyer buttons gone"),
-    );
+    expect(check, &regulation, "reject", gone);
     // The chooser alone: its buttons, no offers.
     let mut chooser = board();
-    fill(&mut chooser, (600, 657), (700, 658), GOLD);
-    fill(&mut chooser, (800, 657), (900, 658), GOLD);
+    foot_buttons(&mut chooser);
     expect(check, &chooser, "reject", Some("six framed faces"));
 }
 

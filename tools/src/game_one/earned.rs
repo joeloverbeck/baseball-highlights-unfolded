@@ -5,7 +5,8 @@
 //!
 //! Python's `scripts/native_game_one.py`'s `earned_buy_managers`,
 //! `earned_demotion` and `earned_buy_desktop`, readable at commit `ca9a65f`, defined what is
-//! checked. Each Python lambda is one part, `ready`.
+//! checked. Each Python lambda is one part, `ready`. [`BUY_ROW`] has no Python
+//! lambda; #163 added it.
 use super::{
     CHOICES, Late, TEAMS, Window, activate, client, desktop_save, each, late_extra_managers,
     publish, read_save_checkpoint, restore_save_checkpoint, write_save_checkpoint,
@@ -19,7 +20,7 @@ use crate::{
     checks::{design_point, same_within, scale},
     glove::study_pixel,
     json::{array, at, last, list, plain, text},
-    market::{Band, FaceBox, PAPER, annotation, card_boxes, row_runs},
+    market::{Band, CARD_BOXES, FaceBox, PAPER, annotation, card_boxes, row_runs},
     order::{CHOOSER_READY, chooser_buttons},
     run::{Run, quit_all},
     seat::{ManagerSeat, Target, Transcript, python_indented},
@@ -643,12 +644,11 @@ pub const FINAL_SCOREBOOK: &[Part] = &[("ready", |image| {
 /// SF's `itemized-revenue`: the two gold order buttons.
 pub const ORDER_BUTTONS: &[Part] = &[("ready", |image| order_buttons(image).is_some())];
 /// `buy-row`: the six offers, with the first-buyer chooser's buttons gone. A frame
-/// drawn with the Buy Row above and the chooser still below passes
-/// [`market.card_boxes`](crate::market::CARD_BOXES), which reads only the top 52 %
-/// (#163). The buttons stand at the foot after the extras ([`order_buttons`]) and on
-/// the row at 78 % in regulation ([`chooser_buttons`]).
+/// drawn with the Buy Row above and the chooser still below passes [`CARD_BOXES`],
+/// which reads only the upper rows (#163). The buttons stand at the foot after the
+/// extras ([`order_buttons`]) and higher in regulation ([`chooser_buttons`]).
 pub const BUY_ROW: &[Part] = &[
-    ("six framed faces", |image| card_boxes(image).is_some()),
+    CARD_BOXES[0],
     ("first-buyer buttons gone", |image| {
         order_buttons(image).is_none() && chooser_buttons(image).is_none()
     }),
