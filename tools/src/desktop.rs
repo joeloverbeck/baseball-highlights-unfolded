@@ -366,9 +366,10 @@ pub struct Desktop {
 
 /// The whole frames [`Desktop::press_directly`] waits for after the pointer arrives.
 /// The first may have been simulated before the arrival, and with pipelined
-/// rendering so may the second; the third was simulated after the game read it.
-/// The fourth is margin.
-const PRESENTED_AFTER_ARRIVAL: usize = 4;
+/// rendering so may the second; a frame queued for presentation could delay the
+/// count once more. Four held where the old press lost every time, in a game stopped
+/// for 250 ms at a time at 3840 × 2160 (#167).
+const FRAMES_AFTER_ARRIVAL: usize = 4;
 
 impl Desktop {
     pub fn launch(launch: Launch<'_>) -> Result<Self> {
@@ -661,46 +662,48 @@ impl Desktop {
     /// Bevy clicks only what the pointer hovered in the frame before the release, so
     /// a press whose arrival and release fall in one long frame is lost, as one in a
     /// fresh window or a loaded machine was (#167). The press therefore waits until
-    /// the game has [`presented`](Self::presented) a frame that read the arrival.
+    /// the game has drawn [`FRAMES_AFTER_ARRIVAL`] whole frames since the arrival.
     pub fn press_directly(&self, point: (i64, i64)) -> Result<()> {
         self.move_pointer(point)?;
-        self.presented(PRESENTED_AFTER_ARRIVAL)?;
+        self.wait_for_frames()?;
         xdotool(&["mousedown", "1", "sleep", "0.09", "mouseup", "1"]).map(drop)
     }
 
-    /// Wait until the game has presented `frames` whole frames to the window since the
-    /// call. The game draws a large frame as several strips from the top, each its
-    /// own Damage rectangle (eight at 3840 × 2160), so a frame counts when a
-    /// rectangle reaches the window's bottom edge. The Damage object lives only for
-    /// the wait, so no reports queue up between presses.
-    fn presented(&self, frames: usize) -> Result<()> {
+    /// Block until the game has presented [`FRAMES_AFTER_ARRIVAL`] whole frames to the
+    /// window since the call. The game draws a large frame as several strips from the
+    /// top, each its own Damage rectangle (eight at 3840 × 2160), so a frame counts
+    /// when a rectangle reaches the window's bottom edge. The Damage object lives only
+    /// for the wait, so no reports queue up between presses. It polls every 2 ms, not
+    /// at [`wait_for`]'s pace, since a press waits on it.
+    fn wait_for_frames(&self) -> Result<()> {
+        let description = format!("{FRAMES_AFTER_ARRIVAL} whole frames after the pointer arrived");
         let damage = self.connection.generate_id()?;
         self.connection
             .damage_create(damage, self.window, ReportLevel::RAW_RECTANGLES)?
             .check()?;
-        let mut seen = 0;
-        let start = Instant::now();
-        let counted = (|| {
-            while seen < frames {
+        let counted = wait::timed(&description, || {
+            let deadline = Instant::now() + TIMEOUT;
+            let mut frames = 0;
+            while frames < FRAMES_AFTER_ARRIVAL {
+                if Instant::now() > deadline {
+                    bail!(
+                        "Timed out waiting for {description} ({frames} drawn). See {}",
+                        self.log.display()
+                    );
+                }
                 match self.connection.poll_for_event()? {
                     Some(Event::DamageNotify(notify)) if notify.damage == damage => {
                         let bottom = i32::from(notify.area.y) + i32::from(notify.area.height);
                         if bottom >= i32::from(notify.geometry.height) {
-                            seen += 1;
+                            frames += 1;
                         }
                     }
                     Some(_) => {}
-                    None if start.elapsed() > TIMEOUT => bail!(
-                        "The game presented {seen} of {frames} frames within {} s after \
-                         the pointer arrived. See {}",
-                        TIMEOUT.as_secs(),
-                        self.log.display()
-                    ),
                     None => pause(Duration::from_millis(2))?,
                 }
             }
             Ok(())
-        })();
+        });
         self.connection.damage_destroy(damage)?;
         self.connection.flush()?;
         counted

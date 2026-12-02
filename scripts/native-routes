@@ -1,7 +1,8 @@
 #!/bin/sh
 # Run native smoke routes one at a time and print a pass/fail table with each run's
-# evidence. A failed route is not rerun: a press now waits until the game has drawn
-# the pointer's arrival (#167), so a failure is the game's or the route's.
+# evidence. A failed route is not rerun. Since #167 a `press_directly` press waits
+# until the game has drawn the pointer's arrival, so a failure is the game's or the
+# route's, such as #190's, not a lost press.
 # Each route builds the harness and the game from the checkout and records whether
 # it had uncommitted edits, so leave the checkout untouched until the table prints.
 #
@@ -80,7 +81,7 @@ for name in "$@"; do
     if route "$name" >"$logs/$name.log" 2>&1; then
         result=pass
     else
-        tail -n 1 "$logs/$name.log"
+        printf 'Failed: %s\n' "$(tail -n 1 "$logs/$name.log")"
         result=FAIL
         failed=1
     fi
