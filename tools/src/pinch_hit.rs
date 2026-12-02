@@ -382,9 +382,9 @@ fn desktop_choice(
         "Back to hand changed the committed position"
     );
     capture_after("rail-reopened", &RAIL_IDLE, &mut || {
-        // On NY, PH sits over the rail's On Deck card; release and move off at once so
-        // hover dwell does not open On Deck help before the hover input below.
-        desktop.press_directly(rail.options)?;
+        // On NY, PH sits over the rail's On Deck card; move off after the click so any
+        // hover dwell clears before `RAIL_IDLE` completes and before `symbols`.
+        desktop.click(rail.options, 1)?;
         desktop.move_pointer((5, 4))
     })?;
     capture_after("symbols", &ON_DECK_HELP, &mut || {
