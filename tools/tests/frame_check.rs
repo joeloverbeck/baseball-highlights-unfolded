@@ -1,6 +1,5 @@
-//! `baseball-tools frame-check` grades retained captures as `scripts/frame_check.py`
-//! (ported from, deleted in #131) did: the same lines, the same exit status and the
-//! same `source.txt` tracing.
+//! `baseball-tools frame-check` reports verdicts on retained captures and traces
+//! them through `source.txt`.
 //! The pictures are synthetic 1080 × 720 frames painted where `order::CHOOSER_READY`
 //! reads the page.
 mod common;
@@ -63,6 +62,24 @@ fn a_check_that_accepts_its_frames_and_rejects_its_neighbours_holds() {
     assert_eq!(
         stdout,
         format!(
+            "ok 1 / WRONG 0  accept {base}/order.png\n\
+             ok 1 / WRONG 0  reject {base}/observer.png\n\
+             Frame check holds for order.chooser_ready.\n"
+        )
+    );
+    assert_eq!(status, 0);
+
+    let (status, stdout, _) = grade(&[
+        "order.chooser_ready",
+        "--verbose",
+        "--accept",
+        &format!("{base}/order.png"),
+        "--reject",
+        &format!("{base}/observer.png"),
+    ]);
+    assert_eq!(
+        stdout,
+        format!(
             "ok       accept {base}/order.png\n\
              ok       reject {base}/observer.png (failed: chooser buttons)\n\
              Frame check holds for order.chooser_ready.\n"
@@ -78,6 +95,7 @@ fn a_wrong_verdict_is_counted_and_fails() {
         Some(&format!("commit {COMMIT} with uncommitted edits")),
         &scratch.path().join("built"),
     );
+    order_page().save(built.join("order.png")).unwrap();
     observer_page().save(built.join("observer.png")).unwrap();
     let mut blank = order_page();
     for y in 184..205 {
@@ -88,13 +106,21 @@ fn a_wrong_verdict_is_counted_and_fails() {
     blank.save(built.join("blank.png")).unwrap();
     let base = built.display();
 
-    let (status, stdout, _) = grade(&["order.chooser_ready", "--accept", &format!("{base}/*.png")]);
+    let (status, stdout, _) = grade(&[
+        "order.chooser_ready",
+        "--accept",
+        &format!("{base}/*.png"),
+        "--accept",
+        &format!("{base}/absent.png"),
+    ]);
 
     assert_eq!(
         stdout,
         format!(
             "WRONG    reject {base}/blank.png (failed: rendered offer)\n\
              WRONG    reject {base}/observer.png (failed: chooser buttons)\n\
+             ok 1 / WRONG 2  accept {base}/*.png\n\
+             ok 0 / WRONG 0  accept {base}/absent.png\n\
              2 wrong verdicts for order.chooser_ready.\n"
         )
     );
@@ -151,6 +177,7 @@ fn captures_are_traced_through_supplied_and_retained_executables() {
              skip     {root}/retained/1080x720/order.png (built from {COMMIT})\n\
              skip     {root}/unknown/1080x720/order.png (built from an unknown source)\n\
              WRONG    no capture to accept matched {root}/*/*/order.png\n\
+             ok 0 / WRONG 0  accept {root}/*/*/order.png\n\
              1 wrong verdicts for order.chooser_ready.\n"
         )
     );
@@ -164,7 +191,7 @@ fn captures_are_traced_through_supplied_and_retained_executables() {
     assert_eq!(
         stdout,
         format!(
-            "ok       accept {root}/retained/1080x720/order.png\n\
+            "ok 1 / WRONG 0  accept {root}/retained/*/order.png\n\
              Frame check holds for order.chooser_ready.\n"
         )
     );
@@ -193,7 +220,7 @@ fn skipped_captures_are_counted_by_reason() {
     assert_eq!(
         stdout,
         format!(
-            "ok       accept {root}/built/order.png\n\
+            "ok 1 / WRONG 0  accept {accept}\n\
              skip     2 captures built from an unknown source (--list-skipped names them)\n\
              Frame check holds for order.chooser_ready.\n"
         )
@@ -207,6 +234,7 @@ fn skipped_captures_are_counted_by_reason() {
         stdout,
         format!(
             "WRONG    no capture to accept matched {accept}\n\
+             ok 0 / WRONG 0  accept {accept}\n\
              skip     2 captures built from an unknown source (--list-skipped names them)\n\
              skip     1 capture built before {since} (--list-skipped names them)\n\
              1 wrong verdicts for order.chooser_ready.\n"
@@ -240,7 +268,7 @@ fn captures_marked_stale_are_skipped_with_their_reason() {
     assert_eq!(
         stdout,
         format!(
-            "ok       accept {base}/order.png\n\
+            "ok 1 / WRONG 0  accept {accept}\n\
              skip     1 capture marked stale (--list-skipped names them)\n\
              Frame check holds for order.chooser_ready.\n"
         )
@@ -252,8 +280,8 @@ fn captures_marked_stale_are_skipped_with_their_reason() {
     assert_eq!(
         stdout,
         format!(
-            "ok       accept {base}/order.png\n\
-             skip     {base}/stale.png (marked stale: the observer's page, saved as the chooser's)\n\
+            "skip     {base}/stale.png (marked stale: the observer's page, saved as the chooser's)\n\
+             ok 1 / WRONG 0  accept {accept}\n\
              Frame check holds for order.chooser_ready.\n"
         )
     );
@@ -379,6 +407,10 @@ fn a_changed_verdict_is_named_and_fails_the_comparison() {
     let base = built.display();
     let script = format!(
         "#!/bin/sh\n\
+         if [ \"$2\" = --help ]; then exit 0; fi\n\
+         for arg do\n\
+         if [ \"$arg\" = --verbose ]; then exit 2; fi\n\
+         done\n\
          printf '%s\\n' 'WRONG    reject {base}/order.png (failed: ledger)' \
          'ok       accept {base}/observer.png' \
          'WRONG    reject {base}/elsewhere.png (failed: ledger)' \
@@ -454,15 +486,17 @@ fn with_before_ignores_before_matches_in_accept_and_rejects_each_sibling() {
     assert_eq!(
         stdout,
         format!(
-            "ok       accept {base}/order-sf.png\n\
-             ok       reject {base}/order-sf-before.png (failed: chooser buttons)\n\
+            "ok 1 / WRONG 0  accept {base}/order-*.png\n\
              Frame check holds for order.chooser_ready.\n"
         )
     );
     assert_eq!(status, 0);
 
-    // An accepted capture with no `…-before.png` sibling fails.
+    // Both an accepted sibling and a missing sibling fail, outside the explicit glob's counts.
     order_page().save(built.join("order-ny.png")).unwrap();
+    order_page()
+        .save(built.join("order-sf-before.png"))
+        .unwrap();
     let (status, stdout, _) = grade(&[
         "order.chooser_ready",
         "--with-before",
@@ -472,11 +506,10 @@ fn with_before_ignores_before_matches_in_accept_and_rejects_each_sibling() {
     assert_eq!(
         stdout,
         format!(
-            "ok       accept {base}/order-ny.png\n\
-             ok       accept {base}/order-sf.png\n\
-             WRONG    missing before frame {base}/order-ny-before.png\n\
-             ok       reject {base}/order-sf-before.png (failed: chooser buttons)\n\
-             1 wrong verdicts for order.chooser_ready.\n"
+            "WRONG    missing before frame {base}/order-ny-before.png\n\
+             WRONG    accept {base}/order-sf-before.png\n\
+             ok 2 / WRONG 0  accept {base}/order-*.png\n\
+             2 wrong verdicts for order.chooser_ready.\n"
         )
     );
     assert_eq!(status, 1);
