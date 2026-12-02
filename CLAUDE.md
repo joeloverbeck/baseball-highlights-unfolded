@@ -9,7 +9,7 @@ Adopted modules: `fidelity.md`, `agency-simulation.md`, `integration.md`, `longi
 
 ### Mandatory reading
 
-`scripts/rules ID...` prints rules from the core and modules. Reasonable doubt fires a trigger. Read the core's Modules table for applicability. A missing triggered module MUST be adopted under `ADOPT-1` before substantive dependent work. Read each applicable module's rules. Founding, material reorientation, adoption/reconciliation, and constitutional amendment require the complete adopted text: core and all adopted modules, plus any newly applicable module.
+Reasonable doubt fires a trigger. Read the core's Modules table for applicability. A missing triggered module MUST be adopted under `ADOPT-1` before substantive dependent work. Read each applicable module's rules. Founding, material reorientation, adoption/reconciliation, and constitutional amendment require the complete adopted text: core and all adopted modules, plus any newly applicable module.
 
 An exact quotation of a current-revision rule in a brief naming that revision satisfies the recipient's reading of that rule. Paraphrase, memory and earlier reading for another decision do not. The recipient reads anything else its own work triggers.
 
@@ -45,6 +45,12 @@ Stop discretionary expansion and read the controlling rules when inputs, oracles
 
 If required text cannot be located or read, substantive work is unauthorized. Preserve potentially applicable safeguards while investigating. `AGENT-5` reserves only the human remainder; ordinary implementation uncertainty permits governed investigation and reversible work.
 <!-- END PRINCIPLES-FOR-REPOS BOOTSTRAP 2026-11-28.1 -->
+
+Read constitution rules by ID with `rule <ID>...` (prints this repository's revision line, `**Rules:**`, exact rule blocks, and `**End of rules:**`). Install once per machine from `principles-for-repos` (switch to `--tag <revision>` once a tagged revision includes `rule`):
+
+```console
+cargo install --locked --git https://github.com/joeloverbeck/principles-for-repos --rev 63c91dc8b1438f91fa545a5c77065de4561b94fb --bin rule
+```
 
 Start with README.md, docs/foundation and the active GitHub issue. Use the eight approved starter proxies in docs/foundation/content.md and preserve each logical card identity. Check the card ledger when touching content. Before every spec inspect all four sibling games and the shared library, following docs/foundation/engineering.md. Use docs/foundation/design.md for new visuals.
 
