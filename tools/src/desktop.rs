@@ -24,9 +24,10 @@ use x11rb::{
     protocol::{
         Event,
         damage::{ConnectionExt as _, ReportLevel},
-        xproto::{ClientMessageEvent, ConnectionExt, EventMask, Window},
+        xproto::{ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask, Window},
     },
     rust_connection::RustConnection,
+    wrapper::GrabServer,
 };
 
 /// `window`'s client pixels from its origin, `width × height`.
@@ -434,13 +435,6 @@ impl Desktop {
 
     /// Resize the client and wait for the game's redraw to reach its new bottom edge.
     pub fn resize_sync(&self, (width, height): (u32, u32)) -> Result<()> {
-        xdotool(&[
-            "windowsize",
-            "--sync",
-            &self.window.to_string(),
-            &width.to_string(),
-            &height.to_string(),
-        ])?;
         self.wait_for_damage(
             1,
             &format!("a complete {width} × {height} redraw after resize"),
@@ -704,7 +698,7 @@ impl Desktop {
         &self,
         count: usize,
         description: &str,
-        resized_client: Option<(u32, u32)>,
+        target_size: Option<(u32, u32)>,
     ) -> Result<()> {
         let damage = self.connection.generate_id()?;
         self.connection
@@ -712,13 +706,20 @@ impl Desktop {
             .check()?;
         let counted = wait::timed(description, || {
             let deadline = Instant::now() + TIMEOUT;
-            // DamageCreate can report the entire existing drawable. After resizing,
-            // accept only events stamped at or after the following X11 request.
-            let first_sequence = if resized_client.is_some() {
-                let barrier = self.connection.no_operation()?;
-                let sequence = barrier.sequence_number();
-                barrier.check()?;
-                sequence
+            let first_sequence = if let Some((width, height)) = target_size {
+                // Configure on the Damage connection. Hold the isolated server only
+                // for this request so the game can first draw at UngrabServer:
+                // subscription and resize damage carry an earlier request sequence.
+                let server = GrabServer::grab(&self.connection)?;
+                let resize = self.connection.configure_window(
+                    self.window,
+                    &ConfigureWindowAux::new().width(width).height(height),
+                )?;
+                let sequence = resize.sequence_number();
+                resize.check()?;
+                drop(server);
+                self.connection.flush()?;
+                sequence + 1
             } else {
                 0
             };
@@ -739,7 +740,7 @@ impl Desktop {
                             u32::from(notify.geometry.width),
                             u32::from(notify.geometry.height),
                         );
-                        if resized_client.is_none_or(|target| target == size)
+                        if target_size.is_none_or(|target| target == size)
                             && bottom >= i32::from(notify.geometry.height)
                         {
                             frames += 1;

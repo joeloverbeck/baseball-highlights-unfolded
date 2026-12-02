@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use x11rb::protocol::xproto::{CreateGCAux, CreateWindowAux, Rectangle, WindowClass};
 
 #[test]
-#[ignore = "requires an isolated X11 display and xdotool"]
+#[ignore = "requires an isolated X11 display"]
 fn resize_waits_for_the_client_to_paint_the_bottom_strip() -> Result<()> {
     let (painter, screen) = x11rb::connect(None)?;
     let screen = &painter.setup().roots[screen];
@@ -21,7 +21,9 @@ fn resize_waits_for_the_client_to_paint_the_bottom_strip() -> Result<()> {
             0,
             WindowClass::INPUT_OUTPUT,
             screen.root_visual,
-            &CreateWindowAux::new().background_pixel(screen.black_pixel),
+            &CreateWindowAux::new()
+                .background_pixel(screen.black_pixel)
+                .event_mask(EventMask::STRUCTURE_NOTIFY),
         )?
         .check()?;
     painter.map_window(window)?.check()?;
@@ -33,7 +35,7 @@ fn resize_waits_for_the_client_to_paint_the_bottom_strip() -> Result<()> {
             &CreateGCAux::new().foreground(screen.white_pixel),
         )?
         .check()?;
-    let paint = |y, height| -> Result<()> {
+    let paint = |y, width, height| -> Result<()> {
         painter
             .poly_fill_rectangle(
                 window,
@@ -41,7 +43,7 @@ fn resize_waits_for_the_client_to_paint_the_bottom_strip() -> Result<()> {
                 &[Rectangle {
                     x: 0,
                     y,
-                    width: 160,
+                    width,
                     height,
                 }],
             )?
@@ -67,7 +69,7 @@ fn resize_waits_for_the_client_to_paint_the_bottom_strip() -> Result<()> {
             let geometry = painter.get_geometry(window)?.reply()?;
             Ok(((geometry.width, geometry.height) == (160, 120)).then_some(()))
         })?;
-        paint(0, 60)?;
+        paint(0, 160, 60)?;
         assert!(
             matches!(
                 result.recv_timeout(Duration::from_millis(300)),
@@ -75,12 +77,33 @@ fn resize_waits_for_the_client_to_paint_the_bottom_strip() -> Result<()> {
             ),
             "resize returned before the bottom strip was painted"
         );
-        paint(60, 60)?;
+        paint(60, 160, 60)?;
         result.recv_timeout(TIMEOUT)??;
         Ok(())
     })?;
 
-    // A second resize generates server damage, but the client stays silent.
+    // Draw once, immediately on ConfigureNotify, then go idle. A listener armed
+    // after the resize can miss the only complete frame.
+    thread::scope(|scope| -> Result<()> {
+        let resize = scope.spawn(|| desktop.resize_sync((120, 90)));
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            ensure!(
+                Instant::now() < deadline,
+                "missing 120 × 90 ConfigureNotify"
+            );
+            if let Some(Event::ConfigureNotify(event)) = painter.poll_for_event()?
+                && (event.width, event.height) == (120, 90)
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        paint(0, 120, 90)?;
+        resize.join().unwrap()
+    })?;
+
+    // Resizing alone generates server damage, but the client stays silent.
     let error = desktop.resize_sync((200, 150)).unwrap_err().to_string();
     assert!(
         error.contains("Timed out")
