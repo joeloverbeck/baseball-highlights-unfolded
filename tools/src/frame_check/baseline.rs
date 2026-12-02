@@ -18,6 +18,10 @@ use std::{
 /// failed.
 pub type Verdict = Option<String>;
 
+/// Directory under the repository root holding baseline build artifacts and cached
+/// commit checkouts.
+const BASELINE_DIR: &str = "target/frame-check-baseline";
+
 /// The harness whose verdicts are the baseline.
 pub struct Baseline {
     /// The commit, or the supplied harness, as the summary names it.
@@ -30,7 +34,7 @@ impl Baseline {
     /// of that commit's sources when present.
     pub fn build(commit: &str) -> Result<Self> {
         let commit = git(&["rev-parse", "--verify", &format!("{commit}^{{commit}}")])?;
-        let checkouts = source::root().join("target/frame-check-baseline/checkouts");
+        let checkouts = source::root().join(BASELINE_DIR).join("checkouts");
         std::fs::create_dir_all(&checkouts)?;
         let checkout = checkouts.join(&commit);
         if !checkout.is_dir() {
@@ -190,10 +194,7 @@ fn build(checkout: &Path) -> Result<PathBuf> {
         .arg("--manifest-path")
         .arg(&manifest)
         .args(["-p", "baseball-tools", "--bin", "baseball-tools"])
-        .env(
-            "CARGO_TARGET_DIR",
-            source::root().join("target/frame-check-baseline"),
-        )
+        .env("CARGO_TARGET_DIR", source::root().join(BASELINE_DIR))
         .stdout(Stdio::piped())
         .spawn()
         .context("Cannot run Cargo")?;

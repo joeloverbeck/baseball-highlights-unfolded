@@ -538,6 +538,48 @@ fn baseline_compares_several_checks_in_one_pass_and_plain_grading_refuses_them()
     );
     assert_eq!(status, 0);
 
+    // A mixed pass + changed-verdict run reports every check and fails overall.
+    let base = scratch.path().join("built");
+    let base = base.display();
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$2\" = --help ]; then exit 0; fi\n\
+         if [ \"$2\" = order.chooser_ready ]; then\n\
+           printf '%s\\n' 'ok       accept {base}/order.png' \
+           'WRONG    reject {base}/observer.png (failed: chooser buttons)' \
+           '1 wrong verdicts for order.chooser_ready.'\n\
+           exit 1\n\
+         fi\n\
+         printf '%s\\n' 'ok       accept {base}/order.png' \
+         'ok       accept {base}/observer.png' \
+         'Frame check holds for order.observer_ready.'\n\
+         exit 0\n"
+    );
+    let stub = scratch.path().join("mixed-baseline");
+    let _scripts = common::scripts();
+    fs::write(&stub, script).unwrap();
+    let mut permissions = fs::metadata(&stub).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    fs::set_permissions(&stub, permissions).unwrap();
+    let stub_display = stub.display();
+    let (status, stdout, _) = grade(&[
+        "order.chooser_ready",
+        "order.observer_ready",
+        "--captures",
+        &captures,
+        "--baseline-harness",
+        &stub_display.to_string(),
+    ]);
+    assert_eq!(
+        stdout,
+        format!(
+            "No verdict changed for order.chooser_ready since {stub_display}: 2 graded.\n\
+             changed  accept -> reject {base}/order.png (failed: observer buttons)\n\
+             1 of 2 verdicts changed for order.observer_ready since {stub_display}.\n"
+        )
+    );
+    assert_eq!(status, 1);
+
     let (status, stdout, stderr) = grade(&[
         "order.chooser_ready",
         "order.observer_ready",
