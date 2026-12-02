@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run the checks CI runs, in its order, and name the commit they checked.
+# Run the display-independent CI checks and name the commit they checked.
 set -eu
 
 cd -- "$(dirname -- "$0")/.."
