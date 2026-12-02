@@ -2,7 +2,12 @@
 //! tracks Python by name in any case or by a python shebang, and names each file.
 //! The names and shebangs are built here at run time, so nothing in this checkout is
 //! Python.
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 fn guard(repository: &Path) -> (bool, String) {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/no-python");
@@ -69,4 +74,79 @@ fn every_tracked_python_file_is_named() {
         );
     }
     assert!(!refusal.contains("plain.txt"), "{refusal}");
+}
+
+fn antigravity_hook(payload: &str) -> serde_json::Value {
+    let agents_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.agents");
+    let mut child = Command::new("./hooks/no-new-python.sh")
+        .current_dir(&agents_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "hook exited {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn antigravity_hook_refuses_new_python_and_allows_other_files() {
+    let scratch = tempfile::tempdir().unwrap();
+    let cwd = scratch.path().to_str().unwrap();
+    let ext = ["p", "y"].concat();
+
+    let deny_write = antigravity_hook(
+        &serde_json::json!({
+            "cwd": cwd,
+            "toolCall": {
+                "name": "write_file",
+                "args": { "Path": format!("{cwd}/helper.{ext}") }
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(deny_write["decision"], "deny");
+    assert!(
+        deny_write["reason"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("helper.{ext}")),
+        "{deny_write}"
+    );
+
+    let deny_cmd = antigravity_hook(
+        &serde_json::json!({
+            "cwd": cwd,
+            "toolCall": {
+                "name": "run_command",
+                "args": { "CommandLine": format!("printf 'x' > scratch.{ext}") }
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(deny_cmd["decision"], "deny");
+
+    let allow_rs = antigravity_hook(
+        &serde_json::json!({
+            "cwd": cwd,
+            "toolCall": {
+                "name": "write_file",
+                "args": { "Path": format!("{cwd}/helper.rs") }
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(allow_rs["decision"], "allow");
 }
