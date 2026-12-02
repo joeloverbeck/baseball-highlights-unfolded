@@ -53,6 +53,7 @@ fn a_check_that_accepts_its_frames_and_rejects_its_neighbours_holds() {
 
     let (status, stdout, _) = grade(&[
         "order.chooser_ready",
+        "--require-all",
         "--accept",
         &format!("{base}/order.png"),
         "--reject",
@@ -125,6 +126,43 @@ fn a_wrong_verdict_is_counted_and_fails() {
         )
     );
     assert_eq!(status, 1);
+}
+
+#[test]
+fn requiring_all_captures_fails_for_a_missing_or_skipped_case() {
+    let scratch = tempfile::tempdir().unwrap();
+    let built = traced(
+        Some(&format!("commit {COMMIT}")),
+        &scratch.path().join("built"),
+    );
+    observer_page().save(built.join("observer.png")).unwrap();
+    observer_page().save(built.join("stale.png")).unwrap();
+    fs::write(built.join("stale.png.stale"), "outdated layout\n").unwrap();
+    let base = built.display();
+
+    let (status, stdout, stderr) = grade(&[
+        "order.chooser_ready",
+        "--require-all",
+        "--reject",
+        &format!("{base}/observer.png"),
+        "--reject",
+        &format!("{base}/missing.png"),
+        "--reject",
+        &format!("{base}/stale.png"),
+    ]);
+
+    assert_eq!(status, 1, "{stderr}");
+    assert_eq!(
+        stdout,
+        format!(
+            "WRONG    missing capture to reject: {base}/missing.png\n\
+             WRONG    {base}/stale.png (marked stale: outdated layout)\n\
+             ok 1 / WRONG 0  reject {base}/observer.png\n\
+             ok 0 / WRONG 1  reject {base}/missing.png\n\
+             ok 0 / WRONG 1  reject {base}/stale.png\n\
+             2 wrong verdicts for order.chooser_ready.\n"
+        )
+    );
 }
 
 #[test]
