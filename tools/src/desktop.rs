@@ -20,8 +20,13 @@ use unfolded_dev_tools::{
     window_capture,
 };
 use x11rb::{
+    NONE,
     connection::Connection,
-    protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask, Window},
+    protocol::{
+        Event,
+        damage::{ConnectionExt as _, Damage, ReportLevel},
+        xproto::{ClientMessageEvent, ConnectionExt, EventMask, Window},
+    },
     rust_connection::RustConnection,
 };
 
@@ -356,9 +361,18 @@ pub fn connect(display: Option<&str>) -> Result<RustConnection> {
 pub struct Desktop {
     connection: RustConnection,
     pub window: Window,
+    /// Reports each frame the game presents to the window; see
+    /// [`presented`](Self::presented).
+    damage: Damage,
     log: PathBuf,
     game: OwnedChild,
 }
+
+/// The damage reports [`Desktop::presented`] counts after the pointer arrives: up to
+/// one may be a frame drawn before the arrival, up to two more may come from frames
+/// that started before the game read it, and the last proves the game has finished
+/// a frame that read it.
+const PRESENTED_AFTER_ARRIVAL: usize = 4;
 
 impl Desktop {
     pub fn launch(launch: Launch<'_>) -> Result<Self> {
@@ -380,9 +394,19 @@ impl Desktop {
                 &y.to_string(),
             ])?;
         }
+        let window: Window = window.parse().context("xdotool named an invalid window")?;
+        connection
+            .damage_query_version(1, 1)?
+            .reply()
+            .context("The isolated X11 display has no Damage extension")?;
+        let damage = connection.generate_id()?;
+        connection
+            .damage_create(damage, window, ReportLevel::NON_EMPTY)?
+            .check()?;
         let desktop = Self {
             connection,
-            window: window.parse().context("xdotool named an invalid window")?,
+            window,
+            damage,
             log: launch.log.to_owned(),
             game,
         };
@@ -643,19 +667,49 @@ impl Desktop {
     /// press and release the primary button there and return at once. Unlike
     /// [`click`](Self::click), it neither arrives from beside the target nor pauses
     /// after the release, so it suits a board that already follows the pointer.
+    ///
+    /// Bevy clicks only what the pointer hovered in the frame before the release, so
+    /// a press whose arrival and release fall in one long frame is lost, as one in a
+    /// fresh window or a loaded machine was (#167). The press therefore waits until
+    /// the game has [`presented`](Self::presented) a frame that read the arrival.
     pub fn press_directly(&self, point: (i64, i64)) -> Result<()> {
         self.move_pointer(point)?;
-        xdotool(&[
-            "sleep",
-            "0.12",
-            "mousedown",
-            "1",
-            "sleep",
-            "0.09",
-            "mouseup",
-            "1",
-        ])
-        .map(drop)
+        self.presented(PRESENTED_AFTER_ARRIVAL)?;
+        xdotool(&["mousedown", "1", "sleep", "0.09", "mouseup", "1"]).map(drop)
+    }
+
+    /// Wait until the game has drawn into the window `frames` times since the call,
+    /// counted by the window's Damage reports. A report comes only when the damaged
+    /// region was empty, so each one is emptied again before the next is counted.
+    fn presented(&self, frames: usize) -> Result<()> {
+        let rearm = || -> Result<()> {
+            self.connection.damage_subtract(self.damage, NONE, NONE)?;
+            self.connection.flush()?;
+            Ok(())
+        };
+        // Drop earlier reports, then empty the region: emptied first, a report that
+        // arrived in between would be dropped and no further one would come.
+        while self.connection.poll_for_event()?.is_some() {}
+        rearm()?;
+        let mut seen = 0;
+        let start = Instant::now();
+        while seen < frames {
+            match self.connection.poll_for_event()? {
+                Some(Event::DamageNotify(notify)) if notify.damage == self.damage => {
+                    seen += 1;
+                    rearm()?;
+                }
+                Some(_) => {}
+                None if start.elapsed() > TIMEOUT => bail!(
+                    "The game presented {seen} of {frames} frames within {} s after the \
+                     pointer arrived. See {}",
+                    TIMEOUT.as_secs(),
+                    self.log.display()
+                ),
+                None => pause(Duration::from_millis(2))?,
+            }
+        }
+        Ok(())
     }
 
     /// Press keys on the focused window, as `xdotool key` names them.
