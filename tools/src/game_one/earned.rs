@@ -14,8 +14,8 @@ use super::{
 use crate::{
     buy_round::{Team, position},
     checks::{
-        CONTROL_PAPER, DUGOUT_PAPER, GOLD, PANEL_COLOUR, Part, first_failure, more_colours_than,
-        pixel, point, round,
+        CONTROL_PAPER, DUGOUT_PAPER, GOLD, PANEL_COLOUR, Part, more_colours_than, pixel, point,
+        round,
     },
     checks::{design_point, same_within, scale},
     glove::study_pixel,
@@ -366,6 +366,7 @@ fn desktop(
     }
     let scale = scale(size);
     let mut window: Option<(&str, Window)> = None;
+    let mut before_commit: Option<RgbImage> = None;
     let mut step = completed;
     for entry in &choices[completed..] {
         step += 1;
@@ -379,6 +380,7 @@ fn desktop(
             if let Some((_, closing)) = window.take() {
                 closing.desktop.close()?;
             }
+            before_commit = None;
             let session = format!("{step:02}-{seat}");
             fs::create_dir(root.join(&session))?;
             let label = format!("{session}/{seat}");
@@ -387,30 +389,36 @@ fn desktop(
         let (_, current) = window.as_ref().context("No window for the choice")?;
         current.desktop.move_pointer(REST)?;
         let prefix = format!("{step:02}-");
-        let shot = |label: &str, parts| current.capture(&format!("{prefix}{label}"), parts);
+        let prior = before_commit.take();
+        let shot = |label: &str, parts, before: Option<&RgbImage>| match before {
+            Some(before) => current.capture_from(&format!("{prefix}{label}"), parts, before),
+            // Exempt: first render of a fresh, reopened, or resumed window.
+            None => current.capture(&format!("{prefix}{label}"), parts),
+        };
         let before = digest(&save)?;
         let target = if name == "open-buy-round" {
-            shot("final-scorebook", FINAL_SCOREBOOK)?;
+            shot("final-scorebook", FINAL_SCOREBOOK, prior.as_ref())?;
             design_point(size, 1550.0, 925.0)
         } else if name == "buy-first-sf" {
-            contributors(current, &prefix)?
+            contributors(current, &prefix, prior.as_ref())?
         } else if name == "buy-first-ny" {
-            let page = shot("itemized-revenue", CHOOSER_READY)?;
+            let page = shot("itemized-revenue", CHOOSER_READY, prior.as_ref())?;
             let [_, ny] = chooser_buttons(&page).context("The chooser lost its buttons")?;
             (ny, point(size, 0.0, 0.80).1)
         } else if name.starts_with("sign-") {
-            signing(current, &prefix, &save, name, case.extras)?
+            signing(current, &prefix, &save, name, case.extras, prior.as_ref())?
         } else if name.starts_with("demote-") {
-            demotion(current, &prefix, scale, eligible)?
+            demotion(current, &prefix, scale, eligible, prior.as_ref())?
         } else {
             ensure!(name == "pass", "Unexpected earned Buy Round choice {name}");
-            let frame = shot("finish-buying", FINISH_BUTTONS)?;
+            let frame = shot("finish-buying", FINISH_BUTTONS, prior.as_ref())?;
             finish_buttons(&frame, scale)[0]
         };
         ensure!(
             digest(&save)? == before,
             "Preparing {name} changed the committed save"
         );
+        before_commit = Some(current.desktop.frame(size)?);
         current.desktop.click(target, 1)?;
         let expected = text(entry, "/save_digest")?;
         let commits = format!("{} commits {name}", seat.to_uppercase());
@@ -419,6 +427,7 @@ fn desktop(
             if let Some((_, closing)) = window.take() {
                 closing.desktop.close()?;
             }
+            before_commit = None;
             let session = root.join("recovery");
             fs::create_dir(&session)?;
             let recovered = session.join("desktop.json");
@@ -429,7 +438,8 @@ fn desktop(
                 digest(&recovered)? == before,
                 "Recovery must restore the pending demotion"
             );
-            let target = demotion(&recovery, "", scale, eligible)?;
+            // Exempt: first render of a fresh recovery window (`None`).
+            let target = demotion(&recovery, "", scale, eligible, None)?;
             recovery.desktop.click(target, 1)?;
             wait::wait_for("recovered demotion matches", TIMEOUT, || {
                 Ok((fs::read(&recovered)? == fs::read(&save)?).then_some(()))
@@ -446,7 +456,11 @@ fn desktop(
     }
     if let Some((_, current)) = window {
         let name = format!("{step:02}-completed-buy-round");
-        current.capture(&name, COMPLETED_BUY_ROUND)?;
+        match before_commit.as_ref() {
+            Some(prior) => current.capture_from(&name, COMPLETED_BUY_ROUND, prior)?,
+            // Exempt: first render of a reopened or resumed window.
+            None => current.capture(&name, COMPLETED_BUY_ROUND)?,
+        };
         current.desktop.close()?;
     }
     ensure!(
@@ -464,22 +478,29 @@ fn desktop(
 
 /// SF chooses the first buyer: the itemized revenue, the last contributor's reading
 /// and Escape dismissing it. Returns where to press NY's button.
-fn contributors(window: &Window, prefix: &str) -> Result<(i64, i64)> {
-    let rest = window.take(&format!("{prefix}itemized-revenue"), |image| {
-        first_failure(ORDER_BUTTONS, image)
-    })?;
+fn contributors(window: &Window, prefix: &str, before: Option<&RgbImage>) -> Result<(i64, i64)> {
+    let name = format!("{prefix}itemized-revenue");
+    let rest = match before {
+        Some(before) => window.capture_from(&name, ORDER_BUTTONS, before)?,
+        // Exempt: first render of a reopened or resumed window.
+        None => window.capture(&name, ORDER_BUTTONS)?,
+    };
     let (left, top) = point(window.size, 0.68, 0.73);
     let reading = (left as u32, top as u32, left as u32 + 20, top as u32 + 20);
     let desktop = &window.desktop;
-    desktop.move_pointer(point(window.size, 0.862, 0.84))?;
-    window.take(&format!("{prefix}last-contributor"), |image| {
-        let shown = more_colours_than(image, (left, top), (left + 20, top + 20), 12);
-        ready(shown && !same_within(&rest, image, reading))
-    })?;
-    desktop.key(&["--window", &desktop.window.to_string(), "Escape"])?;
-    window.take(&format!("{prefix}contributor-dismissed"), |image| {
-        ready(same_within(&rest, image, reading))
-    })?;
+    window.take_after(
+        &format!("{prefix}last-contributor"),
+        || desktop.move_pointer(point(window.size, 0.862, 0.84)),
+        |image| {
+            let shown = more_colours_than(image, (left, top), (left + 20, top + 20), 12);
+            ready(shown && !same_within(&rest, image, reading))
+        },
+    )?;
+    window.take_after(
+        &format!("{prefix}contributor-dismissed"),
+        || desktop.key(&["--window", &desktop.window.to_string(), "Escape"]),
+        |image| ready(same_within(&rest, image, reading)),
+    )?;
     order_buttons(&rest).context("The itemized revenue lost its order buttons")
 }
 
@@ -492,38 +513,60 @@ fn signing(
     save: &Path,
     name: &str,
     extras: bool,
+    before: Option<&RgbImage>,
 ) -> Result<(i64, i64)> {
     let scale = scale(window.size);
-    let market = window.capture(&format!("{prefix}buy-row"), BUY_ROW)?;
+    let buy_row = format!("{prefix}buy-row");
+    let market = match before {
+        Some(before) => window.capture_from(&buy_row, BUY_ROW, before)?,
+        // Exempt: first render of a fresh, reopened, or resumed window.
+        None => window.capture(&buy_row, BUY_ROW)?,
+    };
     let offers = card_boxes(&market).context("The Buy Row lost its faces")?;
     let action = move |image: &RgbImage, face| annotation(image, face, scale, GOLD, Band::ACTION);
     if !extras && *at(&position(save)?, "/balances/1")? == 4 {
         let pricey = offers[2];
-        window.desktop.move_pointer(pricey.center())?;
-        window.take(&format!("{prefix}unaffordable"), |image| {
-            let help = annotation(image, pricey, scale, PAPER, Band::HELP);
-            ready(help.is_some() && action(image, pricey).is_none())
-        })?;
+        window.take_after(
+            &format!("{prefix}unaffordable"),
+            || window.desktop.move_pointer(pricey.center()),
+            |image| {
+                let help = annotation(image, pricey, scale, PAPER, Band::HELP);
+                ready(help.is_some() && action(image, pricey).is_none())
+            },
+        )?;
     }
     let slot: usize = name.split('-').nth(1).unwrap_or_default().parse()?;
     let face = offers[slot - 1];
-    window.desktop.move_pointer(face.center())?;
-    let frame = window.take(&format!("{prefix}affordable-signing"), |image| {
-        ready(action(image, face).is_some())
-    })?;
+    let frame = window.take_after(
+        &format!("{prefix}affordable-signing"),
+        || window.desktop.move_pointer(face.center()),
+        |image| ready(action(image, face).is_some()),
+    )?;
     action(&frame, face).context("The Sign action vanished")
 }
 
 /// Read the demotion of the last of `count` eligible players, and of the upper face
 /// above it when they wrap past eight, with all six market faces kept. Returns where
 /// to press its Send to Minors action, the pointer already on the path there.
-fn demotion(window: &Window, prefix: &str, scale: f64, count: usize) -> Result<(i64, i64)> {
+fn demotion(
+    window: &Window,
+    prefix: &str,
+    scale: f64,
+    count: usize,
+    before: Option<&RgbImage>,
+) -> Result<(i64, i64)> {
     let desktop = &window.desktop;
     desktop.move_pointer(REST)?;
     let label = format!("{count}-eligible-and-six-offers");
-    let rest = window.take(&format!("{prefix}{label}"), |image| {
-        ready(eligible_and_offers(image, count))
-    })?;
+    let rest = match before {
+        Some(before) => window.take_from(&format!("{prefix}{label}"), before, |image| {
+            ready(eligible_and_offers(image, count))
+        })?,
+        // Exempt: first render of a reopened, resumed, or recovery window.
+        None => window.take(&format!("{prefix}{label}"), |image| {
+            ready(eligible_and_offers(image, count))
+        })?,
+    };
     let faces = demotion_faces(&rest, count).context("The eligible faces vanished")?;
     let offers = secondary_offer_faces(&rest, count > 6).context("The offers vanished")?;
     let highlight = |image: &RgbImage, face: FaceBox| {
@@ -538,10 +581,11 @@ fn demotion(window: &Window, prefix: &str, scale: f64, count: usize) -> Result<(
             !active(&rest, face),
             "An idle frame must fail the demotion hover check"
         );
-        desktop.move_pointer(face.center())?;
-        let shown = window.take(&format!("{prefix}{label}"), |image| {
-            ready(active(image, face))
-        })?;
+        let shown = window.take_after(
+            &format!("{prefix}{label}"),
+            || desktop.move_pointer(face.center()),
+            |image| ready(active(image, face)),
+        )?;
         ensure!(
             offers
                 .iter()
@@ -558,13 +602,16 @@ fn demotion(window: &Window, prefix: &str, scale: f64, count: usize) -> Result<(
             same_within(&rest, &shown, face.bounds()),
             "An upper-row action obscures the corresponding lower-row face"
         );
-        desktop.move_pointer(REST)?;
-        window.take(&format!("{prefix}upper-demotion-dismissed"), |image| {
-            ready(!highlight(image, upper))
-        })?;
+        window.take_after(
+            &format!("{prefix}upper-demotion-dismissed"),
+            || desktop.move_pointer(REST),
+            |image| ready(!highlight(image, upper)),
+        )?;
     }
     let shown = focus("last-eligible-highlighted", face)?;
     let target = action(&shown, face).context("The demotion action vanished")?;
+    // Exempt: travelling onto the pointer bridge expects the demotion action to stay
+    // open without changing state.
     desktop.move_pointer((target.0, face.bottom + round(6.0 * scale)))?;
     window.take(&format!("{prefix}pointer-path"), |image| {
         ready(active(image, face))
@@ -587,13 +634,18 @@ fn reopen(run: &Run, root: &Path, size: (u32, u32), save: &Path, completed: &[u8
         let session = root.join(format!("reopened-{seat}"));
         fs::create_dir(&session)?;
         let window = open(run, &session, (save, &[]), (seat, seat), size)?;
+        // Exempt: first render of a reopened window.
         window.capture("completed", COMPLETED_PAGE)?;
         for ((club, x), count) in TEAMS.into_iter().zip([0.175, 0.825]).zip(&counts) {
-            window.desktop.click(point(size, x, 0.724), 1)?;
             let dugout = format!("{}-dugout", club.name());
-            window.take(&dugout, |image| ready(dugout_page(image, *count)))?;
-            window.desktop.click(point(size, 0.5, 0.87), 1)?;
-            window.capture(&format!("after-{dugout}"), COMPLETED_PAGE)?;
+            window.take_after(
+                &dugout,
+                || window.desktop.click(point(size, x, 0.724), 1),
+                |image| ready(dugout_page(image, *count)),
+            )?;
+            window.capture_after(&format!("after-{dugout}"), COMPLETED_PAGE, || {
+                window.desktop.click(point(size, 0.5, 0.87), 1)
+            })?;
         }
         ensure!(
             fs::read(save)? == completed,
