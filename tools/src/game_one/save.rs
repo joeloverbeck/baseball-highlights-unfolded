@@ -396,28 +396,39 @@ pub(super) fn regulation_desktop(
     };
     let mut windows = vec![open(Team::Sf, "")?, open(Team::Ny, "")?];
     let mut face: Option<FaceBox> = None;
-    let mut before: [Option<RgbImage>; 2] = [None, None];
     let overlapping = 2 * width + 32 > 4096;
-    let grab_other = |windows: &[Window], acting: Team| -> Result<RgbImage> {
-        let other = &windows[acting.other().index()];
-        if overlapping {
-            other.desktop.raise()?;
+    let mut raised = Some(Team::Ny);
+    let focus = |windows: &[Window], seat: Team, raised: &mut Option<Team>| -> Result<()> {
+        let window = &windows[seat.index()];
+        window.desktop.raise()?;
+        if overlapping && *raised != Some(seat) {
+            // In Xvfb without a compositor, an overlapping raised window shows the
+            // covered window's pixels until the raised window presents a fresh frame.
+            window
+                .desktop
+                .wait_for_n_frames(2, "overlapping window redraw after raise")?;
         }
-        let frame = other.desktop.frame(size)?;
-        if overlapping {
-            windows[acting.index()].desktop.raise()?;
-        }
-        Ok(frame)
+        *raised = Some(seat);
+        Ok(())
     };
+    let ny_opening = wait::wait_checked("NY opening desk before Visitor opener", TIMEOUT, || {
+        let frame = windows[Team::Ny.index()].desktop.frame(size)?;
+        Ok(match first_failure(READINGS, &frame) {
+            None => Ok(frame),
+            Some(part) => Err(part),
+        })
+    })?;
+    let mut before: [Option<RgbImage>; 2] = [None, Some(ny_opening)];
     for (step, entry) in (1..).zip(&replay.trace) {
         let name = entry.target.name();
         if name == "glove-hit-box-1" {
             windows.pop().context("NY's window")?.desktop.close()?;
             windows.push(open(Team::Ny, "-reopened-glove")?);
             before[Team::Ny.index()] = None;
+            raised = Some(Team::Ny);
         }
+        focus(&windows, entry.seat, &mut raised)?;
         let window = &windows[entry.seat.index()];
-        window.desktop.raise()?;
         let prior = before[entry.seat.index()].take();
         let picture = |label: &str| format!("{step:02}-{label}");
         let point = if let Some(serial) = name.strip_prefix("inspect-ST-") {
@@ -438,16 +449,12 @@ pub(super) fn regulation_desktop(
                     regulation_hand(image, count)
                 })?;
                 check_park(&rendered, stadium.park)?;
-                // Grab the waiting opponent's pre-input frame before opening Play so
-                // raising the other window at 3840 × 2160 cannot dismiss a hover bridge.
-                before[entry.seat.other().index()] = Some(grab_other(&windows, entry.seat)?);
                 shown.center()
             }
         } else if name.starts_with("play-ST-") {
             if step == 2 {
                 let prior = prior.context("Missing pre-input frame for Visitor play")?;
                 window.capture_from(&picture("visitor-play"), ON_DECK_LIT, &prior)?;
-                before[entry.seat.other().index()] = Some(grab_other(&windows, entry.seat)?);
                 desk.footer(780, 682)
             } else {
                 let face = face.context("No face was inspected before its play")?;
@@ -484,7 +491,6 @@ pub(super) fn regulation_desktop(
             ensure!(name == "commit-glove-target", "Unknown control {name}");
             let prior = prior.context("Missing pre-input frame for Use Glove")?;
             window.capture_from(&picture("use-glove"), glove::SELECTED[1], &prior)?;
-            before[entry.seat.other().index()] = Some(grab_other(&windows, entry.seat)?);
             HitBox::BOTH[1].point(size, true)
         };
         if name.starts_with("inspect-ST-")
@@ -496,9 +502,32 @@ pub(super) fn regulation_desktop(
         window.desktop.click(point, 1)?;
         let description = format!("{} / {}", entry.seat.name(), entry.label);
         wait::for_digest(&save, &entry.save_digest, &description)?;
+        let hands_turn_over = replay
+            .trace
+            .get(step)
+            .is_some_and(|next| next.seat != entry.seat);
+        if hands_turn_over {
+            // Capture the submitting seat's waiting screen while it is still on top so
+            // it serves as the pre-input frame for its next turn (or final Save) without
+            // switching windows mid-turn.
+            let waiting = wait::wait_checked(
+                &format!("{} waiting screen after {}", entry.seat.name(), name),
+                TIMEOUT,
+                || {
+                    let frame = window.desktop.frame(size)?;
+                    Ok(match regulation_waiting(&frame) {
+                        None => Ok(frame),
+                        Some(part) => Err(part),
+                    })
+                },
+            )?;
+            before[entry.seat.index()] = Some(waiting);
+        }
     }
-    for (team, window) in TEAMS.into_iter().zip(&windows) {
-        window.desktop.raise()?;
+    // Capture NY first while it is still on top after the final play, then raise SF.
+    for team in [Team::Ny, Team::Sf] {
+        focus(&windows, team, &mut raised)?;
+        let window = &windows[team.index()];
         let prior = before[team.index()]
             .as_ref()
             .context("Missing pre-input frame for pending Save")?;
@@ -513,6 +542,25 @@ pub(super) fn regulation_desktop(
         "Desktop regulation replay differs from both manager seats"
     );
     Ok(())
+}
+
+/// The waiting screen after a regulation play or Glove commits: no hand faces in
+/// slot 0, no Glove boxes, the park rendered and the board below it.
+fn regulation_waiting(image: &RgbImage) -> Option<&'static str> {
+    let stadium = geometry(image.dimensions());
+    let (left, _, right, bottom) = stadium.park;
+    let below = (i64::from(left + right) / 2, i64::from(bottom) + 2);
+    if faces_visible(image, &stadium.hand_faces[..1], stadium.scale) {
+        Some("hand cleared")
+    } else if !no_choices(image) {
+        Some("choices cleared")
+    } else if !harbor_rendered(image, stadium.park) {
+        Some("harbor")
+    } else if pixel(image, below) != Some(BOARD) {
+        Some("board")
+    } else {
+        None
+    }
 }
 
 /// The route's `hand` capture with `count` faces in hand, its one lambda split at its
