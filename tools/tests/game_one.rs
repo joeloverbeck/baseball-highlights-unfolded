@@ -197,6 +197,9 @@ fn help_rows(count: u32) -> RgbImage {
 fn each_opening_check_accepts_its_frame_and_names_the_failed_part() {
     const SET_ON_DECK: (u32, u32) = (872, 743);
     const HELP: (u32, u32) = (339, 373);
+    const FIRST_OUTLINE: (u32, u32) = (468, 256);
+    const POINTED: [u8; 3] = [167, 214, 201];
+    const OPENING_HEADER: [u8; 3] = [12, 32, 36];
     let lower = |outline: bool| {
         let mut points = vec![((1250, 380), PAPERS[0])];
         if outline {
@@ -221,9 +224,15 @@ fn each_opening_check_accepts_its_frame_and_names_the_failed_part() {
         ),
         (
             "game_one.hand_help",
-            painted(&[(HELP, PAPERS[0])]),
-            painted(&[(HELP, [16, 38, 43])]),
+            painted(&[(HELP, PAPERS[0]), (FIRST_OUTLINE, POINTED)]),
+            painted(&[(HELP, [16, 38, 43]), (FIRST_OUTLINE, POINTED)]),
             "hand help",
+        ),
+        (
+            "game_one.hand_help",
+            painted(&[(HELP, PAPERS[0]), (FIRST_OUTLINE, POINTED)]),
+            painted(&[(HELP, PAPERS[0])]),
+            "hovered face outline",
         ),
         (
             "game_one.hand_help_closed",
@@ -251,9 +260,15 @@ fn each_opening_check_accepts_its_frame_and_names_the_failed_part() {
         ),
         (
             "game_one.inspection",
-            painted(&[((1067, 743), [23, 50, 56])]),
-            painted(&[(SET_ON_DECK, [23, 50, 56])]),
+            painted(&[((1067, 743), [23, 50, 56]), (SET_ON_DECK, OPENING_HEADER)]),
+            painted(&[(SET_ON_DECK, OPENING_HEADER)]),
             "inspection",
+        ),
+        (
+            "game_one.inspection",
+            painted(&[((1067, 743), [23, 50, 56]), (SET_ON_DECK, OPENING_HEADER)]),
+            painted(&[((1067, 743), [23, 50, 56]), (SET_ON_DECK, [255, 197, 125])]),
+            "no opening action",
         ),
         (
             "game_one.readings",

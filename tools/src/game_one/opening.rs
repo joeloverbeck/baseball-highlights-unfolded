@@ -198,6 +198,8 @@ pub(super) fn shows(image: &RgbImage, place: Place, colour: [u8; 3]) -> bool {
 pub(super) const SET_ON_DECK: Place = |desk| desk.footer(713, 669);
 /// Hand help, read on the hand grid.
 const HELP_PAPER: Place = |desk| desk.symbol_help(305, 10);
+/// The first face's hover outline, on the hand grid.
+const FIRST_FACE: Place = |desk| desk.hand(349, 230);
 /// The chosen face's outline, on the hand grid.
 const CHOSEN_FACE: Place = |desk| desk.hand(815, 230);
 
@@ -272,8 +274,14 @@ pub const ON_DECK_DISABLED: &[Part] = &[("Set On Deck disabled", |image| {
 pub const ON_DECK_LIT: &[Part] = &[("Set On Deck lit", |image| {
     shows(image, SET_ON_DECK, DESK_GOLD)
 })];
-/// The captures that wait on hand help.
-pub const HAND_HELP: &[Part] = &[("hand help", |image| shows(image, HELP_PAPER, PAPER))];
+/// The captures that wait on hand help for the first card (#197: require the first
+/// face's hover outline so an already-selected card's help cannot pass before hover).
+pub const HAND_HELP: &[Part] = &[
+    ("hand help", |image| shows(image, HELP_PAPER, PAPER)),
+    ("hovered face outline", |image| {
+        shows(image, FIRST_FACE, POINTED)
+    }),
+];
 /// `selection-without-hover`: hand help gone.
 pub const HAND_HELP_CLOSED: &[Part] = &[("hand help closed", |image| {
     shows(image, HELP_PAPER, BACKGROUND)
@@ -291,10 +299,16 @@ pub const LOWER_ROW_HELP: &[Part] = &[
         outline_pixels(image).is_ok_and(|outline| !outline.is_empty())
     }),
 ];
-/// A public inspection over the hand: Dugouts and On Deck.
-pub const INSPECTION: &[Part] = &[("inspection", |image| {
-    shows(image, |desk| desk.footer(888, 669), PANEL)
-})];
+/// A public inspection over the hand: Dugouts and On Deck (#197: require the footer's
+/// opening action spot to be bare header so Keep six on the hand desk cannot pass).
+pub const INSPECTION: &[Part] = &[
+    ("inspection", |image| {
+        shows(image, |desk| desk.footer(888, 669), PANEL)
+    }),
+    ("no opening action", |image| {
+        shows(image, SET_ON_DECK, OPENING_HEADER)
+    }),
+];
 /// The club readings beside the hand.
 pub const READINGS: &[Part] = &[("readings", |image| {
     shows(image, |desk| desk.readings(42, 537), PANEL)

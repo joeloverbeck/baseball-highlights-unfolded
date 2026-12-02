@@ -366,16 +366,36 @@ fn late_extra_desktop(
         );
         let windows = [open(Team::Sf, 0)?, open(Team::Ny, size.0 + 32)?];
         check_reading_header(&save, &windows[0])?;
+        let mut before: [Option<RgbImage>; 2] = [None, None];
         let mut step = 0;
         for cards in FINISH_PAIRS {
             if cards.map(|(card, ..)| card) == ["ST-001", "ST-060"] {
-                check_previous_pair_help(&save, &windows[1])?;
+                let prior = before[Team::Ny.index()]
+                    .take()
+                    .context("Missing pre-input frame for 13-13-ny-idle")?;
+                check_previous_pair_help(&save, &windows[1], &prior)?;
             }
             for ((team, window), card) in TEAMS.into_iter().zip(&windows).zip(cards) {
                 window.desktop.raise()?;
                 let prefix = format!("{step:02}-{}-", team.name());
-                window.capture(&format!("{prefix}hand"), EXTRA_TICKET_READY)?;
+                match before[team.index()].take() {
+                    Some(prior) => {
+                        window.capture_from(&format!("{prefix}hand"), EXTRA_TICKET_READY, &prior)?
+                    }
+                    // Exempt: 00-sf-hand immediately follows after-sf-dugout-10-10, 01-ny-hand
+                    // is NY's first render, and 11-ny-hand follows check_previous_pair_help
+                    // with no NY transition after SF seals ST-001.
+                    None => window.capture(&format!("{prefix}hand"), EXTRA_TICKET_READY)?,
+                };
                 select_extra(window, &save, team, card, &prefix, &[])?;
+                if team == Team::Ny {
+                    // NY's commit settles the pair for both side-by-side windows,
+                    // transitioning both to the next hand or the final Scorebook.
+                    before = [
+                        Some(windows[0].desktop.frame(size)?),
+                        Some(windows[1].desktop.frame(size)?),
+                    ];
+                }
                 window
                     .desktop
                     .click(desk.at(desk.width - 130.0, 678.0), 1)?;
@@ -387,7 +407,10 @@ fn late_extra_desktop(
             }
         }
         for (team, window) in TEAMS.into_iter().zip(windows) {
-            window.capture(&format!("{}-final", team.name()), FINAL_TICKETS)?;
+            let prior = before[team.index()]
+                .as_ref()
+                .context("Missing pre-input frame for final Scorebook")?;
+            window.capture_from(&format!("{}-final", team.name()), FINAL_TICKETS, prior)?;
             window.desktop.close()?;
         }
     } else {
@@ -398,19 +421,32 @@ fn late_extra_desktop(
             (Team::Sf, extra!("ST-012"))
         };
         let window = open(team, 0)?;
+        // Exempt: first render of a fresh window.
         window.capture("before-recycle", EXTRA_TICKET_READY)?;
         select_extra(&window, &save, team, card, "", &[])?;
-        window
-            .desktop
-            .click(desk.at(desk.width - 338.0, 678.0), 1)?;
-        window.capture("blind-pinch-hit", BLIND_PINCH_HIT)?;
+        window.capture_after("blind-pinch-hit", BLIND_PINCH_HIT, || {
+            window.desktop.click(desk.at(desk.width - 338.0, 678.0), 1)
+        })?;
+        let before_commit = window.desktop.frame(size)?;
         let before_save = commit_from_hand(
             &window,
             &save,
             &committed,
             design_point(size, 1753.0, 741.0),
         )?;
-        window.capture("in-progress", RECYCLE_IN_PROGRESS)?;
+        let in_progress = window.path("in-progress");
+        let wait_in_progress = wait::capture_when(
+            &in_progress,
+            RECYCLE_IN_PROGRESS,
+            Some(&before_commit),
+            false,
+            TIMEOUT,
+            || window.desktop.frame(size),
+        );
+        if wait_in_progress.is_err() {
+            let _ = before_commit.save(wait::before_path(&in_progress));
+        }
+        wait_in_progress?;
         if recycle {
             // The legal ticket works while the face-down packets are moving, and
             // selecting it ends the motion.
@@ -439,6 +475,9 @@ fn late_extra_desktop(
         } else {
             skip_recycle(&window, before_save)?;
         }
+        // Kept after motion settles so encoding a large frame does not count against
+        // RECYCLE_AT_LEAST or REFILL_AT_LEAST.
+        before_commit.save(wait::before_path(&in_progress))?;
         window.desktop.close()?;
     }
     ensure!(
@@ -455,15 +494,18 @@ fn check_reading_header(save: &Path, window: &Window) -> Result<()> {
     let hand_left = 30.0 + desk.field + 26.0;
     let nav = ((desk.width - hand_left - 46.0) / 4.0).floor().min(149.0);
     window.desktop.raise()?;
+    // Exempt: first render of a fresh window.
     window.capture("sf-10-10", EXTRA_TICKET_READY)?;
     let dugout = desk.at(hand_left + 2.0 * (nav + 8.0) + nav / 2.0, 166.0);
-    window.desktop.click(dugout, 1)?;
-    let inspection = window.capture("sf-dugout-10-10", DUGOUT_HEADER)?;
+    let inspection = window.capture_after("sf-dugout-10-10", DUGOUT_HEADER, || {
+        window.desktop.click(dugout, 1)
+    })?;
     check_home_marker(&inspection, Team::Ny, "SF Dugout at 10–10")?;
-    window
-        .desktop
-        .click(OpeningDesk::new(window.size).footer(971, 682), 1)?;
-    window.capture("after-sf-dugout-10-10", EXTRA_TICKET_READY)?;
+    window.capture_after("after-sf-dugout-10-10", EXTRA_TICKET_READY, || {
+        window
+            .desktop
+            .click(OpeningDesk::new(window.size).footer(971, 682), 1)
+    })?;
     ensure!(
         digest(save)? == before,
         "Reading SF's Dugout changed the 10–10 save"
@@ -474,22 +516,24 @@ fn check_reading_header(save: &Path, window: &Window) -> Result<()> {
 /// At 13–13 in NY's window, hovering each public thumbnail of the previous pair
 /// shows the same Average runner help as NY's private ST-056, and a private hover
 /// does not pass for a thumbnail's.
-fn check_previous_pair_help(save: &Path, window: &Window) -> Result<()> {
+fn check_previous_pair_help(save: &Path, window: &Window, before_pair: &RgbImage) -> Result<()> {
     let (desk, help) = (ExtraDesk::new(window.size), PairHelp::new(window.size));
     let before = fs::read(save)?;
     window.desktop.raise()?;
-    let capture = |label: &str, parts| window.capture(&format!("13-13-ny-{label}"), parts);
-    let clear = |label: &str| {
-        window.desktop.move_pointer((8, 10))?;
-        capture(label, HELP_CLEARED)
+    let move_and_capture = |label: &str, point: (i64, i64), parts| {
+        window.capture_after(&format!("13-13-ny-{label}"), parts, || {
+            window.desktop.move_pointer(point)
+        })
     };
-    clear("idle")?;
-    window.desktop.move_pointer(desk.face_point(1))?;
-    let private = capture("private-help", PRIVATE_HELP)?;
-    clear("before-average-help")?;
+    window.desktop.move_pointer((8, 10))?;
+    window.capture_from("13-13-ny-idle", HELP_CLEARED, before_pair)?;
+    let private = move_and_capture("private-help", desk.face_point(1), PRIVATE_HELP)?;
+    move_and_capture("before-average-help", (8, 10), HELP_CLEARED)?;
     // The third private card ST-056 has the same sole Average symbol as the public pair.
-    window.desktop.move_pointer(desk.face_point(2))?;
-    let average = pillow::crop(&capture("average-help", AVERAGE_HELP)?, help.help_box);
+    let average = pillow::crop(
+        &move_and_capture("average-help", desk.face_point(2), AVERAGE_HELP)?,
+        help.help_box,
+    );
     for (index, team) in TEAMS.into_iter().enumerate() {
         let showing = THUMBNAIL_HELP[index];
         ensure!(
@@ -497,9 +541,12 @@ fn check_previous_pair_help(save: &Path, window: &Window) -> Result<()> {
             "Private hand hover must fail the public-thumbnail check"
         );
         let seat = team.name();
-        clear(&format!("before-{seat}-thumbnail"))?;
-        window.desktop.move_pointer(help.thumbnails[index])?;
-        let public = capture(&format!("{seat}-thumbnail-help"), showing)?;
+        move_and_capture(&format!("before-{seat}-thumbnail"), (8, 10), HELP_CLEARED)?;
+        let public = move_and_capture(
+            &format!("{seat}-thumbnail-help"),
+            help.thumbnails[index],
+            showing,
+        )?;
         ensure!(
             pillow::crop(&public, help.help_box) == average,
             "The {} public card must show the same Average runner help as ST-056",

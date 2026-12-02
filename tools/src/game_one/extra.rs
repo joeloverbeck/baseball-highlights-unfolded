@@ -180,6 +180,7 @@ fn extra_inning_desktop(run: &Run, root: &Path, size: (u32, u32), checkpoint: &P
         Window::open(run, root, (&save, &[]), seat, seat, (size, 0), &description)
     };
     let window = open(Team::Sf)?;
+    // Exempt: first render of a fresh window.
     window.capture("visitor-observes-joint-reveal", EXTRA_REVEAL)?;
     ensure!(
         fs::read(&save)? == pending,
@@ -187,7 +188,8 @@ fn extra_inning_desktop(run: &Run, root: &Path, size: (u32, u32), checkpoint: &P
     );
     drop(window);
     let window = open(Team::Ny)?;
-    let before = EXTRA_GLOVE.choose(&window, &save, &pending, &committed)?;
+    // `home-glove` is exempt as the first render of a fresh window (`None`).
+    let before = EXTRA_GLOVE.choose(&window, &save, &pending, &committed, None)?;
     window.capture_from("settled-scorebook", EXTRA_SETTLED, &before)?;
     Ok(())
 }

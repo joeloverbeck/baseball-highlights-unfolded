@@ -27,7 +27,7 @@ use crate::{
     wait::{self, TIMEOUT},
 };
 use anyhow::{Context, Result, bail, ensure};
-use image::{RgbImage, imageops};
+use image::RgbImage;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -596,6 +596,18 @@ impl<'a> Window<'a> {
         self.desktop.capture_from(self.size, &path, parts, before)
     }
 
+    /// Grab the frame, run `input`, then [`capture_from`](Self::capture_from) that
+    /// frame; see [`Desktop::capture_after`].
+    fn capture_after(
+        &self,
+        name: &str,
+        parts: &[Part],
+        input: impl FnOnce() -> Result<()>,
+    ) -> Result<RgbImage> {
+        let path = self.path(name);
+        self.desktop.capture_after(self.size, &path, parts, input)
+    }
+
     /// The capture `name.png` under the window's evidence directory.
     fn path(&self, name: &str) -> PathBuf {
         self.root.join(format!("{name}.png"))
@@ -611,21 +623,77 @@ impl<'a> Window<'a> {
         self.desktop.capture_until(self.size, &path, check)
     }
 
+    /// [`take`](Self::take) after an input, `before` the frame grabbed just before
+    /// it; see [`Desktop::capture_until_from`].
+    fn take_from(
+        &self,
+        name: &str,
+        before: &RgbImage,
+        check: impl FnMut(&RgbImage) -> Option<&'static str>,
+    ) -> Result<RgbImage> {
+        let path = self.path(name);
+        self.desktop
+            .capture_until_from(self.size, &path, before, check)
+    }
+
+    /// Grab the frame, run `input`, then [`take_from`](Self::take_from) that frame;
+    /// see [`Desktop::capture_until_after`].
+    fn take_after(
+        &self,
+        name: &str,
+        input: impl FnOnce() -> Result<()>,
+        check: impl FnMut(&RgbImage) -> Option<&'static str>,
+    ) -> Result<RgbImage> {
+        let path = self.path(name);
+        self.desktop
+            .capture_until_after(self.size, &path, input, check)
+    }
+
+    /// Grab the frame, run `input`, then wait for `parts` without saving a capture,
+    /// refusing a `before` frame where `parts` already hold.
+    fn wait_after(
+        &self,
+        description: &str,
+        parts: &[Part],
+        input: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let before = self.desktop.frame(self.size)?;
+        input()?;
+        wait::checked_after(
+            description,
+            &before,
+            TIMEOUT,
+            || self.desktop.frame(self.size),
+            |image| first_failure(parts, image).map_or(Ok(()), Err),
+        )
+    }
+
     /// Python's `settled_buy_help`: capture once the Buy Row's help rail matches the
     /// previous grab and every part holds.
     fn settled_help(&self, name: &str, parts: &[Part]) -> Result<RgbImage> {
-        let (left, top, right, bottom) = OpeningDesk::new(self.size).buy_help_rail();
-        let mut previous: Option<RgbImage> = None;
         let path = self.path(name);
-        self.desktop.capture_until(self.size, &path, |image| {
-            let rail = imageops::crop_imm(image, left, top, right - left, bottom - top).to_image();
-            let steady = previous.as_ref() == Some(&rail);
-            previous = Some(rail);
-            if steady {
-                first_failure(parts, image)
-            } else {
-                Some("settled")
-            }
+        let region = OpeningDesk::new(self.size).buy_help_rail();
+        wait::capture_settled_within(&path, region, parts, None, TIMEOUT, || {
+            self.desktop.frame(self.size)
+        })
+    }
+
+    /// Grab the frame, run `input`, keep that frame as `…-before.png`, then
+    /// [`settled_help`](Self::settled_help) refusing a `before` frame whose `parts`
+    /// already hold.
+    fn settled_help_after(
+        &self,
+        name: &str,
+        parts: &[Part],
+        input: impl FnOnce() -> Result<()>,
+    ) -> Result<RgbImage> {
+        let path = self.path(name);
+        let before = self.desktop.frame(self.size)?;
+        input()?;
+        before.save(wait::before_path(&path))?;
+        let region = OpeningDesk::new(self.size).buy_help_rail();
+        wait::capture_settled_within(&path, region, parts, Some(&before), TIMEOUT, || {
+            self.desktop.frame(self.size)
         })
     }
 
@@ -677,41 +745,49 @@ fn replay_desktop(
         fs::read(&save)? == expected.initial,
         "Opening must preserve the exact starting record"
     );
+    // Exempt: first render of a fresh window.
     let opening = window.capture("opening-disabled", ON_DECK_DISABLED)?;
     check_home_marker(&opening, home, &format!("{width} × {height} opening"))?;
     let before = digest(&save)?;
-    window.hover(desk.hand(441, 222))?;
-    let read = window.capture("hover-without-selection", HAND_HELP)?;
+    let read = window.capture_after("hover-without-selection", HAND_HELP, || {
+        window.hover(desk.hand(441, 222))
+    })?;
     check_reading(&read, HOVER_DISABLED)?;
-    if size == SIZES[0] {
-        // The first three Tab stops are the top three faces. Enter selects the
-        // focused face, with the same pending revision as a click.
-        for _ in 0..3 {
-            window.key("Tab", Some("0.14"))?;
+    let selected = window.capture_after("opening-selected", ON_DECK_LIT, || {
+        if size == SIZES[0] {
+            // The first three Tab stops are the top three faces. Enter selects the
+            // focused face, with the same pending revision as a click.
+            for _ in 0..3 {
+                window.key("Tab", Some("0.14"))?;
+            }
+            window.key("Return", None)
+        } else {
+            window.desktop.click(desk.hand(908, 228), 1)
         }
-        window.key("Return", None)?;
-    } else {
-        window.desktop.click(desk.hand(908, 228), 1)?;
-    }
-    let selected = window.capture("opening-selected", ON_DECK_LIT)?;
+    })?;
     check_reading(&selected, CHOSEN_OUTLINE)?;
-    window.hover(desk.hand(441, 222))?;
-    let read = window.capture("selection-with-other-hover", HAND_HELP)?;
+    // Move to a distinct pixel inside the first face so 1080 × 720, where keyboard
+    // selection left the pointer at (441, 222), delivers real pointer motion (#197).
+    let read = window.capture_after("selection-with-other-hover", HAND_HELP, || {
+        window.hover(desk.hand(445, 222))
+    })?;
     check_reading(&read, SELECTION_KEPT)?;
-    window.hover(desk.footer(440, 659))?;
-    window.capture("selection-without-hover", HAND_HELP_CLOSED)?;
+    window.capture_after("selection-without-hover", HAND_HELP_CLOSED, || {
+        window.hover(desk.footer(440, 659))
+    })?;
 
-    window.desktop.click(desk.readings(94, 543), 1)?;
-    window.capture("buy-row", BUY_ROW)?;
-    window.hover(desk.buy_row(672, 501))?;
-    let market = window.capture("lower-row-buy-help", LOWER_ROW_HELP)?;
+    window.capture_after("buy-row", BUY_ROW, || {
+        window.desktop.click(desk.readings(94, 543), 1)
+    })?;
+    let market = window.capture_after("lower-row-buy-help", LOWER_ROW_HELP, || {
+        window.hover(desk.buy_row(672, 501))
+    })?;
     check_price_badges(&market)?;
     // Every offer's symbol help fits its rows (#98). The pointer first leaves the
     // faces so a capture cannot read the previous offer's help.
     let away = desk.buy_row(795, 240);
     let clear_buy_help = || -> Result<()> {
-        window.hover(away)?;
-        window.settled_help("buy-help-cleared", BUY_HELP_CLEARED)?;
+        window.settled_help_after("buy-help-cleared", BUY_HELP_CLEARED, || window.hover(away))?;
         Ok(())
     };
     let mut helps = BTreeMap::new();
@@ -722,13 +798,14 @@ fn replay_desktop(
         let player = at(offer, "/player")?;
         clear_buy_help()?;
         let y = if slot <= 3 { 230 } else { 501 };
-        window.hover(desk.buy_row(155 + 258 * (slot - 1).rem_euclid(3), y))?;
         let rows = if truthy(at(player, "/pinch_hitter")?) {
             BUY_HELP_TWO_ROWS
         } else {
             BUY_HELP_ONE_ROW
         };
-        let shown = window.settled_help(&format!("buy-help-slot-{slot}"), rows)?;
+        let shown = window.settled_help_after(&format!("buy-help-slot-{slot}"), rows, || {
+            window.hover(desk.buy_row(155 + 258 * (slot - 1).rem_euclid(3), y))
+        })?;
         check_buy_help_fits(&shown, &desk, slot, player)?;
         helps.insert(slot, shown);
     }
@@ -743,17 +820,22 @@ fn replay_desktop(
     let slot = at(last, "/slot")?
         .as_i64()
         .context("An offer's slot is no number")?;
-    for _ in 1..slot {
-        window.key("Tab", Some("0.14"))?;
-    }
-    window.settled_help("buy-help-keyboard-previous", BUY_HELP_SHOWN)?;
-    window.key("Escape", None)?;
-    window.settled_help("buy-help-escaped", BUY_HELP_ESCAPED)?;
+    window.settled_help_after("buy-help-keyboard-previous", BUY_HELP_SHOWN, || {
+        for _ in 1..slot {
+            window.key("Tab", Some("0.14"))?;
+        }
+        Ok(())
+    })?;
+    window.settled_help_after("buy-help-escaped", BUY_HELP_ESCAPED, || {
+        window.key("Escape", None)
+    })?;
+    // Exempt: passive dwell check expecting no change.
     // Idle focus and pointer keep it closed past the hover dwell.
     pause(Duration::from_millis(500))?;
     window.settled_help("buy-help-escaped-idle", BUY_HELP_ESCAPED)?;
-    window.key("Tab", Some("0.14"))?;
-    let focused = window.settled_help("buy-help-keyboard", BUY_HELP_SHOWN)?;
+    let focused = window.settled_help_after("buy-help-keyboard", BUY_HELP_SHOWN, || {
+        window.key("Tab", Some("0.14"))
+    })?;
     check_buy_help_fits(&focused, &desk, slot, at(last, "/player")?)?;
     let hovered = helps.get(&slot).context("The last offer was not hovered")?;
     ensure!(
@@ -762,24 +844,37 @@ fn replay_desktop(
         plain(at(last, "/player/name")?)
     );
     // With its help closed, Escape returns to the hand and keeps the selection.
-    window.key("Escape", None)?;
-    window.settled_help("buy-help-keyboard-escaped", BUY_HELP_ESCAPED)?;
-    window.key("Escape", None)?;
-    window.capture("hand-after-escape", HAND_AFTER_ESCAPE)?;
-    // Escape closes hovered help the same way, and Back to hand still returns.
-    window.desktop.click(desk.readings(94, 543), 1)?;
-    window.capture("buy-row-reopened", BUY_ROW)?;
-    window.hover(desk.buy_row(155, 230))?;
-    window.settled_help("buy-help-hovered", BUY_HELP_SHOWN)?;
-    window.key("Escape", None)?;
-    window.settled_help("buy-help-hover-escaped", BUY_HELP_ESCAPED)?;
+    window.settled_help_after("buy-help-keyboard-escaped", BUY_HELP_ESCAPED, || {
+        window.key("Escape", None)
+    })?;
+    window.capture_after("hand-after-escape", HAND_AFTER_ESCAPE, || {
+        window.key("Escape", None)
+    })?;
+    // Escape closes hovered help the same way, and Back to hand still returns. Move
+    // off the Buy Row button right after click's release pause: at 1080 × 720 that
+    // button sits over offer slot 4, which would otherwise open help before hovering
+    // slot 1 (#197).
+    window.settled_help_after("buy-row-reopened", BUY_HELP_ESCAPED, || {
+        window.desktop.click(desk.readings(94, 543), 1)?;
+        window.desktop.move_pointer(away)
+    })?;
+    window.settled_help_after("buy-help-hovered", BUY_HELP_SHOWN, || {
+        window.hover(desk.buy_row(155, 230))
+    })?;
+    window.settled_help_after("buy-help-hover-escaped", BUY_HELP_ESCAPED, || {
+        window.key("Escape", None)
+    })?;
     let back = desk.footer(967, 681);
-    window.desktop.click(back, 1)?;
-    window.capture("after-market-selection", ON_DECK_LIT)?;
+    window.capture_after("after-market-selection", ON_DECK_LIT, || {
+        window.desktop.click(back, 1)
+    })?;
     for (x, name) in [(94, "sf-dugout"), (233, "ny-dugout")] {
-        window.desktop.click(desk.readings(x, 580), 1)?;
-        window.capture(name, INSPECTION)?;
-        window.desktop.click(back, 1)?;
+        window.capture_after(name, INSPECTION, || {
+            window.desktop.click(desk.readings(x, 580), 1)
+        })?;
+        window.wait_after(&format!("hand after {name}"), ON_DECK_LIT, || {
+            window.desktop.click(back, 1)
+        })?;
     }
     ensure!(
         digest(&save)? == before,
@@ -794,9 +889,11 @@ fn replay_desktop(
     window.desktop.close()?;
 
     let window = open(reserving, "reserved-reopened")?;
+    // Exempt: first render of a reopened window.
     window.capture("reserved-hand-reopened", READINGS)?;
-    window.desktop.click(desk.readings(232, 543), 1)?;
-    window.capture("my-on-deck", INSPECTION)?;
+    window.capture_after("my-on-deck", INSPECTION, || {
+        window.desktop.click(desk.readings(232, 543), 1)
+    })?;
     ensure!(
         digest(&save)? == expected.pending_digest,
         "My On Deck inspection changed the pending save"
@@ -804,16 +901,22 @@ fn replay_desktop(
     window.desktop.close()?;
 
     let window = open(visitor, "keep-reopened")?;
+    // Exempt: first render of a reopened window.
     window.capture("other-manager-reopened", ON_DECK_DISABLED)?;
-    window.desktop.click(desk.readings(232, 543), 1)?;
-    let observer = window.capture("other-on-deck-empty", INSPECTION)?;
+    let observer = window.capture_after("other-on-deck-empty", INSPECTION, || {
+        window.desktop.click(desk.readings(232, 543), 1)
+    })?;
     check_reading(&observer, ON_DECK_PRIVATE)?;
-    window.desktop.click(desk.footer(967, 681), 1)?;
+    window.wait_after("hand after other-on-deck-empty", ON_DECK_DISABLED, || {
+        window.desktop.click(desk.footer(967, 681), 1)
+    })?;
     window.desktop.click(desk.footer(967, 681), 1)?;
     wait::for_digest(&save, &expected.opener_digest, "the exact Visitor opener")?;
     window.desktop.close()?;
 
     let window = open(visitor, "visitor")?;
+    // Exempt: first render of a fresh window; play-awaits-selection reads the same
+    // initial frame without an intervening input.
     window.capture("visitor-opener", READINGS)?;
     window.capture("play-awaits-selection", ON_DECK_DISABLED)?;
     window.desktop.close()

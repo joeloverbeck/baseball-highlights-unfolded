@@ -674,21 +674,29 @@ impl Desktop {
     }
 
     /// Block until the game has presented [`FRAMES_AFTER_ARRIVAL`] whole frames to the
-    /// window since the call. The game draws a large frame as several strips from the
-    /// top, each its own Damage rectangle (eight at 3840 × 2160), so a frame counts
-    /// when a rectangle reaches the window's bottom edge. The Damage object lives only
-    /// for the wait, so no reports queue up between presses. It polls every 2 ms, not
-    /// at [`wait_for`]'s pace, since a press waits on it.
+    /// window since the call.
     fn wait_for_frames(&self) -> Result<()> {
-        let description = format!("{FRAMES_AFTER_ARRIVAL} whole frames after the pointer arrived");
+        self.wait_for_n_frames(
+            FRAMES_AFTER_ARRIVAL,
+            &format!("{FRAMES_AFTER_ARRIVAL} whole frames after the pointer arrived"),
+        )
+    }
+
+    /// Block until the game has presented `count` whole frames to the window since the
+    /// call. The game draws a large frame as several strips from the top, each its own
+    /// Damage rectangle (eight at 3840 × 2160), so a frame counts when a rectangle
+    /// reaches the window's bottom edge. The Damage object lives only for the wait, so
+    /// no reports queue up between calls. It polls every 2 ms, not at [`wait_for`]'s
+    /// pace, since a press or overlapping window raise waits on it.
+    pub fn wait_for_n_frames(&self, count: usize, description: &str) -> Result<()> {
         let damage = self.connection.generate_id()?;
         self.connection
             .damage_create(damage, self.window, ReportLevel::RAW_RECTANGLES)?
             .check()?;
-        let counted = wait::timed(&description, || {
+        let counted = wait::timed(description, || {
             let deadline = Instant::now() + TIMEOUT;
             let mut frames = 0;
-            while frames < FRAMES_AFTER_ARRIVAL {
+            while frames < count {
                 if Instant::now() > deadline {
                     bail!(
                         "Timed out waiting for {description} ({frames} drawn). See {}",

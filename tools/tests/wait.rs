@@ -1,7 +1,9 @@
 //! Waiting for an expected frame, with frames supplied by the test instead of X11.
 use baseball_tools::{
     checks::{GOLD, Part},
-    wait::{before_path, capture_until, capture_when, found_after, wait_checked},
+    wait::{
+        before_path, capture_settled_within, capture_until, capture_when, found_after, wait_checked,
+    },
 };
 use image::{Rgb, RgbImage};
 use std::{cell::Cell, time::Duration};
@@ -308,4 +310,94 @@ fn a_check_measured_from_an_earlier_frame_names_its_failure_and_keeps_the_last_f
     )
     .unwrap();
     assert_eq!(found, frame([9, 9, 9], GOLD));
+}
+
+#[test]
+fn a_settled_region_capture_refuses_before_when_parts_already_hold() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("buy-help-hovered.png");
+    let grabs = Cell::new(0);
+
+    let error = capture_settled_within(
+        &path,
+        (1, 0, 2, 1),
+        PARTS,
+        Some(&frame([9, 9, 9], GOLD)),
+        Duration::from_secs(5),
+        || {
+            grabs.set(grabs.get() + 1);
+            Ok(frame([9, 9, 9], GOLD))
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "The checks for {} already held before the input, so they cannot show it",
+            path.display()
+        )
+    );
+    assert_eq!(grabs.get(), 0);
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_settled_region_capture_waits_for_two_matching_region_grabs_and_ignores_outside_pixels() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("buy-help-slot-1.png");
+    // Before fails `gold`. First grab changes region to GOLD (not yet settled);
+    // second keeps region GOLD even though pixel 0 outside the region changed.
+    let before = frame([9, 9, 9], [26, 41, 33]);
+    let frames = [frame([1, 1, 1], GOLD), frame([2, 2, 2], GOLD)];
+    let grabs = Cell::new(0);
+
+    let found = capture_settled_within(
+        &path,
+        (1, 0, 2, 1),
+        PARTS,
+        Some(&before),
+        Duration::from_secs(5),
+        || {
+            grabs.set(grabs.get() + 1);
+            Ok(frames[(grabs.get() - 1).min(1)].clone())
+        },
+    )
+    .unwrap();
+
+    assert_eq!(found, frames[1]);
+    assert_eq!(grabs.get(), 2);
+    assert_eq!(image::open(&path).unwrap().to_rgb8(), frames[1]);
+}
+
+#[test]
+fn a_settled_region_capture_times_out_as_not_settled_when_region_keeps_changing() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("buy-help-changing.png");
+    let grabs = Cell::new(0u8);
+
+    let error = capture_settled_within(
+        &path,
+        (0, 0, 1, 1),
+        PARTS,
+        None,
+        Duration::from_millis(400),
+        || {
+            grabs.set(grabs.get().wrapping_add(1));
+            Ok(frame([grabs.get(), 1, 1], GOLD))
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Timed out waiting for the expected frame. See {} (last frame failed: settled)",
+            path.display()
+        )
+    );
+    assert_eq!(
+        image::open(&path).unwrap().to_rgb8(),
+        frame([grabs.get(), 1, 1], GOLD)
+    );
 }

@@ -1,8 +1,8 @@
 //! Polling waits. With `BASEBALL_NATIVE_TIMINGS=1` each reports how long it took,
 //! including a wait that timed out, as `Waited 2.203 s for …`.
-use crate::checks::{Part, first_failure};
+use crate::checks::{Bounds, Part, first_failure};
 use anyhow::{Result, anyhow, bail};
-use image::RgbImage;
+use image::{RgbImage, imageops};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -94,6 +94,16 @@ fn refuse_before(description: &str, found: bool) -> Result<()> {
     Ok(())
 }
 
+fn refuse_before_capture(path: &Path, held: bool) -> Result<()> {
+    if held {
+        bail!(
+            "The checks for {} already held before the input, so they cannot show it",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 /// Grab frames until one passes every part of `parts`, and keep the last frame
 /// grabbed at `path`, whether or not the wait succeeded. A timeout names the first
 /// part the last frame failed.
@@ -115,6 +125,34 @@ pub fn capture_when(
 ) -> Result<RgbImage> {
     capture_until(path, before, settled, timeout, grab, |image| {
         first_failure(parts, image)
+    })
+}
+
+/// [`capture_when`] that settles only `region` between consecutive grabs rather than
+/// the whole frame. When `before` is given, `parts` are evaluated directly on `before`
+/// first so a frame where they already hold is refused at once instead of failing as
+/// `"settled"`.
+pub fn capture_settled_within(
+    path: &Path,
+    (left, top, right, bottom): Bounds,
+    parts: &[Part],
+    before: Option<&RgbImage>,
+    timeout: Duration,
+    grab: impl FnMut() -> Result<RgbImage>,
+) -> Result<RgbImage> {
+    if let Some(before) = before {
+        refuse_before_capture(path, first_failure(parts, before).is_none())?;
+    }
+    let mut previous: Option<RgbImage> = None;
+    capture_until(path, None, false, timeout, grab, |image| {
+        let slice = imageops::crop_imm(image, left, top, right - left, bottom - top).to_image();
+        let steady = previous.as_ref() == Some(&slice);
+        previous = Some(slice);
+        if steady {
+            first_failure(parts, image)
+        } else {
+            Some("settled")
+        }
     })
 }
 
@@ -151,13 +189,8 @@ pub fn try_capture_until(
     mut grab: impl FnMut() -> Result<RgbImage>,
     mut check: impl FnMut(&RgbImage) -> Result<Option<&'static str>>,
 ) -> Result<RgbImage> {
-    if let Some(before) = before
-        && check(before)?.is_none()
-    {
-        bail!(
-            "The checks for {} already held before the input, so they cannot show it",
-            path.display()
-        );
+    if let Some(before) = before {
+        refuse_before_capture(path, check(before)?.is_none())?;
     }
     let mut latest: Option<RgbImage> = None;
     let description = format!("the expected frame. See {}", path.display());
