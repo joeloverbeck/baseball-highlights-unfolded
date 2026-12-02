@@ -1,8 +1,9 @@
 //! `frame-check --baseline COMMIT`: grade the same captures with the check as built at
 //! another commit, so a changed shared check shows which verdicts it changed (#162
-//! retro). The baseline harness is built from an exported archive of `COMMIT` into its
-//! own target directory, so the checkout, `.git`, and its build are never touched
-//! (#197 retro).
+//! retro). The baseline harness is built from an exported archive of `COMMIT` cached
+//! under `target/frame-check-baseline/checkouts/`, so the checkout, `.git`, and its
+//! build are never touched (#197 retro), and later comparisons against the same commit
+//! reuse its extracted sources and build cache (#189 retro).
 use crate::source;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -17,31 +18,42 @@ use std::{
 /// failed.
 pub type Verdict = Option<String>;
 
-/// The harness whose verdicts are the baseline, and the temporary export it was built
-/// from, removed on drop.
+/// Directory under the repository root holding baseline build artifacts and cached
+/// commit checkouts.
+const BASELINE_DIR: &str = "target/frame-check-baseline";
+
+/// The harness whose verdicts are the baseline.
 pub struct Baseline {
     /// The commit, or the supplied harness, as the summary names it.
     pub name: String,
     harness: PathBuf,
-    _checkout: Option<tempfile::TempDir>,
 }
 
 impl Baseline {
-    /// Build `baseball-tools` as it was at `commit`.
+    /// Build `baseball-tools` as it was at `commit`, reusing an already exported copy
+    /// of that commit's sources when present.
     pub fn build(commit: &str) -> Result<Self> {
         let commit = git(&["rev-parse", "--verify", &format!("{commit}^{{commit}}")])?;
-        let checkout = tempfile::Builder::new()
-            .prefix("frame-check-baseline.")
-            .tempdir()?;
-        extract(&commit, checkout.path())?;
+        let checkouts = source::root().join(BASELINE_DIR).join("checkouts");
+        std::fs::create_dir_all(&checkouts)?;
+        let checkout = checkouts.join(&commit);
+        if !checkout.is_dir() {
+            let staging = tempfile::Builder::new()
+                .prefix(&format!(".{commit}."))
+                .tempdir_in(&checkouts)?;
+            extract(&commit, staging.path())?;
+            let staged = staging.keep();
+            if let Err(error) = std::fs::rename(&staged, &checkout) {
+                let _ = std::fs::remove_dir_all(&staged);
+                if !checkout.is_dir() {
+                    return Err(error.into());
+                }
+            }
+        }
         let name = commit[..7].to_owned();
         eprintln!("Building the frame checks of {name}");
-        let harness = build(checkout.path())?;
-        Ok(Self {
-            name,
-            harness,
-            _checkout: Some(checkout),
-        })
+        let harness = build(&checkout)?;
+        Ok(Self { name, harness })
     }
 
     /// An already built harness, as the tests supply one.
@@ -49,7 +61,6 @@ impl Baseline {
         Self {
             name: harness.display().to_string(),
             harness: harness.to_owned(),
-            _checkout: None,
         }
     }
 
@@ -183,10 +194,7 @@ fn build(checkout: &Path) -> Result<PathBuf> {
         .arg("--manifest-path")
         .arg(&manifest)
         .args(["-p", "baseball-tools", "--bin", "baseball-tools"])
-        .env(
-            "CARGO_TARGET_DIR",
-            source::root().join("target/frame-check-baseline"),
-        )
+        .env("CARGO_TARGET_DIR", source::root().join(BASELINE_DIR))
         .stdout(Stdio::piped())
         .spawn()
         .context("Cannot run Cargo")?;
