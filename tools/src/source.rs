@@ -137,6 +137,12 @@ impl Executable {
     pub fn record(&self, evidence: &Path) -> Result<()> {
         fs::write(evidence.join("source.txt"), format!("{}\n", self.origin))?;
         println!("Built from {}", self.origin);
+        if evidence_commit(evidence).is_none() {
+            eprintln!(
+                "Warning: {} has no traceable commit; scripts/frame-check will skip this run's captures.",
+                self.origin
+            );
+        }
         Ok(())
     }
 

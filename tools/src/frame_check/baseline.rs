@@ -1,7 +1,8 @@
 //! `frame-check --baseline COMMIT`: grade the same captures with the check as built at
 //! another commit, so a changed shared check shows which verdicts it changed (#162
-//! retro). The baseline harness is built from a temporary worktree into its own
-//! target directory, so the checkout and its build are never touched.
+//! retro). The baseline harness is built from an exported archive of `COMMIT` into its
+//! own target directory, so the checkout, `.git`, and its build are never touched
+//! (#197 retro).
 use crate::source;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -16,34 +17,31 @@ use std::{
 /// failed.
 pub type Verdict = Option<String>;
 
-/// The harness whose verdicts are the baseline, and the temporary worktree it was
-/// built from, removed on drop.
+/// The harness whose verdicts are the baseline, and the temporary export it was built
+/// from, removed on drop.
 pub struct Baseline {
     /// The commit, or the supplied harness, as the summary names it.
     pub name: String,
     harness: PathBuf,
-    worktree: Option<tempfile::TempDir>,
+    _checkout: Option<tempfile::TempDir>,
 }
 
 impl Baseline {
     /// Build `baseball-tools` as it was at `commit`.
     pub fn build(commit: &str) -> Result<Self> {
         let commit = git(&["rev-parse", "--verify", &format!("{commit}^{{commit}}")])?;
-        let worktree = tempfile::Builder::new()
+        let checkout = tempfile::Builder::new()
             .prefix("frame-check-baseline.")
             .tempdir()?;
-        let directory = worktree.path().display().to_string();
-        git(&[
-            "worktree", "add", "--detach", "--quiet", &directory, &commit,
-        ])?;
-        let mut baseline = Self {
-            name: commit[..7].to_owned(),
-            harness: PathBuf::new(),
-            worktree: Some(worktree),
-        };
-        eprintln!("Building the frame checks of {}", baseline.name);
-        baseline.harness = build(Path::new(&directory))?;
-        Ok(baseline)
+        extract(&commit, checkout.path())?;
+        let name = commit[..7].to_owned();
+        eprintln!("Building the frame checks of {name}");
+        let harness = build(checkout.path())?;
+        Ok(Self {
+            name,
+            harness,
+            _checkout: Some(checkout),
+        })
     }
 
     /// An already built harness, as the tests supply one.
@@ -51,7 +49,7 @@ impl Baseline {
         Self {
             name: harness.display().to_string(),
             harness: harness.to_owned(),
-            worktree: None,
+            _checkout: None,
         }
     }
 
@@ -89,13 +87,38 @@ impl Baseline {
     }
 }
 
-impl Drop for Baseline {
-    fn drop(&mut self) {
-        if let Some(worktree) = &self.worktree {
-            let directory = worktree.path().display().to_string();
-            let _ = git(&["worktree", "remove", "--force", &directory]);
-        }
-    }
+/// Export `commit` into `directory` via `git archive | tar`, without writing to `.git`.
+fn extract(commit: &str, directory: &Path) -> Result<()> {
+    let mut archive = Command::new("git")
+        .args(["archive", commit])
+        .current_dir(source::root())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Cannot run git archive")?;
+    let tar_input = archive
+        .stdout
+        .take()
+        .context("git archive stdout was not piped")?;
+    let unpack = Command::new("tar")
+        .arg("-x")
+        .arg("-C")
+        .arg(directory)
+        .stdin(Stdio::from(tar_input))
+        .output()
+        .context("Cannot run tar")?;
+    let archive = archive.wait_with_output()?;
+    ensure!(
+        archive.status.success(),
+        "git archive {commit} failed: {}",
+        String::from_utf8_lossy(&archive.stderr).trim()
+    );
+    ensure!(
+        unpack.status.success(),
+        "tar -x failed: {}",
+        String::from_utf8_lossy(&unpack.stderr).trim()
+    );
+    Ok(())
 }
 
 /// The verdicts in `frame-check`'s lines: `ok       accept PATH` and

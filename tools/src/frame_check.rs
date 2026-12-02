@@ -11,7 +11,7 @@
 //! now and as built at `COMMIT`, and prints only the verdicts that changed.
 mod baseline;
 
-use crate::{checks, source};
+use crate::{checks, source, wait};
 use anyhow::{Context, Result};
 use baseline::{Baseline, Verdict};
 use std::{
@@ -30,6 +30,10 @@ pub struct Args {
     /// Neighbouring captures the check must reject; repeat for more
     #[arg(long, value_name = "GLOB")]
     reject: Vec<String>,
+    /// Pair each accepted capture with its `…-before.png` sibling to reject, ignoring
+    /// `*-before.png` matches in `--accept` globs
+    #[arg(long, conflicts_with_all = ["baseline", "baseline_harness"])]
+    with_before: bool,
     /// Skip captures built before this commit
     #[arg(long, value_name = "COMMIT")]
     since: Option<String>,
@@ -164,6 +168,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
     if !comparing && args.accept.is_empty() && args.reject.is_empty() {
         return refuse("give at least one --accept or --reject glob");
     }
+    if args.with_before && args.accept.is_empty() {
+        return refuse("--with-before needs at least one --accept glob");
+    }
     // Python's grader fails to import an unknown check: exit status 1, not a usage error.
     let Some(check) = checks::find(&args.check) else {
         let known: Vec<_> = checks::REGISTRY.iter().map(|check| check.name).collect();
@@ -180,11 +187,21 @@ pub fn run(args: Args) -> Result<ExitCode> {
     if let Some(commit) = &args.baseline {
         return compare(check, &args, &Baseline::build(commit)?);
     }
+    let is_before = |path: &Path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with("-before.png"))
+    };
     // A capture in both sets would grade WRONG in one of them though the check holds:
     // `*-dugout*.png` also matches `sf-dugout-before.png`.
-    let mut accepted = std::collections::BTreeSet::new();
+    let mut accepted = BTreeSet::new();
     for pattern in &args.accept {
-        accepted.extend(matches(pattern)?);
+        for path in matches(pattern)? {
+            if args.with_before && is_before(&path) {
+                continue;
+            }
+            accepted.insert(path);
+        }
     }
     for pattern in &args.reject {
         if let Some(both) = matches(pattern)?
@@ -201,24 +218,34 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let since = args.since.as_deref();
     // Skipped captures, counted by [`Skip`] reason.
     let mut skipped = [0usize; 3];
+    let mut grade_one = |expected: &str, path: &Path, graded: &mut usize| -> Result<usize> {
+        if let Some(skip) = Skip::of(path, since)? {
+            skipped[skip.index()] += 1;
+            if args.list_skipped {
+                println!("{}", skip.line(path));
+            }
+            return Ok(0);
+        }
+        let failed = first_failure(check, path)?;
+        let verdict = if failed.is_none() { "accept" } else { "reject" };
+        let label = if verdict == expected { "ok" } else { "WRONG" };
+        *graded += 1;
+        let reason = failed.map_or(String::new(), |part| format!(" (failed: {part})"));
+        println!("{label:<8} {verdict} {}{reason}", path.display());
+        Ok(usize::from(verdict != expected))
+    };
+    let mut before_siblings = BTreeSet::new();
     for (expected, patterns) in [("accept", &args.accept), ("reject", &args.reject)] {
         let mut graded = 0;
         for pattern in patterns {
             for path in matches(pattern)? {
-                if let Some(skip) = Skip::of(&path, since)? {
-                    skipped[skip.index()] += 1;
-                    if args.list_skipped {
-                        println!("{}", skip.line(&path));
-                    }
+                if expected == "accept" && args.with_before && is_before(&path) {
                     continue;
                 }
-                let failed = first_failure(check, &path)?;
-                let verdict = if failed.is_none() { "accept" } else { "reject" };
-                let label = if verdict == expected { "ok" } else { "WRONG" };
-                wrong += usize::from(verdict != expected);
-                graded += 1;
-                let reason = failed.map_or(String::new(), |part| format!(" (failed: {part})"));
-                println!("{label:<8} {verdict} {}{reason}", path.display());
+                if expected == "accept" && args.with_before {
+                    before_siblings.insert(wait::before_path(&path));
+                }
+                wrong += grade_one(expected, &path, &mut graded)?;
             }
         }
         if !patterns.is_empty() && graded == 0 {
@@ -227,6 +254,17 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 patterns.join(", ")
             );
             wrong += 1;
+        }
+    }
+    if args.with_before {
+        let mut graded = 0;
+        for sibling in before_siblings {
+            if !sibling.is_file() {
+                println!("WRONG    missing before frame {}", sibling.display());
+                wrong += 1;
+                continue;
+            }
+            wrong += grade_one("reject", &sibling, &mut graded)?;
         }
     }
     if !args.list_skipped {

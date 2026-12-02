@@ -85,3 +85,22 @@ fn reading_needs_a_point_and_a_capture() {
     let (status, _) = pixels(&[&missing]);
     assert_eq!(status, 2);
 }
+
+#[test]
+fn raw_space_reads_literal_client_pixels() {
+    let scratch = tempfile::tempdir().unwrap();
+    let commit = format!("commit {COMMIT}");
+    let directory = traced(Some(&commit), &scratch.path().join("run"));
+    frame(true).save(directory.join("final.png")).unwrap();
+    let capture = directory.join("final.png").display().to_string();
+
+    let (status, stdout) = pixels(&[
+        "--space", "raw", "--at", "642,260", "--at", "1142,363", &capture,
+    ]);
+    assert_eq!(
+        stdout,
+        "final.png (642, 260): 235,214,176 ×1\n\
+         final.png (1142, 363): outside ×1\n"
+    );
+    assert_eq!(status, 0);
+}
