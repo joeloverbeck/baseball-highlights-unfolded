@@ -16,7 +16,7 @@ Before pushing the reviewed head, reconcile the tracked walkthrough with the tes
 
 ## GitHub CLI
 
-- Use authenticated `gh` for authorized writes to this repository. The current GitHub connector integration has read access. Check the target with `gh repo view --json nameWithOwner` and verify each write by reading back the resulting state. For PRs, pass `--repo` and use `--body-file` for the description.
+- Use authenticated `gh` for authorized writes to this repository. The current GitHub connector integration has read access. Check the target with `gh repo view --json nameWithOwner` and verify each write by reading back the resulting state. For PRs, pass `--repo` and use `--body-file` for the description; watch CI with `gh pr checks <pr> --watch --interval 30`.
 - Refer to issues in PR titles, bodies and commits with plain references such as `Refs #104`. A closing keyword (`Fixes`, `Closes`, `Resolves`) makes GitHub close the issue on merge, before the acceptance comment and the closure steps below.
 - Read a ticket and its discussion with `gh issue view <number> --json number,title,body,labels,comments`. Find work with `gh issue list --state open` and the relevant label filters.
 - When a brief or acceptance moves scope into or out of another open issue, comment on that issue naming what moved, so its own record stays current.

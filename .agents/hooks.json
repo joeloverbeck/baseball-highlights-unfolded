@@ -1,0 +1,16 @@
+{
+  "no-new-python": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/no-new-python.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
