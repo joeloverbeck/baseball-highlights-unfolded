@@ -24,9 +24,10 @@ use x11rb::{
     protocol::{
         Event,
         damage::{ConnectionExt as _, ReportLevel},
-        xproto::{ClientMessageEvent, ConnectionExt, EventMask, Window},
+        xproto::{ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask, Window},
     },
     rust_connection::RustConnection,
+    wrapper::GrabServer,
 };
 
 /// `window`'s client pixels from its origin, `width × height`.
@@ -432,17 +433,13 @@ impl Desktop {
         )
     }
 
-    /// Resize the client with `xdotool windowsize --sync`, without waiting for xdotool
-    /// to report the new size.
+    /// Resize the client and wait for the game's redraw to reach its new bottom edge.
     pub fn resize_sync(&self, (width, height): (u32, u32)) -> Result<()> {
-        xdotool(&[
-            "windowsize",
-            "--sync",
-            &self.window.to_string(),
-            &width.to_string(),
-            &height.to_string(),
-        ])?;
-        Ok(())
+        self.wait_for_damage(
+            1,
+            &format!("a complete {width} × {height} redraw after resize"),
+            Some((width, height)),
+        )
     }
 
     /// Resize the client to `size`, then wait, as `description`, until xdotool reports
@@ -694,12 +691,38 @@ impl Desktop {
     /// no reports queue up between calls. It polls every 2 ms, not at [`wait_for`]'s
     /// pace, since a press or overlapping window raise waits on it.
     pub fn wait_for_n_frames(&self, count: usize, description: &str) -> Result<()> {
+        self.wait_for_damage(count, description, None)
+    }
+
+    fn wait_for_damage(
+        &self,
+        count: usize,
+        description: &str,
+        target_size: Option<(u32, u32)>,
+    ) -> Result<()> {
         let damage = self.connection.generate_id()?;
         self.connection
             .damage_create(damage, self.window, ReportLevel::RAW_RECTANGLES)?
             .check()?;
         let counted = wait::timed(description, || {
             let deadline = Instant::now() + TIMEOUT;
+            let first_sequence = if let Some((width, height)) = target_size {
+                // Configure on the Damage connection. Hold the isolated server only
+                // for this request so the game can first draw at UngrabServer:
+                // subscription and resize damage carry an earlier request sequence.
+                let server = GrabServer::grab(&self.connection)?;
+                let resize = self.connection.configure_window(
+                    self.window,
+                    &ConfigureWindowAux::new().width(width).height(height),
+                )?;
+                let sequence = resize.sequence_number();
+                resize.check()?;
+                drop(server);
+                self.connection.flush()?;
+                sequence + 1
+            } else {
+                0
+            };
             let mut frames = 0;
             while frames < count {
                 if Instant::now() > deadline {
@@ -708,10 +731,18 @@ impl Desktop {
                         self.log.display()
                     );
                 }
-                match self.connection.poll_for_event()? {
-                    Some(Event::DamageNotify(notify)) if notify.damage == damage => {
+                match self.connection.poll_for_event_with_sequence()? {
+                    Some((Event::DamageNotify(notify), sequence))
+                        if notify.damage == damage && sequence >= first_sequence =>
+                    {
                         let bottom = i32::from(notify.area.y) + i32::from(notify.area.height);
-                        if bottom >= i32::from(notify.geometry.height) {
+                        let size = (
+                            u32::from(notify.geometry.width),
+                            u32::from(notify.geometry.height),
+                        );
+                        if target_size.is_none_or(|target| target == size)
+                            && bottom >= i32::from(notify.geometry.height)
+                        {
                             frames += 1;
                         }
                     }
@@ -758,3 +789,6 @@ impl Desktop {
         }
     }
 }
+
+#[cfg(test)]
+mod resize_tests;
