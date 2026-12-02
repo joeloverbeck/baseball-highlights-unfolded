@@ -98,7 +98,7 @@ For a fixed regression set, save the visually verified expectations beside the o
     frame_args=()
     for verdict in accept reject; do
         test -s "$evidence/$verdict.txt"
-        while IFS= read -r capture; do
+        while IFS= read -r capture || [[ -n "$capture" ]]; do
             frame_args+=("--$verdict" "$capture")
         done < "$evidence/$verdict.txt"
     done
