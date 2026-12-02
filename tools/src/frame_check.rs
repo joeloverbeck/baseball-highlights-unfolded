@@ -30,6 +30,9 @@ pub struct Args {
     /// Neighbouring captures the check must reject; repeat for more
     #[arg(long, value_name = "GLOB")]
     reject: Vec<String>,
+    /// Fail if any accept or reject input matches nothing or a capture is skipped
+    #[arg(long, conflicts_with_all = ["baseline", "baseline_harness"])]
+    require_all: bool,
     /// Show per-capture success lines instead of counts by glob
     #[arg(long)]
     verbose: bool,
@@ -102,14 +105,14 @@ impl Skip {
         }
     }
 
-    /// Why `path` was skipped, as `--list-skipped` names it.
-    fn line(&self, path: &Path) -> String {
-        let path = path.display();
-        match self {
-            Self::Unknown => format!("skip     {path} (built from an unknown source)"),
-            Self::Before(commit) => format!("skip     {path} (built from {commit})"),
-            Self::Stale(reason) => format!("skip     {path} (marked stale: {reason})"),
-        }
+    /// Why `path` cannot be graded.
+    fn line(&self, label: &str, path: &Path) -> String {
+        let reason = match self {
+            Self::Unknown => "built from an unknown source".to_owned(),
+            Self::Before(commit) => format!("built from {commit}"),
+            Self::Stale(reason) => format!("marked stale: {reason}"),
+        };
+        format!("{label:<8} {} ({reason})", path.display())
     }
 
     /// `path`'s reason to be left out, if any, with `since` the oldest commit to read.
@@ -236,9 +239,14 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let mut skipped = [0usize; 3];
     let mut grade_one = |expected: &str, path: &Path, counts: &mut VerdictCounts| -> Result<()> {
         if let Some(skip) = Skip::of(path, since)? {
-            skipped[skip.index()] += 1;
-            if args.list_skipped {
-                println!("{}", skip.line(path));
+            if args.require_all {
+                counts.wrong += 1;
+                println!("{}", skip.line("WRONG", path));
+            } else {
+                skipped[skip.index()] += 1;
+                if args.list_skipped {
+                    println!("{}", skip.line("skip", path));
+                }
             }
             return Ok(());
         }
@@ -271,6 +279,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
                     before_siblings.insert(wait::before_path(&path));
                 }
                 grade_one(expected, &path, &mut counts)?;
+            }
+            if args.require_all && counts.ok + counts.wrong == 0 {
+                println!("WRONG    missing capture to {expected}: {pattern}");
+                counts.wrong += 1;
             }
             graded += counts.ok + counts.wrong;
             wrong += counts.wrong;
@@ -399,7 +411,7 @@ fn grade_all(
         if let Some(skip) = Skip::of(path, since)? {
             skipped[skip.index()] += 1;
             if list_skipped {
-                println!("{}", skip.line(path));
+                println!("{}", skip.line("skip", path));
             }
             continue;
         }
