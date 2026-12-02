@@ -137,7 +137,7 @@ fn rendered_means_more_than_64_colours() {
         .save(scratch.path().join("drawn.png"))
         .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
-        .args(["frame-check", "capture.rendered", "--accept"])
+        .args(["frame-check", "capture.rendered", "--verbose", "--accept"])
         .arg(scratch.path().join("drawn.png"))
         .arg("--reject")
         .arg(scratch.path().join("unpainted.png"))

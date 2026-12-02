@@ -60,8 +60,21 @@ impl Baseline {
         captures: &[String],
         since: Option<&str>,
     ) -> Result<BTreeMap<PathBuf, Verdict>> {
+        // Earlier harnesses always print every verdict and do not accept --verbose.
+        // Newer ones advertise it and need it to supply successful accepts.
+        let help = Command::new(&self.harness)
+            .args(["frame-check", "--help"])
+            .output()
+            .with_context(|| format!("Cannot run {}", self.harness.display()))?;
         let mut command = Command::new(&self.harness);
         command.args(["frame-check", check]);
+        if help.status.success()
+            && String::from_utf8_lossy(&help.stdout)
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some("--verbose"))
+        {
+            command.arg("--verbose");
+        }
         for pattern in captures {
             command.args(["--accept", pattern]);
         }

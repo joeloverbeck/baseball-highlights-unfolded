@@ -11,7 +11,7 @@ use baseball_tools::{
     seat::Target,
     stadium::{BOARD, Geometry, action_span, check_park, faces_visible, geometry},
 };
-use common::{built, grade};
+use common::{built, verdicts};
 use image::{Rgb, RgbImage};
 
 const GOLD: [u8; 3] = [245, 199, 122];
@@ -235,13 +235,7 @@ fn the_waiting_managers_order_page_has_dark_buttons() {
     observer.save(base.join("observer.png")).unwrap();
     chooser.save(base.join("chooser.png")).unwrap();
     let at = |name: &str| format!("{}/{name}.png", base.display());
-    let (status, stdout, _) = grade(&[
-        "order.observer_ready",
-        "--accept",
-        &at("observer"),
-        "--reject",
-        &at("chooser"),
-    ]);
+    let (status, stdout) = verdicts("order.observer_ready", &at("observer"), &at("chooser"));
     assert_eq!(status, 0, "{stdout}");
     assert!(stdout.contains("(failed: observer buttons)"));
 }

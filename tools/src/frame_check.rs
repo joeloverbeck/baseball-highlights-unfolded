@@ -3,9 +3,8 @@
 //! A changed check must accept the frames it targets and reject neighbouring frames.
 //! Each capture is attributed to the commit that built its evidence through that
 //! evidence's `source.txt`. A capture from an older layout can mislead, so pass
-//! `--since` with the last commit that changed the layout. The lines and the exit
-//! status are those of `scripts/frame_check.py`, from which this is ported (deleted
-//! in #131).
+//! `--since` with the last commit that changed the layout. By default, report
+//! wrong verdicts and counts by glob. `--verbose` shows every verdict.
 //!
 //! With `--baseline COMMIT`, it instead grades `--captures` with the check as built
 //! now and as built at `COMMIT`, and prints only the verdicts that changed.
@@ -30,6 +29,9 @@ pub struct Args {
     /// Neighbouring captures the check must reject; repeat for more
     #[arg(long, value_name = "GLOB")]
     reject: Vec<String>,
+    /// Show per-capture success lines instead of counts by glob
+    #[arg(long)]
+    verbose: bool,
     /// Pair each accepted capture with its `…-before.png` sibling to reject, ignoring
     /// `*-before.png` matches in `--accept` globs
     #[arg(long, conflicts_with_all = ["baseline", "baseline_harness"])]
@@ -160,6 +162,12 @@ fn first_failure(check: &checks::FrameCheck, path: &Path) -> Result<Option<&'sta
     Ok(checks::first_failure(check.parts, &image))
 }
 
+#[derive(Default)]
+struct VerdictCounts {
+    ok: usize,
+    wrong: usize,
+}
+
 pub fn run(args: Args) -> Result<ExitCode> {
     let comparing = args.baseline.is_some() || args.baseline_harness.is_some();
     if !comparing && !args.captures.is_empty() {
@@ -218,26 +226,35 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let since = args.since.as_deref();
     // Skipped captures, counted by [`Skip`] reason.
     let mut skipped = [0usize; 3];
-    let mut grade_one = |expected: &str, path: &Path, graded: &mut usize| -> Result<usize> {
+    let mut grade_one = |expected: &str, path: &Path, counts: &mut VerdictCounts| -> Result<()> {
         if let Some(skip) = Skip::of(path, since)? {
             skipped[skip.index()] += 1;
             if args.list_skipped {
                 println!("{}", skip.line(path));
             }
-            return Ok(0);
+            return Ok(());
         }
         let failed = first_failure(check, path)?;
         let verdict = if failed.is_none() { "accept" } else { "reject" };
-        let label = if verdict == expected { "ok" } else { "WRONG" };
-        *graded += 1;
-        let reason = failed.map_or(String::new(), |part| format!(" (failed: {part})"));
-        println!("{label:<8} {verdict} {}{reason}", path.display());
-        Ok(usize::from(verdict != expected))
+        let label = if verdict == expected {
+            counts.ok += 1;
+            "ok"
+        } else {
+            counts.wrong += 1;
+            "WRONG"
+        };
+        if args.verbose || verdict != expected {
+            let reason = failed.map_or(String::new(), |part| format!(" (failed: {part})"));
+            println!("{label:<8} {verdict} {}{reason}", path.display());
+        }
+        Ok(())
     };
+    let mut summaries = Vec::new();
     let mut before_siblings = BTreeSet::new();
     for (expected, patterns) in [("accept", &args.accept), ("reject", &args.reject)] {
         let mut graded = 0;
         for pattern in patterns {
+            let mut counts = VerdictCounts::default();
             for path in matches(pattern)? {
                 if expected == "accept" && args.with_before && is_before(&path) {
                     continue;
@@ -245,7 +262,15 @@ pub fn run(args: Args) -> Result<ExitCode> {
                 if expected == "accept" && args.with_before {
                     before_siblings.insert(wait::before_path(&path));
                 }
-                wrong += grade_one(expected, &path, &mut graded)?;
+                grade_one(expected, &path, &mut counts)?;
+            }
+            graded += counts.ok + counts.wrong;
+            wrong += counts.wrong;
+            if !args.verbose {
+                summaries.push(format!(
+                    "ok {} / WRONG {}  {expected} {pattern}",
+                    counts.ok, counts.wrong
+                ));
             }
         }
         if !patterns.is_empty() && graded == 0 {
@@ -257,15 +282,19 @@ pub fn run(args: Args) -> Result<ExitCode> {
         }
     }
     if args.with_before {
-        let mut graded = 0;
+        let mut counts = VerdictCounts::default();
         for sibling in before_siblings {
             if !sibling.is_file() {
                 println!("WRONG    missing before frame {}", sibling.display());
                 wrong += 1;
                 continue;
             }
-            wrong += grade_one("reject", &sibling, &mut graded)?;
+            grade_one("reject", &sibling, &mut counts)?;
         }
+        wrong += counts.wrong;
+    }
+    for line in summaries {
+        println!("{line}");
     }
     if !args.list_skipped {
         for line in Skip::counts(skipped, since) {

@@ -79,10 +79,9 @@ pub fn paint(image: &mut image::RgbImage, y: u32, xs: std::ops::Range<u32>, colo
     }
 }
 
-/// `baseball-tools frame-check check --accept accept --reject reject`: its exit
-/// status and output.
+/// Grade with per-capture details and return the exit status and output.
 pub fn verdicts(check: &str, accept: &str, reject: &str) -> (i32, String) {
-    let (status, stdout, _) = grade(&[check, "--accept", accept, "--reject", reject]);
+    let (status, stdout, _) = grade(&[check, "--verbose", "--accept", accept, "--reject", reject]);
     (status, stdout)
 }
 
@@ -204,7 +203,7 @@ pub fn expect(check: &str, image: &image::RgbImage, verdict: &str, failed: Optio
 /// `check` gives `verdict`, `accept` or `reject`, on the capture at `capture`, with
 /// `failed` as the first part a rejected frame failed.
 pub fn grades(check: &str, capture: &str, verdict: &str, failed: Option<&str>) {
-    let (status, stdout, _) = grade(&[check, &format!("--{verdict}"), capture]);
+    let (status, stdout, _) = grade(&[check, "--verbose", &format!("--{verdict}"), capture]);
     let reason = failed.map_or(String::new(), |part| format!(" (failed: {part})"));
     assert_eq!(
         stdout,
