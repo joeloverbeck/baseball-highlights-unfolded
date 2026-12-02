@@ -194,3 +194,80 @@ fn joint_reveal_recycles_blind_pinch_hit_before_refilling_the_hand() {
         );
     }
 }
+
+#[test]
+fn packet_faces_follow_their_scaled_and_rolled_bodies() {
+    let split = |beat: &mut Beat| beat.shuffle(13, DRAW);
+    let carry = |beat: &mut Beat| {
+        beat.carry(1, DRAW, LINEUP);
+        beat.carry(2, DISCARD, LINEUP);
+    };
+    let cases: [(_, fn(&mut Beat), _, _); 3] = [
+        (1.3 + SETTLE, split, 0.4, false),
+        (COLLECT, carry, COLLECT / 2., true),
+        (1.3 + SETTLE, split, 1.3, false),
+    ];
+    for (seconds, add_packets, elapsed, rolled) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let game = Game::open_game_one(dir.path().join("packets.json"), Some(0)).unwrap();
+        let (mut app, _) = test_support::tabletop(game, SF, []);
+        let mut beat = Beat::new(seconds, String::new());
+        add_packets(&mut beat);
+        let count = beat.stacks.len();
+        app.insert_resource(Playback {
+            revision: 0,
+            events: 0,
+            field: None,
+            sequence: Some(Sequence::new("Packets", vec![beat])),
+        })
+        .add_plugins(bevy::transform::TransformPlugin)
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .add_systems(Startup, setup)
+        .add_systems(Update, (draw, animate).chain());
+        app.update();
+        app.world_mut()
+            .resource_mut::<Playback>()
+            .sequence
+            .as_mut()
+            .unwrap()
+            .beats
+            .advance(elapsed);
+        app.update();
+
+        let world = app.world_mut();
+        let mut packets = world.query::<(&Stack, &Transform, &Children)>();
+        let prints = world.resource::<Prints3d>();
+        assert_eq!(packets.iter(world).count(), count);
+        for (stack, parent, children) in packets.iter(world) {
+            assert_eq!(parent.scale, Vec3::splat(9.));
+            if rolled {
+                assert!((parent.rotation * Vec3::Y).x.abs() > 0.2);
+            }
+            // Golden local heights from the original Baseball packet adapter.
+            let (body_y, back_y) = match stack.count {
+                1 => (0.011, 0.023),
+                2 => (0.022, 0.045),
+                _ => panic!("unexpected packet size {}", stack.count),
+            };
+            assert_eq!(children.len(), 2);
+            for (material, y) in [(&prints.paper, body_y), (&prints.back, back_y)] {
+                let child = children
+                    .iter()
+                    .find(|&child| {
+                        world
+                            .get::<MeshMaterial3d<StandardMaterial>>(child)
+                            .is_some_and(|mesh| &mesh.0 == material)
+                    })
+                    .expect("the packet has both paper and printed back");
+                let local = world.get::<Transform>(child).unwrap();
+                assert!(local.translation.abs_diff_eq(Vec3::Y * y, 1e-6));
+                assert_eq!(local.rotation, Quat::IDENTITY);
+                assert_eq!(local.scale, Vec3::ONE);
+                let global = world.get::<GlobalTransform>(child).unwrap();
+                let expected = parent.translation + parent.rotation * Vec3::Y * (9. * y);
+                assert!(global.translation().abs_diff_eq(expected, 1e-5));
+            }
+        }
+    }
+}
