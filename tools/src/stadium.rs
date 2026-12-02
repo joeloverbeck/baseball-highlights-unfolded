@@ -770,6 +770,8 @@ fn review_window(
             bail!("Face {number} must have 14 visible design units between outline and Play");
         };
         let gap = (visible + action_top) / 2;
+        // Exempt: slow pointer travel, clearance click, and action-edge travel expect
+        // Play to stay open without changing state.
         for y in [face.bottom - round(12.0 * s), face.bottom, gap] {
             desktop.move_pointer((x, y))?;
             wait(0.17)?;
@@ -805,6 +807,8 @@ fn review_window(
         );
     }
 
+    // Exempt: travelling across the row gap to beside-card help expects the source
+    // face's disclosure to stay open without changing state.
     // Travel across the row gap and then up the gutter to the help.
     // The panel occupies the outfield above the bases for either hand row.
     let (x, y) = points.last().context("No face was reached")?.gap;

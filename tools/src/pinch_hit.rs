@@ -621,10 +621,7 @@ pub fn capture_from(
     before: &RgbImage,
     grab: impl FnMut() -> Result<RgbImage>,
 ) -> Result<RgbImage> {
-    before.save(wait::before_path(path))?;
-    wait::try_capture_until(path, Some(before), false, TIMEOUT, grab, |image| {
-        check.first_failure(team, image)
-    })
+    capture_guarded(path, check, team, before, false, grab)
 }
 
 /// [`capture_from`] requiring two identical consecutive grabs that pass `check`, so
@@ -636,8 +633,19 @@ pub fn capture_settled_from(
     before: &RgbImage,
     grab: impl FnMut() -> Result<RgbImage>,
 ) -> Result<RgbImage> {
+    capture_guarded(path, check, team, before, true, grab)
+}
+
+fn capture_guarded(
+    path: &Path,
+    check: &Check,
+    team: Team,
+    before: &RgbImage,
+    settled: bool,
+    grab: impl FnMut() -> Result<RgbImage>,
+) -> Result<RgbImage> {
     before.save(wait::before_path(path))?;
-    wait::try_capture_until(path, Some(before), true, TIMEOUT, grab, |image| {
+    wait::try_capture_until(path, Some(before), settled, TIMEOUT, grab, |image| {
         check.first_failure(team, image)
     })
 }

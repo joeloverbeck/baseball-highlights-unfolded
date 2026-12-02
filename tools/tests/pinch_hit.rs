@@ -242,6 +242,11 @@ fn each_pinch_hit_check_accepts_its_frame_and_names_the_failed_part() {
             painted((1080, 720), &points)
         };
         let inside = (deck_first, seat.row);
+        let hand_with = |(px, py): Point, colour: [u8; 3]| {
+            let mut frame = many_colours((x, y), width);
+            frame.put_pixel(px as u32, py as u32, Rgb(colour));
+            frame
+        };
         let cases = [
             (
                 "hand",
@@ -252,29 +257,13 @@ fn each_pinch_hit_check_accepts_its_frame_and_names_the_failed_part() {
             (
                 "hand",
                 many_colours((x, y), width),
-                {
-                    let mut rail_open = many_colours((x, y), width);
-                    rail_open.put_pixel(
-                        seat.back_fill.0 as u32,
-                        seat.back_fill.1 as u32,
-                        Rgb(PANEL),
-                    );
-                    rail_open
-                },
+                hand_with(seat.back_fill, PANEL),
                 "rail closed",
             ),
             (
                 "hand",
                 many_colours((x, y), width),
-                {
-                    let mut chosen = many_colours((x, y), width);
-                    chosen.put_pixel(
-                        seat.ready.0.0 as u32,
-                        seat.ready.0.1 as u32,
-                        Rgb(seat.ready.1),
-                    );
-                    chosen
-                },
+                hand_with(seat.ready.0, seat.ready.1),
                 "unselected",
             ),
             (
@@ -371,6 +360,7 @@ fn crowded((from, to): (Point, Point), first: [u8; 3], points: &[(Point, [u8; 3]
 const SF_4K_OUTGOING: (Point, Point) = ((1912, 668), (1933, 755));
 const SF_4K_ON_DECK: (Point, Point) = ((2554, 668), (2578, 755));
 const SF_4K_HELP: Point = (3204, 1599);
+const SF_4K_BACK_FILL: Point = (3393, 2043);
 
 /// An outline box of more than 256 colours is not drawn yet, so each part that reads
 /// one fails, the negated `outgoing unfocused` included: a crowded outgoing box without
@@ -407,7 +397,7 @@ fn each_part_reading_an_outline_of_more_than_256_colours_fails() {
             crowded(
                 SF_4K_ON_DECK,
                 BOARD,
-                &[(SF_4K_OUTGOING.0, GOLD), ((3393, 2043), PANEL)],
+                &[(SF_4K_OUTGOING.0, GOLD), (SF_4K_BACK_FILL, PANEL)],
             ),
             "On Deck unhovered",
         ),
@@ -425,8 +415,10 @@ fn each_part_reading_an_outline_of_more_than_256_colours_fails() {
     }
 }
 
-/// NY's outgoing outline and Back to hand fill at 3840 × 2160, from Python's table.
+/// NY's outgoing outline, On Deck outline and Back to hand fill at 3840 × 2160, from
+/// Python's table.
 const NY_4K_OUTGOING: (Point, Point) = ((2264, 1010), (2280, 1070));
+const NY_4K_ON_DECK: (Point, Point) = ((2766, 1010), (2782, 1070));
 const NY_4K_BACK_FILL: Point = (3308, 2004);
 
 /// The first frame grabbed after Options can still show more than 256 colours of hand
@@ -552,7 +544,7 @@ fn a_settled_pinch_hit_capture_waits_past_a_transient_idle_frame() {
         &[
             (NY_4K_OUTGOING.0, GOLD),
             (NY_4K_BACK_FILL, PANEL),
-            ((2766, 1020), CONTROL_GOLD),
+            (NY_4K_ON_DECK.0, CONTROL_GOLD),
         ],
     );
     let frames = [&idle, &hovered, &idle, &idle];
