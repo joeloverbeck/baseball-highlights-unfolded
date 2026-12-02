@@ -15,7 +15,7 @@ use crate::{
     desktop::{self, Desktop},
     glove::{HitBox, no_choices, pawn_at, selection_shown},
     json::{at, list, plain},
-    market::{Band, FaceBox, PAPER, annotation, card_boxes},
+    market::{Band, CARD_BOXES, FaceBox, PAPER, annotation, card_boxes},
     order::{CHOOSER_READY, OBSERVER_READY},
     run::{self, Run},
     seat::{Target, truthy},
@@ -37,6 +37,10 @@ use std::{
 use unfolded_dev_tools::digest;
 
 const LAUNCHER: &str = "scripts/native-buy-round --game-two";
+
+/// A fresh NY window can show the same six offers while SF is still buying (#190).
+/// Wait for NY's Finish buying button alongside Round history before aiming.
+pub const NY_BUY_ROW: &[Part] = &[CARD_BOXES[0], FINISH_BUTTONS[0]];
 
 /// Python's closure `field_frame_ready`: the board shows just below the park, so the
 /// lower part of a cold reopen's resized client is painted.
@@ -709,11 +713,12 @@ impl Window<'_> {
             }
             Control::InspectSlot(slot) => {
                 if measured.offer_faces.is_none() {
-                    let market = self.capture(
-                        desktop,
-                        &named(&format!("{seat}-market")),
-                        crate::market::CARD_BOXES,
-                    )?;
+                    let checks = match entry.seat {
+                        Team::Sf => CARD_BOXES,
+                        Team::Ny => NY_BUY_ROW,
+                    };
+                    let market =
+                        self.capture(desktop, &named(&format!("{seat}-market")), checks)?;
                     measured.offer_faces = card_boxes(&market);
                 }
                 let faces = measured.offer_faces.as_ref().context("the offers")?;

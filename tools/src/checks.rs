@@ -72,6 +72,7 @@ pub const REGISTRY: &[FrameCheck] = {
         check("glove.selection_1", glove::SELECTION_OF[0]),
         check("glove.selection_2", glove::SELECTION_OF[1]),
         check("order.observer_ready", crate::order::OBSERVER_READY),
+        check("game_two.ny_buy_row", crate::game_two::NY_BUY_ROW),
         check("game_two.committed", crate::game_two::COMMITTED),
         check("names.opening", crate::names::OPENING),
         check("buy_round.opening", crate::default_round::OPENING),
