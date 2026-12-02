@@ -52,6 +52,14 @@ fn club_panel(image: &RgbImage) -> bool {
     pixel(image, point(image.dimensions(), 0.04, 0.26)) == Some(PANEL_COLOUR)
 }
 
+/// The table below the matchup footer at (0.50, 0.95): in strip 8 of a 3840 × 2160
+/// frame, where an undrawn fresh window is still black (#189). Kept separate from
+/// `club_panel` so `!club_panel` in [`DUGOUT_FACES`] and [`STARTED`] cannot accept
+/// a half-drawn frame whose club panel is present.
+fn lower_board(image: &RgbImage) -> bool {
+    pixel(image, point(image.dimensions(), 0.50, 0.95)) == Some(BOARD)
+}
+
 /// Python's `gold`: Start Game 2 lit at (0.43, 0.68), a threshold rather than the
 /// exact [`GOLD`](crate::checks::GOLD).
 fn start_lit(image: &RgbImage) -> bool {
@@ -67,12 +75,19 @@ fn five_faces(image: &RgbImage) -> bool {
     })
 }
 
-/// SF's matchup: `club_panel(image) and gold(image) == True`.
-pub const MATCHUP_SF: &[Part] = &[("club panel", club_panel), ("gold start", start_lit)];
-/// NY's matchup: `club_panel(image) and gold(image) == False`.
+/// SF's matchup: `club_panel(image) and gold(image) == True`, and, since #189, the
+/// bottom strip drawn.
+pub const MATCHUP_SF: &[Part] = &[
+    ("club panel", club_panel),
+    ("gold start", start_lit),
+    ("lower board", lower_board),
+];
+/// NY's matchup: `club_panel(image) and gold(image) == False`, and, since #189, the
+/// bottom strip drawn.
 pub const MATCHUP_NY: &[Part] = &[
     ("club panel", club_panel),
     ("no gold start", |image| !start_lit(image)),
+    ("lower board", lower_board),
 ];
 /// Close Dugout drawn: its paper at (0.40, 0.87), left of its label, where the
 /// complete panel offers it at both supported sizes.
@@ -99,8 +114,9 @@ pub const DUGOUT_FACES: &[Part] = &[
     ("close dugout", close_offered),
     ("inspect controls gone", inspect_gone),
 ];
-/// Python's `club_panel`, for a closed Dugout and NY still waiting.
-pub const CLUB_PANEL: &[Part] = &[("club panel", club_panel)];
+/// Python's `club_panel`, for a closed Dugout, NY still waiting and `--game-two`'s
+/// matchup readiness, and, since #189, the bottom strip drawn.
+pub const CLUB_PANEL: &[Part] = &[("club panel", club_panel), ("lower board", lower_board)];
 /// Game 2 started: `not club_panel(image)`.
 pub const STARTED: &[Part] = &[("club panel hidden", |image| !club_panel(image))];
 
