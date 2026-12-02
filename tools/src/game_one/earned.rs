@@ -5,7 +5,8 @@
 //!
 //! Python's `scripts/native_game_one.py`'s `earned_buy_managers`,
 //! `earned_demotion` and `earned_buy_desktop`, readable at commit `ca9a65f`, defined what is
-//! checked. Each Python lambda is one part, `ready`.
+//! checked. Each Python lambda is one part, `ready`. [`BUY_ROW`] has no Python
+//! lambda; #163 added it.
 use super::{
     CHOICES, Late, TEAMS, Window, activate, client, desktop_save, each, late_extra_managers,
     publish, read_save_checkpoint, restore_save_checkpoint, write_save_checkpoint,
@@ -493,9 +494,7 @@ fn signing(
     extras: bool,
 ) -> Result<(i64, i64)> {
     let scale = scale(window.size);
-    let market = window.take(&format!("{prefix}buy-row"), |image| {
-        first_failure(CARD_BOXES, image)
-    })?;
+    let market = window.capture(&format!("{prefix}buy-row"), BUY_ROW)?;
     let offers = card_boxes(&market).context("The Buy Row lost its faces")?;
     let action = move |image: &RgbImage, face| annotation(image, face, scale, GOLD, Band::ACTION);
     if !extras && *at(&position(save)?, "/balances/1")? == 4 {
@@ -644,6 +643,16 @@ pub const FINAL_SCOREBOOK: &[Part] = &[("ready", |image| {
 })];
 /// SF's `itemized-revenue`: the two gold order buttons.
 pub const ORDER_BUTTONS: &[Part] = &[("ready", |image| order_buttons(image).is_some())];
+/// `buy-row`: the six offers, with the first-buyer chooser's buttons gone. A frame
+/// drawn with the Buy Row above and the chooser still below passes [`CARD_BOXES`],
+/// which reads only the upper rows (#163). The buttons stand at the foot after the
+/// extras ([`order_buttons`]) and higher in regulation ([`chooser_buttons`]).
+pub const BUY_ROW: &[Part] = &[
+    CARD_BOXES[0],
+    ("first-buyer buttons gone", |image| {
+        order_buttons(image).is_none() && chooser_buttons(image).is_none()
+    }),
+];
 /// `<count>-eligible-and-six-offers` for each count the cases reach.
 pub const ELIGIBLE_AND_OFFERS: [&[Part]; 4] = [
     &[("ready", |image| eligible_and_offers(image, 5))],

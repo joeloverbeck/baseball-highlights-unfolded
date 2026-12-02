@@ -131,6 +131,7 @@ pub const REGISTRY: &[FrameCheck] = {
         check("game_one.ny_thumbnail_help", game_one::THUMBNAIL_HELP[1]),
         check("game_one.earned_final_scorebook", earned::FINAL_SCOREBOOK),
         check("game_one.earned_order_buttons", earned::ORDER_BUTTONS),
+        check("game_one.earned_buy_row", earned::BUY_ROW),
         check("game_one.eligible_and_six_offers_5", earned::ELIGIBLE_AND_OFFERS[0]),
         check("game_one.eligible_and_six_offers_6", earned::ELIGIBLE_AND_OFFERS[1]),
         check("game_one.eligible_and_six_offers_11", earned::ELIGIBLE_AND_OFFERS[2]),
