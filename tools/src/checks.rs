@@ -146,6 +146,8 @@ pub const REGISTRY: &[FrameCheck] = {
         check("pinch_hit.selected_ny", pinch_hit::SELECTED.parts[1]),
         check("pinch_hit.rail_sf", pinch_hit::RAIL.parts[0]),
         check("pinch_hit.rail_ny", pinch_hit::RAIL.parts[1]),
+        check("pinch_hit.rail_idle_sf", pinch_hit::RAIL_IDLE.parts[0]),
+        check("pinch_hit.rail_idle_ny", pinch_hit::RAIL_IDLE.parts[1]),
         check("pinch_hit.keyboard_focus_sf", pinch_hit::KEYBOARD_FOCUS.parts[0]),
         check("pinch_hit.keyboard_focus_ny", pinch_hit::KEYBOARD_FOCUS.parts[1]),
         check("pinch_hit.on_deck_help_sf", pinch_hit::ON_DECK_HELP.parts[0]),

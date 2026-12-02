@@ -7,7 +7,7 @@ mod common;
 
 use baseball_tools::{
     buy_round::Team,
-    pinch_hit::{self, KEYBOARD_FOCUS, ON_DECK_HELP, RAIL, Rail},
+    pinch_hit::{self, KEYBOARD_FOCUS, ON_DECK_HELP, RAIL, RAIL_IDLE, Rail},
 };
 use common::painted;
 use image::{Rgb, RgbImage};
@@ -250,6 +250,34 @@ fn each_pinch_hit_check_accepts_its_frame_and_names_the_failed_part() {
                 "hand",
             ),
             (
+                "hand",
+                many_colours((x, y), width),
+                {
+                    let mut rail_open = many_colours((x, y), width);
+                    rail_open.put_pixel(
+                        seat.back_fill.0 as u32,
+                        seat.back_fill.1 as u32,
+                        Rgb(PANEL),
+                    );
+                    rail_open
+                },
+                "rail closed",
+            ),
+            (
+                "hand",
+                many_colours((x, y), width),
+                {
+                    let mut chosen = many_colours((x, y), width);
+                    chosen.put_pixel(
+                        seat.ready.0.0 as u32,
+                        seat.ready.0.1 as u32,
+                        Rgb(seat.ready.1),
+                    );
+                    chosen
+                },
+                "unselected",
+            ),
+            (
                 "selected",
                 painted((1080, 720), &[seat.ready]),
                 painted((1080, 720), &[(seat.ready.0, PANEL)]),
@@ -266,6 +294,19 @@ fn each_pinch_hit_check_accepts_its_frame_and_names_the_failed_part() {
                 rail((last - 1, seat.bottom - 1), PANEL),
                 rail((last - 1, seat.bottom - 1), BOARD),
                 "Back to hand panel",
+            ),
+            (
+                "rail_idle",
+                rail((first, seat.row), PANEL),
+                painted(
+                    (1080, 720),
+                    &[
+                        ((first, seat.row), GOLD),
+                        (seat.back_fill, PANEL),
+                        (inside, seat.hover),
+                    ],
+                ),
+                "On Deck unhovered",
             ),
             (
                 "keyboard_focus",
@@ -360,6 +401,16 @@ fn each_part_reading_an_outline_of_more_than_256_colours_fails() {
             ),
             "outgoing unfocused",
         ),
+        (
+            &RAIL_IDLE,
+            "rail_idle_sf",
+            crowded(
+                SF_4K_ON_DECK,
+                BOARD,
+                &[(SF_4K_OUTGOING.0, GOLD), ((3393, 2043), PANEL)],
+            ),
+            "On Deck unhovered",
+        ),
     ];
     for (check, name, image, failed) in cases {
         assert_eq!(check.first_failure(Team::Sf, &image).unwrap(), Some(failed));
@@ -426,4 +477,65 @@ fn a_rail_wait_on_outlines_of_more_than_256_colours_times_out_naming_the_part() 
         )
     );
     assert_eq!(image::open(&path).unwrap().to_rgb8(), crowded);
+}
+
+#[test]
+fn a_pinch_hit_capture_whose_checks_held_before_the_input_is_refused_at_once() {
+    let drawn = painted(
+        (3840, 2160),
+        &[(NY_4K_OUTGOING.0, GOLD), (NY_4K_BACK_FILL, PANEL)],
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("rail.png");
+    let mut grabs = 0;
+    let error = pinch_hit::capture_from(&path, &RAIL, Team::Ny, &drawn, || {
+        grabs += 1;
+        Ok(drawn.clone())
+    })
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "The checks for {} already held before the input, so they cannot show it",
+            path.display()
+        )
+    );
+    assert_eq!(grabs, 0);
+    assert!(!path.exists());
+    assert_eq!(
+        image::open(scratch.path().join("rail-before.png"))
+            .unwrap()
+            .to_rgb8(),
+        drawn
+    );
+}
+
+#[test]
+fn a_pinch_hit_capture_keeps_its_before_frame_and_passes_once_the_input_shows() {
+    let before = painted::<i64>((3840, 2160), &[]);
+    let drawn = painted(
+        (3840, 2160),
+        &[(NY_4K_OUTGOING.0, GOLD), (NY_4K_BACK_FILL, PANEL)],
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("rail.png");
+    let mut grabs = 0;
+    let found = pinch_hit::capture_from(&path, &RAIL, Team::Ny, &before, || {
+        grabs += 1;
+        Ok(if grabs == 1 {
+            before.clone()
+        } else {
+            drawn.clone()
+        })
+    })
+    .unwrap();
+    assert_eq!(grabs, 2);
+    assert_eq!(found, drawn);
+    assert_eq!(
+        image::open(scratch.path().join("rail-before.png"))
+            .unwrap()
+            .to_rgb8(),
+        before
+    );
+    assert_eq!(image::open(&path).unwrap().to_rgb8(), drawn);
 }
