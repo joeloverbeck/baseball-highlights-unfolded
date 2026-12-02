@@ -73,6 +73,8 @@ Show counts and a one-line summary per item. Let the maintainer pick.
 
 3. **Verify the claim.** Before any grilling, check that the claim holds up. For a bug, reproduce it from the reporter's steps. For a PR, confirm the diff does what it claims: check it out, run the relevant tests or commands. Report what happened: confirmed (with code path), failed, or insufficient detail (a strong `needs-info` signal). A confirmed verification makes a much stronger agent brief. When the brief will name a frame check or one of its parts, grade it with `scripts/frame-check` on retained runs of every case the route runs, such as both earned Buy Round cases, regulation and after-extras. For a native smoke timeout, open the capture the route acted on (its readiness capture or `-before.png`) beside the failed capture and say what each shows: a board that changed between them means the route acted on a stale page, not a lost input. Name each cited run's mechanism before a criterion counts runs.
 
+   When two causes could produce the same native event, reproduce the competing cause and state what the harness can observe before making that observation an acceptance criterion.
+
 4. **Grill (if needed).** If the request needs fleshing out, call the Skill tool twice, for "grilling" and "domain-modeling", and grill it into shape a round of questions at a time, sharpening domain terms and updating `GLOSSARY.md`/ADRs inline as decisions land.
 
 5. **Apply the outcome:**
