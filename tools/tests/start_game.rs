@@ -6,6 +6,8 @@
 //! That Python file is readable at commit `ca9a65f`.
 //! Issue #142 added the complete panel: Close Dugout's paper at (432, 626) and the
 //! table beside both closed-panel Inspect Dugout labels at (43, 518) and (1037, 518).
+//! Issue #189 added the lower board at (540, 684) so half-drawn fresh windows whose
+//! bottom strip is still black fail the matchup and club-panel checks.
 mod common;
 
 use baseball_tools::start_game::card_keys;
@@ -19,6 +21,8 @@ const FACES: [u32; 5] = [145, 342, 540, 738, 935];
 const CLOSE: (u32, u32) = (432, 626);
 /// The closed panel's Inspect SF and Inspect NY Dugout buttons, beside their labels.
 const INSPECT: [(u32, u32); 2] = [(43, 518), (1037, 518)];
+/// The table below the matchup footer, in the bottom eighth of the client.
+const LOWER_BOARD: (u32, u32) = (540, 684);
 
 /// The club panel beside the matchup, with SF's Start Game 2 lit gold or not.
 fn matchup(gold: bool) -> RgbImage {
@@ -29,6 +33,7 @@ fn matchup(gold: bool) -> RgbImage {
     } else {
         image.put_pixel(464, 490, Rgb([201, 151, 150]));
     }
+    image.put_pixel(LOWER_BOARD.0, LOWER_BOARD.1, BOARD);
     image
 }
 
@@ -157,6 +162,60 @@ fn the_club_panel_shows_while_waiting_and_leaves_once_game_two_starts() {
         "start_game.started",
         "started.png",
         "waiting.png",
+        "club panel hidden",
+    );
+}
+
+/// Issue #189's half-drawn fresh window: the top of the matchup page is drawn, but
+/// strip 8 at the bottom is still black. Matchup and club-panel checks must reject
+/// it, while the open-Dugout and started checks must still see the club panel.
+#[test]
+fn a_half_drawn_matchup_with_a_black_bottom_strip_is_rejected() {
+    let mut sf_black = matchup(true);
+    sf_black.put_pixel(LOWER_BOARD.0, LOWER_BOARD.1, Rgb([0, 0, 0]));
+    let mut ny_black = matchup(false);
+    ny_black.put_pixel(LOWER_BOARD.0, LOWER_BOARD.1, Rgb([0, 0, 0]));
+    let scratch = evidence(&[
+        ("sf.png", matchup(true)),
+        ("ny.png", matchup(false)),
+        ("sf-black.png", sf_black),
+        ("ny-black.png", ny_black),
+        ("open.png", dugout()),
+    ]);
+    let root = scratch.path();
+    holds(
+        root,
+        "start_game.club_panel",
+        "sf.png",
+        "sf-black.png",
+        "lower board",
+    );
+    holds(
+        root,
+        "start_game.matchup_sf",
+        "sf.png",
+        "sf-black.png",
+        "lower board",
+    );
+    holds(
+        root,
+        "start_game.matchup_ny",
+        "ny.png",
+        "ny-black.png",
+        "lower board",
+    );
+    holds(
+        root,
+        "start_game.dugout_faces",
+        "open.png",
+        "sf-black.png",
+        "club panel hidden",
+    );
+    holds(
+        root,
+        "start_game.started",
+        "open.png",
+        "sf-black.png",
         "club panel hidden",
     );
 }
