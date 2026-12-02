@@ -1,11 +1,12 @@
 #!/bin/sh
 # Print the text of constitution rules by ID, from the core and adopted modules.
 # Usage: scripts/rules PURP-3 WORK-1 ...
-# The last line names the rules printed, so output cut short by a capped pipe
-# shows by its missing last line.
+# The first line names the rules asked for and the last line the rules printed, so
+# output cut short by a capped pipe shows by its missing last line (#167 retro).
 set -eu
 
 [ "$#" -gt 0 ] || { echo "usage: scripts/rules RULE-ID..." >&2; exit 2; }
+echo "Rules: $*"
 cd -- "$(dirname -- "$0")/../docs/principles"
 status=0
 printed=
