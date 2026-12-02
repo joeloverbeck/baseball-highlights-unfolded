@@ -60,6 +60,8 @@ Jon's standing choice for publication (2026-11-30): activating an issue authoriz
 
 Jon's standing choice for `/code-review` in Claude Code (2026-11-30): the Standards reviewer runs on Opus 5.5 at its usual effort, and the Spec reviewer on Opus 5.5 at high effort.
 
+Jon's standing choice for `/code-review` in Antigravity (2026-12-02): both the Standards reviewer and the Spec reviewer run on `inherit`.
+
 ## Agent skills
 
 ### Issue tracker

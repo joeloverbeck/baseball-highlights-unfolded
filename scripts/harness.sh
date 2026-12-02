@@ -18,3 +18,13 @@ build_harness() {
         exit 1
     fi
 }
+
+# Run the built harness on an isolated X11 screen under a deadline, with stdin
+# closed so xvfb-run's `stty size` never stops on SIGTTIN in a backgrounded PTY.
+run_xvfb() {
+    deadline=$1
+    size=$2
+    shift 2
+    exec timeout "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 ${size}x24 -dpi 96" \
+        "$harness" "$@" </dev/null
+}
