@@ -57,6 +57,38 @@ fn sf_reads_two_order_buttons_in_the_right_half() {
     expect(check, &left, "reject", Some("ready"));
 }
 
+#[test]
+fn the_buy_row_waits_for_the_first_buyer_buttons_to_go() {
+    let check = "game_one.earned_buy_row";
+    // Six faces of at least 90 in the top 52 %, rows 200 apart: the Buy Row's offers.
+    let mut market = board();
+    for y in [100, 300] {
+        runs(&mut market, y, 6, (100, 170), FRAME);
+    }
+    expect(check, &market, "accept", None);
+    // The chooser's two buttons still drawn below the offers (#163). After the extras
+    // they stand at the foot, where `order_buttons` scans rows from 655.
+    let mut mixed = market.clone();
+    fill(&mut mixed, (600, 657), (700, 658), GOLD);
+    fill(&mut mixed, (800, 657), (900, 658), GOLD);
+    expect(check, &mixed, "reject", Some("first-buyer buttons gone"));
+    // In regulation they stand on the row at 78 %, 562, as runs of at least 120.
+    let mut regulation = market.clone();
+    fill(&mut regulation, (720, 562), (880, 563), GOLD);
+    fill(&mut regulation, (896, 562), (1050, 563), GOLD);
+    expect(
+        check,
+        &regulation,
+        "reject",
+        Some("first-buyer buttons gone"),
+    );
+    // The chooser alone: its buttons, no offers.
+    let mut chooser = board();
+    fill(&mut chooser, (600, 657), (700, 658), GOLD);
+    fill(&mut chooser, (800, 657), (900, 658), GOLD);
+    expect(check, &chooser, "reject", Some("six framed faces"));
+}
+
 /// `count` eligible faces, wrapped past six and in two rows past eight, above the six
 /// replenished offers.
 fn eligible(count: u32) -> RgbImage {

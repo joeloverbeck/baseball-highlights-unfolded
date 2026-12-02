@@ -19,7 +19,7 @@ use crate::{
     checks::{design_point, same_within, scale},
     glove::study_pixel,
     json::{array, at, last, list, plain, text},
-    market::{Band, CARD_BOXES, FaceBox, PAPER, annotation, card_boxes, row_runs},
+    market::{Band, FaceBox, PAPER, annotation, card_boxes, row_runs},
     order::{CHOOSER_READY, chooser_buttons},
     run::{Run, quit_all},
     seat::{ManagerSeat, Target, Transcript, python_indented},
@@ -493,9 +493,7 @@ fn signing(
     extras: bool,
 ) -> Result<(i64, i64)> {
     let scale = scale(window.size);
-    let market = window.take(&format!("{prefix}buy-row"), |image| {
-        first_failure(CARD_BOXES, image)
-    })?;
+    let market = window.capture(&format!("{prefix}buy-row"), BUY_ROW)?;
     let offers = card_boxes(&market).context("The Buy Row lost its faces")?;
     let action = move |image: &RgbImage, face| annotation(image, face, scale, GOLD, Band::ACTION);
     if !extras && *at(&position(save)?, "/balances/1")? == 4 {
@@ -644,6 +642,17 @@ pub const FINAL_SCOREBOOK: &[Part] = &[("ready", |image| {
 })];
 /// SF's `itemized-revenue`: the two gold order buttons.
 pub const ORDER_BUTTONS: &[Part] = &[("ready", |image| order_buttons(image).is_some())];
+/// `buy-row`: the six offers, with the first-buyer chooser's buttons gone. A frame
+/// drawn with the Buy Row above and the chooser still below passes
+/// [`market.card_boxes`](crate::market::CARD_BOXES), which reads only the top 52 %
+/// (#163). The buttons stand at the foot after the extras ([`order_buttons`]) and on
+/// the row at 78 % in regulation ([`chooser_buttons`]).
+pub const BUY_ROW: &[Part] = &[
+    ("six framed faces", |image| card_boxes(image).is_some()),
+    ("first-buyer buttons gone", |image| {
+        order_buttons(image).is_none() && chooser_buttons(image).is_none()
+    }),
+];
 /// `<count>-eligible-and-six-offers` for each count the cases reach.
 pub const ELIGIBLE_AND_OFFERS: [&[Part]; 4] = [
     &[("ready", |image| eligible_and_offers(image, 5))],
