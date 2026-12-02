@@ -1,0 +1,122 @@
+//! Changed-test selection, pre-execution explanation, and exact pass accounting for
+//! `scripts/check` (#214).
+//!
+//! Designed so follow-up delivery classification and prior-evidence reuse can build
+//! directly on the same [`Sources`], [`WorkspaceLayout`], [`SelectionReport`], and
+//! accounting types.
+pub mod accounting;
+pub mod analyse;
+pub mod git;
+pub mod plan;
+
+pub use accounting::{
+    AccountedOutcome, AccountedTest, AccountingReport, CargoRunner, TargetRunOutput, TestOutcome,
+    TestRunner, execute_plan, parse_libtest_output, render_accounting,
+};
+pub use analyse::{
+    SelectedTest, SelectionReport, Sources, Target, TargetSpec, TestEntry, WorkspaceLayout,
+    analyse, discover_tests,
+};
+pub use git::{GitSources, changed_paths_since, repo_root, resolve_commit, working_tree_dirty};
+pub use plan::{FOCUSED_SCOPE_DISCLOSURE, PlanMode, render_plan, select_by_filters};
+
+use anyhow::{Result, bail};
+use clap::{ArgAction, Args as ClapArgs};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+/// Focused changed-test selection and exact pass accounting behind `scripts/check`.
+#[derive(ClapArgs)]
+#[command(
+    about = "Select and run changed or explicitly named tests with exact pass accounting.",
+    after_help = "Run `scripts/check` with no arguments for the full display-independent CI suite."
+)]
+pub struct Args {
+    /// Select tests whose code or reachable test helpers changed since REV.
+    #[arg(long = "changed-since", value_name = "REV", conflicts_with = "select")]
+    pub changed_since: Option<String>,
+
+    /// Select tests explicitly by name or `<target>::<name>` selector.
+    #[arg(
+        long = "select",
+        value_name = "SELECTOR",
+        num_args = 1..,
+        action = ArgAction::Append,
+        conflicts_with = "changed_since"
+    )]
+    pub select: Vec<String>,
+
+    /// Match `--select` selectors by exact test name (or exact `<target>::<name>`).
+    #[arg(long = "exact", requires = "select")]
+    pub exact: bool,
+
+    /// Print the pre-execution selection plan without running tests.
+    #[arg(long = "list")]
+    pub list: bool,
+
+    /// Repository root to inspect (defaults to the current git checkout root).
+    #[arg(long = "root", value_name = "DIR", hide = true)]
+    pub root: Option<PathBuf>,
+}
+
+/// Run the focused selection / exact accounting command.
+pub fn run(args: Args) -> Result<ExitCode> {
+    if args.changed_since.is_none() && args.select.is_empty() {
+        eprintln!(
+            "Pass --changed-since <REV> or --select <SELECTOR>... (or run `scripts/check` with \
+             no arguments for the full CI suite)."
+        );
+        return Ok(ExitCode::from(2));
+    }
+
+    let root = match args.root {
+        Some(path) => path,
+        None => repo_root(&std::env::current_dir()?)?,
+    };
+    let layout = WorkspaceLayout::discover(&root)?;
+
+    let (report, mode) = if let Some(since) = args.changed_since {
+        let base_sha = resolve_commit(&root, &since)?;
+        let dirty = working_tree_dirty(&root)?;
+        let changed = changed_paths_since(&root, &base_sha)?;
+        let sources = GitSources::new(&root, &base_sha);
+        let report = analyse(&sources, &layout, &changed)?;
+        let mode = PlanMode::ChangedSince {
+            base: since,
+            working_tree_dirty: dirty,
+        };
+        (report, mode)
+    } else {
+        let sources = GitSources::new(&root, "HEAD");
+        let entries = discover_tests(&sources, &layout)?;
+        let report = select_by_filters(&entries, &args.select, args.exact)?;
+        let mode = PlanMode::Selectors {
+            selectors: args.select,
+            exact: args.exact,
+        };
+        (report, mode)
+    };
+
+    print!("{}", render_plan(&report, &mode));
+    if args.list {
+        return Ok(ExitCode::SUCCESS);
+    }
+    if report.run.is_empty() {
+        bail!(
+            "Selection matched zero runnable tests; refusing to claim a pass. Use --select \
+             <SELECTOR> or full `scripts/check`."
+        );
+    }
+
+    let runner = CargoRunner {
+        root: &root,
+        tools_package: &layout.tools_package,
+    };
+    let accounting = execute_plan(&report.run, &runner)?;
+    print!("{}", render_accounting(&accounting));
+    if accounting.passed() {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::FAILURE)
+    }
+}

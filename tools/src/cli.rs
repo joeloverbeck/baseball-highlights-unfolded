@@ -4,10 +4,12 @@
 //! `--earned-buy-round-after-extras`), `--pinch-hit`, `--runner-targets`, `--market`,
 //! `--full-market`, `--signing`, `--names` and `--start-game`, `scripts/native-stadium`
 //! with and without `--camera`, `scripts/native-glove`, `scripts/native-capture`,
-//! `scripts/play-two-seats`, `scripts/frame-check` and `scripts/pixels`.
+//! `scripts/play-two-seats`, `scripts/frame-check`, `scripts/pixels`, and focused
+//! runs of `scripts/check`.
 use crate::{
     camera, capture, default_round, frame_check, full_market, game_one, game_two, glove, market,
-    names, order, pinch_hit, pixels, play_two_seats, runner_targets, signing, stadium, start_game,
+    names, order, pinch_hit, pixels, play_two_seats, runner_targets, select, signing, stadium,
+    start_game,
 };
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -66,6 +68,8 @@ enum Route {
     FrameCheck(frame_check::Args),
     /// Count the colours retained captures show at match-study points.
     Pixels(pixels::Args),
+    /// Select and run changed or explicitly named tests with exact pass accounting.
+    Check(select::Args),
 }
 
 impl Cli {
@@ -90,6 +94,7 @@ impl Cli {
             Route::PlayTwoSeats(args) => play_two_seats::run(args),
             Route::FrameCheck(args) => frame_check::run(args),
             Route::Pixels(args) => pixels::run(args),
+            Route::Check(args) => select::run(args),
         }
     }
 }

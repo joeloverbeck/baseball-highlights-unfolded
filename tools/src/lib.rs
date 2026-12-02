@@ -28,6 +28,7 @@ pub mod play_two_seats;
 pub mod run;
 pub mod runner_targets;
 pub mod seat;
+pub mod select;
 pub mod signing;
 pub mod source;
 pub mod stadium;
