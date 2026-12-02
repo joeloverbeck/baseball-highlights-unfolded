@@ -94,6 +94,16 @@ fn refuse_before(description: &str, found: bool) -> Result<()> {
     Ok(())
 }
 
+fn refuse_before_capture(path: &Path, held: bool) -> Result<()> {
+    if held {
+        bail!(
+            "The checks for {} already held before the input, so they cannot show it",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 /// Grab frames until one passes every part of `parts`, and keep the last frame
 /// grabbed at `path`, whether or not the wait succeeded. A timeout names the first
 /// part the last frame failed.
@@ -130,13 +140,8 @@ pub fn capture_settled_within(
     timeout: Duration,
     grab: impl FnMut() -> Result<RgbImage>,
 ) -> Result<RgbImage> {
-    if let Some(before) = before
-        && first_failure(parts, before).is_none()
-    {
-        bail!(
-            "The checks for {} already held before the input, so they cannot show it",
-            path.display()
-        );
+    if let Some(before) = before {
+        refuse_before_capture(path, first_failure(parts, before).is_none())?;
     }
     let mut previous: Option<RgbImage> = None;
     capture_until(path, None, false, timeout, grab, |image| {
@@ -184,13 +189,8 @@ pub fn try_capture_until(
     mut grab: impl FnMut() -> Result<RgbImage>,
     mut check: impl FnMut(&RgbImage) -> Result<Option<&'static str>>,
 ) -> Result<RgbImage> {
-    if let Some(before) = before
-        && check(before)?.is_none()
-    {
-        bail!(
-            "The checks for {} already held before the input, so they cannot show it",
-            path.display()
-        );
+    if let Some(before) = before {
+        refuse_before_capture(path, check(before)?.is_none())?;
     }
     let mut latest: Option<RgbImage> = None;
     let description = format!("the expected frame. See {}", path.display());

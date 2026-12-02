@@ -370,7 +370,10 @@ fn late_extra_desktop(
         let mut step = 0;
         for cards in FINISH_PAIRS {
             if cards.map(|(card, ..)| card) == ["ST-001", "ST-060"] {
-                check_previous_pair_help(&save, &windows[1], before[Team::Ny.index()].take())?;
+                let prior = before[Team::Ny.index()]
+                    .take()
+                    .context("Missing pre-input frame for 13-13-ny-idle")?;
+                check_previous_pair_help(&save, &windows[1], &prior)?;
             }
             for ((team, window), card) in TEAMS.into_iter().zip(&windows).zip(cards) {
                 window.desktop.raise()?;
@@ -513,11 +516,7 @@ fn check_reading_header(save: &Path, window: &Window) -> Result<()> {
 /// At 13–13 in NY's window, hovering each public thumbnail of the previous pair
 /// shows the same Average runner help as NY's private ST-056, and a private hover
 /// does not pass for a thumbnail's.
-fn check_previous_pair_help(
-    save: &Path,
-    window: &Window,
-    before_pair: Option<RgbImage>,
-) -> Result<()> {
+fn check_previous_pair_help(save: &Path, window: &Window, before_pair: &RgbImage) -> Result<()> {
     let (desk, help) = (ExtraDesk::new(window.size), PairHelp::new(window.size));
     let before = fs::read(save)?;
     window.desktop.raise()?;
@@ -527,11 +526,7 @@ fn check_previous_pair_help(
         })
     };
     window.desktop.move_pointer((8, 10))?;
-    match before_pair.as_ref() {
-        Some(prior) => window.capture_from("13-13-ny-idle", HELP_CLEARED, prior)?,
-        // Exempt: idle pointer rest when no prior commit frame was supplied.
-        None => window.capture("13-13-ny-idle", HELP_CLEARED)?,
-    };
+    window.capture_from("13-13-ny-idle", HELP_CLEARED, before_pair)?;
     let private = move_and_capture("private-help", desk.face_point(1), PRIVATE_HELP)?;
     move_and_capture("before-average-help", (8, 10), HELP_CLEARED)?;
     // The third private card ST-056 has the same sole Average symbol as the public pair.

@@ -376,8 +376,9 @@ pub(super) fn regulation_desktop(
     let width = size.0;
     let stadium = geometry(size);
     let desk = OpeningDesk::new(size);
+    let overlapping = 2 * width + 32 > 4096;
     let open = |team: Team, suffix: &str| {
-        let x = if team == Team::Ny && 2 * width + 32 <= 4096 {
+        let x = if team == Team::Ny && !overlapping {
             i32::try_from(width + 32)?
         } else {
             0
@@ -396,21 +397,21 @@ pub(super) fn regulation_desktop(
     };
     let mut windows = vec![open(Team::Sf, "")?, open(Team::Ny, "")?];
     let mut face: Option<FaceBox> = None;
-    let overlapping = 2 * width + 32 > 4096;
-    let mut raised = Some(Team::Ny);
-    let focus = |windows: &[Window], seat: Team, raised: &mut Option<Team>| -> Result<()> {
+    let mut raised = Team::Ny;
+    let focus = |windows: &[Window], seat: Team, raised: &mut Team| -> Result<()> {
         let window = &windows[seat.index()];
         window.desktop.raise()?;
-        if overlapping && *raised != Some(seat) {
+        if overlapping && *raised != seat {
             // In Xvfb without a compositor, an overlapping raised window shows the
             // covered window's pixels until the raised window presents a fresh frame.
             window
                 .desktop
                 .wait_for_n_frames(2, "overlapping window redraw after raise")?;
         }
-        *raised = Some(seat);
+        *raised = seat;
         Ok(())
     };
+    // Exempt: first render of a fresh window.
     let ny_opening = wait::wait_checked("NY opening desk before Visitor opener", TIMEOUT, || {
         let frame = windows[Team::Ny.index()].desktop.frame(size)?;
         Ok(match first_failure(READINGS, &frame) {
@@ -425,7 +426,7 @@ pub(super) fn regulation_desktop(
             windows.pop().context("NY's window")?.desktop.close()?;
             windows.push(open(Team::Ny, "-reopened-glove")?);
             before[Team::Ny.index()] = None;
-            raised = Some(Team::Ny);
+            raised = Team::Ny;
         }
         focus(&windows, entry.seat, &mut raised)?;
         let window = &windows[entry.seat.index()];
@@ -493,32 +494,38 @@ pub(super) fn regulation_desktop(
             window.capture_from(&picture("use-glove"), glove::SELECTED[1], &prior)?;
             HitBox::BOTH[1].point(size, true)
         };
-        if name.starts_with("inspect-ST-")
-            || name.starts_with("glove-hit-box-")
-            || step == replay.trace.len()
-        {
-            before[entry.seat.index()] = Some(window.desktop.frame(size)?);
-        }
-        window.desktop.click(point, 1)?;
-        let description = format!("{} / {}", entry.seat.name(), entry.label);
-        wait::for_digest(&save, &entry.save_digest, &description)?;
         let hands_turn_over = replay
             .trace
             .get(step)
             .is_some_and(|next| next.seat != entry.seat);
+        let pre_click = if name.starts_with("inspect-ST-")
+            || name.starts_with("glove-hit-box-")
+            || step == replay.trace.len()
+            || hands_turn_over
+        {
+            Some(window.desktop.frame(size)?)
+        } else {
+            None
+        };
+        if !hands_turn_over && let Some(frame) = &pre_click {
+            before[entry.seat.index()] = Some(frame.clone());
+        }
+        window.desktop.click(point, 1)?;
+        let description = format!("{} / {}", entry.seat.name(), entry.label);
+        wait::for_digest(&save, &entry.save_digest, &description)?;
         if hands_turn_over {
-            // Capture the submitting seat's waiting screen while it is still on top so
-            // it serves as the pre-input frame for its next turn (or final Save) without
-            // switching windows mid-turn.
-            let waiting = wait::wait_checked(
+            // Guard the local waiting-screen check against the pre-click frame with
+            // `checked_after`, and keep the resulting waiting screen as the pre-input
+            // frame for this seat's next turn (or final Save).
+            let pre_click = pre_click.as_ref().context("Missing pre-click frame")?;
+            let waiting = wait::checked_after(
                 &format!("{} waiting screen after {}", entry.seat.name(), name),
+                pre_click,
                 TIMEOUT,
-                || {
-                    let frame = window.desktop.frame(size)?;
-                    Ok(match regulation_waiting(&frame) {
-                        None => Ok(frame),
-                        Some(part) => Err(part),
-                    })
+                || window.desktop.frame(size),
+                |frame| match regulation_waiting(frame) {
+                    None => Ok(frame.clone()),
+                    Some(part) => Err(part),
                 },
             )?;
             before[entry.seat.index()] = Some(waiting);
@@ -544,17 +551,14 @@ pub(super) fn regulation_desktop(
     Ok(())
 }
 
-/// The waiting screen after a regulation play or Glove commits: no hand faces in
-/// slot 0, no Glove boxes, the park rendered and the board below it.
-fn regulation_waiting(image: &RgbImage) -> Option<&'static str> {
-    let stadium = geometry(image.dimensions());
+/// The regulation stadium's park and the board just below it.
+fn regulation_park_and_board(
+    image: &RgbImage,
+    stadium: &crate::stadium::Geometry,
+) -> Option<&'static str> {
     let (left, _, right, bottom) = stadium.park;
     let below = (i64::from(left + right) / 2, i64::from(bottom) + 2);
-    if faces_visible(image, &stadium.hand_faces[..1], stadium.scale) {
-        Some("hand cleared")
-    } else if !no_choices(image) {
-        Some("choices cleared")
-    } else if !harbor_rendered(image, stadium.park) {
+    if !harbor_rendered(image, stadium.park) {
         Some("harbor")
     } else if pixel(image, below) != Some(BOARD) {
         Some("board")
@@ -563,21 +567,28 @@ fn regulation_waiting(image: &RgbImage) -> Option<&'static str> {
     }
 }
 
+/// The waiting screen after a regulation play or Glove commits: no hand faces in
+/// slot 0, no Glove boxes, the park rendered and the board below it.
+fn regulation_waiting(image: &RgbImage) -> Option<&'static str> {
+    let stadium = geometry(image.dimensions());
+    if faces_visible(image, &stadium.hand_faces[..1], stadium.scale) {
+        Some("hand cleared")
+    } else if !no_choices(image) {
+        Some("choices cleared")
+    } else {
+        regulation_park_and_board(image, &stadium)
+    }
+}
+
 /// The route's `hand` capture with `count` faces in hand, its one lambda split at its
 /// `and`s: those faces framed, the park rendered and the board just below it.
 /// Returns the part a frame fails.
 pub fn regulation_hand(image: &RgbImage, count: usize) -> Option<&'static str> {
     let stadium = geometry(image.dimensions());
-    let (left, _, right, bottom) = stadium.park;
-    let below = (i64::from(left + right) / 2, i64::from(bottom) + 2);
     if !faces_visible(image, &stadium.hand_faces[..count.min(6)], stadium.scale) {
         Some("faces")
-    } else if !harbor_rendered(image, stadium.park) {
-        Some("harbor")
-    } else if pixel(image, below) != Some(BOARD) {
-        Some("board")
     } else {
-        None
+        regulation_park_and_board(image, &stadium)
     }
 }
 
