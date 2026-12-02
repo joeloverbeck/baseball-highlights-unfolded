@@ -381,12 +381,19 @@ fn desktop_choice(
         fs::read(&save)? == pending,
         "Back to hand changed the committed position"
     );
-    capture_after("rail-reopened", &RAIL_IDLE, &mut || {
-        // On NY, PH sits over the rail's On Deck card; move off after the click so any
-        // hover dwell clears before `RAIL_IDLE` completes and before `symbols`.
-        desktop.click(rail.options, 1)?;
-        desktop.move_pointer((5, 4))
-    })?;
+    let before_reopen = desktop.frame(size)?;
+    // On NY, PH sits over the rail's On Deck card; move off after the click and wait
+    // for a settled idle rail so any hover dwell queued during click's release pause
+    // has presented and cleared before `symbols` grabs its before-frame.
+    desktop.click(rail.options, 1)?;
+    desktop.move_pointer((5, 4))?;
+    self::capture_settled_from(
+        &evidence.join("rail-reopened.png"),
+        &RAIL_IDLE,
+        team,
+        &before_reopen,
+        || desktop.frame(size),
+    )?;
     capture_after("symbols", &ON_DECK_HELP, &mut || {
         desktop.move_pointer(rail.face)
     })?;
@@ -616,6 +623,21 @@ pub fn capture_from(
 ) -> Result<RgbImage> {
     before.save(wait::before_path(path))?;
     wait::try_capture_until(path, Some(before), false, TIMEOUT, grab, |image| {
+        check.first_failure(team, image)
+    })
+}
+
+/// [`capture_from`] requiring two identical consecutive grabs that pass `check`, so
+/// a queued frame from before the pointer settled cannot appear on the next step.
+pub fn capture_settled_from(
+    path: &Path,
+    check: &Check,
+    team: Team,
+    before: &RgbImage,
+    grab: impl FnMut() -> Result<RgbImage>,
+) -> Result<RgbImage> {
+    before.save(wait::before_path(path))?;
+    wait::try_capture_until(path, Some(before), true, TIMEOUT, grab, |image| {
         check.first_failure(team, image)
     })
 }

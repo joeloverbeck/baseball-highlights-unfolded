@@ -539,3 +539,39 @@ fn a_pinch_hit_capture_keeps_its_before_frame_and_passes_once_the_input_shows() 
     );
     assert_eq!(image::open(&path).unwrap().to_rgb8(), drawn);
 }
+
+#[test]
+fn a_settled_pinch_hit_capture_waits_past_a_transient_idle_frame() {
+    let before = painted::<i64>((3840, 2160), &[]);
+    let idle = painted(
+        (3840, 2160),
+        &[(NY_4K_OUTGOING.0, GOLD), (NY_4K_BACK_FILL, PANEL)],
+    );
+    let hovered = painted(
+        (3840, 2160),
+        &[
+            (NY_4K_OUTGOING.0, GOLD),
+            (NY_4K_BACK_FILL, PANEL),
+            ((2766, 1020), CONTROL_GOLD),
+        ],
+    );
+    let frames = [&idle, &hovered, &idle, &idle];
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("rail-reopened.png");
+    let mut grabs = 0;
+    let found = pinch_hit::capture_settled_from(&path, &RAIL_IDLE, Team::Ny, &before, || {
+        let frame = frames[grabs.min(frames.len() - 1)].clone();
+        grabs += 1;
+        Ok(frame)
+    })
+    .unwrap();
+    assert_eq!(grabs, 4);
+    assert_eq!(found, idle);
+    assert_eq!(
+        image::open(scratch.path().join("rail-reopened-before.png"))
+            .unwrap()
+            .to_rgb8(),
+        before
+    );
+    assert_eq!(image::open(&path).unwrap().to_rgb8(), idle);
+}
