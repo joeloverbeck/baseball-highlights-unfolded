@@ -78,7 +78,7 @@ failed=0
 table=''
 for name in "$@"; do
     printf '\n== %s\n' "$name"
-    if route "$name" >"$logs/$name.log" 2>&1; then
+    if route "$name" </dev/null >"$logs/$name.log" 2>&1; then
         result=pass
     else
         printf 'Failed: %s\n' "$(tail -n 1 "$logs/$name.log")"

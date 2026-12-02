@@ -663,6 +663,10 @@ impl Desktop {
     /// a press whose arrival and release fall in one long frame is lost, as one in a
     /// fresh window or a loaded machine was (#167). The press therefore waits until
     /// the game has drawn [`FRAMES_AFTER_ARRIVAL`] whole frames since the arrival.
+    /// Because it returns immediately after `mouseup` without waiting for Bevy to
+    /// process the release, do not move the pointer off the control on the very next
+    /// call: at 3840 × 2160 the move can land in the same frame as `mouseup` and
+    /// drop the click (#174).
     pub fn press_directly(&self, point: (i64, i64)) -> Result<()> {
         self.move_pointer(point)?;
         self.wait_for_frames()?;
