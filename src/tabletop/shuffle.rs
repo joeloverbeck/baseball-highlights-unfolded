@@ -19,8 +19,8 @@ use bevy::{
     prelude::*,
 };
 use unfolded_tabletop::{
-    card,
     card_motion::{CardMove, Lift},
+    card_pile::CardPile,
     card_queue::{CardQueue, Progress, Step},
     card_shuffle::{self, Packet, Shuffle},
 };
@@ -28,6 +28,7 @@ use unfolded_tabletop::{
 const WIDTH: f32 = 1.42;
 const LENGTH: f32 = 1.98;
 const THICKNESS: f32 = 0.022;
+const PILE: CardPile = CardPile::new(WIDTH, LENGTH, THICKNESS, 0.001);
 const COLLECT: f32 = 0.72;
 const DEAL: f32 = 0.20;
 const SETTLE: f32 = 0.24;
@@ -398,7 +399,7 @@ pub(super) fn setup(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     commands.insert_resource(Prints3d {
-        face: meshes.add(card::face(WIDTH, LENGTH)),
+        face: meshes.add(PILE.top()),
         back: materials.add(StandardMaterial {
             base_color_texture: Some(prints.back.clone()),
             unlit: true,
@@ -435,7 +436,6 @@ pub(super) fn draw(
         return;
     };
     for stack in &beat.stacks {
-        let height = stack.count as f32 * THICKNESS;
         commands
             .spawn((
                 Name::new("Face-down deck packet"),
@@ -446,15 +446,15 @@ pub(super) fn draw(
             ))
             .with_children(|packet| {
                 packet.spawn((
-                    Mesh3d(meshes.add(card::pile(WIDTH, LENGTH, THICKNESS, stack.count))),
+                    Mesh3d(meshes.add(PILE.body(stack.count))),
                     MeshMaterial3d(prints.paper.clone()),
-                    Transform::from_xyz(0., height / 2., 0.),
+                    PILE.body_pose(Transform::IDENTITY, stack.count),
                     Pickable::IGNORE,
                 ));
                 packet.spawn((
                     Mesh3d(prints.face.clone()),
                     MeshMaterial3d(prints.back.clone()),
-                    Transform::from_xyz(0., height + 0.001, 0.),
+                    PILE.top_pose(Transform::IDENTITY, stack.count),
                     Pickable::IGNORE,
                 ));
             });
