@@ -21,7 +21,11 @@ use unfolded_dev_tools::{
 };
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask, Window},
+    protocol::{
+        Event,
+        damage::{ConnectionExt as _, ReportLevel},
+        xproto::{ClientMessageEvent, ConnectionExt, EventMask, Window},
+    },
     rust_connection::RustConnection,
 };
 
@@ -360,6 +364,13 @@ pub struct Desktop {
     game: OwnedChild,
 }
 
+/// The whole frames [`Desktop::press_directly`] waits for after the pointer arrives.
+/// The first may have been simulated before the arrival, and with pipelined
+/// rendering so may the second; a frame queued for presentation could delay the
+/// count once more. Four held where the old press lost every time, in a game stopped
+/// for 250 ms at a time at 3840 × 2160 (#167).
+const FRAMES_AFTER_ARRIVAL: usize = 4;
+
 impl Desktop {
     pub fn launch(launch: Launch<'_>) -> Result<Self> {
         // Connecting before the game starts keeps the server up for the game.
@@ -380,6 +391,10 @@ impl Desktop {
                 &y.to_string(),
             ])?;
         }
+        connection
+            .damage_query_version(1, 1)?
+            .reply()
+            .context("The isolated X11 display has no Damage extension")?;
         let desktop = Self {
             connection,
             window: window.parse().context("xdotool named an invalid window")?,
@@ -643,19 +658,55 @@ impl Desktop {
     /// press and release the primary button there and return at once. Unlike
     /// [`click`](Self::click), it neither arrives from beside the target nor pauses
     /// after the release, so it suits a board that already follows the pointer.
+    ///
+    /// Bevy clicks only what the pointer hovered in the frame before the release, so
+    /// a press whose arrival and release fall in one long frame is lost, as one in a
+    /// fresh window or a loaded machine was (#167). The press therefore waits until
+    /// the game has drawn [`FRAMES_AFTER_ARRIVAL`] whole frames since the arrival.
     pub fn press_directly(&self, point: (i64, i64)) -> Result<()> {
         self.move_pointer(point)?;
-        xdotool(&[
-            "sleep",
-            "0.12",
-            "mousedown",
-            "1",
-            "sleep",
-            "0.09",
-            "mouseup",
-            "1",
-        ])
-        .map(drop)
+        self.wait_for_frames()?;
+        xdotool(&["mousedown", "1", "sleep", "0.09", "mouseup", "1"]).map(drop)
+    }
+
+    /// Block until the game has presented [`FRAMES_AFTER_ARRIVAL`] whole frames to the
+    /// window since the call. The game draws a large frame as several strips from the
+    /// top, each its own Damage rectangle (eight at 3840 × 2160), so a frame counts
+    /// when a rectangle reaches the window's bottom edge. The Damage object lives only
+    /// for the wait, so no reports queue up between presses. It polls every 2 ms, not
+    /// at [`wait_for`]'s pace, since a press waits on it.
+    fn wait_for_frames(&self) -> Result<()> {
+        let description = format!("{FRAMES_AFTER_ARRIVAL} whole frames after the pointer arrived");
+        let damage = self.connection.generate_id()?;
+        self.connection
+            .damage_create(damage, self.window, ReportLevel::RAW_RECTANGLES)?
+            .check()?;
+        let counted = wait::timed(&description, || {
+            let deadline = Instant::now() + TIMEOUT;
+            let mut frames = 0;
+            while frames < FRAMES_AFTER_ARRIVAL {
+                if Instant::now() > deadline {
+                    bail!(
+                        "Timed out waiting for {description} ({frames} drawn). See {}",
+                        self.log.display()
+                    );
+                }
+                match self.connection.poll_for_event()? {
+                    Some(Event::DamageNotify(notify)) if notify.damage == damage => {
+                        let bottom = i32::from(notify.area.y) + i32::from(notify.area.height);
+                        if bottom >= i32::from(notify.geometry.height) {
+                            frames += 1;
+                        }
+                    }
+                    Some(_) => {}
+                    None => pause(Duration::from_millis(2))?,
+                }
+            }
+            Ok(())
+        });
+        self.connection.damage_destroy(damage)?;
+        self.connection.flush()?;
+        counted
     }
 
     /// Press keys on the focused window, as `xdotool key` names them.
