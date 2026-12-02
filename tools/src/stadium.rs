@@ -23,7 +23,7 @@ use crate::{
     seat::{self, Target, Transcript, named},
     source::{Executable, evidence_directory},
     start_game::card_keys,
-    wait::{TIMEOUT, wait_checked, wait_for},
+    wait::{TIMEOUT, checked_after, wait_for},
 };
 use anyhow::{Context, Result, bail, ensure};
 use image::RgbImage;
@@ -688,58 +688,76 @@ fn review_window(
     let wait = |seconds: f64| pause(Duration::from_secs_f64(seconds));
     let (w, h) = (i64::from(width), i64::from(height));
     desktop.move_pointer((w - 5, h - 5))?;
-    // As in Python, each reading grabs its own frame.
-    let play_under = |face| -> Result<_> { Ok(action_span(&frame()?, face, s, GOLD)) };
-    let until = |description: &str, parts| {
-        wait_checked(description, TIMEOUT, || {
-            Ok(first_failure(parts, &frame()?).map_or(Ok(()), Err))
+    // As in Python, each non-wait reading grabs its own frame.
+    let play_in = |image: &RgbImage, face| action_span(image, face, s, GOLD);
+    let play_under = |face| -> Result<_> { Ok(play_in(&frame()?, face)) };
+    let after_keys = |keys: &[&str],
+                      description: &str,
+                      probe: &dyn Fn(&RgbImage) -> Result<(), &'static str>|
+     -> Result<()> {
+        let before = frame()?;
+        desktop.key(keys)?;
+        checked_after(description, &before, TIMEOUT, frame, probe)
+    };
+    let parts_after_keys = |keys: &[&str], description: &str, parts: &[Part]| {
+        after_keys(keys, description, &|image| {
+            first_failure(parts, image).map_or(Ok(()), Err)
         })
     };
 
+    // Exempt: first render of a fresh window.
     let rest = desktop.capture_when(size, &evidence.join("at-rest.png"), RENDERED, None)?;
     check_park(&rest, park)?;
 
     let first = faces[0];
-    desktop.key(&["Tab"])?;
-    until("Tab focusing the first face", FIRST_FOCUSED)?;
-    desktop.key(&["Tab"])?;
-    until("Tab moving from face to the disclosure", FIRST_DISCLOSED)?;
-    desktop.key(&["Tab"])?;
-    until("Tab reaching Play", FIRST_PLAY_FOCUSED)?;
-    desktop.key(&["shift+Tab"])?;
-    wait_checked("reverse Tab returning to the disclosure", TIMEOUT, || {
-        let span = action_span(&frame()?, first, s, FOCUS);
-        Ok(span.is_none().then_some(()).ok_or("focused Play closed"))
-    })?;
-    desktop.key(&["Escape"])?;
-    wait_checked("Escape closing the disclosure", TIMEOUT, || {
-        Ok(play_under(first)?
+    parts_after_keys(&["Tab"], "Tab focusing the first face", FIRST_FOCUSED)?;
+    parts_after_keys(
+        &["Tab"],
+        "Tab moving from face to the disclosure",
+        FIRST_DISCLOSED,
+    )?;
+    parts_after_keys(&["Tab"], "Tab reaching Play", FIRST_PLAY_FOCUSED)?;
+    after_keys(
+        &["shift+Tab"],
+        "reverse Tab returning to the disclosure",
+        &|image| {
+            action_span(image, first, s, FOCUS)
+                .is_none()
+                .then_some(())
+                .ok_or("focused Play closed")
+        },
+    )?;
+    after_keys(&["Escape"], "Escape closing the disclosure", &|image| {
+        play_in(image, first)
             .is_none()
             .then_some(())
-            .ok_or("Play closed"))
+            .ok_or("Play closed")
     })?;
+    // Exempt: dwell check expects the disclosure to remain closed.
     wait(0.55)?;
     ensure!(
         outline(&frame()?, first, s, FOCUS) && play_under(first)?.is_none(),
         "Escape must keep the face focused without reopening Play"
     );
-    desktop.key(&["Tab"])?;
-    wait_checked("Tab reopening on a different face", TIMEOUT, || {
-        if !outline(&frame()?, faces[1], s, FOCUS) {
-            return Ok(Err("focus outline"));
+    after_keys(&["Tab"], "Tab reopening on a different face", &|image| {
+        if !outline(image, faces[1], s, FOCUS) {
+            return Err("focus outline");
         }
-        Ok(play_under(faces[1])?.ok_or("Play"))
+        play_in(image, faces[1]).map(drop).ok_or("Play")
     })?;
 
     let mut points = Vec::new();
     for (index, &face) in faces.iter().enumerate() {
         let number = index + 1;
         let x = face.center_x();
+        let before = frame()?;
         desktop.move_pointer(face.center())?;
-        let (action_top, action_bottom) = wait_checked(
+        let (action_top, action_bottom) = checked_after(
             &format!("Play under opening face {number}"),
+            &before,
             TIMEOUT,
-            || Ok(play_under(face)?.ok_or("Play")),
+            frame,
+            |image| play_in(image, face).ok_or("Play"),
         )?;
         ensure!(
             play_height((action_top, action_bottom), s),
@@ -752,6 +770,8 @@ fn review_window(
             bail!("Face {number} must have 14 visible design units between outline and Play");
         };
         let gap = (visible + action_top) / 2;
+        // Exempt: slow pointer travel, clearance click, and action-edge travel expect
+        // Play to stay open without changing state.
         for y in [face.bottom - round(12.0 * s), face.bottom, gap] {
             desktop.move_pointer((x, y))?;
             wait(0.17)?;
@@ -787,6 +807,8 @@ fn review_window(
         );
     }
 
+    // Exempt: travelling across the row gap to beside-card help expects the source
+    // face's disclosure to stay open without changing state.
     // Travel across the row gap and then up the gutter to the help.
     // The panel occupies the outfield above the bases for either hand row.
     let (x, y) = points.last().context("No face was reached")?.gap;
@@ -810,10 +832,16 @@ fn review_window(
     frame()?.save(evidence.join("beside-card-help.png"))?;
 
     // The seat check above played the second card in this exact position.
+    let before = frame()?;
     desktop.move_pointer(faces[1].center())?;
-    wait_checked("the same Veteran Natural's Play", TIMEOUT, || {
-        Ok(play_under(faces[1])?.ok_or("Play"))
-    })?;
+    checked_after(
+        "the same Veteran Natural's Play",
+        &before,
+        TIMEOUT,
+        frame,
+        |image| play_in(image, faces[1]).ok_or("Play"),
+    )?;
+    let before_play = frame()?;
     desktop.click(points[1].play, 1)?;
     wait_for("the Veteran Natural's legal opener", TIMEOUT, || {
         Ok((fs::read(&save)? != opener).then_some(()))
@@ -822,8 +850,12 @@ fn review_window(
         fs::read(&save)? == committed,
         "The native and seat plays selected different cards"
     );
-    let waiting =
-        desktop.capture_when(size, &evidence.join("visitor-played.png"), WAITING, None)?;
+    let waiting = desktop.capture_from(
+        size,
+        &evidence.join("visitor-played.png"),
+        WAITING,
+        &before_play,
+    )?;
     check_park(&waiting, park)?;
     ensure!(
         same_within(&rest, &waiting, anchored_area(park)),

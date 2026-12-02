@@ -349,33 +349,54 @@ fn desktop_choice(
         let path = evidence.join(format!("{name}.png"));
         self::capture(&path, check, team, || desktop.frame(size))
     };
+    let capture_after =
+        |name: &str, check: &Check, input: &mut dyn FnMut() -> Result<()>| -> Result<RgbImage> {
+            let path = evidence.join(format!("{name}.png"));
+            let before = desktop.frame(size)?;
+            input()?;
+            self::capture_from(&path, check, team, &before, || desktop.frame(size))
+        };
+    // Exempt: first render of a fresh window.
     capture("hand", &HAND)?;
-    desktop.click(rail.hand, 1)?;
-    capture("selected", &SELECTED)?;
-    desktop.click(rail.options, 1)?;
-    capture("rail", &RAIL)?;
-    desktop.key(&["--clearmodifiers", "Tab"])?;
-    let keyboard = capture("keyboard-focus", &KEYBOARD_FOCUS)?;
+    capture_after("selected", &SELECTED, &mut || desktop.click(rail.hand, 1))?;
+    capture_after("rail", &RAIL, &mut || desktop.click(rail.options, 1))?;
+    let keyboard = capture_after("keyboard-focus", &KEYBOARD_FOCUS, &mut || {
+        desktop.key(&["--clearmodifiers", "Tab"])
+    })?;
     ensure!(
         ON_DECK_HELP.first_failure(team, &keyboard)?.is_some(),
         "The outgoing keyboard-focus frame passed the On Deck hover check"
     );
-    desktop.click(rail.back, 1)?;
     if team == Team::Ny {
-        // The pointer is away from the hand. Enter reads the face that Back restored
-        // to focus.
-        capture("returned-hand", &HAND)?;
-        desktop.key(&["--clearmodifiers", "Return"])?;
+        // The pointer is away from the hand. Wait for the rail and Back's brief click
+        // disclosure to close, then Enter reads the face that Back restored to focus.
+        capture_after("returned-hand", &HAND, &mut || desktop.click(rail.back, 1))?;
+        capture_after("returned", &SELECTED, &mut || {
+            desktop.key(&["--clearmodifiers", "Return"])
+        })?;
+    } else {
+        capture_after("returned", &SELECTED, &mut || desktop.click(rail.back, 1))?;
     }
-    capture("returned", &SELECTED)?;
     ensure!(
         fs::read(&save)? == pending,
         "Back to hand changed the committed position"
     );
+    let before_reopen = desktop.frame(size)?;
+    // On NY, PH sits over the rail's On Deck card; move off after the click and wait
+    // for a settled idle rail so any hover dwell queued during click's release pause
+    // has presented and cleared before `symbols` grabs its before-frame.
     desktop.click(rail.options, 1)?;
-    capture("rail", &RAIL)?;
-    desktop.move_pointer(rail.face)?;
-    capture("symbols", &ON_DECK_HELP)?;
+    desktop.move_pointer((5, 4))?;
+    self::capture_settled_from(
+        &evidence.join("rail-reopened.png"),
+        &RAIL_IDLE,
+        team,
+        &before_reopen,
+        || desktop.frame(size),
+    )?;
+    capture_after("symbols", &ON_DECK_HELP, &mut || {
+        desktop.move_pointer(rail.face)
+    })?;
     ensure!(
         fs::read(&save)? == pending,
         "The desktop rail wrote the save before commitment"
@@ -513,6 +534,14 @@ fn back_fill<const NY: bool>(image: &RgbImage) -> Result<bool> {
     shows(image, rail::<NY>(image).back_fill, PANEL)
 }
 
+fn rail_closed<const NY: bool>(image: &RgbImage) -> Result<bool> {
+    Ok(!back_fill::<NY>(image)?)
+}
+
+fn unselected<const NY: bool>(image: &RgbImage) -> Result<bool> {
+    Ok(!selected::<NY>(image)?)
+}
+
 fn outgoing_focus<const NY: bool>(image: &RgbImage) -> Result<bool> {
     Ok(outline_has(image, rail::<NY>(image).outgoing, FOCUS))
 }
@@ -520,6 +549,11 @@ fn outgoing_focus<const NY: bool>(image: &RgbImage) -> Result<bool> {
 fn on_deck_outline<const NY: bool>(image: &RgbImage) -> Result<bool> {
     let rail = rail::<NY>(image);
     Ok(outline_has(image, rail.on_deck, rail.hover_colour))
+}
+
+fn on_deck_unhovered<const NY: bool>(image: &RgbImage) -> Result<bool> {
+    let rail = rail::<NY>(image);
+    Ok(outline_lacks(image, rail.on_deck, rail.hover_colour))
 }
 
 fn outgoing_unfocused<const NY: bool>(image: &RgbImage) -> Result<bool> {
@@ -578,6 +612,44 @@ pub fn capture_within(
     })
 }
 
+/// [`capture`] after an input, `before` the frame grabbed just before it. That frame
+/// is kept beside the capture as `…-before.png`, for `scripts/frame-check` to reject.
+pub fn capture_from(
+    path: &Path,
+    check: &Check,
+    team: Team,
+    before: &RgbImage,
+    grab: impl FnMut() -> Result<RgbImage>,
+) -> Result<RgbImage> {
+    capture_guarded(path, check, team, before, false, grab)
+}
+
+/// [`capture_from`] requiring two identical consecutive grabs that pass `check`, so
+/// a queued frame from before the pointer settled cannot appear on the next step.
+pub fn capture_settled_from(
+    path: &Path,
+    check: &Check,
+    team: Team,
+    before: &RgbImage,
+    grab: impl FnMut() -> Result<RgbImage>,
+) -> Result<RgbImage> {
+    capture_guarded(path, check, team, before, true, grab)
+}
+
+fn capture_guarded(
+    path: &Path,
+    check: &Check,
+    team: Team,
+    before: &RgbImage,
+    settled: bool,
+    grab: impl FnMut() -> Result<RgbImage>,
+) -> Result<RgbImage> {
+    before.save(wait::before_path(path))?;
+    wait::try_capture_until(path, Some(before), settled, TIMEOUT, grab, |image| {
+        check.first_failure(team, image)
+    })
+}
+
 /// A check's parts for SF, then NY.
 macro_rules! seats {
     ($($name:literal: $part:ident),+) => {
@@ -591,14 +663,26 @@ macro_rules! seats {
     };
 }
 
-/// `hand_ready`: the hand shows more than 50 colours.
-pub const HAND: Check = seats!("hand": hand);
+/// `hand_ready`: the hand shows more than 50 colours, with the PH rail closed and
+/// the hand card unselected (#174).
+pub const HAND: Check = seats!(
+    "hand": hand,
+    "rail closed": rail_closed,
+    "unselected": unselected
+);
 /// The selected face's ready point: `selected.png` and `returned.png`.
 pub const SELECTED: Check = seats!("selected": selected);
 /// `rail_ready`.
 pub const RAIL: Check = seats!(
     "outgoing outline gold": outgoing_gold,
     "Back to hand panel": back_fill
+);
+/// The reopened rail with no hover on the On Deck face, before hovering it for
+/// symbol help (#174).
+pub const RAIL_IDLE: Check = seats!(
+    "outgoing outline gold": outgoing_gold,
+    "Back to hand panel": back_fill,
+    "On Deck unhovered": on_deck_unhovered
 );
 /// `keyboard-focus.png`: the outgoing outline has keyboard focus.
 pub const KEYBOARD_FOCUS: Check = seats!("outgoing focus": outgoing_focus);

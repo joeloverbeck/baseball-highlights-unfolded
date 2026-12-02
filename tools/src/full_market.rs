@@ -19,7 +19,7 @@ use crate::{
     run::{self, Inputs, Replay, Run, quit_all},
     seat::{self, ManagerSeat, Target, Transcript, truthy},
     signing::{choose_demotion, secondary_offer_faces},
-    wait::{TIMEOUT, wait_checked, wait_for},
+    wait::{TIMEOUT, checked_after, found_after, wait_for},
 };
 use anyhow::{Context, Result, ensure};
 use image::RgbImage;
@@ -363,6 +363,7 @@ fn review_window(
     desktop.move_pointer(corner)?;
     let frame = || desktop.frame(size);
 
+    // Exempt: first render of a fresh window.
     let (rest, boxes) = wait_for("six native offer faces", TIMEOUT, || {
         let image = frame()?;
         Ok(card_boxes(&image).map(|boxes| (image, boxes)))
@@ -378,17 +379,23 @@ fn review_window(
     for (&face, print) in boxes.iter().zip(page.prints) {
         let identity = field(print, "identity")?;
         assert_face(&rest, face, page.fronts, identity, scale)?;
+        let unhovered = frame()?;
         desktop.move_pointer(face.center())?;
-        let opened = wait_checked(&format!("native inspection of {identity}"), TIMEOUT, || {
-            let image = frame()?;
-            Ok(if pixel(&image, face.top_center()) != Some(GOLD) {
-                Err("hover outline")
-            } else if annotation(&image, face, scale, PAPER, Band::HELP).is_none() {
-                Err("help")
-            } else {
-                Ok(image)
-            })
-        })?;
+        let opened = checked_after(
+            &format!("native inspection of {identity}"),
+            &unhovered,
+            TIMEOUT,
+            frame,
+            |image| {
+                if pixel(image, face.top_center()) != Some(GOLD) {
+                    Err("hover outline")
+                } else if annotation(image, face, scale, PAPER, Band::HELP).is_none() {
+                    Err("help")
+                } else {
+                    Ok(image.clone())
+                }
+            },
+        )?;
         opened.save(evidence.join(format!("{identity}.png")))?;
     }
     ensure!(
@@ -402,12 +409,18 @@ fn review_window(
         // FA-070 costs $5 against SF's $6.
         let chosen = 3;
         let face = boxes[chosen];
+        let unhovered = frame()?;
         desktop.move_pointer(face.center())?;
-        let action = wait_for("Derek Belanger's Sign control", TIMEOUT, || {
-            Ok(annotation(&frame()?, face, scale, GOLD, Band::ACTION))
-        })?;
+        let action = found_after(
+            "Derek Belanger's Sign control",
+            &unhovered,
+            TIMEOUT,
+            frame,
+            |image| annotation(image, face, scale, GOLD, Band::ACTION),
+        )?;
         let lineup = list(&position(save)?, "/clubs/0/lineup")?.clone();
         let row = list(&position(save)?, "/row")?.clone();
+        let before_sign = frame()?;
         desktop.press_directly(action)?;
         wait_for("the native signing to commit", TIMEOUT, || {
             Ok((fs::read(save)? != before).then_some(()))
@@ -433,13 +446,12 @@ fn review_window(
         );
         replacement = Some(refilled.clone());
         desktop.move_pointer(corner)?;
-        let (image, offers) = wait_for(
+        let (image, offers) = found_after(
             "the six replenished offers during demotion",
+            &before_sign,
             TIMEOUT,
-            || {
-                let image = frame()?;
-                Ok(secondary_offer_faces(&image, false).map(|offers| (image, offers)))
-            },
+            frame,
+            |image| secondary_offer_faces(image, false).map(|offers| (image.clone(), offers)),
         )?;
         assert_face(&image, offers[chosen], page.fronts, refill, scale)?;
         image.save(evidence.join("same-slot-refill.png"))?;
@@ -451,6 +463,7 @@ fn review_window(
         let log = evidence.join("finished-desktop.log");
         let desktop = run.launch_in(&mode, TITLE, &finished, &log, "sf")?;
         let path = evidence.join("buying-complete.png");
+        // Exempt: first render of a fresh window.
         let image = desktop.capture_when(GAME_SIZE, &path, CARD_BOXES, None)?;
         let face = card_boxes(&image).context("Six framed faces must share one readable row")?[3];
         assert_face(&image, face, page.fronts, refill, scale)?;
