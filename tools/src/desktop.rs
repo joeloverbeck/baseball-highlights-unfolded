@@ -432,8 +432,7 @@ impl Desktop {
         )
     }
 
-    /// Resize the client with `xdotool windowsize --sync`, without waiting for xdotool
-    /// to report the new size.
+    /// Resize the client and wait for the game's redraw to reach its new bottom edge.
     pub fn resize_sync(&self, (width, height): (u32, u32)) -> Result<()> {
         xdotool(&[
             "windowsize",
@@ -442,7 +441,11 @@ impl Desktop {
             &width.to_string(),
             &height.to_string(),
         ])?;
-        Ok(())
+        self.wait_for_damage(
+            1,
+            &format!("a complete {width} × {height} redraw after resize"),
+            Some((width, height)),
+        )
     }
 
     /// Resize the client to `size`, then wait, as `description`, until xdotool reports
@@ -694,12 +697,31 @@ impl Desktop {
     /// no reports queue up between calls. It polls every 2 ms, not at [`wait_for`]'s
     /// pace, since a press or overlapping window raise waits on it.
     pub fn wait_for_n_frames(&self, count: usize, description: &str) -> Result<()> {
+        self.wait_for_damage(count, description, None)
+    }
+
+    fn wait_for_damage(
+        &self,
+        count: usize,
+        description: &str,
+        resized_client: Option<(u32, u32)>,
+    ) -> Result<()> {
         let damage = self.connection.generate_id()?;
         self.connection
             .damage_create(damage, self.window, ReportLevel::RAW_RECTANGLES)?
             .check()?;
         let counted = wait::timed(description, || {
             let deadline = Instant::now() + TIMEOUT;
+            // DamageCreate can report the entire existing drawable. After resizing,
+            // accept only events stamped at or after the following X11 request.
+            let first_sequence = if resized_client.is_some() {
+                let barrier = self.connection.no_operation()?;
+                let sequence = barrier.sequence_number();
+                barrier.check()?;
+                sequence
+            } else {
+                0
+            };
             let mut frames = 0;
             while frames < count {
                 if Instant::now() > deadline {
@@ -708,10 +730,18 @@ impl Desktop {
                         self.log.display()
                     );
                 }
-                match self.connection.poll_for_event()? {
-                    Some(Event::DamageNotify(notify)) if notify.damage == damage => {
+                match self.connection.poll_for_event_with_sequence()? {
+                    Some((Event::DamageNotify(notify), sequence))
+                        if notify.damage == damage && sequence >= first_sequence =>
+                    {
                         let bottom = i32::from(notify.area.y) + i32::from(notify.area.height);
-                        if bottom >= i32::from(notify.geometry.height) {
+                        let size = (
+                            u32::from(notify.geometry.width),
+                            u32::from(notify.geometry.height),
+                        );
+                        if resized_client.is_none_or(|target| target == size)
+                            && bottom >= i32::from(notify.geometry.height)
+                        {
                             frames += 1;
                         }
                     }
@@ -758,3 +788,6 @@ impl Desktop {
         }
     }
 }
+
+#[cfg(test)]
+mod resize_tests;
