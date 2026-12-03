@@ -26,6 +26,20 @@ The ordinary save is `baseball-highlights-unfolded/expert-game-one.json` under `
 
 The [seed-61 owner walkthrough](docs/specs/two-expert-games.md#play-the-seed-61-finish) follows a real refill, sealed commitments, the winning pair and the earned Buy Round through reopening.
 
+### Play seed 53 in two windows
+
+With `xdotool` installed, run this from the checkout or invoke the script by its absolute path.
+
+```sh
+scripts/play-two-seats --game-one --seed 53
+```
+
+The launcher opens **Baseball Highlights / SF** and **Baseball Highlights / NY** on one fresh save and prints the command to resume it. Keep the terminal open while you play.
+
+1. Choose **Keep six** in both windows. Starting with NY, alternate turns and **Play** the top-left remaining card until both hands are empty.
+2. In NY, choose **Decline Save**. SF wins **4–3**. In SF, choose **Open Buy Round**, then **NY buys first**.
+3. In NY, sign **Mini Motor CX** and then **Frankie Foxx**, both from slot 5. After each signing, choose the last **In Play** card and **Send to Minors**. Choose **Finish buying** in NY and then in SF. The playable route ends at **Buy Round complete**.
+
 ## Open the reviewed Buy Round
 
 Run `cargo run --locked -- --review-buy-round` from the checkout. This review reads the private collection from `~/Pictures/Baseball Highlights: 2045 Recovered`, including the approved PhotoCraft fronts, shared back and the licensed iPad face for ST-055. See [restore the recovered collection](docs/foundation/content.md#restore-the-default-collection) to install that pack or use `--assets DIRECTORY` to select another audited collection.
@@ -58,7 +72,7 @@ Use the recorded starting position to repeat the same deals in two Ubuntu window
 scripts/play-two-seats
 ```
 
-You can also invoke the script by its absolute path from any directory. It builds from the checkout that owns the script and prints the executable, shared scratch save, and seat logs. The windows are titled **Baseball Highlights / SF** and **Baseball Highlights / NY**. On a wide display they open side by side. Use your desktop's window switcher if they overlap or you maximize one. Keep the terminal open while you play. Pass `--save PATH` to resume an existing series, `--executable PATH` to reuse a reviewed binary, or `--assets DIRECTORY` to use another audited card collection.
+You can also invoke the script by its absolute path from any directory. It builds from the checkout that owns the script and prints the executable, shared scratch save, and seat logs. The windows are titled **Baseball Highlights / SF** and **Baseball Highlights / NY**. On a wide display they open side by side. Use your desktop's window switcher if they overlap or you maximize one. Keep the terminal open while you play. Pass `--save PATH` to resume a review save, `--executable PATH` to reuse a reviewed binary, or `--assets DIRECTORY` to use another audited card collection.
 
 In SF choose **SF buys first**. Inspect **Peewee Rizzuto** in slot 2 and **Frankie Foxx** in slot 5. Both cost $4. Sign Foxx and check that Mickey Maris fills slot 5 and SF has $2 left. Inspect **Rookie Natural** in the second In Play slot from the left. Select **Send to Minors**, then **Finish buying**. In NY sign **Mickey Maris**, check that **Babe Bench** fills the slot, demote **Veteran Natural** in the second In Play slot, and finish buying. The completed round shows **10 in Lineup + 5 in Dugout = 15 active** for both clubs.
 
@@ -152,6 +166,8 @@ Run `scripts/native-buy-round --game-one --long-extra-inning recycle` to select 
 Game-one runs retain the executable and collection manifest in the printed evidence directory. Its `open.sh` opens that executable with the same collection on a fresh save in the evidence directory and prints the save's path; arguments go to the game, such as `open.sh --seed 2`, and `--save FILE` reopens that save. `source.txt` there names the commit a fresh build compiled and whether that commit had uncommitted edits. For a supplied or retained executable, it names that file instead. A focused case writes its manager checkpoint before opening the desktop. To resume, repeat the case with `--replay-from EVIDENCE` and the same collection. Older evidence directories can supply their original binary with `--executable PATH`. Run without `--replay-from` to record fresh manager evidence for a changed build.
 
 Run `scripts/native-buy-round --game-one --earned-buy-round --size 1080x720` for the seed-53 regulation result, two signings from slot five, the last eligible demotion after each signing, and both managers finishing. Repeat the command with `--replay-from EVIDENCE` to resume that size after its last verified choice. Use another size to replay the same manager choices from the final Scorebook. Each attempt writes a fresh evidence directory with its own scratch save.
+
+The seed-53 replay keeps two Game 1 saves in its `earned-buy-round` evidence subdirectory. Open `after-hr-glove.json` with `scripts/native-capture --save` and `--seat sf` to see **Recent plays** after SF's first card. Use `after-double-glove.json` and `--seat ny` to see the next-player heading after SF's fifth card.
 
 Use `scripts/native-buy-round --game-one --earned-buy-round-after-extras --size 1080x720` for the seed-61 16–14 Scorebook, both buyers, wrapped In Play rows, fresh-destination recovery, and both reopened Dugouts. Reuse its evidence with `--replay-from EVIDENCE` to resume that size or verify at 3840 × 2160. The smoke checks the upper confirmation's clearance from the lower card and keeps all six offers visible. Grade the earned Buy Round's `game_one.earned_*`, `game_one.eligible_and_six_offers_*`, `game_one.completed_*` and `game_one.*_dugout_page` checks with `scripts/frame-check`.
 

@@ -37,6 +37,11 @@ use unfolded_dev_tools::digest;
 const PANEL: [u8; 3] = PANEL_COLOUR;
 /// Where the pointer rests between readings.
 const REST: (i64, i64) = (8, 10);
+// The pair number, retained save name, and canceled hit for each regulation review.
+const REGULATION_CHECKPOINTS: [(usize, &str, &str); 2] = [
+    (1, "after-hr-glove.json", "home_run"),
+    (5, "after-double-glove.json", "double"),
+];
 
 /// One signing from slot five.
 struct Signing {
@@ -128,7 +133,15 @@ pub(super) fn buy_round(
     let checkpoint = run.evidence.join(case.name);
     let previous = match earlier {
         Some(earlier) => {
-            restore_save_checkpoint(&earlier.join(case.name), &checkpoint, false, true)?;
+            let source = earlier.join(case.name);
+            restore_save_checkpoint(&source, &checkpoint, false, true)?;
+            if !case.extras {
+                for (_, name, _) in REGULATION_CHECKPOINTS {
+                    if source.join(name).is_file() {
+                        fs::copy(source.join(name), checkpoint.join(name))?;
+                    }
+                }
+            }
             Some(client(earlier, size))
         }
         None => {
@@ -168,13 +181,35 @@ fn managers(run: &Run, root: &Path, case: &Earned) -> Result<()> {
         for seat in &mut seats {
             choose(seat, Target::Choice("keep-six"))?;
         }
-        for (ny, sf) in [(59, 1), (53, 4), (49, 3), (52, 12), (58, 5), (55, 14)] {
+        let pairs = [(59, 1), (53, 4), (49, 3), (52, 12), (58, 5), (55, 14)];
+        for (index, (ny, sf)) in pairs.into_iter().enumerate() {
             for (team, serial) in [(Team::Ny, ny), (Team::Sf, sf)] {
                 let seat = &mut seats[team.index()];
-                let view = seat.play(&format!("ST-{serial:03}"), choose)?;
+                let mut view = seat.play(&format!("ST-{serial:03}"), choose)?;
                 if at(&view, "/decision")?.get("decision") == Some(&json!("glove")) {
                     choose(seat, Target::Component("glove-hit-box-1"))?;
-                    choose(seat, Target::Choice("commit-glove-target"))?;
+                    view = choose(seat, Target::Choice("commit-glove-target"))?;
+                }
+                if team == Team::Sf
+                    && let Some(&(_, name, hit)) = REGULATION_CHECKPOINTS
+                        .iter()
+                        .find(|(pair, _, _)| *pair == index + 1)
+                {
+                    ensure!(
+                        list(&view, "/events")?.iter().rev().take(2).any(|event| {
+                            event["event"] == "glove_cancelled"
+                                && event["seat"] == "san_francisco"
+                                && event["threat"]["hit"] == hit
+                                && event["chosen"] == false
+                        }),
+                        "Pair {} must end with SF's automatic Glove cancellation of {hit}",
+                        index + 1
+                    );
+                    publish(
+                        &root.join("regulation.tmp"),
+                        &root.join(name),
+                        &fs::read(&save)?,
+                    )?;
                 }
             }
         }

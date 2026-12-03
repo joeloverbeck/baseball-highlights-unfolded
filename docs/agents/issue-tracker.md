@@ -14,6 +14,8 @@ Link the spec and tickets in the draft with plain references. Before closing the
 
 Before pushing the reviewed head, reconcile the tracked walkthrough with the tested launcher and starting position. Record the owner's acceptance or any remaining evaluation in the issue or handoff. Verify checks against that exact head before merge.
 
+When another PR that changes delivery inputs is close to merge, coordinate the merge order before starting the native delivery run. If `main` advances during verification, compare the new base and use `--reuse-evidence` to see which checks still qualify. Run the remaining checks on the updated PR head. [Delivery verification](../../README.md#repository-checks)
+
 ## GitHub CLI
 
 - Use authenticated `gh` for authorized writes to this repository. The current GitHub connector integration has read access. Check the target with `gh repo view --json nameWithOwner` and verify each write by reading back the resulting state. For PRs, pass `--repo` and use `--body-file` for the description.
