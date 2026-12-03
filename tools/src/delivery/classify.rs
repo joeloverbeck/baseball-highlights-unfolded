@@ -290,31 +290,7 @@ pub fn classify_delivery(
     working_tree_dirty: bool,
     changed: &[String],
 ) -> Result<ImpactClassification> {
-    let mut trees = Trees::new(sources);
-
-    let mut roots: Vec<(String, Class)> = Vec::new();
-    for spec in &layout.targets {
-        let class = match &spec.target {
-            Target::Lib | Target::Bin(_) => Class::Game,
-            Target::ToolsLib => Class::Harness,
-            Target::Example(_) => Class::Example,
-            Target::Test(_) | Target::ToolsTest(_) => Class::Test,
-        };
-        roots.push((spec.root_file.clone(), class));
-    }
-    // Optional build scripts and tools binary entry point (#215).
-    for (extra, class) in [
-        ("build.rs", Class::Game),
-        ("tools/src/main.rs", Class::Harness),
-        ("tools/build.rs", Class::Harness),
-    ] {
-        if sources.current(extra)?.is_some() {
-            roots.push((extra.into(), class));
-        }
-    }
-    for (root, class) in roots {
-        trees.visit(&ModuleAt::root(&root), class)?;
-    }
+    let trees = workspace_trees(sources, layout)?;
 
     let mut native_reasons = Vec::new();
     let mut uncertain_reasons = Vec::new();
@@ -371,6 +347,42 @@ pub fn classify_delivery(
         embedded_files: trees.embedded,
         opaque_include_files,
     })
+}
+
+/// Check the build-time input audit for the documents considered by the reuse trial.
+pub(super) fn documentation_outside_native_inputs(
+    sources: &dyn Sources,
+    layout: &WorkspaceLayout,
+    paths: &[String],
+) -> Result<bool> {
+    let trees = workspace_trees(sources, layout)?;
+    Ok(trees.opaque.is_empty()
+        && trees.unparsed.is_empty()
+        && paths.iter().all(|path| !trees.embedded.contains_key(path)))
+}
+
+fn workspace_trees<'a>(sources: &'a dyn Sources, layout: &WorkspaceLayout) -> Result<Trees<'a>> {
+    let mut trees = Trees::new(sources);
+    for spec in &layout.targets {
+        let class = match &spec.target {
+            Target::Lib | Target::Bin(_) => Class::Game,
+            Target::ToolsLib => Class::Harness,
+            Target::Example(_) => Class::Example,
+            Target::Test(_) | Target::ToolsTest(_) => Class::Test,
+        };
+        trees.visit(&ModuleAt::root(&spec.root_file), class)?;
+    }
+    // Optional build scripts and tools binary entry point (#215).
+    for (extra, class) in [
+        ("build.rs", Class::Game),
+        ("tools/src/main.rs", Class::Harness),
+        ("tools/build.rs", Class::Harness),
+    ] {
+        if sources.current(extra)?.is_some() {
+            trees.visit(&ModuleAt::root(extra), class)?;
+        }
+    }
+    Ok(trees)
 }
 
 fn classify_changed_path(
