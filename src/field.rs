@@ -184,8 +184,12 @@ pub struct Diamond {
 }
 
 impl Diamond {
-    fn resolve(&mut self, threat: Threat) -> u16 {
-        self.resolve_hit(threat.hit, threat.batter, false, |_| {})
+    fn resolve(&mut self, threat: Threat) -> (u16, Vec<RunnerAdvance>) {
+        let mut advances = Vec::new();
+        let runs = self.resolve_hit(threat.hit, threat.batter, false, |advance| {
+            advances.push(advance);
+        });
+        (runs, advances)
     }
 
     fn resolve_hit(
@@ -284,15 +288,49 @@ pub struct FieldView {
     pub glove_pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runner_choice: Option<RunnerRemoval>,
+    /// Ordered per-box runner resolutions committed so far in this game.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolutions: Vec<PlayResolution>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RunnerAdvance {
     pub runner: Runner,
     /// One-based origin, or None for a batter.
     pub from_base: Option<usize>,
     /// One-based destination, or None when the runner scores.
     pub to_base: Option<usize>,
+}
+
+fn is_empty_removal(removed: &[Option<Runner>; 3]) -> bool {
+    removed.iter().all(Option::is_none)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResolutionKind {
+    Hit { threat: Threat },
+    ImmediateHit { card: Card, hit: Hit, clutch: bool },
+    RunnersRemoved { by: Seat, effect: RunnerRemoval },
+}
+
+/// One committed rules step on the field, carrying its monotonic game-local
+/// occurrence ID and exact ordered runner advances or removals.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PlayResolution {
+    /// One-based occurrence within this game, stable across seats for
+    /// presentation-only seeding without touching card RNG.
+    pub occurrence: u32,
+    /// The club whose diamond changed on this step.
+    pub seat: Seat,
+    pub kind: ResolutionKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub advances: Vec<RunnerAdvance>,
+    #[serde(default, skip_serializing_if = "is_empty_removal")]
+    pub removed: [Option<Runner>; 3],
+    pub runs: u16,
+    /// Resulting `[SF, NY]` diamonds immediately after this step.
+    pub diamonds: [Diamond; 2],
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -320,6 +358,8 @@ pub(crate) struct Field {
     playing_save: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     extra_pair: Option<[Card; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    resolutions: Vec<PlayResolution>,
 }
 
 impl Field {
@@ -338,6 +378,7 @@ impl Field {
             runner_choice: None,
             playing_save: false,
             extra_pair: None,
+            resolutions: Vec::new(),
         }
     }
 
@@ -360,6 +401,7 @@ impl Field {
             runner_choice: None,
             playing_save: false,
             extra_pair: None,
+            resolutions: Vec::new(),
         };
         if let Some(card) = runner {
             field.diamonds[Seat::SanFrancisco.index()].score = 1;
@@ -502,13 +544,23 @@ impl Field {
                 card,
                 speed: RunnerSpeed::of(player),
             };
-            let runs = self.diamonds[batting].resolve_hit(hit, runner, clutch, |_| {});
+            let mut advances = Vec::new();
+            let runs = self.diamonds[batting].resolve_hit(hit, runner, clutch, |advance| {
+                advances.push(advance);
+            });
             events.push(Event::ImmediateHit {
                 seat: self.acting,
                 card,
                 hit,
                 runs,
             });
+            self.record_resolution(
+                self.acting,
+                ResolutionKind::ImmediateHit { card, hit, clutch },
+                advances,
+                [None; 3],
+                runs,
+            );
         }
         self.resolve(events);
     }
@@ -564,6 +616,7 @@ impl Field {
             extra_pair: self.extra_pair,
             glove_pending: self.glove_pending,
             runner_choice: self.runner_choice,
+            resolutions: self.resolutions.clone(),
         }
     }
 
@@ -639,6 +692,16 @@ impl Field {
             effect,
             removed,
         });
+        self.record_resolution(
+            self.acting.opponent(),
+            ResolutionKind::RunnersRemoved {
+                by: self.acting,
+                effect,
+            },
+            Vec::new(),
+            removed,
+            0,
+        );
         self.runner_choice = None;
         self.resolve(events);
         Ok(())
@@ -684,16 +747,42 @@ impl Field {
         self.runs()
     }
 
+    fn record_resolution(
+        &mut self,
+        seat: Seat,
+        kind: ResolutionKind,
+        advances: Vec<RunnerAdvance>,
+        removed: [Option<Runner>; 3],
+        runs: u16,
+    ) {
+        let occurrence = self.resolutions.len() as u32 + 1;
+        self.resolutions.push(PlayResolution {
+            occurrence,
+            seat,
+            kind,
+            advances,
+            removed,
+            runs,
+            diamonds: self.diamonds,
+        });
+    }
+
     fn settle_threats(&mut self, events: &mut Vec<Event>) {
         let batting = self.acting.opponent();
-        let diamond = &mut self.diamonds[batting.index()];
-        for threat in self.threatened.drain(..) {
-            let runs = diamond.resolve(threat);
+        for threat in std::mem::take(&mut self.threatened) {
+            let (runs, advances) = self.diamonds[batting.index()].resolve(threat);
             events.push(Event::HitResolved {
                 seat: batting,
                 threat,
                 runs,
             });
+            self.record_resolution(
+                batting,
+                ResolutionKind::Hit { threat },
+                advances,
+                [None; 3],
+                runs,
+            );
         }
     }
 
@@ -708,14 +797,21 @@ impl Field {
                 self.acting = self.home.opponent();
                 self.extra_immediate(events);
             } else {
-                for threat in self.threatened.drain(..) {
+                for threat in std::mem::take(&mut self.threatened) {
                     let seat = if threat.target.card == cards[self.home.index()] {
                         self.home
                     } else {
                         self.home.opponent()
                     };
-                    let runs = self.diamonds[seat.index()].resolve(threat);
+                    let (runs, advances) = self.diamonds[seat.index()].resolve(threat);
                     events.push(Event::HitResolved { seat, threat, runs });
+                    self.record_resolution(
+                        seat,
+                        ResolutionKind::Hit { threat },
+                        advances,
+                        [None; 3],
+                        runs,
+                    );
                 }
             }
             return;

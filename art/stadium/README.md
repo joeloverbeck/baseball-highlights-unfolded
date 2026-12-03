@@ -8,11 +8,22 @@ The blockout follows the [approved measured plan](https://github.com/joeloverbec
 
 ## Export from Blender
 
-Run this from the repository root with Blender 5.3.0. The command writes the GLB the game embeds. The export contains the meshes and materials in the GLB buffer.
+Run these from the repository root with Blender 5.3.0. The commands write the GLBs the game embeds. Each export contains the meshes and materials in the GLB buffer.
 
 ```sh
 blender --background --factory-startup art/stadium/harbor-arcade.blend \
   --python-expr 'import bpy, pathlib; bpy.ops.export_scene.gltf(filepath=str(pathlib.Path("assets/stadium/harbor-arcade.glb").resolve()), export_format="GLB", export_yup=True, export_extras=True)'
+```
+
+### Turned runner pins
+
+[Editable Blender source](turned-pin.blend) · [Game GLB](../../assets/stadium/turned-pin.glb)
+
+`turned-pin.blend` holds four scenes in meters with each foot pivot at the origin (`Z = 0` in Blender, `Y = 0` in Bevy): `01_Slow` (`#E9E8E1` white, 1 pip), `02_Average` (`#0B8DB7` cyan-blue, 2 pips), `03_Fast` (`#C8212C` red, 3 pips), and `04_OpponentRim` (two-tone gold and dark-charcoal outer ownership collar legible against the white base). Pip clusters repeat every 90° around the lower foot (`-Y` faces home plate) so speed reads across the front-sector orbit.
+
+```sh
+blender --background --factory-startup art/stadium/turned-pin.blend \
+  --python-expr 'import bpy, pathlib; bpy.ops.export_scene.gltf(filepath=str(pathlib.Path("assets/stadium/turned-pin.glb").resolve()), export_format="GLB", export_yup=True, export_extras=True, use_active_scene=False)'
 ```
 
 ## Verification
@@ -22,3 +33,36 @@ Card-symbol help uses the approved beside-card placement. Escape closes the popu
 Run `cargo test --locked --bin baseball-highlights-unfolded harbor::tests` to load the actual GLB and exercise the missing-scene diagnostic. Run `scripts/native-stadium` for the two-seat opener and the desktop framing and hand checks. The native view is cropped to the field pane of the 1080 × 720 Expert match capture. The full private match frames stay in the smoke output directory.
 
 For camera changes, use the [focused close-zoom replay](../../README.md#repository-checks).
+
+## Threat shelves and Score discs
+
+[Editable Blender scene](threat-shelves.blend) · [Game GLB](../../assets/stadium/threat-shelves.glb)
+
+The Blender file holds modular scenes for the paired home-gate shelves (`Shelf1`–`Shelf3`), swallowtail club pennants (`PennantSF`, `PennantNY`), beveled Score discs (`Disc1B`, `Disc2B`, `Disc3B`, `DiscHR`, `DiscWalk`), focus ring (`DiscHighlight`), and repeated-box ordinal medallions (`Ordinal1`–`Ordinal3`). Export all scenes together with `use_active_scene=False`:
+
+```sh
+blender --background --factory-startup art/stadium/threat-shelves.blend \
+  --python-expr 'import bpy, pathlib; bpy.ops.export_scene.gltf(filepath=str(pathlib.Path("assets/stadium/threat-shelves.glb").resolve()), export_format="GLB", export_yup=True, export_extras=True, use_active_scene=False)'
+```
+
+Run `cargo test --locked --bin baseball-highlights-unfolded shelves::tests` to verify the embedded GLB scene table and missing-scene diagnostic.
+
+## Hit equipment (bat, glove, baseball and ground shadow)
+
+[Editable Blender scene](hit-equipment.blend) · [Game GLB](../../assets/stadium/hit-equipment.glb)
+
+`hit-equipment.blend` holds four scenes in Harbor Arcade meters matching the approved merged equipment reference:
+
+- `Ball`: proportionate ivory baseball (`0.85 m` radius, centered at origin) with paired medium red seams and chevron stitches.
+- `Bat`: matte graphite knob and grip (`BatGripPivot` at origin), single narrow brushed-brass collar at the grip end of the taper, and continuous pale honey-maple barrel along `+X` (`BatStrikeCenter` at `X = 8.40 m`, barrel tip at `X = 11.20 m`).
+- `Glove`: warm saddle-leather exterior, recessed dark pocket (`GlovePocketAnchor` at origin so pickup and return share one exact point), two open H-web windows, sparse tan laces, and graphite heel binding; open palm faces `-Y` in Blender (`+Z` in Bevy, toward home plate).
+- `Shadow`: soft two-ring translucent ground shadow disc sitting at `Z = 0` (`Y = 0` in Bevy).
+
+Export all four scenes together with `use_active_scene=False`:
+
+```sh
+blender --background --factory-startup art/stadium/hit-equipment.blend \
+  --python-expr 'import bpy, pathlib; bpy.ops.export_scene.gltf(filepath=str(pathlib.Path("assets/stadium/hit-equipment.glb").resolve()), export_format="GLB", export_yup=True, export_extras=True, use_active_scene=False)'
+```
+
+Run `cargo test --locked --bin baseball-highlights-unfolded equipment::tests` to verify the embedded GLB scene table and missing-scene diagnostic.

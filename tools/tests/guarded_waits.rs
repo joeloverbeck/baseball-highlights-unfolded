@@ -148,3 +148,30 @@ fn demo() {
 ";
     assert!(find_unguarded("sample.rs", good).is_empty());
 }
+
+#[test]
+fn route_waits_do_not_hand_roll_settled_closures_that_bypass_before_refusal() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("tools crate sits inside repo root");
+    let mut violations = Vec::new();
+    for relative in MIGRATED_ROUTES
+        .iter()
+        .copied()
+        .chain(std::iter::once("tools/src/glove.rs"))
+    {
+        let content = fs::read_to_string(root.join(relative))
+            .unwrap_or_else(|error| panic!("cannot read {relative}: {error}"));
+        for (index, raw) in content.lines().enumerate() {
+            let trimmed = raw.trim();
+            if !trimmed.starts_with("//") && trimmed.contains("Some(\"settled\")") {
+                violations.push(format!("{relative}:{}: {trimmed}", index + 1));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Hand-rolled Some(\"settled\") closures bypass before-frame refusal; use wait::capture_settled_within:\n{}",
+        violations.join("\n")
+    );
+}

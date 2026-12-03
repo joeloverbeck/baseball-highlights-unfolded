@@ -1137,10 +1137,10 @@ pub const SAVE_SOURCES: &[Part] = review!(|image| {
 /// `on-deck-help`: help paper beside the hovered On Deck source.
 pub const SAVE_ON_DECK_HELP: &[Part] =
     review!(|image| glove::study_pixel(image, 1700.0, 843.0) == Some(PAPER));
-/// The match-study rows of the Glove actions: Python's `action_y` on the Visitor
-/// Save's desk and on the first extra pair's.
-const SAVE_ACTION_ROW: u16 = 736;
-const EXTRA_ACTION_ROW: u16 = 803;
+/// The match-study row of the unified single Use Glove button on the Visitor Save
+/// and extra-inning desks.
+const SAVE_ACTION_ROW: u16 = 723;
+const EXTRA_ACTION_ROW: u16 = 723;
 
 /// Python's `selection_is(image, BOX or None, action_y=ROW)`, 0 for neither box.
 fn targets<const ROW: u16, const BOX: usize>(image: &RgbImage) -> bool {
@@ -1200,9 +1200,9 @@ const SAVE_GLOVE: GloveSteps = GloveSteps {
         ("glove-pending", SAVE_GLOVE_PENDING),
         ("glove-selected", SAVE_GLOVE_SELECTED),
     ],
-    floor: 745.0,
+    floor: 697.0,
     target: HitBox::BOTH[1],
-    confirm: (1702.0, 720.0),
+    confirm: (1722.0, 723.0),
     messages: ["Selecting a Save target changed the save", "Use Glove"],
 };
 
@@ -1211,9 +1211,9 @@ pub(super) const EXTRA_GLOVE: GloveSteps = GloveSteps {
         ("home-glove", EXTRA_GLOVE_PENDING),
         ("home-glove-selected", EXTRA_GLOVE_SELECTED),
     ],
-    floor: 779.0,
+    floor: 697.0,
     target: HitBox::BOTH[0],
-    confirm: (1310.0, EXTRA_ACTION_ROW as f64),
+    confirm: (1722.0, EXTRA_ACTION_ROW as f64),
     messages: [
         "Glove selection changed the save before confirmation",
         "the manager's settled extra-inning save",
@@ -1259,8 +1259,8 @@ impl GloveSteps {
 /// to match-study row `action_top`.
 pub fn check_save_projections(image: &RgbImage, action_top: f64) -> Result<()> {
     let size = image.dimensions();
-    for (number, offset) in [(1, 0.0), (2, 392.0)] {
-        let (edge_x, top) = design_point(size, 1130.0 + offset, 365.0);
+    for (number, offset) in [(1, 0.0), (2, 329.0)] {
+        let (edge_x, top) = design_point(size, 1252.0 + offset, 360.0);
         let (_, limit) = design_point(size, 0.0, action_top);
         let mut bottom = top - 1;
         for y in top..limit {
@@ -1272,8 +1272,8 @@ pub fn check_save_projections(image: &RgbImage, action_top: f64) -> Result<()> {
             bottom >= top,
             "Missing Glove projection card for box {number}"
         );
-        let (left, _) = design_point(size, 1137.0 + offset, 0.0);
-        let (right, _) = design_point(size, 1490.0 + offset, 0.0);
+        let (left, _) = design_point(size, 1252.0 + offset, 0.0);
+        let (right, _) = design_point(size, 1543.0 + offset, 0.0);
         // Pillow's `crop` refuses a box that ends above its start.
         ensure!(
             limit >= bottom + 2,

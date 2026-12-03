@@ -3,15 +3,18 @@ use super::{
     FIELD, HEADER, Prints, Session,
     controls::Interface,
     field,
-    harbor::{self, Park},
+    harbor::Park,
+    pins::{self, PinScenes, Pins},
+    play_motion,
+    shelves::{self, ShelfAssets, Shelves},
     shuffle,
 };
-use baseball_highlights_unfolded::{FieldView, RunnerSpeed};
+use baseball_highlights_unfolded::{FieldView, Observation, Seat};
 use bevy::{
     camera::{ScalingMode, Viewport},
     ecs::system::SystemParam,
     input::mouse::AccumulatedMouseScroll,
-    picking::{hover::HoverMap, pointer::PointerId},
+    picking::{hover::HoverMap, pointer::PointerId, prelude::Pickable},
     prelude::*,
     render::view::NoIndirectDrawing,
     window::PrimaryWindow,
@@ -31,15 +34,7 @@ pub(super) enum Backdrop {
     BuyRound,
 }
 
-#[derive(Resource)]
-pub struct Stock {
-    pawn: Handle<Mesh>,
-    pawn_colors: [Handle<StandardMaterial>; 3],
-    speed_mark: Handle<Mesh>,
-    speed_ink: [Handle<StandardMaterial>; 2],
-}
-
-#[derive(Component)]
+#[derive(Clone, Copy, Component)]
 pub struct Scene;
 
 fn printed(
@@ -73,10 +68,11 @@ pub fn setup(
             ..default()
         },
     ));
-    if let Park::Loading(scene) | Park::Ready(scene) = &*park {
+    if let Some(scene) = super::harbor::scene(&park) {
         commands.spawn((
             Backdrop::Harbor,
-            WorldAssetRoot(scene.clone()),
+            WorldAssetRoot(scene),
+            Pickable::IGNORE,
             Visibility::Hidden,
         ));
     }
@@ -85,6 +81,7 @@ pub fn setup(
         Mesh3d(meshes.add(Rectangle::from_size(Vec2::new(28., 8.)))),
         MeshMaterial3d(printed(&mut materials, prints.buy_park.clone())),
         Transform::from_xyz(0., -1.2, 0.).with_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
+        Pickable::IGNORE,
         Visibility::Hidden,
     ));
     commands.spawn((
@@ -94,19 +91,6 @@ pub fn setup(
         },
         Transform::from_xyz(1., 4., 3.).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    commands.insert_resource(Stock {
-        pawn: meshes.add(Cylinder::new(0.23, 0.14)),
-        pawn_colors: [
-            materials.add(Color::srgb(0.96, 0.92, 0.82)),
-            materials.add(Color::srgb(0.15, 0.43, 0.72)),
-            materials.add(Color::srgb(0.75, 0.19, 0.14)),
-        ],
-        speed_mark: meshes.add(Cuboid::new(0.033, 0.02, 0.16)),
-        speed_ink: [
-            materials.add(Color::srgb(0.11, 0.19, 0.19)),
-            materials.add(Color::srgb(0.97, 0.91, 0.78)),
-        ],
-    });
 }
 
 fn field_projection() -> Projection {
@@ -120,7 +104,10 @@ const FIELD_HOME_PITCH: f32 = 0.76;
 const FIELD_SHALLOW_PITCH: f32 = 0.57;
 const FIELD_HOME_DISTANCE: f32 = 198.;
 const FIELD_SHALLOW_CLOSE: f32 = 168.;
-const FIELD_STEEP_CLOSE: f32 = 191.;
+const FIELD_STEEP_CLOSE: f32 = 212.;
+const FIELD_YAW_LIMIT: f32 = 0.48;
+const FIELD_SHALLOW_YAW_PULLBACK: f32 = 38.;
+const FIELD_STEEP_YAW_PULLBACK: f32 = 24.;
 
 pub(super) fn field_orbit() -> Orbit {
     Orbit::new((Vec3::new(0., 0., -47.), FIELD_HOME_DISTANCE))
@@ -130,23 +117,31 @@ pub(super) fn field_orbit() -> Orbit {
             FIELD_SHALLOW_CLOSE..=244.,
         )
         .expect("Harbor Arcade pitch and zoom include Home")
-        .with_yaw_limits(-0.48..=0.48)
+        .with_yaw_limits(-FIELD_YAW_LIMIT..=FIELD_YAW_LIMIT)
         .expect("Harbor Arcade front sector includes Home")
 }
 
 fn field_camera_transform(mut pose: camera::Pose) -> Transform {
-    // Distribute the close zoom steps across the distance available at this tilt.
+    // Distribute the close zoom steps across the distance available at this tilt,
+    // and ease back slightly toward the yaw limits so the near home-gate threat shelf
+    // stays inside the viewport at every pitch and orbit extreme.
     let close_zoom = ((FIELD_HOME_DISTANCE - pose.distance)
         / (FIELD_HOME_DISTANCE - FIELD_SHALLOW_CLOSE))
         .clamp(0., 1.);
     let steepness = ((pose.pitch - FIELD_SHALLOW_PITCH) / (FIELD_HOME_PITCH - FIELD_SHALLOW_PITCH))
         .clamp(0., 1.);
-    pose.distance += close_zoom * steepness * (FIELD_STEEP_CLOSE - FIELD_SHALLOW_CLOSE);
+    let yaw_frac = (pose.yaw.abs() / FIELD_YAW_LIMIT).clamp(0., 1.);
+    let yaw_pullback = FIELD_SHALLOW_YAW_PULLBACK
+        + steepness * (FIELD_STEEP_YAW_PULLBACK - FIELD_SHALLOW_YAW_PULLBACK);
+    pose.distance += close_zoom * steepness * (FIELD_STEEP_CLOSE - FIELD_SHALLOW_CLOSE)
+        + yaw_pullback * yaw_frac;
 
-    // Recentre the silhouette as the additional close zoom enlarges the foreground.
+    // Recentre the silhouette as close zoom or steep yaw enlarges the near home-gate foreground.
     let mut transform = pose.transform();
     let down = transform.rotation * Vec3::NEG_Y;
-    transform.translation += down * (3.6 * close_zoom * (1. - steepness));
+    let shift =
+        3.6 * close_zoom * (1. - steepness) * (1. - 0.35 * yaw_frac) + 9.5 * steepness * yaw_frac;
+    transform.translation += down * shift;
     transform
 }
 
@@ -267,68 +262,68 @@ pub(super) fn viewport(
     camera.clear_color = ClearColorConfig::Custom(clear);
 }
 
-fn pawn(commands: &mut Commands, stock: &Stock, at: Vec3, speed: RunnerSpeed) {
-    const SCALE: f32 = 7.;
-    let bars = match speed {
-        RunnerSpeed::Slow => 1,
-        RunnerSpeed::Average => 2,
-        RunnerSpeed::Fast => 3,
-    };
-    commands
-        .spawn((
-            Scene,
-            Mesh3d(stock.pawn.clone()),
-            MeshMaterial3d(stock.pawn_colors[bars - 1].clone()),
-            Transform::from_translation(at + 0.12 * Vec3::Y + 0.07 * SCALE * Vec3::Y)
-                .with_scale(Vec3::splat(SCALE)),
-        ))
-        .with_children(|marker| {
-            for bar in 0..bars {
-                let x = (bar as f32 - (bars - 1) as f32 / 2.) * 0.08;
-                marker.spawn((
-                    Mesh3d(stock.speed_mark.clone()),
-                    MeshMaterial3d(stock.speed_ink[usize::from(bars > 1)].clone()),
-                    Transform::from_xyz(x, 0.075, 0.),
-                ));
+pub(super) fn ignore_backdrop_picking(
+    mut commands: Commands,
+    added: Query<Entity, Added<Mesh3d>>,
+    parents: Query<&ChildOf>,
+    backdrops: Query<(), With<Backdrop>>,
+) {
+    for entity in &added {
+        let mut cursor = Some(entity);
+        while let Some(node) = cursor {
+            if backdrops.contains(node) {
+                commands.entity(entity).insert(Pickable::IGNORE);
+                break;
             }
-        });
-}
-
-fn field_scene(commands: &mut Commands, stock: &Stock, view: &FieldView) {
-    for (base, at) in harbor::BASES.into_iter().enumerate() {
-        let [sf, ny] = view.diamonds.map(|diamond| diamond.bases[base]);
-        let separation = if sf.is_some() && ny.is_some() {
-            1.68
-        } else {
-            0.
-        };
-        for (runner, offset) in [(sf, -separation), (ny, separation)] {
-            if let Some(runner) = runner {
-                pawn(commands, stock, at + offset * Vec3::X, runner.speed);
-            }
+            cursor = parents.get(node).ok().map(ChildOf::parent);
         }
     }
-    for (index, threat) in view.threatened.iter().enumerate() {
-        let offset = (index as f32 - (view.threatened.len() - 1) as f32 / 2.) * 3.57;
-        pawn(
-            commands,
-            stock,
-            Vec3::new(offset, 0., 3.2),
-            threat.batter.speed,
-        );
+}
+
+fn field_scene(
+    commands: &mut Commands,
+    pin_scenes: Option<&PinScenes>,
+    assets: Option<&ShelfAssets>,
+    view: &Observation,
+    field: &FieldView,
+    viewer: Seat,
+    runners_moving: bool,
+) {
+    if !runners_moving {
+        if let Some(pin_scenes) = pin_scenes {
+            pins::spawn_runners(commands, pin_scenes, view, field, viewer, Scene);
+        }
+        shelves::spawn_shelves(commands, assets, view, field);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     mut commands: Commands,
     session: Res<Session>,
-    stock: Res<Stock>,
+    interface: Res<Interface>,
+    pins: Option<Res<Pins>>,
+    shelves: Option<Res<Shelves>>,
     shuffle: Option<Res<shuffle::Playback>>,
+    play_motion: Option<Res<play_motion::Playback>>,
+    board: Query<&field::Layout>,
     existing: Query<Entity, With<Scene>>,
-    mut shown: Local<Option<(u64, bool)>>,
+    mut shown: Local<Option<(u64, Seat, bool, bool, bool)>>,
 ) {
     let draw = shuffle.as_deref().and_then(shuffle::Playback::pending_draw);
-    let key = (session.game.revision(), draw.is_some());
+    let runners_moving = play_motion
+        .as_deref()
+        .is_some_and(play_motion::Playback::moving);
+    let shows_stadium = board
+        .single()
+        .map_or(true, |layout| layout.shows_stadium(&interface));
+    let key = (
+        session.game.revision(),
+        session.seat,
+        draw.is_some(),
+        shows_stadium,
+        runners_moving,
+    );
     if *shown == Some(key) {
         return;
     }
@@ -337,7 +332,26 @@ pub fn draw(
         commands.entity(entity).despawn();
     }
     *shown = Some(key);
+    if !shows_stadium {
+        return;
+    }
+    let pin_scenes = match pins.as_deref() {
+        Some(Pins::Ready(scenes)) => Some(scenes),
+        _ => None,
+    };
+    let assets = match shelves.as_deref() {
+        Some(Shelves::Ready(assets)) => Some(assets),
+        _ => None,
+    };
     if let Some(field) = draw.map(|draw| &draw.field).or(view.field.as_ref()) {
-        field_scene(&mut commands, &stock, field);
+        field_scene(
+            &mut commands,
+            pin_scenes,
+            assets,
+            &view,
+            field,
+            session.seat,
+            runners_moving,
+        );
     }
 }
