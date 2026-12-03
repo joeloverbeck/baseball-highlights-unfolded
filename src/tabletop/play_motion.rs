@@ -1753,6 +1753,7 @@ mod tests {
                     stage::draw,
                     draw,
                     animate,
+                    card_focus::interact,
                     pins::present_ticket,
                 )
                     .chain(),
@@ -3520,5 +3521,786 @@ mod tests {
         let mut reopen_app = setup_motion_app(reopened, Seat::SanFrancisco);
         step_app(&mut reopen_app, 0.01);
         assert!(!reopen_app.world().resource::<Playback>().moving());
+    }
+
+    fn seed_61_tied_regulation(path: &std::path::Path) -> Game {
+        let mut game = Game::open_game_one(path, Some(61)).unwrap();
+        let held = |game: &Game, seat: Seat, serial: u8| -> Card {
+            game.observe(seat).rosters[seat_index(seat)]
+                .hand
+                .as_ref()
+                .unwrap()
+                .iter()
+                .copied()
+                .find(|c| c.identity.serial() == serial)
+                .unwrap()
+        };
+        let sf_reserve = held(&game, Seat::SanFrancisco, 11);
+        game.submit(
+            game.observe(Seat::SanFrancisco)
+                .submission(Action::SetOnDeck { card: sf_reserve }),
+        )
+        .unwrap();
+        let ny_reserve = held(&game, Seat::NewYork, 50);
+        game.submit(
+            game.observe(Seat::NewYork)
+                .submission(Action::SetOnDeck { card: ny_reserve }),
+        )
+        .unwrap();
+        for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 51)] {
+            for (seat, serial) in [(Seat::SanFrancisco, sf), (Seat::NewYork, ny)] {
+                let card = held(&game, seat, serial);
+                game.submit(game.observe(seat).submission(Action::PlayCard { card }))
+                    .unwrap();
+                let view = game.observe(seat);
+                let action = match &view.decision {
+                    Some(Decision::Glove { targets }) => Action::CancelHit {
+                        target: targets[0].target,
+                    },
+                    Some(Decision::RemoveRunners { .. }) => {
+                        Action::RemoveRunners { bases: [false; 3] }
+                    }
+                    _ => continue,
+                };
+                game.submit(view.submission(action)).unwrap();
+            }
+        }
+        game
+    }
+
+    fn seed_61_pending_regulation_glove(path: &std::path::Path) -> Game {
+        // Real ordinary Game 1 (seed 61) where SF holds ST-005 (Glove) for NY's ST-054 (1B/1B)
+        // with runners already on base, private hands still held by both clubs, and NY's real
+        // next PlayCard decision waiting immediately after SF commits Glove.
+        let mut game = Game::open_game_one(path, Some(61)).unwrap();
+        let held = |game: &Game, seat: Seat, serial: u8| -> Card {
+            game.observe(seat).rosters[seat_index(seat)]
+                .hand
+                .as_ref()
+                .unwrap()
+                .iter()
+                .copied()
+                .find(|c| c.identity.serial() == serial)
+                .unwrap()
+        };
+        let sf_reserve = held(&game, Seat::SanFrancisco, 11);
+        game.submit(
+            game.observe(Seat::SanFrancisco)
+                .submission(Action::SetOnDeck { card: sf_reserve }),
+        )
+        .unwrap();
+        let ny_reserve = held(&game, Seat::NewYork, 50);
+        game.submit(
+            game.observe(Seat::NewYork)
+                .submission(Action::SetOnDeck { card: ny_reserve }),
+        )
+        .unwrap();
+        for (sf, ny) in [(3, 52), (2, 47), (10, 54)] {
+            for (seat, serial) in [(Seat::SanFrancisco, sf), (Seat::NewYork, ny)] {
+                let card = held(&game, seat, serial);
+                game.submit(game.observe(seat).submission(Action::PlayCard { card }))
+                    .unwrap();
+                let view = game.observe(seat);
+                let action = match &view.decision {
+                    Some(Decision::Glove { targets }) => Action::CancelHit {
+                        target: targets[0].target,
+                    },
+                    Some(Decision::RemoveRunners { .. }) => {
+                        Action::RemoveRunners { bases: [false; 3] }
+                    }
+                    _ => continue,
+                };
+                game.submit(view.submission(action)).unwrap();
+            }
+        }
+        // SF plays ST-005 (Glove) against NY's ST-054 (two threatened singles).
+        let sf_glove = held(&game, Seat::SanFrancisco, 5);
+        game.submit(
+            game.observe(Seat::SanFrancisco)
+                .submission(Action::PlayCard { card: sf_glove }),
+        )
+        .unwrap();
+        assert!(matches!(
+            game.observe(Seat::SanFrancisco).decision,
+            Some(Decision::Glove { ref targets }) if targets.len() == 2
+        ));
+        game
+    }
+
+    fn settled_shelves(app: &mut App) -> Vec<(Seat, HitBox)> {
+        let mut out: Vec<_> = app
+            .world_mut()
+            .query::<&shelves::ThreatDisc>()
+            .iter(app.world())
+            .map(|disc| (disc.slot.seat, disc.slot.threat.target))
+            .collect();
+        out.sort_by_key(|(seat, hit_box)| {
+            (
+                seat_index(*seat),
+                hit_box.card.identity.serial(),
+                hit_box.number,
+            )
+        });
+        out
+    }
+
+    fn pin_rim_flags(app: &mut App) -> Vec<(Seat, u8, bool)> {
+        let mut out = Vec::new();
+        let world = app.world_mut();
+        let mut q = world.query::<(Entity, &RunnerPin)>();
+        let pins: Vec<(Entity, Seat, u8)> = q
+            .iter(world)
+            .map(|(entity, pin)| (entity, pin.seat, pin.base))
+            .collect();
+        for (entity, seat, base) in pins {
+            let has_rim = world.get::<Children>(entity).is_some_and(|children| {
+                children
+                    .iter()
+                    .any(|child| world.get::<OpponentRim>(child).is_some())
+            });
+            out.push((seat, base, has_rim));
+        }
+        out.sort_by_key(|(seat, base, _)| (seat_index(*seat), *base));
+        out
+    }
+
+    #[test]
+    fn integrated_match_glove_playback_skip_at_contact_mid_relay_interruption_and_reopen_match_from_both_seats()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let base_path = dir.path().join("pre-glove.json");
+        let base_game = seed_61_pending_regulation_glove(&base_path);
+        let pre_glove_bytes = std::fs::read(&base_path).unwrap();
+
+        // Confirm local Glove preview leaves live board, save file, and opponent seat untouched.
+        let sf_before = base_game.observe(Seat::SanFrancisco);
+        let ny_before = base_game.observe(Seat::NewYork);
+        assert!(sf_before.rosters[0].hand.is_some());
+        assert!(sf_before.rosters[1].hand.is_none());
+        assert!(ny_before.rosters[0].hand.is_none());
+        assert!(ny_before.rosters[1].hand.is_some());
+        let Some(Decision::Glove { targets }) = &sf_before.decision else {
+            panic!("Expected real regulation Glove decision");
+        };
+        let cancel_target = targets[0].target;
+
+        let preview_path = dir.path().join("preview.json");
+        std::fs::write(&preview_path, &pre_glove_bytes).unwrap();
+        let mut sf_preview_app = setup_motion_app(
+            Game::open_game_one(&preview_path, Some(61)).unwrap(),
+            Seat::SanFrancisco,
+        );
+        let mut ny_preview_app = setup_motion_app(
+            Game::open_game_one(&preview_path, Some(61)).unwrap(),
+            Seat::NewYork,
+        );
+        let pins_before = settled_pins(&mut sf_preview_app);
+        let glove_focus_target =
+            card_focus::Target::new(&sf_before, card_focus::Source::GloveBox(cancel_target));
+        sf_preview_app
+            .world_mut()
+            .resource_mut::<Interface>()
+            .inspect(controls::Selection::Glove(glove_focus_target));
+        step_app(&mut sf_preview_app, 0.05);
+        step_app(&mut ny_preview_app, 0.05);
+        assert_eq!(
+            sf_preview_app.world().resource::<Interface>().glove_target,
+            Some(glove_focus_target),
+            "Local Glove preview must arm the choosing seat's local target"
+        );
+        assert_eq!(
+            std::fs::read(&preview_path).unwrap(),
+            pre_glove_bytes,
+            "Local Glove preview must never mutate the committed save"
+        );
+        assert_eq!(
+            settled_pins(&mut sf_preview_app),
+            pins_before,
+            "Local Glove preview must keep live stadium pins untouched"
+        );
+        assert_eq!(
+            ny_preview_app
+                .world()
+                .resource::<Session>()
+                .game
+                .observe(Seat::NewYork),
+            ny_before,
+            "Local Glove preview must leave opponent observation untouched"
+        );
+        assert!(
+            ny_preview_app
+                .world()
+                .resource::<Interface>()
+                .glove_target
+                .is_none()
+                && ny_preview_app
+                    .world()
+                    .resource::<Interface>()
+                    .selection
+                    .is_none(),
+            "Local Glove preview must stay private to the choosing seat"
+        );
+
+        // From the exact same committed Glove action, compare:
+        //   (a) uninterrupted playback,
+        //   (b) Skip at contact (~0.60 s),
+        //   (c) Skip mid-relay (during active Throw leg), and
+        //   (d) same-build reopen,
+        // verifying ordered advances, score, bases, private hands, legal actions, exact next
+        // decision, settled pins (with seat-relative opponent rims), and settled shelves from BOTH seats.
+        for seat in [Seat::SanFrancisco, Seat::NewYork] {
+            let run_path = dir
+                .path()
+                .join(format!("uninterrupted-{}.json", seat_index(seat)));
+            std::fs::write(&run_path, &pre_glove_bytes).unwrap();
+            let mut app = setup_motion_app(Game::open_game_one(&run_path, Some(61)).unwrap(), seat);
+            {
+                let mut writer = Game::open_game_one(&run_path, Some(61)).unwrap();
+                let sf = writer.observe(Seat::SanFrancisco);
+                writer
+                    .submit(sf.submission(Action::CancelHit {
+                        target: cancel_target,
+                    }))
+                    .unwrap();
+            }
+            app.world_mut()
+                .resource_mut::<Session>()
+                .game
+                .refresh()
+                .unwrap();
+            step_app(&mut app, 0.016);
+            assert!(
+                app.world().resource::<Playback>().moving(),
+                "Committed Glove resolution with surviving single must animate on {seat:?}"
+            );
+            let route = app
+                .world()
+                .resource::<Playback>()
+                .current_route()
+                .expect("Surviving single must carry a planned HitRoute")
+                .clone();
+            let throw_leg = route
+                .legs
+                .iter()
+                .find(|leg| leg.kind == hit_route::LegKind::Throw)
+                .expect("Surviving single must include a return throw leg");
+            let mid_relay_secs = throw_leg.start_time + throw_leg.duration * 0.5;
+
+            // (a) Uninterrupted playback to completion.
+            for _ in 0..80 {
+                if !app.world().resource::<Playback>().moving() {
+                    break;
+                }
+                step_app(&mut app, 0.1);
+            }
+            assert!(!app.world().resource::<Playback>().moving());
+            assert_eq!(
+                app.world_mut()
+                    .query::<&AnimatedPin>()
+                    .iter(app.world())
+                    .count(),
+                0
+            );
+            assert_eq!(
+                app.world_mut()
+                    .query::<&AnimatedProp>()
+                    .iter(app.world())
+                    .count(),
+                0
+            );
+            let expected_obs = app.world().resource::<Session>().game.observe(seat);
+            let expected_pins = settled_pins(&mut app);
+            let expected_rims = pin_rim_flags(&mut app);
+            let expected_shelves = settled_shelves(&mut app);
+            let expected_save = std::fs::read(&run_path).unwrap();
+
+            // Verify legitimate private information and exact next decision per seat.
+            assert_eq!(expected_obs.acting_manager, Some(Seat::NewYork));
+            match seat {
+                Seat::SanFrancisco => {
+                    assert!(expected_obs.rosters[0].hand.is_some());
+                    assert!(
+                        expected_obs.rosters[1].hand.is_none(),
+                        "SF must never observe NY's private hand"
+                    );
+                    assert!(expected_obs.decision.is_none());
+                }
+                Seat::NewYork => {
+                    assert!(
+                        expected_obs.rosters[0].hand.is_none(),
+                        "NY must never observe SF's private hand"
+                    );
+                    assert!(expected_obs.rosters[1].hand.is_some());
+                    assert!(matches!(
+                        expected_obs.decision,
+                        Some(Decision::PlayCard { ref hand, .. }) if !hand.is_empty()
+                    ));
+                }
+            }
+            // Verify opponent rim is strictly seat-relative on every settled pin.
+            for &(pin_seat, _, has_rim) in &expected_rims {
+                assert_eq!(
+                    has_rim,
+                    pin_seat != seat,
+                    "Opponent rim must mark only the viewing seat's opponent"
+                );
+            }
+
+            // (b) Skip at contact (~0.60 s) and (c) Skip mid-relay.
+            for (label, skip_at_secs) in [
+                ("skip-contact", hit_route::CONTACT_SECS),
+                ("skip-relay", mid_relay_secs),
+            ] {
+                let skip_path = dir
+                    .path()
+                    .join(format!("{label}-{}.json", seat_index(seat)));
+                std::fs::write(&skip_path, &pre_glove_bytes).unwrap();
+                let mut skip_app =
+                    setup_motion_app(Game::open_game_one(&skip_path, Some(61)).unwrap(), seat);
+                {
+                    let mut writer = Game::open_game_one(&skip_path, Some(61)).unwrap();
+                    let sf = writer.observe(Seat::SanFrancisco);
+                    writer
+                        .submit(sf.submission(Action::CancelHit {
+                            target: cancel_target,
+                        }))
+                        .unwrap();
+                }
+                skip_app
+                    .world_mut()
+                    .resource_mut::<Session>()
+                    .game
+                    .refresh()
+                    .unwrap();
+                step_app(&mut skip_app, 0.016);
+                step_app(&mut skip_app, skip_at_secs);
+                assert!(
+                    skip_app.world().resource::<Playback>().moving(),
+                    "{label} ({skip_at_secs:.2}s) must still be in motion before Space skip on {seat:?}"
+                );
+                skip_app
+                    .world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .press(KeyCode::Space);
+                step_app(&mut skip_app, 0.016);
+                skip_app
+                    .world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .release(KeyCode::Space);
+                assert!(!skip_app.world().resource::<Playback>().moving());
+                assert_eq!(
+                    skip_app
+                        .world_mut()
+                        .query::<&AnimatedProp>()
+                        .iter(skip_app.world())
+                        .count(),
+                    0
+                );
+                assert_eq!(
+                    skip_app.world().resource::<Session>().game.observe(seat),
+                    expected_obs,
+                    "{label} must land on exact same observation/advances/score/bases/decision on {seat:?}"
+                );
+                assert_eq!(settled_pins(&mut skip_app), expected_pins);
+                assert_eq!(pin_rim_flags(&mut skip_app), expected_rims);
+                assert_eq!(settled_shelves(&mut skip_app), expected_shelves);
+                assert_eq!(std::fs::read(&skip_path).unwrap(), expected_save);
+            }
+
+            // (d) Same-build reopen.
+            let mut reopen_app =
+                setup_motion_app(Game::open_game_one(&run_path, Some(61)).unwrap(), seat);
+            assert!(!reopen_app.world().resource::<Playback>().moving());
+            assert_eq!(
+                reopen_app.world().resource::<Session>().game.observe(seat),
+                expected_obs
+            );
+            assert_eq!(settled_pins(&mut reopen_app), expected_pins);
+            assert_eq!(pin_rim_flags(&mut reopen_app), expected_rims);
+            assert_eq!(settled_shelves(&mut reopen_app), expected_shelves);
+        }
+
+        // (e) Another real play arriving during motion from BOTH seats.
+        let interrupt_path = dir.path().join("interrupt-mid-motion.json");
+        std::fs::write(&interrupt_path, &pre_glove_bytes).unwrap();
+        let mut sf_app = setup_motion_app(
+            Game::open_game_one(&interrupt_path, Some(61)).unwrap(),
+            Seat::SanFrancisco,
+        );
+        let mut ny_app = setup_motion_app(
+            Game::open_game_one(&interrupt_path, Some(61)).unwrap(),
+            Seat::NewYork,
+        );
+        // Play A: SF commits Glove cancellation -> surviving single enters motion on BOTH seats.
+        {
+            let mut writer = Game::open_game_one(&interrupt_path, Some(61)).unwrap();
+            let sf = writer.observe(Seat::SanFrancisco);
+            writer
+                .submit(sf.submission(Action::CancelHit {
+                    target: cancel_target,
+                }))
+                .unwrap();
+        }
+        for app in [&mut sf_app, &mut ny_app] {
+            app.world_mut()
+                .resource_mut::<Session>()
+                .game
+                .refresh()
+                .unwrap();
+            step_app(app, 0.016);
+            step_app(app, 0.45);
+            assert!(app.world().resource::<Playback>().moving());
+        }
+        // Play B: WHILE Play A is still in motion, NY commits its real next PlayCard!
+        {
+            let mut writer = Game::open_game_one(&interrupt_path, Some(61)).unwrap();
+            let ny = writer.observe(Seat::NewYork);
+            let Some(Decision::PlayCard { hand, .. }) = &ny.decision else {
+                panic!("Expected NY next real PlayCard decision");
+            };
+            let ny_card = hand[0].card;
+            writer
+                .submit(ny.submission(Action::PlayCard { card: ny_card }))
+                .unwrap();
+        }
+        for (seat, app) in [
+            (Seat::SanFrancisco, &mut sf_app),
+            (Seat::NewYork, &mut ny_app),
+        ] {
+            app.world_mut()
+                .resource_mut::<Session>()
+                .game
+                .refresh()
+                .unwrap();
+            step_app(app, 0.016);
+            for _ in 0..120 {
+                if !app.world().resource::<Playback>().moving() {
+                    break;
+                }
+                step_app(app, 0.1);
+            }
+            assert!(!app.world().resource::<Playback>().moving());
+            let mut reopen_app = setup_motion_app(
+                Game::open_game_one(&interrupt_path, Some(61)).unwrap(),
+                seat,
+            );
+            assert_eq!(
+                app.world().resource::<Session>().game.observe(seat),
+                reopen_app.world().resource::<Session>().game.observe(seat),
+                "Mid-motion second play must match reopen identically on {seat:?}"
+            );
+            assert_eq!(settled_pins(app), settled_pins(&mut reopen_app));
+            assert_eq!(pin_rim_flags(app), pin_rim_flags(&mut reopen_app));
+            assert_eq!(settled_shelves(app), settled_shelves(&mut reopen_app));
+        }
+    }
+
+    #[test]
+    fn integrated_edge_cases_crowded_base_repeated_boxes_blocked_runner_scorers_sealed_extra_and_cancelled_hit()
+     {
+        use baseball_highlights_unfolded::PinchHitSource;
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Crowded base (seed 61 tied regulation: SF and NY share 1B, 2B, and 3B!)
+        //    Verify offset footprints, seat-relative opponent rim, and independent Scorekeeper tickets.
+        let crowded_path = dir.path().join("crowded.json");
+        let mut tied = seed_61_tied_regulation(&crowded_path);
+        let tied_field = tied.observe(Seat::SanFrancisco).field.unwrap();
+        assert!(
+            (0..3).all(|b| {
+                tied_field.diamonds[0].bases[b].is_some()
+                    && tied_field.diamonds[1].bases[b].is_some()
+            }),
+            "Seed 61 tied regulation must crowd all three bases with both clubs"
+        );
+        for viewer in [Seat::SanFrancisco, Seat::NewYork] {
+            let mut app = setup_motion_app(
+                Game::open_game_one(&crowded_path, Some(61)).unwrap(),
+                viewer,
+            );
+            let pins = settled_pins(&mut app);
+            assert_eq!(
+                pins.len(),
+                6,
+                "All 6 runners across 3 shared bases must spawn"
+            );
+            let rims = pin_rim_flags(&mut app);
+            for base in 0_u8..3 {
+                let sf_pin = pins
+                    .iter()
+                    .find(|p| p.0 == Seat::SanFrancisco && p.1 == base)
+                    .unwrap();
+                let ny_pin = pins
+                    .iter()
+                    .find(|p| p.0 == Seat::NewYork && p.1 == base)
+                    .unwrap();
+                assert!(
+                    sf_pin.3.x < ny_pin.3.x && (ny_pin.3.x - sf_pin.3.x) > 2.0,
+                    "Shared base {base} must offset SF and NY footprints clearly"
+                );
+                let sf_rim = rims
+                    .iter()
+                    .find(|r| r.0 == Seat::SanFrancisco && r.1 == base)
+                    .unwrap()
+                    .2;
+                let ny_rim = rims
+                    .iter()
+                    .find(|r| r.0 == Seat::NewYork && r.1 == base)
+                    .unwrap()
+                    .2;
+                assert_eq!(sf_rim, viewer != Seat::SanFrancisco);
+                assert_eq!(ny_rim, viewer != Seat::NewYork);
+            }
+            // Independent Scorekeeper tickets on shared 2B for SF and NY pins.
+            let view = app.world().resource::<Session>().game.observe(viewer);
+            for club in [Seat::SanFrancisco, Seat::NewYork] {
+                let runner =
+                    view.field.as_ref().unwrap().diamonds[seat_index(club)].bases[1].unwrap();
+                let region = card_focus::Region {
+                    target: card_focus::Target::new(
+                        &view,
+                        card_focus::Source::RunnerPin(club, 1, runner.card),
+                    ),
+                    part: card_focus::Part::Face,
+                };
+                app.world_mut()
+                    .resource_mut::<card_focus::Interaction>()
+                    .focus_accessible(region);
+                step_app(&mut app, 0.05);
+                let tickets: Vec<(Seat, u8, Card, bool)> = app
+                    .world_mut()
+                    .query::<&ScorekeeperTicket>()
+                    .iter(app.world())
+                    .map(|t| (t.seat, t.base, t.card, t.shared_base))
+                    .collect();
+                assert_eq!(
+                    tickets,
+                    vec![(club, 1, runner.card, true)],
+                    "Focusing {club:?}'s pin on shared 2B from {viewer:?}'s seat must open its own Scorekeeper ticket"
+                );
+            }
+        }
+
+        // 2. Extra-inning sealed wait (zero shelf/threat disclosure) and joint reveal.
+        let save_view = tied.observe(Seat::SanFrancisco);
+        tied.submit(save_view.submission(Action::DeclineVisitorSave))
+            .unwrap();
+        let ny_view = tied.observe(Seat::NewYork);
+        let ny_card = ny_view.rosters[1]
+            .hand
+            .as_ref()
+            .unwrap()
+            .iter()
+            .copied()
+            .find(|c| c.identity.serial() == 59)
+            .unwrap();
+        tied.submit(ny_view.submission(Action::PinchHit {
+            card: ny_card,
+            source: PinchHitSource::OnDeck,
+        }))
+        .unwrap();
+        for seat in [Seat::SanFrancisco, Seat::NewYork] {
+            let obs = tied.observe(seat);
+            assert_eq!(obs.extra_commitments, Some([false, true]));
+            let field = obs.field.as_ref().unwrap();
+            assert!(field.extra_pair.is_none());
+            assert!(
+                shelves::queues(field).is_empty(),
+                "Sealed wait must disclose zero threat shelves or discs to {seat:?}"
+            );
+        }
+        // SF seals ST-009 (1B/1B) -> joint reveal!
+        let sf_view = tied.observe(Seat::SanFrancisco);
+        let sf_card = sf_view.rosters[0]
+            .hand
+            .as_ref()
+            .unwrap()
+            .iter()
+            .copied()
+            .find(|c| c.identity.serial() == 9)
+            .unwrap();
+        tied.submit(sf_view.submission(Action::PlayCard { card: sf_card }))
+            .unwrap();
+        for seat in [Seat::SanFrancisco, Seat::NewYork] {
+            let obs = tied.observe(seat);
+            let field = obs.field.as_ref().unwrap();
+            assert!(field.extra_pair.is_some());
+            let queues = shelves::queues(field);
+            assert_eq!(queues.len(), 1);
+            assert_eq!(queues[0].seat, Seat::SanFrancisco);
+            assert_eq!(queues[0].discs.len(), 2);
+            assert!(queues[0].discs.iter().all(|d| d.repeated));
+        }
+        // When both revealed cards threaten hits at joint reveal, both club shelves appear
+        // simultaneously on their stable sides with an open home channel between them.
+        let mut two_shelf_reveal = tied.observe(Seat::SanFrancisco).field.unwrap();
+        let ny_homer_card = Card {
+            identity: "ST-059".parse().unwrap(),
+            instance: 202,
+        };
+        let sf_revealed_card = two_shelf_reveal.extra_pair.unwrap()[0];
+        two_shelf_reveal.extra_pair = Some([sf_revealed_card, ny_homer_card]);
+        two_shelf_reveal.threatened.push(Threat {
+            target: HitBox {
+                card: ny_homer_card,
+                number: 1,
+            },
+            hit: Hit::HomeRun,
+            batter: Runner {
+                card: ny_homer_card,
+                speed: RunnerSpeed::Average,
+            },
+        });
+        let both_queues = shelves::queues(&two_shelf_reveal);
+        assert_eq!(both_queues.len(), 2);
+        assert_eq!(both_queues[0].seat, Seat::SanFrancisco);
+        assert_eq!(both_queues[1].seat, Seat::NewYork);
+        assert!(both_queues[0].left_x + both_queues[0].width <= -9.0);
+        assert!(both_queues[1].left_x >= 9.0);
+
+        // 3. Repeated boxes (Wiffle 3 singles: #1/#2/#3 ordinals, cancelled box #2 produces
+        //    zero swing/ball/batter, surviving boxes #1 and #3 take distinct routes).
+        let wiffle_path = dir.path().join("wiffle.json");
+        let wiffle_game = Game::open_glove_review(&wiffle_path, GloveReview::Rulebook).unwrap();
+        let wiffle_before = wiffle_game.observe(Seat::SanFrancisco);
+        let wiffle_shelves = shelves::queues(wiffle_before.field.as_ref().unwrap());
+        assert_eq!(wiffle_shelves.len(), 1);
+        assert_eq!(wiffle_shelves[0].discs.len(), 3);
+        assert!(wiffle_shelves[0].discs.iter().all(|d| d.repeated));
+        assert_eq!(
+            wiffle_shelves[0]
+                .discs
+                .iter()
+                .map(|d| d.threat.target.number)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        let mut wiffle_app = setup_motion_app(wiffle_game, Seat::SanFrancisco);
+        {
+            let mut writer = Game::open_glove_review(&wiffle_path, GloveReview::Rulebook).unwrap();
+            let sf = writer.observe(Seat::SanFrancisco);
+            let Some(Decision::Glove { targets }) = &sf.decision else {
+                panic!("Expected Wiffle 3-target Glove");
+            };
+            assert_eq!(targets.len(), 3);
+            writer
+                .submit(sf.submission(Action::CancelHit {
+                    target: targets[1].target, // Cancel box #2!
+                }))
+                .unwrap();
+        }
+        wiffle_app
+            .world_mut()
+            .resource_mut::<Session>()
+            .game
+            .refresh()
+            .unwrap();
+        step_app(&mut wiffle_app, 0.016);
+        {
+            let pb = wiffle_app.world().resource::<Playback>();
+            let seq = pb
+                .sequence
+                .as_ref()
+                .expect("Two surviving boxes must animate");
+            assert_eq!(
+                seq.beats.len(),
+                2,
+                "Cancelled box #2 must produce zero beat, pitch, bat swing, ball flight, or batter"
+            );
+            let box_numbers: Vec<u8> = seq
+                .beats
+                .iter()
+                .map(|b| match b.resolution.kind {
+                    ResolutionKind::Hit { threat } => threat.target.number,
+                    other => panic!("Expected Hit beat, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(box_numbers, vec![1, 3]);
+            let route1 = seq.beats[0].route.as_ref().unwrap();
+            let route3 = seq.beats[1].route.as_ref().unwrap();
+            assert_ne!(
+                route1, route3,
+                "Repeated equal single boxes #1 and #3 should sample distinct routes"
+            );
+        }
+
+        // 4. Cancelled lone hit produces ZERO pitch, bat swing, ball flight, or batter runner.
+        let lone_path = dir.path().join("lone.json");
+        let mut lone = Game::open_glove_review(&lone_path, GloveReview::Lone).unwrap();
+        let lone_field = lone.observe(Seat::SanFrancisco).field.unwrap();
+        assert!(
+            lone_field.resolutions.is_empty(),
+            "Auto-cancelled lone hit must record zero resolved hits or runner advances"
+        );
+        assert_eq!(lone_field.diamonds[1].bases, [None; 3]);
+        let _ = &mut lone;
+
+        // 5. Blocked trailing runner (non-passing invariant) + several scorers on one play.
+        let slow_lead = make_runner("ST-001", 1, RunnerSpeed::Slow);
+        let fast_trail = make_runner("FA-063", 2, RunnerSpeed::Fast);
+        let avg_batter = make_runner("FA-067", 3, RunnerSpeed::Average);
+        let mut before_block = [Diamond::default(); 2];
+        before_block[0].bases = [Some(fast_trail), Some(slow_lead), None];
+        let mut after_block = [Diamond::default(); 2];
+        after_block[0].score = 2;
+        after_block[0].bases = [None, Some(avg_batter), None];
+        let multi_scorer = PlayResolution {
+            occurrence: 10,
+            seat: Seat::SanFrancisco,
+            kind: ResolutionKind::Hit {
+                threat: Threat {
+                    target: HitBox {
+                        card: avg_batter.card,
+                        number: 1,
+                    },
+                    hit: Hit::Double,
+                    batter: avg_batter,
+                },
+            },
+            advances: vec![
+                RunnerAdvance {
+                    runner: slow_lead,
+                    from_base: Some(2),
+                    to_base: None,
+                },
+                RunnerAdvance {
+                    runner: fast_trail,
+                    from_base: Some(1),
+                    to_base: None,
+                },
+                RunnerAdvance {
+                    runner: avg_batter,
+                    from_base: None,
+                    to_base: Some(2),
+                },
+            ],
+            removed: [None; 3],
+            runs: 2,
+            diamonds: after_block,
+        };
+        let beats = plan_beats(1, before_block, &[multi_scorer]);
+        assert_eq!(beats.len(), 1);
+        let beat = &beats[0];
+        assert_eq!(beat.runners.len(), 3);
+        let mut t = 0.0_f32;
+        while t <= beat.duration + 0.02 {
+            let lead_s = beat.runner_station(0, t);
+            let trail_s = beat.runner_station(1, t);
+            let bat_s = beat.runner_station(2, t);
+            assert!(
+                trail_s <= lead_s - MIN_RUNNER_SEPARATION + 1e-3 || lead_s >= 4.0 - 1e-3,
+                "Fast trailing runner ({trail_s:.3}) must never pass Slow lead runner ({lead_s:.3}) at t={t:.2}"
+            );
+            assert!(
+                bat_s <= trail_s - MIN_RUNNER_SEPARATION + 1e-3 || trail_s >= 4.0 - 1e-3,
+                "Batter ({bat_s:.3}) must never pass trailing runner ({trail_s:.3}) at t={t:.2}"
+            );
+            t += 0.02;
+        }
+        assert!(
+            beat.runners[0].finish_time < beat.runners[1].finish_time,
+            "Lead scorer must clear home strictly before trailing scorer"
+        );
     }
 }

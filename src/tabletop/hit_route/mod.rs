@@ -871,4 +871,327 @@ mod tests {
             "Mild repeat avoidance should suppress consecutive (family, sector) repeats, got {repeats}/1000"
         );
     }
+
+    #[test]
+    fn all_twenty_two_families_nine_sectors_landmarks_fixed_replay_and_zero_card_rng_drift() {
+        use baseball_highlights_unfolded::{Action, Decision, Game};
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let make_resolution = |occurrence: u32, hit: Hit, speed: RunnerSpeed| -> PlayResolution {
+            let batter = Runner {
+                card: Card {
+                    identity: "FA-067".parse().unwrap(),
+                    instance: 1,
+                },
+                speed,
+            };
+            let to_base = match hit {
+                Hit::Single | Hit::Walk => Some(1),
+                Hit::Double => Some(2),
+                Hit::Triple => Some(3),
+                Hit::HomeRun => None,
+            };
+            let mut after = [Diamond::default(); 2];
+            if let Some(base) = to_base {
+                after[0].bases[base - 1] = Some(batter);
+            } else {
+                after[0].score = 1;
+            }
+            PlayResolution {
+                occurrence,
+                seat: Seat::SanFrancisco,
+                kind: ResolutionKind::Hit {
+                    threat: Threat {
+                        target: HitBox {
+                            card: batter.card,
+                            number: ((occurrence - 1) % 3) as u8 + 1,
+                        },
+                        hit,
+                        batter,
+                    },
+                },
+                advances: vec![RunnerAdvance {
+                    runner: batter,
+                    from_base: None,
+                    to_base,
+                }],
+                removed: [None; 3],
+                runs: u16::from(hit == Hit::HomeRun),
+                diamonds: after,
+            }
+        };
+
+        let expected_families: [(Hit, RunnerSpeed, &[&str]); 4] = [
+            (
+                Hit::Single,
+                RunnerSpeed::Average,
+                &[
+                    "Grounder through a hole",
+                    "Bunt down a line",
+                    "Infield chopper",
+                    "Soft flare",
+                    "Clean outfield liner",
+                    "Long single",
+                ],
+            ),
+            (
+                Hit::Double,
+                RunnerSpeed::Average,
+                &[
+                    "Drive through a gap",
+                    "Grounder down the line",
+                    "Bounce into the seats",
+                    "Off the wall",
+                    "Liner over an outfielder",
+                    "Pop falls untouched",
+                ],
+            ),
+            (
+                Hit::Triple,
+                RunnerSpeed::Average,
+                &[
+                    "Long chase in the alley",
+                    "Drive past a diving glove",
+                    "Corner carom",
+                    "Grounder to the corner",
+                ],
+            ),
+            (
+                Hit::HomeRun,
+                RunnerSpeed::Fast,
+                &[
+                    "Drive over the fence",
+                    "High fly into the seats",
+                    "Just over the wall",
+                    "Deep drive beyond the seats",
+                    "Off the foul pole",
+                    "Inside the park",
+                ],
+            ),
+        ];
+
+        let before = [Diamond::default(); 2];
+        let mut all_families: BTreeSet<&'static str> = BTreeSet::new();
+        let mut hit_lf_pole = false;
+        let mut hit_rf_pole = false;
+        let mut saw_shallow_contact = false;
+        let mut saw_short_wall_clearance = false;
+        let mut saw_deep_pocket = false;
+
+        for (hit, speed, expected) in expected_families {
+            let mut family_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+            let mut sectors = [false; 9];
+            let mut prev: Option<PreviousRoute> = None;
+
+            for occ in 1_u32..=4_000 {
+                let res = make_resolution(occ, hit, speed);
+                let ctx = RouteContext {
+                    game_number: 2,
+                    resolution: &res,
+                    before_diamonds: &before,
+                    after_diamonds: &res.diamonds,
+                };
+                let route = plan_route_with_previous(ctx, prev)
+                    .unwrap_or_else(|| panic!("{hit:?} occurrence {occ} must plan a route"));
+
+                // Fixed-seed replay determinism: identical occurrence + prior produces identical route.
+                if occ <= 25 {
+                    let replay = plan_route_with_previous(ctx, prev).expect("deterministic replay");
+                    assert_eq!(route, replay, "{hit:?} occ {occ} must replay identically");
+                }
+
+                // Core geometric & timing invariants across all 16,000 sampled routes.
+                assert!((route.contact_time - CONTACT_SECS).abs() < 1e-6);
+                assert!(route.bearing_deg >= -45.01 && route.bearing_deg <= 45.01);
+                assert!(!route.legs.is_empty());
+                assert!(route.end_time.is_finite() && route.end_time > route.contact_time);
+                for leg in &route.legs {
+                    assert!(leg.start.is_finite() && leg.end.is_finite());
+                    assert!(leg.duration > 0.0 && leg.lift_m.is_finite());
+                }
+
+                // Verify bat sweep aligns with outgoing bearing on sampled routes.
+                if occ <= 40 {
+                    let bat_prev = route.sample_bat(route.contact_time - 0.008);
+                    let bat_next = route.sample_bat(route.contact_time + 0.008);
+                    let vel = Vec3::new(
+                        bat_next.strike_point.x - bat_prev.strike_point.x,
+                        0.0,
+                        bat_next.strike_point.z - bat_prev.strike_point.z,
+                    )
+                    .normalize();
+                    assert!(
+                        vel.dot(geometry::bearing_dir(route.bearing_deg)) > 0.99 && vel.z < 0.0,
+                        "{hit:?} ({}) bearing {} bat sweep diverged",
+                        route.family,
+                        route.bearing_deg
+                    );
+                }
+
+                *family_counts.entry(route.family).or_default() += 1;
+                all_families.insert(route.family);
+                sectors[PreviousRoute::bearing_sector(route.bearing_deg)] = true;
+
+                // Landmark checks.
+                if route.family == "Off the foul pole" {
+                    let first_end = route.legs[0].end;
+                    let pole_z_ft = first_end.y / geometry::FEET_TO_METERS;
+                    assert!(
+                        pole_z_ft > geometry::WALL_CAP_FT && pole_z_ft <= geometry::POLE_HEIGHT_FT,
+                        "Pole strike height {pole_z_ft} ft must sit between wall cap and pole top"
+                    );
+                    if route.bearing_deg <= -44.5 {
+                        hit_lf_pole = true;
+                    }
+                    if route.bearing_deg >= 44.5 {
+                        hit_rf_pole = true;
+                    }
+                }
+                if hit == Hit::Single && route.family == "Bunt down a line" {
+                    let first_end = route.legs[0].end;
+                    let dist_ft = first_end.x.hypot(first_end.z) / geometry::FEET_TO_METERS;
+                    if dist_ft < 65.0
+                        && let Some(pickup) = route.pickup_pocket
+                        && pickup.x.hypot(pickup.z) / geometry::FEET_TO_METERS < 115.0
+                    {
+                        saw_shallow_contact = true;
+                    }
+                }
+                if route.family == "Just over the wall" {
+                    let wall_cross = route.legs[0].end;
+                    let cross_z_ft = wall_cross.y / geometry::FEET_TO_METERS;
+                    let clear_ft = cross_z_ft - geometry::WALL_CAP_FT;
+                    assert!(
+                        (0.5..=4.1).contains(&clear_ft),
+                        "Just over the wall clearance {clear_ft} ft out of short-clearance range"
+                    );
+                    let (fade_start, fade_end) = route
+                        .fence_fade
+                        .expect("Just over the wall must fade only after crossing the wall");
+                    assert!(fade_start > route.legs[0].end_time() && fade_end > fade_start);
+                    saw_short_wall_clearance = true;
+                }
+                if (hit == Hit::Triple || route.family == "Inside the park")
+                    && (10.0..=18.0).contains(&route.bearing_deg)
+                    && let Some(pickup) = route.pickup_pocket
+                    && pickup.x.hypot(pickup.z) / geometry::FEET_TO_METERS >= 360.0
+                {
+                    saw_deep_pocket = true;
+                }
+
+                prev = Some(PreviousRoute::from_route(&route));
+            }
+
+            for &name in expected {
+                assert!(
+                    family_counts.get(name).copied().unwrap_or(0) > 0,
+                    "{hit:?} never sampled eligible family `{name}` in 4,000 draws: {family_counts:?}"
+                );
+            }
+            assert_eq!(
+                family_counts.len(),
+                expected.len(),
+                "{hit:?} sampled unexpected family set: {family_counts:?}"
+            );
+            assert!(
+                sectors.iter().all(|&covered| covered),
+                "{hit:?} missed at least one 10-degree bearing sector: {sectors:?}"
+            );
+        }
+
+        assert_eq!(
+            all_families.len(),
+            22,
+            "Combined sweep must exercise all 22 eligible hit families, got {}",
+            all_families.len()
+        );
+        assert!(hit_lf_pole, "Sweep must exercise LF foul pole (-45 deg)");
+        assert!(hit_rf_pole, "Sweep must exercise RF foul pole (+45 deg)");
+        assert!(
+            saw_shallow_contact,
+            "Sweep must exercise shallow single contact and 1B pickup"
+        );
+        assert!(
+            saw_short_wall_clearance,
+            "Sweep must exercise short wall clearance (Just over the wall)"
+        );
+        assert!(
+            saw_deep_pocket,
+            "Sweep must exercise deep +14 deg right-center pocket retrieval"
+        );
+
+        // Zero card-RNG drift: running presentation hit-route planning on every committed
+        // resolution produces byte-for-byte identical saves and drawn hands as skipping all routes.
+        let dir = tempfile::tempdir().unwrap();
+        let play_path = dir.path().join("play-route.json");
+        let skip_path = dir.path().join("skip-route.json");
+        let mut play_game = Game::open_game_one(&play_path, Some(7)).unwrap();
+        std::fs::copy(&play_path, &skip_path).unwrap();
+        let mut skip_game = Game::open_game_one(&skip_path, Some(7)).unwrap();
+        for seat in [Seat::SanFrancisco, Seat::NewYork] {
+            play_game
+                .submit(play_game.observe(seat).submission(Action::KeepSix))
+                .unwrap();
+            skip_game
+                .submit(skip_game.observe(seat).submission(Action::KeepSix))
+                .unwrap();
+        }
+        let mut seen = 0_usize;
+        let mut prev_route = None;
+        for _ in 0..8 {
+            let Some(acting) = play_game.observe(Seat::SanFrancisco).acting_manager else {
+                break;
+            };
+            let play_obs = play_game.observe(acting);
+            let skip_obs = skip_game.observe(acting);
+            assert_eq!(play_obs, skip_obs);
+            let action = match &play_obs.decision {
+                Some(Decision::PlayCard { hand, .. }) => Action::PlayCard { card: hand[0].card },
+                Some(Decision::Glove { targets }) => Action::CancelHit {
+                    target: targets[0].target,
+                },
+                Some(Decision::RemoveRunners { .. }) => Action::RemoveRunners { bases: [false; 3] },
+                _ => break,
+            };
+            let before_d = play_obs
+                .field
+                .as_ref()
+                .map_or([Diamond::default(); 2], |f| f.diamonds);
+            play_game.submit(play_obs.submission(action)).unwrap();
+            skip_game.submit(skip_obs.submission(action)).unwrap();
+
+            // Plan presentation routes only on `play_game`, never on `skip_game`.
+            let after_obs = play_game.observe(acting);
+            if let Some(field) = &after_obs.field {
+                let mut cur = before_d;
+                for step in &field.resolutions[seen..] {
+                    if let Some(route) = plan_route_with_previous(
+                        RouteContext {
+                            game_number: 1,
+                            resolution: step,
+                            before_diamonds: &cur,
+                            after_diamonds: &step.diamonds,
+                        },
+                        prev_route,
+                    ) {
+                        prev_route = Some(PreviousRoute::from_route(&route));
+                    }
+                    cur = step.diamonds;
+                }
+                seen = field.resolutions.len();
+            }
+        }
+        assert!(
+            seen > 0,
+            "Real Game 1 sequence must resolve at least one hit"
+        );
+        assert_eq!(
+            std::fs::read(&play_path).unwrap(),
+            std::fs::read(&skip_path).unwrap(),
+            "Presentation hit-route sampling must leave authoritative card RNG and save byte-for-byte identical"
+        );
+        for seat in [Seat::SanFrancisco, Seat::NewYork] {
+            assert_eq!(play_game.observe(seat), skip_game.observe(seat));
+        }
+    }
 }

@@ -114,6 +114,10 @@ fn viewport(frame: &RgbImage) -> Option<Bounds> {
 }
 
 fn outline(frame: &RgbImage) -> Option<Bounds> {
+    outline_above(frame, frame.height())
+}
+
+fn outline_above(frame: &RgbImage, max_y: u32) -> Option<Bounds> {
     let mut bounds = Bounds {
         left: frame.width(),
         top: frame.height(),
@@ -121,7 +125,7 @@ fn outline(frame: &RgbImage) -> Option<Bounds> {
         bottom: 0,
     };
     for (x, y, pixel) in frame.enumerate_pixels() {
-        if !clear(pixel, 8) {
+        if y < max_y && !clear(pixel, 8) {
             bounds.left = bounds.left.min(x);
             bounds.top = bounds.top.min(y);
             bounds.right = bounds.right.max(x + 1);
@@ -142,12 +146,13 @@ impl View<'_> {
         self.desktop.frame(self.size)
     }
 
-    fn capture(&self, name: &str, park: Bounds) -> Result<Bounds> {
+    fn capture(&self, name: &str, park: Bounds) -> Result<(Bounds, i64)> {
         pause(Duration::from_millis(400))?;
         let frame = park.crop(&self.frame()?);
         let path = self.evidence.join(format!("{name}.png"));
         frame.save(&path)?;
         let shape = outline(&frame).ok_or_else(|| anyhow!("No stadium outline"))?;
+        let upper = outline_above(&frame, frame.height() / 2).unwrap_or(shape);
         let margins = [
             shape.left,
             shape.top,
@@ -169,7 +174,7 @@ impl View<'_> {
                 path.display()
             );
         }
-        Ok(shape)
+        Ok((shape, i64::from(upper.left + upper.right)))
     }
 }
 
@@ -202,7 +207,7 @@ fn closest(keys: &[&str]) -> Result<()> {
     close_zoom()
 }
 
-fn check_view(view: &View<'_>) -> Result<()> {
+fn check_view(view: &View<'_>, centered: bool) -> Result<()> {
     let window = view.desktop.window.to_string();
     view.desktop.resize(view.size)?;
     home()?;
@@ -223,18 +228,17 @@ fn check_view(view: &View<'_>) -> Result<()> {
     let x = ((park.left + park.right) / 2).to_string();
     let y = ((park.top + park.bottom) / 2).to_string();
     xdotool(&["mousemove", "--window", &window, &x, &y])?;
-    let initial = view.capture("home", park)?;
+    let (initial, _) = view.capture("home", park)?;
     let check_limit = |pitch, label, must_center| -> Result<Bounds> {
         closest(&[pitch])?;
-        let centered = view.capture(label, park)?;
+        let (centered_bounds, centered_x) = view.capture(label, park)?;
         if must_center {
-            check_center(park, centered, view.evidence)?;
+            check_center(park, centered_bounds, view.evidence)?;
         }
         for (key, suffix, direction) in [("Right", "left", -1), ("Left", "right", 1)] {
             closest(&[pitch, key])?;
-            let bounds = view.capture(&format!("{label}-{suffix}"), park)?;
-            let shift =
-                i64::from(bounds.left + bounds.right) - i64::from(centered.left + centered.right);
+            let (bounds, orbited_x) = view.capture(&format!("{label}-{suffix}"), park)?;
+            let shift = orbited_x - centered_x;
             if direction * shift * 100 < i64::from(park.width()) * 7 {
                 bail!(
                     "The {suffix} orbit must move the {label} framing. See {}",
@@ -245,9 +249,9 @@ fn check_view(view: &View<'_>) -> Result<()> {
                 check_center(park, bounds, view.evidence)?;
             }
         }
-        Ok(centered)
+        Ok(centered_bounds)
     };
-    let shallow = check_limit("Down", "shallow", true)?;
+    let shallow = check_limit("Down", "shallow", centered)?;
     let steep = check_limit("Up", "steep", false)?;
     if shallow.width() * 100 < initial.width() * 110 || steep.width() * 100 > shallow.width() * 95 {
         bail!(
@@ -267,7 +271,7 @@ fn check_view(view: &View<'_>) -> Result<()> {
         } else {
             hold(&[key])?;
         }
-        let actual = view.capture(label, park)?;
+        let (actual, _) = view.capture(label, park)?;
         let max_edge_shift = [
             actual.left.abs_diff(expected.left),
             actual.top.abs_diff(expected.top),
@@ -335,9 +339,13 @@ fn review(executable: &Executable, assets: Option<&Path>) -> Result<()> {
         .ok_or_else(|| anyhow!("The Visitor must have an opening hand"))?
         .card;
     game.submit(visitor.submission(Action::PlayCard { card }))?;
-    for (label, save, sizes) in [
-        ("on-deck", opening, &[COMPACT, WIDE][..]),
-        ("regulation", regulation, &[COMPACT, WIDE][..]),
+    // On Deck has no home-gate threat shelf, so the park outline stays vertically
+    // centered at shallow close zoom. In regulation the active SF shelf sits outside
+    // the home gate (#82), so check_view verifies edge clearance on the full park+shelf
+    // silhouette across every orbit and pitch limit without requiring vertical symmetry.
+    for (label, save, sizes, centered) in [
+        ("on-deck", opening, &[COMPACT, WIDE][..], true),
+        ("regulation", regulation, &[COMPACT, WIDE][..], false),
     ] {
         let before = fs::read(&save)?;
         let log = evidence.join(format!("{label}.log"));
@@ -350,11 +358,14 @@ fn review(executable: &Executable, assets: Option<&Path>) -> Result<()> {
         for &size in sizes {
             let directory = evidence.join(format!("{label}-{}x{}", size.0, size.1));
             fs::create_dir(&directory)?;
-            check_view(&View {
-                desktop: &desktop,
-                size,
-                evidence: &directory,
-            })?;
+            check_view(
+                &View {
+                    desktop: &desktop,
+                    size,
+                    evidence: &directory,
+                },
+                centered,
+            )?;
         }
         if fs::read(&save)? != before {
             bail!("Camera controls changed the {label} save");

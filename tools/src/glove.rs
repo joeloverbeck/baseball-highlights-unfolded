@@ -45,6 +45,9 @@ const LIVE_FACES: Study = (0.0, 758.0, 1073.0, 1040.0);
 /// The paired home-gate shelves band, where a Glove preview highlights the matching
 /// 3D Score disc.
 const SHELVES: Study = (39.0, 635.0, 1073.0, 758.0);
+/// The left home-gate threat shelf band, where SF's post-Glove threat appears once
+/// base-running playback settles.
+const SF_SHELF: Study = (180.0, 645.0, 440.0, 745.0);
 /// The park, which must not move while the Glove resolves.
 pub const PARK: Study = (42.0, 158.0, 1070.0, 440.0);
 
@@ -182,7 +185,11 @@ fn focus_moved<const BOX: u8>(image: &RgbImage) -> bool {
 }
 
 fn resolved<const BOX: u8>(image: &RgbImage) -> bool {
-    harbor(image) && no_choices(image) && !pawn_at(image, 2) && pawn_at(image, 1) == (BOX == 2)
+    harbor(image)
+        && no_choices(image)
+        && study_pixel(image, 977.0, 130.0) != Some(GOLD)
+        && !pawn_at(image, 2)
+        && pawn_at(image, 1) == (BOX == 2)
 }
 
 /// The parts every regulation desk capture waits for before its own `ready`, as
@@ -853,14 +860,36 @@ impl Branch<'_> {
             "A repeated native click changed the save"
         );
         let stadium = stadium::geometry(size).park;
-        let resolved = crate::wait::capture_settled_within(
-            &resolved_path,
-            stadium,
-            RESOLVED[target.index()],
-            Some(&before_commit),
-            TIMEOUT,
-            || sf.frame(size),
-        )?;
+        let sf_shelf = study(size, SF_SHELF);
+        let settled_parts: Vec<crate::checks::Part> =
+            RESOLVED[target.index()].iter().copied().collect();
+        let resolved = {
+            let mut previous: Option<RgbImage> = None;
+            let (left, top, right, bottom) = stadium;
+            crate::wait::capture_until(
+                &resolved_path,
+                Some(&before_commit),
+                false,
+                TIMEOUT,
+                || sf.frame(size),
+                |image| {
+                    if same_within(&opening, image, sf_shelf) {
+                        previous = None;
+                        return Some("sf threat shelf");
+                    }
+                    let slice =
+                        image::imageops::crop_imm(image, left, top, right - left, bottom - top)
+                            .to_image();
+                    let steady = previous.as_ref() == Some(&slice);
+                    previous = Some(slice);
+                    if steady {
+                        crate::checks::first_failure(&settled_parts, image)
+                    } else {
+                        Some("settled")
+                    }
+                },
+            )?
+        };
         ensure!(
             same_within(&opening, &resolved, study(size, PARK)),
             "The native stadium moved while resolving the Glove"
