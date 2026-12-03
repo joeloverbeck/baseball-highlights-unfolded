@@ -43,7 +43,8 @@ impl Fixture {
                             .push(std::mem::replace(&mut club.hand[slot], player));
                     }
                     let club = &mut position.clubs[team];
-                    club.arrange_opening(Action::SetOnDeck { card: club.hand[3] })
+                    let mut random = super::recycle_stream(None, seed);
+                    club.arrange_opening(Action::SetOnDeck { card: club.hand[3] }, &mut random)
                         .unwrap();
                 }
             }
