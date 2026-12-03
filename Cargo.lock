@@ -5066,7 +5066,7 @@ dependencies = [
 [[package]]
 name = "unfolded-assets"
 version = "0.1.0"
-source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=0f142c914eab52446b35f7c96865642874cf152b#0f142c914eab52446b35f7c96865642874cf152b"
+source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=1097ea652f9cad37673cc8cf960e57417902c856#1097ea652f9cad37673cc8cf960e57417902c856"
 dependencies = [
  "image",
  "rustix 1.1.6",
@@ -5076,7 +5076,7 @@ dependencies = [
 [[package]]
 name = "unfolded-dev-tools"
 version = "0.1.0"
-source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=0f142c914eab52446b35f7c96865642874cf152b#0f142c914eab52446b35f7c96865642874cf152b"
+source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=1097ea652f9cad37673cc8cf960e57417902c856#1097ea652f9cad37673cc8cf960e57417902c856"
 dependencies = [
  "anyhow",
  "clap",
@@ -5093,17 +5093,17 @@ dependencies = [
 [[package]]
 name = "unfolded-hover"
 version = "0.1.0"
-source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=0f142c914eab52446b35f7c96865642874cf152b#0f142c914eab52446b35f7c96865642874cf152b"
+source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=1097ea652f9cad37673cc8cf960e57417902c856#1097ea652f9cad37673cc8cf960e57417902c856"
 
 [[package]]
 name = "unfolded-random"
 version = "0.1.0"
-source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=0f142c914eab52446b35f7c96865642874cf152b#0f142c914eab52446b35f7c96865642874cf152b"
+source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=1097ea652f9cad37673cc8cf960e57417902c856#1097ea652f9cad37673cc8cf960e57417902c856"
 
 [[package]]
 name = "unfolded-record-replacement"
 version = "0.1.0"
-source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=0f142c914eab52446b35f7c96865642874cf152b#0f142c914eab52446b35f7c96865642874cf152b"
+source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=1097ea652f9cad37673cc8cf960e57417902c856#1097ea652f9cad37673cc8cf960e57417902c856"
 dependencies = [
  "serde",
  "serde_json",
@@ -5114,7 +5114,7 @@ dependencies = [
 [[package]]
 name = "unfolded-seat-client"
 version = "0.1.0"
-source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=0f142c914eab52446b35f7c96865642874cf152b#0f142c914eab52446b35f7c96865642874cf152b"
+source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=1097ea652f9cad37673cc8cf960e57417902c856#1097ea652f9cad37673cc8cf960e57417902c856"
 dependencies = [
  "anyhow",
  "libc",
@@ -5126,7 +5126,7 @@ dependencies = [
 [[package]]
 name = "unfolded-seat-protocol"
 version = "0.1.0"
-source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=0f142c914eab52446b35f7c96865642874cf152b#0f142c914eab52446b35f7c96865642874cf152b"
+source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=1097ea652f9cad37673cc8cf960e57417902c856#1097ea652f9cad37673cc8cf960e57417902c856"
 dependencies = [
  "serde",
  "serde_json",
@@ -5135,7 +5135,7 @@ dependencies = [
 [[package]]
 name = "unfolded-tabletop"
 version = "0.1.0"
-source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=0f142c914eab52446b35f7c96865642874cf152b#0f142c914eab52446b35f7c96865642874cf152b"
+source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=1097ea652f9cad37673cc8cf960e57417902c856#1097ea652f9cad37673cc8cf960e57417902c856"
 dependencies = [
  "bevy",
  "image",
@@ -5452,7 +5452,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.1"
-source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=0f142c914eab52446b35f7c96865642874cf152b#0f142c914eab52446b35f7c96865642874cf152b"
+source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=1097ea652f9cad37673cc8cf960e57417902c856#1097ea652f9cad37673cc8cf960e57417902c856"
 dependencies = [
  "android_system_properties",
  "arrayvec",
