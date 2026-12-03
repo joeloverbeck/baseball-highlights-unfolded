@@ -5,7 +5,7 @@ use super::{
 };
 use crate::tabletop::{
     equipment::{BALL_RADIUS_M, GLOVE_POCKET_Y_M},
-    play_motion,
+    play_motion::BatterFinish,
 };
 use baseball_highlights_unfolded::{RunnerSpeed, Seat};
 use bevy::prelude::Vec3;
@@ -211,7 +211,7 @@ fn plan_off_the_foul_pole(rng: &mut PresentationRng) -> HitRoute {
 /// completes the full 4-base circuit without being slowed/blocked by a Slow
 /// lead runner or heavy bases-loaded traffic. Returns `Some(batter_finish_secs)`
 /// when eligible, or `None` to fall back to an over-the-fence/pole homer.
-fn inside_the_park_eligible(ctx: RouteContext<'_>) -> Option<f32> {
+fn inside_the_park_eligible(ctx: RouteContext<'_>, finish: Option<BatterFinish>) -> Option<f32> {
     let batter_adv = ctx
         .resolution
         .advances
@@ -233,15 +233,14 @@ fn inside_the_park_eligible(ctx: RouteContext<'_>) -> Option<f32> {
     {
         return None;
     }
-    let (actual_finish, unblocked_finish) =
-        play_motion::batter_finish_secs(&ctx.resolution.advances, CONTACT_SECS)?;
-    if actual_finish > unblocked_finish + 1e-3 {
+    let finish = finish?;
+    if finish.actual > finish.unblocked + 1e-3 {
         return None;
     }
-    if actual_finish - CONTACT_SECS > MAX_INSIDE_PARK_CIRCUIT_SECS {
+    if finish.actual - CONTACT_SECS > MAX_INSIDE_PARK_CIRCUIT_SECS {
         return None;
     }
-    Some(actual_finish)
+    Some(finish.actual)
 }
 
 fn plan_inside_the_park(rng: &mut PresentationRng, batter_finish_secs: f32) -> HitRoute {
@@ -471,8 +470,12 @@ fn plan_inside_the_park(rng: &mut PresentationRng, batter_finish_secs: f32) -> H
     }
 }
 
-pub(super) fn plan(ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<HitRoute> {
-    let inside_finish = inside_the_park_eligible(ctx);
+pub(super) fn plan(
+    ctx: RouteContext<'_>,
+    batter: Option<BatterFinish>,
+    rng: &mut PresentationRng,
+) -> Option<HitRoute> {
+    let inside_finish = inside_the_park_eligible(ctx, batter);
     let inside_weight = if inside_finish.is_some() { 1.0 } else { 0.0 };
     let route = match rng.weighted_index(&[62.0, 24.0, 9.0, 2.0, 2.0, inside_weight]) {
         0 => plan_over_the_fence(rng, OverFenceKind::Over),

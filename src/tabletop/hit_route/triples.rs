@@ -4,11 +4,11 @@
 //! (outfielder -> cutoff -> third base), and batter-speed timing fit.
 use super::{
     BallLeg, CONTACT_SECS, GloveAppearance, HitRoute, LegKind, POCKET_HOLD_SECS, PresentationRng,
-    RouteContext, geometry,
+    geometry,
 };
 use crate::tabletop::{
     equipment::{BALL_RADIUS_M, GLOVE_POCKET_Y_M},
-    play_motion,
+    play_motion::{BatterFinish, base_duration},
 };
 use baseball_highlights_unfolded::RunnerSpeed;
 use bevy::prelude::Vec3;
@@ -84,7 +84,7 @@ fn clamp_inside_wall(raw: Vec3, wall_margin_ft: f32, y_m: f32) -> Vec3 {
 /// carom, or corner grounder with legal post-base foul roll) -> outfielder pickup &
 /// brief pocket occlusion -> cutoff/relay throw & brief pocket occlusion -> relay
 /// throw to third base fitted to actual batter speed and committed advances.
-pub(super) fn plan(ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<HitRoute> {
+pub(super) fn plan(batter: Option<BatterFinish>, rng: &mut PresentationRng) -> Option<HitRoute> {
     let weights = FAMILIES.map(|f| f.weight);
     let family = FAMILIES[rng.weighted_index(&weights)];
 
@@ -264,14 +264,10 @@ pub(super) fn plan(ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<H
     let throw2_lift = rng.range(1.2, 2.8);
 
     // Fit total chase + pickup + relay timing to actual batter arrival at 3B.
-    let batter_arrive = play_motion::batter_finish_secs(&ctx.resolution.advances, CONTACT_SECS)
-        .map_or_else(
-            || {
-                let speed = ctx.batter().map_or(RunnerSpeed::Average, |b| b.speed);
-                CONTACT_SECS + 3.0 * play_motion::base_duration(speed)
-            },
-            |(actual_finish, _)| actual_finish,
-        );
+    let batter_arrive = batter.map_or(
+        CONTACT_SECS + 3.0 * base_duration(RunnerSpeed::Average),
+        |finish| finish.actual,
+    );
     let target_third_catch =
         batter_arrive + rng.range(RELAY_MARGIN_MIN_SECS, RELAY_MARGIN_MAX_SECS);
     let relay_total = 2.0 * POCKET_HOLD_SECS + throw1_dur + throw2_dur;
@@ -473,7 +469,9 @@ pub(super) fn plan(ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<H
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tabletop::hit_route::{LegKind, POCKET_HOLD_SECS, geometry, plan_route};
+    use crate::tabletop::hit_route::{
+        LegKind, POCKET_HOLD_SECS, RouteContext, geometry, plan_route,
+    };
     use crate::tabletop::play_motion;
     use baseball_highlights_unfolded::{
         Card, Diamond, Hit, HitBox, PlayResolution, ResolutionKind, Runner, RunnerAdvance,
@@ -1019,6 +1017,12 @@ mod tests {
                     .iter()
                     .rfind(|l| l.kind == LegKind::Throw)
                     .expect("relay throw present");
+                if case_idx == 3 && occ == 1 {
+                    let unblocked = batter_track.start_time + batter_track.natural_duration;
+                    assert!((unblocked - 3.2600).abs() < 1e-4);
+                    assert!((batter_track.finish_time - 3.4451).abs() < 1e-4);
+                    assert!((final_throw.end_time() - 3.9534).abs() < 1e-4);
+                }
                 assert!(
                     final_throw.end_time() > batter_track.finish_time + 0.05,
                     "case {case_idx} occ {occ} ({}): relay {:.3} s beat actual batter finish {:.3} s",
