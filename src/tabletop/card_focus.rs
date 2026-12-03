@@ -355,14 +355,18 @@ pub(super) fn interact(
             }
             KeyCode::Escape => {
                 // Escape closes visible help first, as on the hand; with
-                // nothing shown it closes the opening desk's inspection (#104).
-                if opening_desk
-                    && interaction.hover.visible().is_none()
-                    && ui.selection.take().is_some()
-                {
-                    interaction.hover.dismiss();
-                    interaction.focus = None;
-                    return;
+                // nothing shown it closes the opening desk's inspection (#104)
+                // or clears a local Glove preview without touching the live board.
+                if interaction.hover.visible().is_none() {
+                    if opening_desk && ui.selection.take().is_some() {
+                        interaction.hover.dismiss();
+                        interaction.focus = None;
+                        return;
+                    }
+                    if ui.glove_target.take().is_some() {
+                        interaction.hover.dismiss();
+                        return;
+                    }
                 }
                 escape = true;
                 if let Some(focus) = &mut interaction.focus

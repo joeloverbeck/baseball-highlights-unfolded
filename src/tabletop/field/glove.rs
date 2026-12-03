@@ -9,10 +9,16 @@ use crate::tabletop::{
 };
 use baseball_highlights_unfolded::{
     Action, Card, Event, FieldView, GameOneEnd, GlovePreview, Hit, Observation, Player,
-    RunnerAdvance, Seat,
+    RunnerAdvance, RunnerSpeed, Seat,
 };
-use bevy::{picking::prelude::Pickable, prelude::*};
+use bevy::{
+    asset::RenderAssetUsages,
+    picking::prelude::Pickable,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use unfolded_tabletop::seat::Name;
 
 const CARD_LEFT: [f32; 2] = [61., 897.];
@@ -23,6 +29,376 @@ const FRAME: Color = Color::srgb_u8(81, 107, 101);
 const FOCUS: Color = Color::srgb_u8(255, 242, 205);
 const FACE_KEYS: [&str; 2] = ["inspect-glove-batter", "inspect-glove-defender"];
 const HELP_KEYS: [&str; 2] = ["glove-batter-help", "glove-defender-help"];
+
+pub(super) const OUTCOMES_TOP: f32 = 347.;
+const HEADING_LEFT: f32 = 1124.;
+const HEADING_WIDTH: f32 = 108.;
+const TICKETS_LEFT: f32 = 1240.;
+const TICKETS_RIGHT: f32 = 1884.;
+const TICKET_HEIGHT: f32 = 336.;
+const TICKET_BORDER: f32 = 3.;
+const TICKET_TOP_PAD: f32 = 10.;
+const ROW_CANCEL_H: f32 = 56.;
+const ROW_SURVIVES_H: f32 = 48.;
+const ROW_SCORE_H: f32 = 44.;
+const ROW_BASES_H: f32 = 132.;
+const ROW_RULE_H: f32 = 1.;
+const DIAMOND_W: f32 = 128.;
+const DIAMOND_H: f32 = 124.;
+const DIAMOND_SUPERSAMPLE: u32 = 2;
+const CHECKMARK_SIZE: f32 = 22.;
+const CHECKMARK_PAD_X: f32 = 8.;
+const CHECKMARK_PAD_Y: f32 = 7.;
+const USE_GLOVE_LEFT: f32 = 1560.;
+const USE_GLOVE_TOP: f32 = 699.;
+const USE_GLOVE_WIDTH: f32 = 324.;
+const USE_GLOVE_HEIGHT: f32 = 48.;
+pub(super) const RECENT_TOP: f32 = 763.;
+const DISABLED_BG: Color = Color::srgb_u8(54, 78, 82);
+const DISABLED_INK: Color = Color::srgb_u8(144, 162, 160);
+const RULE_TINT: Color = Color::srgba_u8(168, 152, 124, 130);
+const TICKET_RULE: Color = Color::srgba_u8(146, 126, 92, 140);
+const SELECTED_ACCENT: Color = Color::srgb_u8(153, 97, 34);
+
+/// Painted miniature-diamond extents inside `[0..DIAMOND_W, 0..DIAMOND_H]` design units,
+/// including all base circles, empty diamonds, and the stroked home-plate bottom tip.
+#[cfg(test)]
+const DIAMOND_PAINTED_MIN_X: f32 = 22.0;
+#[cfg(test)]
+const DIAMOND_PAINTED_MAX_X: f32 = 106.0;
+#[cfg(test)]
+const DIAMOND_PAINTED_MIN_Y: f32 = 12.0;
+#[cfg(test)]
+const DIAMOND_PAINTED_MAX_Y: f32 = 98.0;
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct TicketMetrics {
+    outer: Rect,
+    inner: Rect,
+    diamond_painted: Rect,
+    checkmark: Rect,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+struct OutcomeMetrics {
+    headings: Rect,
+    tickets: Vec<TicketMetrics>,
+    use_glove: Rect,
+}
+
+fn ticket_span(count: usize) -> (f32, f32) {
+    let count = count.max(1);
+    let gap = if count >= 3 { 10. } else { 14. };
+    let width = ((TICKETS_RIGHT - TICKETS_LEFT) - gap * (count - 1) as f32) / count as f32;
+    (width, gap)
+}
+
+#[cfg(test)]
+impl OutcomeMetrics {
+    fn for_count(layout: Layout, count: usize) -> Self {
+        let count = count.max(1);
+        let (width, gap) = ticket_span(count);
+        let bases_row_top = OUTCOMES_TOP
+            + TICKET_BORDER
+            + TICKET_TOP_PAD
+            + ROW_CANCEL_H
+            + ROW_RULE_H
+            + ROW_SURVIVES_H
+            + ROW_RULE_H
+            + ROW_SCORE_H
+            + ROW_RULE_H;
+        let diamond_top = bases_row_top + (ROW_BASES_H - DIAMOND_H) / 2.;
+        let tickets = (0..count)
+            .map(|slot| {
+                let left = TICKETS_LEFT + slot as f32 * (width + gap);
+                let outer = layout.rect(left, OUTCOMES_TOP, width, TICKET_HEIGHT);
+                let inner = layout.rect(
+                    left + TICKET_BORDER,
+                    OUTCOMES_TOP + TICKET_BORDER,
+                    width - 2. * TICKET_BORDER,
+                    TICKET_HEIGHT - 2. * TICKET_BORDER,
+                );
+                let diamond_left = left + (width - DIAMOND_W) / 2.;
+                let diamond_painted = layout.rect(
+                    diamond_left + DIAMOND_PAINTED_MIN_X,
+                    diamond_top + DIAMOND_PAINTED_MIN_Y,
+                    DIAMOND_PAINTED_MAX_X - DIAMOND_PAINTED_MIN_X,
+                    DIAMOND_PAINTED_MAX_Y - DIAMOND_PAINTED_MIN_Y,
+                );
+                let checkmark = layout.rect(
+                    left + width - TICKET_BORDER - CHECKMARK_PAD_X - CHECKMARK_SIZE,
+                    OUTCOMES_TOP + TICKET_HEIGHT - TICKET_BORDER - CHECKMARK_PAD_Y - CHECKMARK_SIZE,
+                    CHECKMARK_SIZE,
+                    CHECKMARK_SIZE,
+                );
+                TicketMetrics {
+                    outer,
+                    inner,
+                    diamond_painted,
+                    checkmark,
+                }
+            })
+            .collect();
+        Self {
+            headings: layout.rect(HEADING_LEFT, OUTCOMES_TOP, HEADING_WIDTH, TICKET_HEIGHT),
+            tickets,
+            use_glove: layout.rect(
+                USE_GLOVE_LEFT,
+                USE_GLOVE_TOP,
+                USE_GLOVE_WIDTH,
+                USE_GLOVE_HEIGHT,
+            ),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(in crate::tabletop) struct Textures {
+    diamonds: HashMap<[u8; 3], Handle<Image>>,
+    checkmark: Option<Handle<Image>>,
+}
+
+fn bases_key(bases: [Option<RunnerSpeed>; 3]) -> [u8; 3] {
+    bases.map(|speed| match speed {
+        None => 0,
+        Some(RunnerSpeed::Slow) => 1,
+        Some(RunnerSpeed::Average) => 2,
+        Some(RunnerSpeed::Fast) => 3,
+    })
+}
+
+impl Textures {
+    pub(super) fn diamond(
+        &mut self,
+        images: Option<&mut Assets<Image>>,
+        bases: [Option<RunnerSpeed>; 3],
+    ) -> Handle<Image> {
+        let key = bases_key(bases);
+        if let Some(handle) = self.diamonds.get(&key) {
+            return handle.clone();
+        }
+        let Some(images) = images else {
+            return Handle::default();
+        };
+        let (width, height, data) = render_mini_diamond_rgba(bases);
+        let handle = images.add(Image::new(
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            data,
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        ));
+        self.diamonds.insert(key, handle.clone());
+        handle
+    }
+
+    pub(super) fn checkmark(&mut self, images: Option<&mut Assets<Image>>) -> Handle<Image> {
+        if let Some(handle) = &self.checkmark {
+            return handle.clone();
+        }
+        let Some(images) = images else {
+            return Handle::default();
+        };
+        let (width, height, data) = render_checkmark_rgba();
+        let handle = images.add(Image::new(
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            data,
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        ));
+        self.checkmark = Some(handle.clone());
+        handle
+    }
+}
+
+fn sd_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    let h = (pa.dot(ba) / ba.dot(ba)).clamp(0., 1.);
+    (pa - ba * h).length()
+}
+
+fn sd_diamond(p: Vec2, center: Vec2, half_diag: f32) -> f32 {
+    let d = (p - center).abs();
+    (d.x + d.y - half_diag) * std::f32::consts::FRAC_1_SQRT_2
+}
+
+/// Signed distance to a counter-clockwise (in Y-down screen coordinates: clockwise)
+/// convex polygon; negative inside, positive outside.
+fn sd_convex_poly(p: Vec2, verts: &[Vec2]) -> f32 {
+    let n = verts.len();
+    let mut min_d2 = f32::INFINITY;
+    let mut inside = true;
+    for i in 0..n {
+        let a = verts[i];
+        let b = verts[(i + 1) % n];
+        let e = b - a;
+        let pa = p - a;
+        let t = (pa.dot(e) / e.dot(e)).clamp(0., 1.);
+        let d2 = (pa - e * t).length_squared();
+        min_d2 = min_d2.min(d2);
+        // For clockwise winding in Y-down coordinates, interior points satisfy cross(e, pa) >= 0.
+        if e.x * pa.y - e.y * pa.x < 0. {
+            inside = false;
+        }
+    }
+    let d = min_d2.sqrt();
+    if inside { -d } else { d }
+}
+
+fn blend_over(dst: &mut [u8; 4], src: [u8; 3], alpha: f32) {
+    let a = alpha.clamp(0., 1.);
+    if a <= 0. {
+        return;
+    }
+    let dst_a = f32::from(dst[3]) / 255.;
+    let out_a = a + dst_a * (1. - a);
+    if out_a <= 0. {
+        return;
+    }
+    for i in 0..3 {
+        let s = f32::from(src[i]) / 255.;
+        let d = f32::from(dst[i]) / 255.;
+        let out = (s * a + d * dst_a * (1. - a)) / out_a;
+        dst[i] = (out * 255.).round().clamp(0., 255.) as u8;
+    }
+    dst[3] = (out_a * 255.).round().clamp(0., 255.) as u8;
+}
+
+/// Rasterize the projected Bases miniature diamond with crisp anti-aliased base paths,
+/// empty base diamonds, speed-colored occupied runner markers (Slow white + 1 pip,
+/// Average cyan-blue + 2 pips, Fast red + 3 pips), and a 5-sided stroked home plate.
+pub(super) fn render_mini_diamond_rgba(bases: [Option<RunnerSpeed>; 3]) -> (u32, u32, Vec<u8>) {
+    let ss = DIAMOND_SUPERSAMPLE as f32;
+    let width = (DIAMOND_W as u32) * DIAMOND_SUPERSAMPLE;
+    let height = (DIAMOND_H as u32) * DIAMOND_SUPERSAMPLE;
+    let mut data = vec![0u8; (width * height * 4) as usize];
+
+    let center = Vec2::new(64., 54.);
+    let r = 29.;
+    let b1 = center + Vec2::new(r, 0.);
+    let b2 = center + Vec2::new(0., -r);
+    let b3 = center + Vec2::new(-r, 0.);
+    let home = center + Vec2::new(0., r);
+
+    // 5-sided home plate pentagon (clockwise in Y-down coordinates), ending at sharp bottom tip.
+    let home_poly = [
+        home + Vec2::new(-7.5, -5.0),
+        home + Vec2::new(7.5, -5.0),
+        home + Vec2::new(7.5, 2.5),
+        home + Vec2::new(0.0, 11.5),
+        home + Vec2::new(-7.5, 2.5),
+    ];
+
+    let line_col = [70u8, 96, 94];
+    let stroke_col = [30u8, 58, 59];
+    let empty_fill = [250u8, 243, 227];
+    let slow_fill = [244u8, 243, 236];
+    let avg_fill = [11u8, 141, 183];
+    let fast_fill = [200u8, 33, 44];
+    let light_pip = [255u8, 249, 236];
+
+    let base_coords = [b1, b2, b3];
+    let aa = 1. / ss;
+
+    for py in 0..height {
+        for px in 0..width {
+            let p = Vec2::new((px as f32 + 0.5) / ss, (py as f32 + 0.5) / ss);
+            let mut out = [0u8, 0, 0, 0];
+
+            // 1. Base paths
+            let d_path = sd_segment(p, b2, b1)
+                .min(sd_segment(p, b1, home))
+                .min(sd_segment(p, home, b3))
+                .min(sd_segment(p, b3, b2));
+            let path_alpha = ((1.25 - d_path) / aa + 0.5).clamp(0., 1.);
+            blend_over(&mut out, line_col, path_alpha);
+
+            // 2. Home plate pentagon (fill + crisp dark stroke including bottom tip)
+            let d_home = sd_convex_poly(p, &home_poly);
+            let home_outer = ((1.35 - d_home) / aa + 0.5).clamp(0., 1.);
+            let home_inner = ((-1.15 - d_home) / aa + 0.5).clamp(0., 1.);
+            blend_over(&mut out, stroke_col, home_outer);
+            blend_over(&mut out, empty_fill, home_inner);
+
+            // 3. First, second, third bases (empty diamond or colored speed marker)
+            for (coord, occupant) in base_coords.into_iter().zip(bases) {
+                if let Some(speed) = occupant {
+                    let d_circ = (p - coord).length() - 9.2;
+                    let outer = ((1.35 - d_circ) / aa + 0.5).clamp(0., 1.);
+                    let inner = ((-1.15 - d_circ) / aa + 0.5).clamp(0., 1.);
+                    let fill = match speed {
+                        RunnerSpeed::Slow => slow_fill,
+                        RunnerSpeed::Average => avg_fill,
+                        RunnerSpeed::Fast => fast_fill,
+                    };
+                    blend_over(&mut out, stroke_col, outer);
+                    blend_over(&mut out, fill, inner);
+                    // Distinct speed pip pattern matching Turned pin swatches
+                    let (pip_col, d_pip) = match speed {
+                        RunnerSpeed::Slow => (stroke_col, (p - coord).length() - 2.3),
+                        RunnerSpeed::Average => (
+                            light_pip,
+                            ((p - (coord + Vec2::new(-3.0, 0.))).length() - 1.95)
+                                .min((p - (coord + Vec2::new(3.0, 0.))).length() - 1.95),
+                        ),
+                        RunnerSpeed::Fast => (
+                            light_pip,
+                            ((p - (coord + Vec2::new(0., -2.7))).length() - 1.8)
+                                .min((p - (coord + Vec2::new(-3.0, 2.3))).length() - 1.8)
+                                .min((p - (coord + Vec2::new(3.0, 2.3))).length() - 1.8),
+                        ),
+                    };
+                    let pip_alpha = ((0. - d_pip) / aa + 0.5).clamp(0., 1.);
+                    blend_over(&mut out, pip_col, pip_alpha);
+                } else {
+                    let d_base = sd_diamond(p, coord, 6.4);
+                    let outer = ((1.2 - d_base) / aa + 0.5).clamp(0., 1.);
+                    let inner = ((-1.05 - d_base) / aa + 0.5).clamp(0., 1.);
+                    blend_over(&mut out, stroke_col, outer);
+                    blend_over(&mut out, empty_fill, inner);
+                }
+            }
+
+            let idx = ((py * width + px) * 4) as usize;
+            data[idx..idx + 4].copy_from_slice(&out);
+        }
+    }
+    (width, height, data)
+}
+
+fn render_checkmark_rgba() -> (u32, u32, Vec<u8>) {
+    let width = 44u32;
+    let height = 44u32;
+    let mut data = vec![0u8; (width * height * 4) as usize];
+    let ink = [114u8, 80, 27];
+    let a = Vec2::new(8., 23.);
+    let b = Vec2::new(17., 33.);
+    let c = Vec2::new(36., 11.);
+    for py in 0..height {
+        for px in 0..width {
+            let p = Vec2::new(px as f32 + 0.5, py as f32 + 0.5);
+            let d = sd_segment(p, a, b).min(sd_segment(p, b, c));
+            let alpha = (3.4 - d).clamp(0., 1.);
+            let mut out = [0u8; 4];
+            blend_over(&mut out, ink, alpha);
+            let idx = ((py * width + px) * 4) as usize;
+            data[idx..idx + 4].copy_from_slice(&out);
+        }
+    }
+    (width, height, data)
+}
 
 fn revealed_pair(view: &Observation, game: &FieldView) -> Option<[Card; 2]> {
     game.extra_pair.or_else(|| {
@@ -414,6 +790,86 @@ fn movement(advance: &RunnerAdvance) -> String {
     }
 }
 
+#[derive(Component)]
+struct MiniDiamond;
+
+#[derive(Component)]
+struct SelectedCheckmark;
+
+pub(in crate::tabletop) fn preview_accessible_label(
+    game: &FieldView,
+    preview: &GlovePreview,
+) -> String {
+    let hit_box = preview.target;
+    let hit = preview.cancelled.label().to_lowercase();
+    let batter = Player::describe(hit_box.card).map_or("Batter", |player| player.name);
+    let surviving = if preview.surviving.is_empty() {
+        "none".into()
+    } else {
+        preview
+            .surviving
+            .iter()
+            .map(|threat| threat.hit.label().to_lowercase())
+            .collect::<Vec<_>>()
+            .join(" then ")
+    };
+    let remains = format!("Survives: {surviving}");
+    let score = if game.extra_pair.is_some() {
+        format!(
+            "Projected {} score / {}",
+            game.batting.abbreviation(),
+            preview.diamonds[index(game.batting)].score,
+        )
+    } else {
+        format!(
+            "Projected  NY {}  /  SF {}",
+            preview.diamonds[1].score, preview.diamonds[0].score
+        )
+    };
+    let movements: Vec<_> = preview.runner_advances.iter().map(movement).collect();
+    let mut bases = runners(&preview.diamonds[index(game.batting)]);
+    if bases.is_empty() {
+        bases.push("Bases empty".into());
+    }
+    format!(
+        "Preview canceling {batter}'s {hit}, box {}. {remains}. {} {score}. {}.",
+        hit_box.number,
+        movements.join(" "),
+        bases.join("; "),
+    )
+}
+
+fn score_disc(
+    parent: &mut ChildSpawnerCommands,
+    hit: Hit,
+    diameter: f32,
+    font_size: f32,
+    fallback_color: Color,
+) {
+    let Some((glyph, fill)) = crate::tabletop::shelves::hit_glyph(hit) else {
+        text(parent, hit.label(), font_size, fallback_color);
+        return;
+    };
+    parent
+        .spawn((
+            Node {
+                width: px(diameter),
+                height: px(diameter),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                border: UiRect::all(px((diameter * 0.065).max(1.5))),
+                border_radius: BorderRadius::all(px(diameter * 0.5)),
+                flex_shrink: 0.,
+                ..default()
+            },
+            BackgroundColor(fill),
+            BorderColor::all(Color::srgb_u8(213, 200, 158)),
+            Pickable::IGNORE,
+        ))
+        .with_children(|disc| text(disc, glyph, font_size, Color::srgb_u8(255, 247, 226)));
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_outcomes(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
@@ -421,62 +877,101 @@ pub(super) fn draw_outcomes(
     game: &FieldView,
     targets: &[GlovePreview],
     selected: Option<Target>,
+    mut images: Option<&mut Assets<Image>>,
+    textures: &mut Textures,
 ) {
     let s = layout.scale;
-    let gap = 12.;
-    let width = (772. + gap) / targets.len() as f32 - gap;
-    let (panel_height, action_top) = if game.extra_pair.is_some() {
-        (415., 780.)
-    } else if view.game_one_end == Some(GameOneEnd::VisitorSave) {
-        (338., 696.)
-    } else {
-        (247., 608.)
-    };
+    let (width, gap) = ticket_span(targets.len());
+    let compact = targets.len() >= 3;
+
+    // Subtle scorebook row rules across the shared headings and gaps between tickets.
+    let rule_ys = [
+        OUTCOMES_TOP + TICKET_BORDER + TICKET_TOP_PAD + ROW_CANCEL_H,
+        OUTCOMES_TOP + TICKET_BORDER + TICKET_TOP_PAD + ROW_CANCEL_H + ROW_RULE_H + ROW_SURVIVES_H,
+        OUTCOMES_TOP
+            + TICKET_BORDER
+            + TICKET_TOP_PAD
+            + ROW_CANCEL_H
+            + ROW_RULE_H
+            + ROW_SURVIVES_H
+            + ROW_RULE_H
+            + ROW_SCORE_H,
+        OUTCOMES_TOP
+            + TICKET_BORDER
+            + TICKET_TOP_PAD
+            + ROW_CANCEL_H
+            + ROW_RULE_H
+            + ROW_SURVIVES_H
+            + ROW_RULE_H
+            + ROW_SCORE_H
+            + ROW_RULE_H
+            + ROW_BASES_H,
+    ];
+    for y in rule_ys {
+        root.spawn((
+            layout.place(HEADING_LEFT, y, TICKETS_RIGHT - HEADING_LEFT, ROW_RULE_H),
+            BackgroundColor(RULE_TINT),
+            Pickable::IGNORE,
+        ));
+    }
+
+    // Shared scorebook headings printed once on the left, vertically aligned with each row.
+    let heading_rows = [
+        (
+            "Cancel",
+            OUTCOMES_TOP + TICKET_BORDER + TICKET_TOP_PAD,
+            ROW_CANCEL_H,
+        ),
+        ("Survives", rule_ys[0] + ROW_RULE_H, ROW_SURVIVES_H),
+        ("Score", rule_ys[1] + ROW_RULE_H, ROW_SCORE_H),
+        ("Bases", rule_ys[2] + ROW_RULE_H, ROW_BASES_H),
+    ];
+    for (heading, top, height) in heading_rows {
+        root.spawn((
+            Node {
+                align_items: AlignItems::Center,
+                ..layout.place(HEADING_LEFT, top, HEADING_WIDTH, height)
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|cell| text(cell, heading, 21. * s, CREAM));
+    }
+
+    let checkmark_handle = textures.checkmark(images.as_deref_mut());
+    let mut selected_choice: Option<(&GlovePreview, bool)> = None;
+
     for (slot, preview) in targets.iter().enumerate() {
         let hit_box = preview.target;
         let target = Target::new(view, Source::GloveBox(hit_box));
         let chosen = selected == Some(target);
-        let left = 1120. + slot as f32 * (width + gap);
-        let hit = preview.cancelled.label().to_lowercase();
-        let batter = Player::describe(hit_box.card).map_or("Batter", |player| player.name);
+        let left = TICKETS_LEFT + slot as f32 * (width + gap);
         let repeated = targets
             .iter()
             .any(|other| other.target != hit_box && other.cancelled == preview.cancelled);
-        let caption = if repeated {
-            format!("{} / Box {}", preview.cancelled.label(), hit_box.number)
-        } else {
-            format!("Cancel {hit}")
-        };
-        let surviving = preview
-            .surviving
-            .iter()
-            .map(|threat| threat.hit.label().to_lowercase())
-            .collect::<Vec<_>>()
-            .join(" then ");
-        let remains = format!("Survives: {surviving}");
-        let score = if game.extra_pair.is_some() {
+        if chosen {
+            selected_choice = Some((preview, repeated));
+        }
+        let label = preview_accessible_label(game, preview);
+        let diamond_bases = preview.diamonds[index(game.batting)]
+            .bases
+            .map(|runner| runner.map(|r| r.speed));
+        let diamond_handle = textures.diamond(images.as_deref_mut(), diamond_bases);
+        let score_line = if game.extra_pair.is_some() {
             format!(
-                "Projected {} score / {}",
+                "{} {}",
                 game.batting.abbreviation(),
                 preview.diamonds[index(game.batting)].score,
             )
         } else {
             format!(
-                "Projected  NY {}  /  SF {}",
+                "NY {}  SF {}",
                 preview.diamonds[1].score, preview.diamonds[0].score
             )
         };
-        let movements: Vec<_> = preview.runner_advances.iter().map(movement).collect();
-        let mut bases = runners(&preview.diamonds[index(game.batting)]);
-        if bases.is_empty() {
-            bases.push("Bases empty".into());
-        }
-        let label = format!(
-            "Preview canceling {batter}'s {hit}, box {}. {remains}. {} {score}. {}.",
-            hit_box.number,
-            movements.join(" "),
-            bases.join("; "),
-        );
+        let score_font = if compact { 20. } else { 23. };
+        let cancel_disc = if compact { 44. } else { 46. };
+        let survives_disc = if compact { 34. } else { 36. };
+
         let outcome = controls::button(
             root,
             Name::Component(format!("glove-hit-box-{}", hit_box.number)),
@@ -484,11 +979,12 @@ pub(super) fn draw_outcomes(
             Input::Inspect(Selection::Glove(target)),
             PAPER,
             Node {
-                padding: UiRect::axes(px(15. * s), px(12. * s)),
-                border: UiRect::all(px(3. * s)),
+                padding: UiRect::top(px(TICKET_TOP_PAD * s)),
+                border: UiRect::all(px(TICKET_BORDER * s)),
+                border_radius: BorderRadius::all(px(8. * s)),
                 flex_direction: FlexDirection::Column,
-                row_gap: px(5. * s),
-                ..layout.place(left, 347., width, panel_height)
+                align_items: AlignItems::Stretch,
+                ..layout.place(left, OUTCOMES_TOP, width, TICKET_HEIGHT)
             },
         );
         root.commands()
@@ -502,83 +998,238 @@ pub(super) fn draw_outcomes(
                 Outline::new(px(4. * s), px(2. * s), Color::NONE),
             ))
             .with_children(|choice| {
+                // Row 1: Cancelled Score disc (+ ordinal when duplicate hit boxes exist)
                 choice
                     .spawn((
                         Node {
+                            height: px(ROW_CANCEL_H * s),
                             align_items: AlignItems::Center,
-                            column_gap: px(7. * s),
+                            justify_content: JustifyContent::Center,
+                            column_gap: px(8. * s),
                             ..default()
                         },
                         Pickable::IGNORE,
                     ))
-                    .with_children(|header| {
-                        text(header, "Cancel", 25. * s, INK);
-                        super::hit_chip(header, preview.cancelled, 24. * s, INK);
+                    .with_children(|row| {
+                        score_disc(row, preview.cancelled, cancel_disc * s, 18. * s, INK);
                         if repeated {
-                            text(header, format!("Box {}", hit_box.number), 23. * s, INK);
+                            text(row, format!("#{}", hit_box.number), 21. * s, INK);
                         }
                     });
+                choice.spawn((
+                    Node {
+                        height: px(ROW_RULE_H * s),
+                        margin: UiRect::horizontal(px(10. * s)),
+                        ..default()
+                    },
+                    BackgroundColor(TICKET_RULE),
+                    Pickable::IGNORE,
+                ));
+
+                // Row 2: Surviving boxes in printed order (or None / Walk)
                 choice
                     .spawn((
                         Node {
+                            height: px(ROW_SURVIVES_H * s),
                             align_items: AlignItems::Center,
-                            flex_wrap: FlexWrap::Wrap,
-                            column_gap: px(6. * s),
+                            justify_content: JustifyContent::Center,
+                            column_gap: px(8. * s),
                             ..default()
                         },
                         Pickable::IGNORE,
                     ))
-                    .with_children(|survives| {
-                        text(survives, "Survives:", 21. * s, INK);
-                        for (i, threat) in preview.surviving.iter().enumerate() {
-                            if i > 0 {
-                                text(survives, "then", 19. * s, INK);
+                    .with_children(|row| {
+                        if preview.surviving.is_empty() {
+                            text(row, "None", 19. * s, INK);
+                        } else {
+                            for threat in &preview.surviving {
+                                score_disc(row, threat.hit, survives_disc * s, 15. * s, INK);
                             }
-                            super::hit_chip(survives, threat.hit, 20. * s, INK);
                         }
                     });
-                for change in movements {
-                    text(choice, change, 20. * s, INK);
-                }
-                text(choice, score, 23. * s, INK);
-                for base in bases {
-                    text(choice, base, 19. * s, INK);
+                choice.spawn((
+                    Node {
+                        height: px(ROW_RULE_H * s),
+                        margin: UiRect::horizontal(px(10. * s)),
+                        ..default()
+                    },
+                    BackgroundColor(TICKET_RULE),
+                    Pickable::IGNORE,
+                ));
+
+                // Row 3: Projected score
+                choice
+                    .spawn((
+                        Node {
+                            height: px(ROW_SCORE_H * s),
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|row| text(row, score_line, score_font * s, INK));
+                choice.spawn((
+                    Node {
+                        height: px(ROW_RULE_H * s),
+                        margin: UiRect::horizontal(px(10. * s)),
+                        ..default()
+                    },
+                    BackgroundColor(TICKET_RULE),
+                    Pickable::IGNORE,
+                ));
+
+                // Row 4: Painted miniature diamond with generous clearance below stroked home tip
+                choice
+                    .spawn((
+                        Node {
+                            height: px(ROW_BASES_H * s),
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|row| {
+                        row.spawn((
+                            MiniDiamond,
+                            ImageNode::new(diamond_handle),
+                            Node {
+                                width: px(DIAMOND_W * s),
+                                height: px(DIAMOND_H * s),
+                                flex_shrink: 0.,
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ));
+                    });
+
+                // Inner selection accent + bottom-right checkmark badge inside the bottom reserve
+                if chosen {
+                    choice.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: px(0.),
+                            top: px(0.),
+                            right: px(0.),
+                            bottom: px(0.),
+                            border: UiRect::all(px(2. * s)),
+                            border_radius: BorderRadius::all(px(5. * s)),
+                            ..default()
+                        },
+                        BorderColor::all(SELECTED_ACCENT),
+                        Pickable::IGNORE,
+                    ));
+                    choice.spawn((
+                        SelectedCheckmark,
+                        ImageNode::new(checkmark_handle.clone()),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            right: px(CHECKMARK_PAD_X * s),
+                            bottom: px(CHECKMARK_PAD_Y * s),
+                            width: px(CHECKMARK_SIZE * s),
+                            height: px(CHECKMARK_SIZE * s),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ));
                 }
             });
-        if chosen {
-            let action = controls::button(
-                root,
-                Name::Choice("commit-glove-target".into()),
-                format!(
-                    "Use Glove to cancel {batter}'s {hit}, box {}",
-                    hit_box.number
-                ),
-                Input::Submit(view.submission(Action::CancelHit { target: hit_box })),
-                GOLD,
-                Node {
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    ..layout.place(left, action_top, width, 47.)
-                },
-            );
-            root.commands()
-                .entity(action)
-                .insert((
-                    Region {
-                        target: Target::new(view, Source::UseGlove),
-                        part: Part::Action,
-                    },
-                    Outline::new(px(4. * s), px(2. * s), Color::NONE),
-                ))
-                .with_children(|action| {
-                    let label = if repeated {
-                        format!("Use Glove / Box {}", hit_box.number)
-                    } else {
-                        format!("Use Glove / {caption}")
-                    };
-                    text(action, label, 23. * s, DARK)
-                });
+    }
+
+    // Status line + single separate Use Glove confirmation button below all tickets.
+    let status = match selected_choice {
+        Some((preview, repeated)) => {
+            let hit = preview.cancelled.label();
+            if repeated {
+                format!("Box {} selected / Cancel {hit}", preview.target.number)
+            } else {
+                format!("Selected / Cancel {hit}")
+            }
         }
+        None => "Select a ticket or shelf disc.".into(),
+    };
+    root.spawn((
+        Node {
+            align_items: AlignItems::Center,
+            ..layout.place(
+                HEADING_LEFT,
+                USE_GLOVE_TOP,
+                USE_GLOVE_LEFT - HEADING_LEFT - 12.,
+                USE_GLOVE_HEIGHT,
+            )
+        },
+        Pickable::IGNORE,
+    ))
+    .with_children(|caption| {
+        text(
+            caption,
+            status,
+            20. * s,
+            if selected_choice.is_some() {
+                CREAM
+            } else {
+                FIELD_LABEL
+            },
+        )
+    });
+
+    if let Some((preview, _)) = selected_choice {
+        let hit_box = preview.target;
+        let hit = preview.cancelled.label().to_lowercase();
+        let batter = Player::describe(hit_box.card).map_or("Batter", |player| player.name);
+        let action = controls::button(
+            root,
+            Name::Choice("commit-glove-target".into()),
+            format!(
+                "Use Glove to cancel {batter}'s {hit}, box {}",
+                hit_box.number
+            ),
+            Input::Submit(view.submission(Action::CancelHit { target: hit_box })),
+            GOLD,
+            Node {
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                border: UiRect::all(px(2. * s)),
+                border_radius: BorderRadius::all(px(6. * s)),
+                ..layout.place(
+                    USE_GLOVE_LEFT,
+                    USE_GLOVE_TOP,
+                    USE_GLOVE_WIDTH,
+                    USE_GLOVE_HEIGHT,
+                )
+            },
+        );
+        root.commands()
+            .entity(action)
+            .insert((
+                Region {
+                    target: Target::new(view, Source::UseGlove),
+                    part: Part::Action,
+                },
+                BorderColor::all(SELECTED_ACCENT),
+                Outline::new(px(4. * s), px(2. * s), Color::NONE),
+            ))
+            .with_children(|button| text(button, "Use Glove", 23. * s, DARK));
+    } else {
+        root.spawn((
+            Node {
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                border: UiRect::all(px(1.5 * s)),
+                border_radius: BorderRadius::all(px(6. * s)),
+                ..layout.place(
+                    USE_GLOVE_LEFT,
+                    USE_GLOVE_TOP,
+                    USE_GLOVE_WIDTH,
+                    USE_GLOVE_HEIGHT,
+                )
+            },
+            BackgroundColor(DISABLED_BG),
+            BorderColor::all(DIVIDER),
+            Pickable::IGNORE,
+        ))
+        .with_children(|button| text(button, "Use Glove", 23. * s, DISABLED_INK));
     }
 }
 
@@ -707,7 +1358,21 @@ pub(in crate::tabletop) fn present(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use baseball_highlights_unfolded::{HitBox, Runner, RunnerSpeed, Threat};
+    use crate::tabletop::{
+        card_focus,
+        controls::{self, Control, Interface},
+        shelves::{self, DiscHighlight, ThreatDisc},
+        stage, test_support,
+    };
+    use baseball_highlights_unfolded::{
+        Decision, Game, GloveReview, HitBox, Runner, RunnerSpeed, Threat,
+    };
+    use bevy::{
+        a11y::{AccessibilityNode, ActionRequest},
+        input::keyboard::Key,
+        input_focus::InputFocus,
+    };
+    use std::fs;
 
     #[test]
     fn previous_pair_reports_walks_separately_from_hits() {
@@ -747,6 +1412,513 @@ mod tests {
             previous_result(&[reveal, walk, resolved(2, Hit::Single, 1)], batter),
             "1 hit, 1 walk, 1 run"
         );
+    }
+
+    #[test]
+    fn mini_diamond_paints_home_tip_speed_markers_and_keeps_full_clearance() {
+        let cases: &[([Option<RunnerSpeed>; 3], &str)] = &[
+            ([None, None, None], "empty"),
+            ([Some(RunnerSpeed::Average), None, None], "maris-1b"),
+            (
+                [Some(RunnerSpeed::Slow), Some(RunnerSpeed::Slow), None],
+                "wiffle-1b-2b",
+            ),
+            ([None, None, Some(RunnerSpeed::Fast)], "fast-3b"),
+        ];
+        for &(bases, name) in cases {
+            let (width, height, rgba) = render_mini_diamond_rgba(bases);
+            assert_eq!(rgba.len(), (width * height * 4) as usize);
+            let (mut min_x, mut max_x) = (width, 0);
+            let (mut min_y, mut max_y) = (height, 0);
+            let mut painted = 0usize;
+            for y in 0..height {
+                for x in 0..width {
+                    let a = rgba[((y * width + x) * 4 + 3) as usize];
+                    if a > 0 {
+                        painted += 1;
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            assert!(painted > 200, "{name}: diamond must paint visible pixels");
+            assert!(
+                min_x >= 16 && max_x + 16 < width,
+                "{name}: horizontal bounds ({min_x}..={max_x}) must stay clear inside {width}px"
+            );
+            assert!(
+                min_y >= 16 && max_y + 32 < height,
+                "{name}: vertical bounds ({min_y}..={max_y}) must keep home-plate tip clear inside {height}px"
+            );
+            // Home-plate bottom tip must be visibly painted near center X in the lower half.
+            let tip_painted = ((height * 60 / 100)..(height * 86 / 100)).any(|y| {
+                let x = width / 2;
+                rgba[((y * width + x) * 4 + 3) as usize] > 200
+            });
+            assert!(
+                tip_painted,
+                "{name}: stroked home plate tip must be painted"
+            );
+        }
+
+        // Occupied bases must paint distinct speed hues vs empty bases.
+        let (_, _, empty) = render_mini_diamond_rgba([None, None, None]);
+        let (_, _, avg) = render_mini_diamond_rgba([Some(RunnerSpeed::Average), None, None]);
+        let (_, _, slow) = render_mini_diamond_rgba([Some(RunnerSpeed::Slow), None, None]);
+        let (_, _, fast) = render_mini_diamond_rgba([Some(RunnerSpeed::Fast), None, None]);
+        assert_ne!(empty, avg);
+        assert_ne!(empty, slow);
+        assert_ne!(avg, slow);
+        assert_ne!(avg, fast);
+    }
+
+    #[test]
+    fn outcome_ticket_geometry_clears_home_tip_and_checkmark_at_minimum_window() {
+        for size in [Vec2::new(1080., 720.), Vec2::new(3840., 2160.)] {
+            let layout = Layout::new(size, false);
+            for count in [2usize, 3] {
+                let metrics = OutcomeMetrics::for_count(layout, count);
+                assert_eq!(metrics.tickets.len(), count);
+                for (i, ticket) in metrics.tickets.iter().enumerate() {
+                    assert!(
+                        ticket.outer.min.x > metrics.headings.max.x,
+                        "ticket {i} must clear shared headings at {size:?} (count={count})"
+                    );
+                    if i > 0 {
+                        assert!(
+                            ticket.outer.min.x > metrics.tickets[i - 1].outer.max.x,
+                            "ticket {i} must not overlap previous ticket"
+                        );
+                    }
+                    assert!(
+                        ticket.diamond_painted.min.x >= ticket.inner.min.x + 4. * layout.scale
+                            && ticket.diamond_painted.max.x
+                                <= ticket.inner.max.x - 4. * layout.scale,
+                        "diamond sides must clear inner ticket border"
+                    );
+                    assert!(
+                        ticket.diamond_painted.min.y >= ticket.inner.min.y + 4. * layout.scale,
+                        "diamond 2B top must clear inner ticket border"
+                    );
+                    let bottom_clearance = ticket.inner.max.y - ticket.diamond_painted.max.y;
+                    assert!(
+                        bottom_clearance >= 24. * layout.scale,
+                        "stroked home-plate tip needs >= 24 design units clearance (got {bottom_clearance} at scale {})",
+                        layout.scale
+                    );
+                    assert!(
+                        ticket.checkmark.min.y > ticket.diamond_painted.max.y
+                            || ticket.checkmark.min.x > ticket.diamond_painted.max.x,
+                        "selected checkmark must clear the full painted diamond"
+                    );
+                    assert!(
+                        ticket.checkmark.max.x <= ticket.inner.max.x
+                            && ticket.checkmark.max.y <= ticket.inner.max.y,
+                        "selected checkmark must fit inside inner ticket border"
+                    );
+                }
+                assert!(
+                    metrics.use_glove.min.y > metrics.tickets[0].outer.max.y,
+                    "single Use Glove button must sit clear below outcome tickets"
+                );
+            }
+        }
+    }
+
+    fn glove_app(game: Game, seat: Seat) -> (App, Entity) {
+        let view = game.observe(seat);
+        let faces = view
+            .rosters
+            .iter()
+            .flat_map(|r| r.in_play.iter().map(|p| p.card.identity))
+            .collect::<Vec<_>>();
+        let (mut app, window) = test_support::tabletop(game, seat, faces);
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<InputFocus>()
+            .add_message::<ActionRequest>()
+            .add_systems(
+                Update,
+                (
+                    controls::draw,
+                    stage::draw,
+                    controls::accessibility,
+                    card_focus::interact,
+                    present,
+                    shelves::present,
+                    controls::accessibility_focus,
+                )
+                    .chain(),
+            );
+        app.update();
+        (app, window)
+    }
+
+    fn all_texts(app: &mut App) -> Vec<String> {
+        let world = app.world_mut();
+        world
+            .query::<&Text>()
+            .iter(world)
+            .map(|t| t.0.clone())
+            .collect()
+    }
+
+    fn control_entity(app: &mut App, name: Name) -> Option<Entity> {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &Control)>()
+            .iter(world)
+            .find_map(|(entity, control)| (control.name() == &name).then_some(entity))
+    }
+
+    fn click_accessible(app: &mut App, entity: Entity) {
+        app.world_mut()
+            .write_message(ActionRequest(accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: accesskit::NodeId(entity.to_bits()),
+                data: None,
+            }))
+            .unwrap();
+        app.update();
+    }
+
+    #[test]
+    fn maris_outcome_tickets_use_shared_headings_dual_surface_selection_and_commit_both_branches() {
+        for expected_box in [1u8, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("maris.json");
+            let game = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+            let mut observer = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+            let initial_bytes = fs::read(&path).unwrap();
+            let initial_ny = observer.observe(Seat::NewYork);
+            let initial_field = game.observe(Seat::SanFrancisco).field.unwrap();
+            let (mut app, window) = glove_app(game, Seat::SanFrancisco);
+
+            // Shared scorebook headings printed once (not repeated per ticket).
+            let texts = all_texts(&mut app);
+            for heading in ["Cancel", "Survives", "Score", "Bases"] {
+                assert_eq!(
+                    texts.iter().filter(|t| t.as_str() == heading).count(),
+                    1,
+                    "shared heading '{heading}' must be printed exactly once; texts={texts:?}"
+                );
+            }
+            assert!(texts.iter().any(|t| t == "NY 4  SF 1"));
+            assert!(texts.iter().any(|t| t == "NY 3  SF 1"));
+
+            // Distinct rendered miniature diamond images for box 1 (empty) vs box 2 (Maris on 1B).
+            let world = app.world_mut();
+            let diamond_handles: Vec<_> = world
+                .query_filtered::<&ImageNode, With<MiniDiamond>>()
+                .iter(world)
+                .map(|node| node.image.id())
+                .collect();
+            assert_eq!(diamond_handles.len(), 2);
+            assert_ne!(diamond_handles[0], diamond_handles[1]);
+
+            // Initial state: Use Glove is unarmed, no checkmark, no shelf highlight.
+            assert!(control_entity(&mut app, Name::Choice("commit-glove-target".into())).is_none());
+            assert_eq!(
+                app.world_mut()
+                    .query_filtered::<Entity, With<SelectedCheckmark>>()
+                    .iter(app.world())
+                    .count(),
+                0
+            );
+            assert_eq!(
+                app.world_mut()
+                    .query_filtered::<Entity, With<DiscHighlight>>()
+                    .iter(app.world())
+                    .count(),
+                0
+            );
+
+            // Keyboard focus alone across faces, 3D shelf discs, and outcome tickets MUST leave Use Glove unarmed.
+            for _ in 0..6 {
+                test_support::press(&mut app, window, KeyCode::Tab, Key::Tab);
+                app.update();
+                assert!(
+                    control_entity(&mut app, Name::Choice("commit-glove-target".into())).is_none(),
+                    "keyboard focus alone must never arm Use Glove"
+                );
+            }
+
+            // Explicit selection via the OTHER box's outcome ticket highlights BOTH surfaces and arms Use Glove.
+            let other_box = 3 - expected_box;
+            let other_ticket = control_entity(
+                &mut app,
+                Name::Component(format!("glove-hit-box-{other_box}")),
+            )
+            .expect("outcome ticket control");
+            click_accessible(&mut app, other_ticket);
+            app.update();
+            assert!(
+                control_entity(&mut app, Name::Choice("commit-glove-target".into())).is_some(),
+                "explicit ticket selection must arm Use Glove"
+            );
+            assert_eq!(
+                app.world_mut()
+                    .query_filtered::<Entity, With<SelectedCheckmark>>()
+                    .iter(app.world())
+                    .count(),
+                1
+            );
+            let other_disc_pos = app
+                .world_mut()
+                .query::<&ThreatDisc>()
+                .iter(app.world())
+                .find(|d| d.slot.threat.target.number == other_box)
+                .unwrap()
+                .slot
+                .world_pos;
+            let highlight_positions: Vec<_> = app
+                .world_mut()
+                .query_filtered::<&Transform, With<DiscHighlight>>()
+                .iter(app.world())
+                .map(|t| t.translation)
+                .collect();
+            assert!(
+                highlight_positions
+                    .iter()
+                    .any(|p| p.distance(other_disc_pos) < 0.01),
+                "selecting ticket {other_box} must highlight matching 3D shelf disc"
+            );
+
+            // Switch preview by explicitly selecting the TARGET box's 3D shelf disc!
+            let target_disc = control_entity(
+                &mut app,
+                Name::Component(format!("threat-disc-ny-box-{expected_box}")),
+            )
+            .expect("3D shelf disc control");
+            click_accessible(&mut app, target_disc);
+            app.update();
+            let target_disc_pos = app
+                .world_mut()
+                .query::<&ThreatDisc>()
+                .iter(app.world())
+                .find(|d| d.slot.threat.target.number == expected_box)
+                .unwrap()
+                .slot
+                .world_pos;
+            let highlight_positions: Vec<_> = app
+                .world_mut()
+                .query_filtered::<&Transform, With<DiscHighlight>>()
+                .iter(app.world())
+                .map(|t| t.translation)
+                .collect();
+            assert!(
+                highlight_positions
+                    .iter()
+                    .any(|p| p.distance(target_disc_pos) < 0.01),
+                "selecting 3D shelf disc {expected_box} must highlight it"
+            );
+            assert_eq!(
+                app.world()
+                    .resource::<Interface>()
+                    .glove_target
+                    .map(|t| t.source),
+                Some(Source::GloveBox(HitBox {
+                    card: initial_field.threatened[0].target.card,
+                    number: expected_box,
+                }))
+            );
+
+            // Previews must leave live board, save file, and NY observer completely intact.
+            assert_eq!(fs::read(&path).unwrap(), initial_bytes);
+            assert!(!observer.refresh().unwrap());
+            assert_eq!(observer.observe(Seat::NewYork), initial_ny);
+            assert_eq!(
+                app.world()
+                    .resource::<Session>()
+                    .game
+                    .observe(Seat::SanFrancisco)
+                    .field
+                    .unwrap(),
+                initial_field
+            );
+
+            // Escape (dismissing disc ticket first, then clearing preview) disarms Use Glove cleanly.
+            test_support::press(&mut app, window, KeyCode::Escape, Key::Escape);
+            app.update();
+            test_support::press(&mut app, window, KeyCode::Escape, Key::Escape);
+            app.update();
+            app.update();
+            assert!(control_entity(&mut app, Name::Choice("commit-glove-target".into())).is_none());
+            assert_eq!(fs::read(&path).unwrap(), initial_bytes);
+
+            // Re-select target via 3D shelf disc and commit via Use Glove!
+            let target_disc = control_entity(
+                &mut app,
+                Name::Component(format!("threat-disc-ny-box-{expected_box}")),
+            )
+            .unwrap();
+            click_accessible(&mut app, target_disc);
+            app.update();
+            let use_glove =
+                control_entity(&mut app, Name::Choice("commit-glove-target".into())).unwrap();
+            let use_glove_label = app
+                .world()
+                .get::<AccessibilityNode>(use_glove)
+                .unwrap()
+                .label()
+                .unwrap()
+                .to_owned();
+            assert!(use_glove_label.contains(&format!("box {expected_box}")));
+            click_accessible(&mut app, use_glove);
+            app.update();
+
+            let after = app
+                .world()
+                .resource::<Session>()
+                .game
+                .observe(Seat::SanFrancisco);
+            let field = after.field.unwrap();
+            assert!(!field.glove_pending);
+            assert_eq!(field.diamonds[0].score, 1);
+            if expected_box == 1 {
+                assert_eq!(field.diamonds[1].score, 4);
+                assert_eq!(field.diamonds[1].bases, [None; 3]);
+            } else {
+                assert_eq!(field.diamonds[1].score, 3);
+                assert_eq!(
+                    field.diamonds[1].bases[0]
+                        .unwrap()
+                        .card
+                        .identity
+                        .to_string(),
+                    "FA-067"
+                );
+                assert_eq!(&field.diamonds[1].bases[1..], [None; 2]);
+            }
+            // Cancelled box cleared without releasing its batter; SF's ST-001 threat is now on SF's shelf.
+            let shelf_discs: Vec<_> = app
+                .world_mut()
+                .query::<&ThreatDisc>()
+                .iter(app.world())
+                .map(|d| (d.slot.seat, d.slot.threat.hit))
+                .collect();
+            assert_eq!(shelf_discs, vec![(Seat::SanFrancisco, Hit::Single)]);
+        }
+    }
+
+    #[test]
+    fn wiffle_three_targets_show_ordinals_and_resolve_survivors_in_order() {
+        for expected_box in 1..=3u8 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("wiffle.json");
+            let game = Game::open_glove_review(&path, GloveReview::Rulebook).unwrap();
+            let (mut app, _) = glove_app(game, Seat::SanFrancisco);
+
+            let texts = all_texts(&mut app);
+            for heading in ["Cancel", "Survives", "Score", "Bases"] {
+                assert_eq!(texts.iter().filter(|t| t.as_str() == heading).count(), 1);
+            }
+            for ordinal in ["#1", "#2", "#3"] {
+                assert!(
+                    texts.iter().any(|t| t == ordinal),
+                    "Wiffle ticket must show visible ordinal {ordinal}"
+                );
+            }
+
+            // Select exact box via its 3D shelf disc and commit.
+            let disc = control_entity(
+                &mut app,
+                Name::Component(format!("threat-disc-ny-box-{expected_box}")),
+            )
+            .expect("Wiffle shelf disc");
+            click_accessible(&mut app, disc);
+            app.update();
+            let use_glove =
+                control_entity(&mut app, Name::Choice("commit-glove-target".into())).unwrap();
+            click_accessible(&mut app, use_glove);
+            app.update();
+
+            let after = app
+                .world()
+                .resource::<Session>()
+                .game
+                .observe(Seat::SanFrancisco);
+            let field = after.field.unwrap();
+            assert!(!field.glove_pending);
+            assert_eq!(field.diamonds[1].score, 0);
+            assert_eq!(
+                field.diamonds[1].bases.map(|r| r.map(|p| p.speed)),
+                [Some(RunnerSpeed::Slow), Some(RunnerSpeed::Slow), None]
+            );
+            // Cancelled exact box; two survivors resolved in printed order.
+            let cancelled: Vec<_> = after
+                .events
+                .iter()
+                .filter_map(|e| match *e {
+                    Event::GloveCancelled { threat, .. } => Some(threat.target.number),
+                    _ => None,
+                })
+                .collect();
+            let resolved: Vec<_> = after
+                .events
+                .iter()
+                .filter_map(|e| match *e {
+                    Event::HitResolved { threat, .. } => Some(threat.target.number),
+                    _ => None,
+                })
+                .collect();
+            let expected_survivors: Vec<u8> = (1..=3).filter(|&n| n != expected_box).collect();
+            assert_eq!(cancelled, vec![expected_box]);
+            assert_eq!(resolved, expected_survivors);
+        }
+    }
+
+    #[test]
+    fn zero_or_one_target_auto_resolves_and_stale_choice_is_refused() {
+        for review in [GloveReview::Lone, GloveReview::NoTarget] {
+            let dir = tempfile::tempdir().unwrap();
+            let game = Game::open_glove_review(dir.path().join("auto.json"), review).unwrap();
+            let (mut app, _) = glove_app(game, Seat::SanFrancisco);
+            assert!(control_entity(&mut app, Name::Component("glove-hit-box-1".into())).is_none());
+            assert!(control_entity(&mut app, Name::Choice("commit-glove-target".into())).is_none());
+        }
+
+        // Reopen pending decision & refuse stale choice after another handle commits.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stale.json");
+        let first = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+        let stale_view = first.observe(Seat::SanFrancisco);
+        let Some(Decision::Glove { targets }) = stale_view.decision.clone() else {
+            panic!("expected pending Glove");
+        };
+        drop(first);
+
+        let mut reopened = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+        let (mut app, _) = glove_app(
+            Game::open_glove_review(&path, GloveReview::Maris).unwrap(),
+            Seat::SanFrancisco,
+        );
+        // Commit on the reopened handle first, advancing the save.
+        reopened
+            .submit(stale_view.submission(Action::CancelHit {
+                target: targets[0].target,
+            }))
+            .unwrap();
+        let committed_bytes = fs::read(&path).unwrap();
+
+        // Attempting to commit the stale target through the UI session is refused and leaves the save intact.
+        {
+            let world = app.world_mut();
+            let stale_submission = stale_view.submission(Action::CancelHit {
+                target: targets[1].target,
+            });
+            world.resource_scope(|world, mut session: Mut<Session>| {
+                let mut ui = world.resource_mut::<Interface>();
+                controls::submit(&mut session, &mut ui, stale_submission);
+                assert!(
+                    ui.error.is_some(),
+                    "stale Glove commit must report an error"
+                );
+            });
+        }
+        assert_eq!(fs::read(&path).unwrap(), committed_bytes);
     }
 
     #[test]

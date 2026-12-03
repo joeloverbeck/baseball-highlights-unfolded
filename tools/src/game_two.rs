@@ -654,9 +654,11 @@ impl Window<'_> {
                     let name = named(&format!("glove-preview-{number}"));
                     let preview = self.capture(desktop, &name, selected)?;
                     let live = live_glove.as_ref().context("the live Glove frame")?;
+                    let live_field =
+                        crate::checks::design_rect(self.size, 39.0, 155.0, 1073.0, 635.0);
                     ensure!(
-                        same_within(live, &preview, stadium.park),
-                        "Previewing a Glove outcome changed the live stadium"
+                        same_within(live, &preview, live_field),
+                        "Previewing a Glove outcome changed the live diamond or runners"
                     );
                 }
                 _ if entry.target.name() == "play-FA-065" => {

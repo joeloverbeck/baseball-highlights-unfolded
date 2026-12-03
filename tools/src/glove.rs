@@ -33,12 +33,18 @@ const LAUNCHER: &str = "scripts/native-glove";
 const SIZES: [(u32, u32); 2] = [(1080, 720), (3840, 2160)];
 const COMMIT: &str = "commit-glove-target";
 
-const PANEL: [u8; 3] = [32, 56, 62];
+const DISABLED_ACTION: [u8; 3] = [54, 78, 82];
 
 /// A match-study box, `(left, top, right, bottom)`, as Python's `design_rect` takes it.
 type Study = (f64, f64, f64, f64);
-/// What a native preview must leave alone: the stadium, score and runners.
-const LIVE: Study = (0.0, 0.0, 1073.0, 1040.0);
+/// What a native preview must leave alone: the score header and live field/runners
+/// above the paired home-gate shelves.
+const LIVE_FIELD: Study = (0.0, 0.0, 1073.0, 635.0);
+/// What a native preview must leave alone below the stadium: the public In Play faces.
+const LIVE_FACES: Study = (0.0, 758.0, 1073.0, 1040.0);
+/// The paired home-gate shelves band, where a Glove preview highlights the matching
+/// 3D Score disc.
+const SHELVES: Study = (39.0, 635.0, 1073.0, 758.0);
 /// The park, which must not move while the Glove resolves.
 pub const PARK: Study = (42.0, 158.0, 1070.0, 440.0);
 
@@ -70,17 +76,16 @@ impl HitBox {
 
     /// How far right of box 1's its column lies in the match study.
     fn offset(self) -> f64 {
-        f64::from(self.0 - 1) * 392.0
+        f64::from(self.0 - 1) * 329.0
     }
 
-    /// Its outcome card, or its Use Glove action with `commit`: Python's
-    /// `choice_point`.
+    /// Its outcome ticket, or the single separate Use Glove button with `commit`.
     pub fn point(self, size: (u32, u32), commit: bool) -> (i64, i64) {
-        design_point(
-            size,
-            1310.0 + self.offset(),
-            if commit { 632.0 } else { 470.0 },
-        )
+        if commit {
+            design_point(size, 1722.0, 723.0)
+        } else {
+            design_point(size, 1397.5 + self.offset(), 515.0)
+        }
     }
 
     /// The manager-seat component that previews it.
@@ -108,32 +113,35 @@ pub fn faces_visible(image: &RgbImage) -> bool {
 }
 
 pub fn no_choices(image: &RgbImage) -> bool {
-    [1140.0, 1532.0]
+    [1260.0, 1589.0]
         .into_iter()
-        .all(|x| study_pixel(image, x, 366.0) != Some(CONTROL_PAPER))
+        .all(|x| study_pixel(image, x, 360.0) != Some(CONTROL_PAPER))
 }
 
-/// Both outcome cards on paper, box `selected` (or neither) stroked and its action
-/// gold, the other's action the panel's.
+/// Both outcome tickets on paper, box `selected` (or neither) stroked, and the single
+/// separate Use Glove button gold when armed or disabled when unarmed.
 pub fn selection_is(image: &RgbImage, selected: Option<HitBox>) -> bool {
-    selection_at(image, selected, 648.0)
+    selection_at(image, selected, 723.0)
 }
 
-/// [`selection_is`] with the actions at match-study row `action_y`: Python's
-/// `action_y`, which game one's Visitor Save moves to 736.
+/// [`selection_is`] with the single Use Glove button at match-study row `action_y`.
 pub fn selection_at(image: &RgbImage, selected: Option<HitBox>, action_y: f64) -> bool {
-    HitBox::BOTH.into_iter().all(|card| {
+    let tickets = HitBox::BOTH.into_iter().all(|card| {
         let (chosen, delta) = (selected == Some(card), card.offset());
-        study_pixel(image, 1140.0 + delta, 357.0) == Some(CONTROL_PAPER)
+        study_pixel(image, 1260.0 + delta, 360.0) == Some(CONTROL_PAPER)
             && border_at(
                 image,
-                1310.0 + delta,
+                1397.0 + delta,
                 348.0,
                 &[if chosen { GOLD } else { CONTROL_PAPER }],
             )
-            && study_pixel(image, 1140.0 + delta, action_y)
-                == Some(if chosen { GOLD } else { PANEL })
-    })
+    });
+    let action_color = if selected.is_some() {
+        GOLD
+    } else {
+        DISABLED_ACTION
+    };
+    tickets && study_pixel(image, 1580.0, action_y) == Some(action_color)
 }
 
 /// [`selection_is`] for box `SELECTED`, or neither for 0.
@@ -161,12 +169,16 @@ fn help_at(image: &RgbImage, x: f64, y: f64) -> bool {
 }
 
 fn keyboard<const TARGET: u8>(image: &RgbImage) -> bool {
-    border_at(image, 1310.0 + HitBox(TARGET).offset(), 342.0, &[FOCUS])
+    border_at(image, 1397.0 + HitBox(TARGET).offset(), 342.0, &[FOCUS])
 }
 
 fn focus_moved<const BOX: u8>(image: &RgbImage) -> bool {
-    let next = if BOX == 1 { 342.0 } else { 603.0 };
-    selection_is(image, Some(HitBox(BOX))) && border_at(image, 1702.0, next, &[FOCUS])
+    let (x, y) = if BOX == 1 {
+        (1726.0, 342.0)
+    } else {
+        (1722.0, 694.0)
+    };
+    selection_is(image, Some(HitBox(BOX))) && border_at(image, x, y, &[FOCUS])
 }
 
 fn resolved<const BOX: u8>(image: &RgbImage) -> bool {
@@ -558,6 +570,16 @@ impl Branch<'_> {
                 named(&preview, Target::Choice(COMMIT)).is_some(),
                 "A preview must offer a separate Use Glove action"
             );
+            // Also verify selecting the same box via its 3D stadium shelf Score disc.
+            let disc = format!("threat-disc-ny-box-{}", box_.number());
+            let disc_preview = sf.press(revision, Target::Component(&disc))?;
+            ensure!(
+                disc_preview["observation"] == *view
+                    && disc_preview["revision"] == revision
+                    && named(&disc_preview, Target::Choice(COMMIT)).is_some()
+                    && unchanged()?,
+                "Selecting the 3D shelf disc must arm Use Glove without changing the live state"
+            );
         }
 
         // Re-select the branch, then commit exactly once with its original revision.
@@ -762,15 +784,22 @@ impl Branch<'_> {
             sf.click(design_point(size, 138.0, 913.0), 1)
         })?;
         sf.focus()?;
-        let live = study(size, LIVE);
+        let live_field = study(size, LIVE_FIELD);
+        let live_faces = study(size, LIVE_FACES);
+        let shelves_band = study(size, SHELVES);
         for (step, selected) in [target, target.other(), target].into_iter().enumerate() {
             let name = format!("sf-preview-{}.png", step + 1);
             let image = after(&sf, &name, SELECTED[selected.index()], &|| {
                 sf.click(selected.point(size, false), 1)
             })?;
             ensure!(
-                same_within(&opening, &image, live),
-                "A native preview changed the stadium, score or runners"
+                same_within(&opening, &image, live_field)
+                    && same_within(&opening, &image, live_faces),
+                "A native preview changed the live field, score, runners or public faces"
+            );
+            ensure!(
+                !same_within(&opening, &image, shelves_band),
+                "A native preview must highlight the matching 3D stadium shelf disc"
             );
             ensure!(
                 saved()? == pending,

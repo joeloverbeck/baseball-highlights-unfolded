@@ -18,10 +18,10 @@ fn desk() -> RgbImage {
     image
 }
 
-/// [`desk`] with both singles offered and their actions at Python's `action_y=803`,
-/// client row 508.
+/// [`desk`] with both singles offered and the unified Use Glove action at `action_y=723`,
+/// client row 463.
 fn singles() -> RgbImage {
-    let mut image = common::targets(508);
+    let mut image = common::targets(463);
     image.put_pixel(169, 500, GOLD);
     image
 }
@@ -43,7 +43,7 @@ fn the_visitor_observes_the_reveal_with_no_choices() {
     beyond.put_pixel(169, 495, GOLD);
     expect("game_one.extra_reveal", &beyond, "reject", Some("ready"));
     let mut offered = desk();
-    offered.put_pixel(862, 262, PAPER);
+    offered.put_pixel(894, 259, PAPER);
     expect("game_one.extra_reveal", &offered, "reject", Some("ready"));
     let mut bare = desk();
     fill(&mut bare, (22, 143), (604, 483), BOARD);
@@ -60,8 +60,8 @@ fn home_selects_the_first_single_at_the_extra_inning_action_row() {
         Some("ready"),
     );
     let mut selected = singles();
-    selected.put_pixel(737, 252, GOLD);
-    selected.put_pixel(641, 508, GOLD);
+    selected.put_pixel(786, 252, GOLD);
+    selected.put_pixel(889, 463, GOLD);
     expect("game_one.extra_glove_selected", &selected, "accept", None);
     expect(
         "game_one.extra_glove_selected",
@@ -81,13 +81,13 @@ fn home_selects_the_first_single_at_the_extra_inning_action_row() {
         "reject",
         Some("ready"),
     );
-    // The Visitor Save's row, 736, is not this desk's.
-    let mut save_row = singles();
-    save_row.put_pixel(641, 508, BOARD);
-    save_row.put_pixel(641, 470, PANEL);
+    // Moving the action off row 723 fails the check.
+    let mut wrong_row = singles();
+    wrong_row.put_pixel(889, 463, BOARD);
+    wrong_row.put_pixel(889, 470, PANEL);
     expect(
         "game_one.extra_glove_pending",
-        &save_row,
+        &wrong_row,
         "reject",
         Some("ready"),
     );
@@ -122,7 +122,7 @@ fn the_glove_desk_is_not_the_settled_scorebook() {
     pending.put_pixel(x, y, PAPER);
     expect("game_one.extra_settled", &pending, "reject", Some("ready"));
     let mut selected = pending;
-    selected.put_pixel(737, 252, GOLD);
-    selected.put_pixel(641, 508, GOLD);
+    selected.put_pixel(786, 252, GOLD);
+    selected.put_pixel(889, 463, GOLD);
     expect("game_one.extra_settled", &selected, "reject", Some("ready"));
 }
