@@ -11,7 +11,7 @@ use super::{
         Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Interface, PAPER, Selection, col, picture, row,
         text,
     },
-    revenue, shelves, shuffle,
+    play_motion, revenue, shelves, shuffle,
 };
 use baseball_highlights_unfolded::{
     Action, Card, Decision, Diamond, Event, FieldView, GameOneEnd, Hit, Observation,
@@ -1359,6 +1359,7 @@ pub fn draw(
     glove_textures: &mut glove::Textures,
     ui: &Interface,
     playback: Option<&shuffle::Playback>,
+    runners: Option<&play_motion::Playback>,
 ) {
     commands
         .spawn((
@@ -1407,8 +1408,72 @@ pub fn draw(
             }
             if let Some(title) = playback.and_then(shuffle::Playback::title) {
                 shuffle_status(root, layout, title);
+            } else if let Some(title) = runners.and_then(play_motion::Playback::title) {
+                play_motion_status(
+                    root,
+                    layout,
+                    title,
+                    runners.and_then(play_motion::Playback::beat_label),
+                );
             }
         });
+}
+
+fn play_motion_status(
+    root: &mut ChildSpawnerCommands,
+    layout: Layout,
+    title: &str,
+    detail: Option<String>,
+) {
+    let s = layout.scale;
+    let (status, button, font) = if layout.extra {
+        extra::Desk::new(layout.size).shuffle_controls()
+    } else if layout.opening {
+        (
+            position(layout.shuffle_status()),
+            layout.chrome().place(19., 661., 171., 42.),
+            13. * s,
+        )
+    } else {
+        (
+            layout.place(505., 111., 359., 40.),
+            layout.place(882., 112., 191., 36.),
+            18. * s,
+        )
+    };
+    root.spawn((
+        Node {
+            flex_direction: FlexDirection::Column,
+            ..status
+        },
+        Pickable::IGNORE,
+    ))
+    .with_children(|status| {
+        text(status, title, font, CREAM);
+        status.spawn((
+            play_motion::Status,
+            Text::new(detail.unwrap_or_default()),
+            TextFont::from_font_size(font),
+            TextColor(FIELD_LABEL),
+            Pickable::IGNORE,
+        ));
+    });
+    let mut accessible = accesskit::Node::new(accesskit::Role::Button);
+    accessible.set_label("Finish base running");
+    accessible.add_action(accesskit::Action::Click);
+    root.spawn((
+        play_motion::Skip,
+        AccessibilityNode::from(accessible),
+        Name::new("Finish base running"),
+        Node {
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..button
+        },
+        BackgroundColor(GOLD),
+    ))
+    .observe(play_motion::click_skip)
+    .with_children(|button| text(button, "Skip / Space", font, INK));
 }
 
 fn shuffle_status(root: &mut ChildSpawnerCommands, layout: Layout, title: &str) {

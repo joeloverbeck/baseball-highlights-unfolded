@@ -7,6 +7,7 @@ mod harbor;
 mod market;
 mod market_transfer;
 mod pins;
+mod play_motion;
 mod revenue;
 mod shelves;
 mod shuffle;
@@ -137,9 +138,11 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
             .map(|(id, image)| (id, texture(image)))
             .collect(),
     };
+    let play_playback = play_motion::Playback::new(&game, seat);
     app.add_plugins((MeshPickingPlugin, LabelAnchorPlugin))
         .insert_resource(prints)
         .insert_resource(Session { game, seat })
+        .insert_resource(play_playback)
         .init_resource::<controls::Interface>()
         .init_resource::<card_focus::Interaction>()
         .init_resource::<market_transfer::Playback>()
@@ -155,8 +158,12 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
             Update,
             (
                 stage::ignore_backdrop_picking,
+                play_motion::advance,
                 controls::draw,
                 stage::draw,
+                play_motion::draw,
+                play_motion::animate,
+                play_motion::status,
                 shelves::sync_hover,
                 card_focus::interact,
                 revenue::present,
@@ -234,7 +241,7 @@ pub fn run(game: Game, seat: Seat, art: Art) -> Result<(), String> {
             (controls::refresh, shuffle::advance)
                 .chain()
                 .run_if(assets_ready)
-                .before(controls::draw),
+                .before(play_motion::advance),
             (shuffle::draw, shuffle::animate, shuffle::status)
                 .chain()
                 .run_if(assets_ready)
