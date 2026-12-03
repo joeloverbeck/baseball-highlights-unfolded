@@ -4,7 +4,13 @@
 //! That Python file is readable at commit `ca9a65f`.
 use baseball_tools::seat::{ManagerSeat, Target, Transcript, exact};
 use serde_json::json;
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
 use unfolded_seat_protocol::{Request, Status};
 
 fn scripted(script: &str) -> Command {
@@ -371,4 +377,188 @@ fn play_inspects_then_plays_through_the_routes_press() {
 
     assert_eq!(pressed, ["component inspect-ST-013", "choice play-ST-013"]);
     assert_eq!(last, 2);
+}
+
+fn process_is_dead(pid: u32, timeout: Duration) -> bool {
+    let stat_path = Path::new("/proc").join(pid.to_string()).join("stat");
+    let deadline = Instant::now() + timeout;
+    loop {
+        let dead = match fs::read_to_string(&stat_path) {
+            Err(_) => true,
+            Ok(stat) => stat
+                .rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+        };
+        if dead {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_seat_that_exits_before_ready_names_its_log_and_retains_stderr() {
+    let scratch = tempfile::tempdir().unwrap();
+    let transcript = Transcript::create(&scratch.path().join("t.jsonl")).unwrap();
+    let log = scratch.path().join("sf-agent.log");
+    let script = "echo 'failed before ready' >&2; exit 2";
+
+    let error = match ManagerSeat::open(scripted(script), "sf", &log, &transcript) {
+        Ok(_) => panic!("expected open to fail when the seat exits before ready"),
+        Err(error) => error,
+    };
+
+    assert_eq!(
+        error.to_string(),
+        format!("sf manager seat stopped responding. See {}", log.display())
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap(), "failed before ready\n");
+}
+
+#[test]
+fn open_timeout_names_the_log_retains_stderr_and_cleans_up_the_child() {
+    let scratch = tempfile::tempdir().unwrap();
+    let transcript = Transcript::create(&scratch.path().join("t.jsonl")).unwrap();
+    let log = scratch.path().join("sf-agent.log");
+    let pid_file = scratch.path().join("pid");
+    let script = format!(
+        "printf '%s\\n' \"$$\" > '{}'\necho 'stalled at startup' >&2\nsleep 30",
+        pid_file.display()
+    );
+
+    let error = match ManagerSeat::open_with_timeout(
+        scripted(&script),
+        "sf",
+        &log,
+        &transcript,
+        Duration::from_millis(250),
+    ) {
+        Ok(_) => panic!("expected open to time out"),
+        Err(error) => error,
+    };
+
+    assert_eq!(
+        error.to_string(),
+        format!("sf manager seat stopped responding. See {}", log.display())
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap(), "stalled at startup\n");
+    let pid: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        !Path::new("/proc").join(pid.to_string()).exists(),
+        "timed-out startup child {pid} was not reaped"
+    );
+}
+
+#[test]
+fn request_timeout_and_drop_clean_up_the_seat_process_group() {
+    let scratch = tempfile::tempdir().unwrap();
+    let transcript = Transcript::create(&scratch.path().join("t.jsonl")).unwrap();
+    let log = scratch.path().join("ny-agent.log");
+    let pid_file = scratch.path().join("pids");
+    let script = format!(
+        "sleep 30 </dev/null >/dev/null 2>&1 &\n\
+         child=$!\n\
+         printf '%s %s\\n' \"$$\" \"$child\" > '{}'\n\
+         {READY}\n\
+         read line\n\
+         echo 'stalled on observe' >&2\n\
+         sleep 30",
+        pid_file.display()
+    );
+    let mut seat = ManagerSeat::open_with_timeout(
+        scripted(&script),
+        "ny",
+        &log,
+        &transcript,
+        Duration::from_millis(250),
+    )
+    .unwrap();
+
+    let error = seat
+        .request(&Request::Observe {}, Status::Observed)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("ny manager seat stopped responding. See {}", log.display())
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap(), "stalled on observe\n");
+
+    let pids: Vec<u32> = fs::read_to_string(&pid_file)
+        .unwrap()
+        .split_whitespace()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    assert_eq!(pids.len(), 2);
+    drop(seat);
+
+    assert!(
+        !Path::new("/proc").join(pids[0].to_string()).exists(),
+        "direct child {} was not reaped on drop",
+        pids[0]
+    );
+    assert!(
+        process_is_dead(pids[1], Duration::from_secs(2)),
+        "process-group descendant {} survived drop",
+        pids[1]
+    );
+}
+
+#[test]
+fn startup_refusal_is_recorded_and_fails_with_seat_log_and_transcript() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("manager-transcript.jsonl");
+    let transcript = Transcript::create(&path).unwrap();
+    let log = scratch.path().join("sf-agent.log");
+    let script = r#"printf '%s\n' '{"ok":false,"status":"refused","error":"Save missing."}'"#;
+
+    let error = match ManagerSeat::open(scripted(script), "sf", &log, &transcript) {
+        Ok(_) => panic!("expected refused startup to fail"),
+        Err(error) => error,
+    };
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "sf manager seat expected ready, received refused. Save missing. See {} and {}",
+            log.display(),
+            path.display()
+        )
+    );
+    assert_eq!(
+        lines(&path),
+        [
+            r#"{"seat": "sf", "request": null, "response": {"ok": false, "status": "refused", "error": "Save missing."}}"#
+        ]
+    );
+}
+
+#[test]
+fn unrecognised_json_status_is_recorded_and_fails_as_unexpected_status() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("manager-transcript.jsonl");
+    let transcript = Transcript::create(&path).unwrap();
+    let log = scratch.path().join("ny-agent.log");
+    let mystery = r#"{"ok":true,"status":"mystery","error":"Unknown step."}"#;
+    let mut seat = ManagerSeat::open(answering(&[mystery]), "ny", &log, &transcript).unwrap();
+
+    let error = seat
+        .request(&Request::Observe {}, Status::Observed)
+        .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "ny manager seat expected observed, received mystery. Unknown step. See {} and {}",
+            log.display(),
+            path.display()
+        )
+    );
+    assert!(lines(&path)[1].contains(r#""status": "mystery""#));
 }
