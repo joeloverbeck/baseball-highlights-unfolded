@@ -8,12 +8,13 @@
 use crate::{
     buy_round::{MODE, fixture},
     desktop::{Launch, xdotool},
-    source::{Executable, evidence_directory},
+    source::{Executable, evidence_directory, root},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    io::{self, Write},
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -25,6 +26,12 @@ const POLL: Duration = Duration::from_millis(250);
 
 #[derive(clap::Args)]
 pub struct Args {
+    /// Play Expert Game 1. The default opens the reviewed Buy Round.
+    #[arg(long)]
+    game_one: bool,
+    /// Deal a reproducible fresh Game 1.
+    #[arg(long, requires = "game_one", conflicts_with = "save")]
+    seed: Option<u64>,
     /// Resume an existing shared series
     #[arg(long)]
     save: Option<PathBuf>,
@@ -101,7 +108,9 @@ fn play(args: &Args, children: &mut Vec<OwnedChild>) -> Result<()> {
         Some(save) => save,
         None => {
             let save = directory.join("series.json");
-            fs::copy(fixture(), &save).context("Cannot copy the recorded starting position")?;
+            if !args.game_one {
+                fs::copy(fixture(), &save).context("Cannot copy the recorded starting position")?;
+            }
             save
         }
     };
@@ -113,10 +122,16 @@ fn play(args: &Args, children: &mut Vec<OwnedChild>) -> Result<()> {
     );
 
     let mut windows = Vec::new();
+    let seed = args.seed.map(|seed| seed.to_string());
     for seat in SEATS {
         let log = directory.join(format!("{seat}.log"));
+        let mode: &[&str] = match (args.game_one, seat, seed.as_deref()) {
+            (true, "sf", Some(seed)) => &["--seed", seed],
+            (true, _, _) => &[],
+            (false, _, _) => MODE,
+        };
         let (game, window) = Launch::new(&executable, &save, &log, "Baseball Highlights")
-            .mode(MODE)
+            .mode(mode)
             .seat(seat)
             .assets(args.assets.as_deref())
             .startup(Duration::from_secs(30))
@@ -135,6 +150,9 @@ fn play(args: &Args, children: &mut Vec<OwnedChild>) -> Result<()> {
         windows.push(window);
     }
     place_windows(&windows[0], &windows[1], display)?;
+    if args.game_one {
+        print_resume(args, &save, &executable)?;
+    }
     println!(
         "Both seats are open. SF window {}, NY window {}.",
         windows[0], windows[1]
@@ -159,6 +177,43 @@ fn play(args: &Args, children: &mut Vec<OwnedChild>) -> Result<()> {
         }
         pause(POLL)?;
     }
+}
+
+fn print_resume(args: &Args, save: &Path, executable: &Path) -> Result<()> {
+    let save = std::path::absolute(save)?;
+    let assets = args.assets.as_ref().map(std::path::absolute).transpose()?;
+    let mut output = io::stdout().lock();
+    write!(output, "Resume: ")?;
+    quote_path(&mut output, &root().join("scripts/play-two-seats"))?;
+    write!(output, " --game-one --save ")?;
+    quote_path(&mut output, &save)?;
+    if args.executable.is_some() {
+        write!(output, " --executable ")?;
+        quote_path(&mut output, executable)?;
+    }
+    if let Some(assets) = assets {
+        write!(output, " --assets ")?;
+        quote_path(&mut output, &assets)?;
+    }
+    writeln!(output)?;
+    Ok(())
+}
+
+/// Quote a pathname for the shell without converting the filesystem bytes.
+fn quote_path(output: &mut impl Write, path: &Path) -> io::Result<()> {
+    output.write_all(b"'")?;
+    for (index, part) in path
+        .as_os_str()
+        .as_bytes()
+        .split(|b| *b == b'\'')
+        .enumerate()
+    {
+        if index > 0 {
+            output.write_all(br"'\''")?;
+        }
+        output.write_all(part)?;
+    }
+    output.write_all(b"'")
 }
 
 /// Side by side at 1920 × 1080 on a display of at least 4000 × 1160, side by side

@@ -37,7 +37,20 @@ esac
 /// Records its arguments and environment, then exits after `$FAKE/life` seconds
 /// with the status in `$FAKE/exit-SEAT`.
 const GAME: &str = r#"#!/bin/sh
-seat=$5
+save=$2
+previous=
+for arg do
+    if [ "$previous" = --seat ]; then
+        seat=$arg
+        break
+    fi
+    previous=$arg
+done
+[ -n "$seat" ] || exit 4
+if [ "$seat" = sf ] && [ ! -e "$save" ]; then
+    printf 'fake game one\n' > "$save"
+fi
+[ -f "$save" ] || exit 4
 echo $$ > "$FAKE/pid-$seat"
 printf '%s\n' "$@" > "$FAKE/$seat.args"
 printf '%s %s\n' "${RUST_LOG-unset}" "${WAYLAND_DISPLAY-unset}" > "$FAKE/$seat.env"
@@ -214,6 +227,88 @@ fn both_seats_open_on_the_recorded_start_with_distinct_titles_side_by_side() {
 }
 
 #[test]
+fn game_one_seeds_the_first_seat_and_prints_a_shared_resume_command() {
+    let fake = Fake::new("2680 880");
+    let game = fake.path("game");
+    let cards = fake.path("owner's card collection");
+    let output = fake.run(&[
+        "--game-one",
+        "--seed",
+        "53",
+        "--executable",
+        game.to_str().unwrap(),
+        "--assets",
+        cards.to_str().unwrap(),
+    ]);
+
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    let save = seat_logs(&stdout).join("series.json");
+    assert_eq!(fs::read_to_string(&save).unwrap(), "fake game one\n");
+    assert_eq!(
+        fake.read("sf.args"),
+        format!(
+            "--save\n{}\n--seed\n53\n--seat\nsf\n--assets\n{}\n",
+            save.display(),
+            cards.display()
+        )
+    );
+    assert_eq!(
+        fake.read("ny.args"),
+        format!(
+            "--save\n{}\n--seat\nny\n--assets\n{}\n",
+            save.display(),
+            cards.display()
+        )
+    );
+    assert!(
+        stdout.lines().any(|line| {
+            line.starts_with("Resume: ") && line.ends_with(&format!(
+            " --game-one --save '{}' --executable '{}' --assets '{}/owner'\\''s card collection'",
+            save.display(), game.display(), fake.dir.path().display()
+        ))
+        }),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Both seats are open. SF window 100, NY window 200."));
+}
+
+#[test]
+fn game_one_reopens_both_seats_without_redealing() {
+    let fake = Fake::new("1280 800");
+    let save = fake.path("existing series.json");
+    fs::write(&save, "committed position").unwrap();
+    let output = fake.run(&[
+        "--game-one",
+        "--save",
+        save.to_str().unwrap(),
+        "--executable",
+        fake.path("game").to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    for seat in ["sf", "ny"] {
+        assert_eq!(
+            fake.read(&format!("{seat}.args")),
+            format!("--save\n{}\n--seat\n{seat}\n", save.display())
+        );
+    }
+    assert_eq!(fs::read_to_string(&save).unwrap(), "committed position");
+}
+
+#[test]
+fn a_seed_requires_game_one_and_a_fresh_save() {
+    let fake = Fake::new("1280 800");
+    for args in [
+        &["--seed", "53"][..],
+        &["--game-one", "--seed", "53", "--save", "series.json"][..],
+    ] {
+        let output = fake.run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(!fake.path("xdotool.log").exists(), "{args:?}");
+    }
+}
+
+#[test]
 fn smaller_displays_place_the_windows_as_python_did() {
     for (geometry, placed) in [
         (
@@ -374,7 +469,7 @@ fn without_xdotool_it_says_to_install_it() {
 }
 
 #[test]
-fn it_takes_only_the_python_flags() {
+fn the_two_seat_launcher_does_not_accept_a_seat_override() {
     let _scripts = common::scripts();
     let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
         .args(["play-two-seats", "--seat", "sf"])
