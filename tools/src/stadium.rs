@@ -227,8 +227,17 @@ pub fn check_visible_bases(
     Ok(())
 }
 
-/// The route's `rendered` closure: the park has art and all six faces are framed.
+const BOARD_OUTSIDE: Part = ("board outside", |image| {
+    board_outside(park_samples(image, geometry(image.dimensions()).park))
+});
+const ART_INSIDE: Part = ("art inside", |image| {
+    art_inside(park_samples(image, geometry(image.dimensions()).park))
+});
+
+/// Wait for the park to fill its bounds and all six faces to have frames.
 pub const RENDERED: &[Part] = &[
+    BOARD_OUTSIDE,
+    ART_INSIDE,
     ("harbor", harbor),
     ("six faces", |image| {
         let stadium = geometry(image.dimensions());
@@ -243,15 +252,7 @@ pub const WAITING: &[Part] = &[("faces hidden", |image| {
 })];
 
 /// Python's `check_park` as a frame check.
-pub const PARK: &[Part] = &[
-    ("board outside", |image| {
-        board_outside(park_samples(image, geometry(image.dimensions()).park))
-    }),
-    ("art inside", |image| {
-        art_inside(park_samples(image, geometry(image.dimensions()).park))
-    }),
-    ("harbor", harbor),
-];
+pub const PARK: &[Part] = &[BOARD_OUTSIDE, ART_INSIDE, ("harbor", harbor)];
 
 /// Python's Play height: within two pixels of 32 design units.
 pub fn play_height((top, bottom): (i64, i64), scale: f64) -> bool {
@@ -707,7 +708,6 @@ fn review_window(
 
     // Exempt: first render of a fresh window.
     let rest = desktop.capture_when(size, &evidence.join("at-rest.png"), RENDERED, None)?;
-    check_park(&rest, park)?;
 
     let first = faces[0];
     parts_after_keys(&["Tab"], "Tab focusing the first face", FIRST_FOCUSED)?;

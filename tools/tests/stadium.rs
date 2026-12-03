@@ -115,6 +115,14 @@ fn the_hand_is_rendered_when_the_park_has_art_and_all_six_faces_are_framed() {
             flat.put_pixel(x, y, Rgb([60, 60, 60]));
         }
     }
+    // The resized client has painted the park and face frames, while the
+    // desk below the park still shows the window's clear colour.
+    let mut partial = at_rest();
+    for y in PARK.3..partial.height() {
+        for x in 0..partial.width() {
+            partial.put_pixel(x, y, Rgb([43, 44, 47]));
+        }
+    }
     // After the play the hand is gone: no face keeps its frame.
     let mut played = at_rest();
     for (left, top, right, _) in FACES {
@@ -128,6 +136,7 @@ fn the_hand_is_rendered_when_the_park_has_art_and_all_six_faces_are_framed() {
         ("lower.png", lower),
         ("short.png", short),
         ("flat.png", flat),
+        ("partial.png", partial),
     ]);
     let root = scratch.path();
     holds(
@@ -138,6 +147,13 @@ fn the_hand_is_rendered_when_the_park_has_art_and_all_six_faces_are_framed() {
         "six faces",
     );
     holds(root, "stadium.rendered", "lower.png", "flat.png", "harbor");
+    holds(
+        root,
+        "stadium.rendered",
+        "rest.png",
+        "partial.png",
+        "board outside",
+    );
     holds(
         root,
         "stadium.waiting",
