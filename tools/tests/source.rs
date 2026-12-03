@@ -187,3 +187,75 @@ fn native_smoke_routes_resolve_assets_for_linked_worktrees() {
         );
     }
 }
+
+#[test]
+fn a_mismatched_cache_entry_is_refused_before_it_can_be_retained() {
+    // SHA-256 for the three bytes `abc`.
+    const SELECTED: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("cargo-output");
+    fs::write(&source, b"abc").unwrap();
+    let cache = scratch.path().join(".baseball-retained-executables");
+    fs::create_dir(&cache).unwrap();
+    let cached = cache.join(SELECTED);
+    fs::write(&cached, b"unexpected bytes").unwrap();
+    let prior = scratch.path().join("prior-evidence");
+    fs::hard_link(&cached, &prior).unwrap();
+    let evidence = scratch.path().join("run");
+    fs::create_dir(&evidence).unwrap();
+    let executable = Executable {
+        path: source,
+        origin: format!("commit {COMMIT}"),
+    };
+
+    let error = executable
+        .retain(&evidence)
+        .expect_err("bad cache hit was accepted");
+
+    assert!(format!("{error:#}").contains("digest does not match"));
+    assert_eq!(fs::read(&cached).unwrap(), b"unexpected bytes");
+    assert_eq!(fs::read(&prior).unwrap(), b"unexpected bytes");
+    assert!(fs::read_dir(&evidence).unwrap().next().is_none());
+}
+
+#[test]
+fn concurrent_retentions_share_one_verified_executable() {
+    use std::{os::unix::fs::MetadataExt, sync::Barrier, thread};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("cargo-output");
+    let bytes = vec![b'a'; 128 * 1024];
+    fs::write(&source, &bytes).unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+    let executable = Executable {
+        path: source,
+        origin: format!("commit {COMMIT}"),
+    };
+    let ready = Barrier::new(4);
+    let retained = thread::scope(|scope| {
+        let writers: Vec<_> = (0..4)
+            .map(|writer| {
+                let evidence = scratch.path().join(format!("run-{writer}"));
+                fs::create_dir(&evidence).unwrap();
+                let (ready, executable) = (&ready, &executable);
+                scope.spawn(move || {
+                    ready.wait();
+                    executable.retain(&evidence).unwrap().path
+                })
+            })
+            .collect();
+        writers
+            .into_iter()
+            .map(|writer| writer.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let inode = fs::metadata(&retained[0]).unwrap().ino();
+    for path in retained {
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!(metadata.ino(), inode);
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    let cache = scratch.path().join(".baseball-retained-executables");
+    assert_eq!(fs::read_dir(cache).unwrap().count(), 1);
+}
