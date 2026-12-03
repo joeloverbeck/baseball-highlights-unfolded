@@ -2565,4 +2565,276 @@ mod tests {
         assert_ne!(continuous[0].route, continuous[2].route);
         assert_ne!(continuous[2].route, continuous[3].route);
     }
+
+    #[test]
+    fn triple_replays_live_chase_and_cutoff_relay_identically_across_seats_skip_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        // Find a legal opening deal where NY threatens a Triple (ST-060 Veteran Robot)
+        // and SF plays a card that lets the Triple resolve cleanly.
+        let mut chosen = None;
+        'seeds: for seed in 1_u64..80 {
+            let probe_path = dir.path().join(format!("triple-probe-{seed}.json"));
+            let mut g = Game::open_game_one(&probe_path, Some(seed)).unwrap();
+            for seat in [Seat::SanFrancisco, Seat::NewYork] {
+                g.submit(g.observe(seat).submission(Action::KeepSix))
+                    .unwrap();
+            }
+            let sf_view = g.observe(Seat::SanFrancisco);
+            let Some(Decision::PlayCard { hand: sf_hand, .. }) = sf_view.decision.clone() else {
+                continue;
+            };
+            // SF opens with any non-Walk card.
+            let Some(sf_open) = sf_hand.first().map(|p| p.card) else {
+                continue;
+            };
+            g.submit(sf_view.submission(Action::PlayCard { card: sf_open }))
+                .unwrap();
+
+            let ny_view = g.observe(Seat::NewYork);
+            let Some(Decision::PlayCard { hand: ny_hand, .. }) = ny_view.decision.clone() else {
+                continue;
+            };
+            let Some(ny_triple) = ny_hand
+                .iter()
+                .find(|p| p.threatened_hits == ["Triple"])
+                .map(|p| p.card)
+            else {
+                continue;
+            };
+            g.submit(ny_view.submission(Action::PlayCard { card: ny_triple }))
+                .unwrap();
+
+            // Check if SF now has a legal reply that resolves NY's Triple without cancelling it.
+            let sf_reply_view = g.observe(Seat::SanFrancisco);
+            let Some(Decision::PlayCard {
+                hand: sf_reply_hand,
+                ..
+            }) = sf_reply_view.decision.clone()
+            else {
+                continue;
+            };
+            for cand in sf_reply_hand {
+                let try_path = dir
+                    .path()
+                    .join(format!("triple-try-{seed}-{}.json", cand.card.instance));
+                std::fs::copy(&probe_path, &try_path).unwrap();
+                let mut check_g = Game::open_game_one(&try_path, Some(seed)).unwrap();
+                let before_len = check_g
+                    .observe(Seat::SanFrancisco)
+                    .field
+                    .unwrap()
+                    .resolutions
+                    .len();
+                if check_g
+                    .submit(
+                        check_g
+                            .observe(Seat::SanFrancisco)
+                            .submission(Action::PlayCard { card: cand.card }),
+                    )
+                    .is_ok()
+                {
+                    let after = check_g.observe(Seat::SanFrancisco);
+                    let new_res = &after.field.as_ref().unwrap().resolutions[before_len..];
+                    if new_res.iter().any(|r| {
+                        matches!(
+                            r.kind,
+                            ResolutionKind::Hit { threat } if threat.hit == baseball_highlights_unfolded::Hit::Triple
+                        )
+                    }) {
+                        chosen = Some((seed, sf_open, ny_triple, cand.card));
+                        break 'seeds;
+                    }
+                }
+            }
+        }
+        let (seed, sf_open, ny_triple, sf_reply) =
+            chosen.expect("expected a legal Game One deal where Veteran Robot resolves a Triple");
+
+        let path = dir.path().join("triple-live.json");
+        let mut writer = Game::open_game_one(&path, Some(seed)).unwrap();
+        for seat in [Seat::SanFrancisco, Seat::NewYork] {
+            writer
+                .submit(writer.observe(seat).submission(Action::KeepSix))
+                .unwrap();
+        }
+        let sf_v = writer.observe(Seat::SanFrancisco);
+        writer
+            .submit(sf_v.submission(Action::PlayCard { card: sf_open }))
+            .unwrap();
+        let ny_v = writer.observe(Seat::NewYork);
+        writer
+            .submit(ny_v.submission(Action::PlayCard { card: ny_triple }))
+            .unwrap();
+
+        let sf_game = Game::open_game_one(&path, Some(seed)).unwrap();
+        let ny_game = Game::open_game_one(&path, Some(seed)).unwrap();
+        let mut sf_app = setup_motion_app(sf_game, Seat::SanFrancisco);
+        let mut ny_app = setup_motion_app(ny_game, Seat::NewYork);
+
+        // SF commits the reply that resolves NY's Triple!
+        let sf_v2 = writer.observe(Seat::SanFrancisco);
+        writer
+            .submit(sf_v2.submission(Action::PlayCard { card: sf_reply }))
+            .unwrap();
+        let save_after_commit = std::fs::read(&path).unwrap();
+
+        for app in [&mut sf_app, &mut ny_app] {
+            app.world_mut()
+                .resource_mut::<Session>()
+                .game
+                .refresh()
+                .unwrap();
+            step_app(app, 0.016);
+        }
+
+        let sf_route = sf_app
+            .world()
+            .resource::<Playback>()
+            .current_route()
+            .cloned()
+            .expect("SF triple route");
+        let ny_route = ny_app
+            .world()
+            .resource::<Playback>()
+            .current_route()
+            .cloned()
+            .expect("NY triple route");
+        assert_eq!(
+            sf_route, ny_route,
+            "Both seats must replay the exact same triple route and cutoff relay"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            save_after_commit,
+            "Triple presentation RNG must never modify authoritative save or card RNG"
+        );
+
+        let prop_vis = |app: &mut App, kind: AnimatedProp| -> Visibility {
+            app.world_mut()
+                .query::<(&AnimatedProp, &Visibility)>()
+                .iter(app.world())
+                .find_map(|(p, v)| (*p == kind).then_some(*v))
+                .unwrap_or_else(|| panic!("expected prop {kind:?} to be spawned"))
+        };
+
+        // Step into live chase (between first bounce/carom and outfielder pickup): ball is visible!
+        let first_t = sf_route.first_bounce_time.unwrap();
+        let pickup_t = sf_route.pickup_time.unwrap();
+        let chase_t = 0.5 * (first_t + pickup_t);
+        step_app(&mut sf_app, chase_t);
+        assert_eq!(
+            prop_vis(&mut sf_app, AnimatedProp::Ball),
+            Visibility::Visible,
+            "Ball must remain live and visible during the outfield chase before pickup"
+        );
+
+        // Step into outfielder pocket occlusion -> Glove(0) visible, Ball occluded.
+        let occ0_t = pickup_t + hit_route::POCKET_HOLD_SECS * 0.5;
+        step_app(&mut sf_app, occ0_t - chase_t);
+        assert_eq!(
+            prop_vis(&mut sf_app, AnimatedProp::Glove(0)),
+            Visibility::Visible
+        );
+        assert_eq!(
+            prop_vis(&mut sf_app, AnimatedProp::Ball),
+            Visibility::Hidden,
+            "Ball must occlude briefly in the outfielder's glove pocket"
+        );
+
+        // Step into cutoff pocket occlusion -> Glove(1) visible, Ball occluded.
+        let throws: Vec<_> = sf_route
+            .legs
+            .iter()
+            .filter(|l| l.kind == hit_route::LegKind::Throw)
+            .collect();
+        assert_eq!(throws.len(), 2);
+        let occ1_t = throws[0].end_time() + hit_route::POCKET_HOLD_SECS * 0.5;
+        step_app(&mut sf_app, occ1_t - occ0_t);
+        assert_eq!(
+            prop_vis(&mut sf_app, AnimatedProp::Glove(1)),
+            Visibility::Visible
+        );
+        assert_eq!(
+            prop_vis(&mut sf_app, AnimatedProp::Ball),
+            Visibility::Hidden,
+            "Ball must occlude briefly in the cutoff relay glove pocket"
+        );
+
+        // Step into the final relay throw toward 3B, then press Space (Skip) mid-relay!
+        let relay_mid_t = throws[1].start_time + throws[1].duration * 0.4;
+        step_app(&mut sf_app, relay_mid_t - occ1_t);
+        assert_eq!(
+            prop_vis(&mut sf_app, AnimatedProp::Ball),
+            Visibility::Visible,
+            "Ball must be visible in flight during the cutoff-to-3B relay throw"
+        );
+
+        sf_app
+            .world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Space);
+        step_app(&mut sf_app, 0.016);
+        sf_app
+            .world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::Space);
+
+        assert!(!sf_app.world().resource::<Playback>().moving());
+        assert_eq!(
+            sf_app
+                .world_mut()
+                .query::<&AnimatedProp>()
+                .iter(sf_app.world())
+                .count(),
+            0,
+            "Skip mid-relay must despawn all gloves, ball, bat, and shadow"
+        );
+
+        // Compare settled pins after Skip against a freshly reopened Game!
+        let reopened_game = Game::open_game_one(&path, Some(seed)).unwrap();
+        let mut reopened_app = setup_motion_app(reopened_game, Seat::SanFrancisco);
+        step_app(&mut reopened_app, 0.016);
+        let skipped_pins = settled_pins(&mut sf_app);
+        let reopened_pins = settled_pins(&mut reopened_app);
+        assert_eq!(skipped_pins, reopened_pins);
+        assert!(
+            skipped_pins
+                .iter()
+                .any(|&(seat, base, _, _)| seat == Seat::NewYork && base == 2),
+            "Settled board must place NY's triple batter on third base: {skipped_pins:?}"
+        );
+
+        // Verify consecutive triple occurrences vary and match across Skip/reopen history.
+        let slow_batter = make_runner("ST-060", 1, RunnerSpeed::Slow);
+        let mk_triple = |occ: u32| PlayResolution {
+            occurrence: occ,
+            seat: Seat::NewYork,
+            kind: ResolutionKind::Hit {
+                threat: Threat {
+                    target: HitBox {
+                        card: slow_batter.card,
+                        number: 1,
+                    },
+                    hit: baseball_highlights_unfolded::Hit::Triple,
+                    batter: slow_batter,
+                },
+            },
+            advances: vec![RunnerAdvance {
+                runner: slow_batter,
+                from_base: None,
+                to_base: Some(3),
+            }],
+            removed: [None; 3],
+            runs: 0,
+            diamonds: [Diamond::default(); 2],
+        };
+        let history = vec![mk_triple(1), mk_triple(2), mk_triple(3)];
+        let continuous = plan_beats_with_previous(2, [Diamond::default(); 2], &history, None);
+        let prior = previous_route_from_history(2, &history[..1]);
+        let resumed = plan_beats_with_previous(2, [Diamond::default(); 2], &history[1..], prior);
+        assert_eq!(resumed[0].route, continuous[1].route);
+        assert_eq!(resumed[1].route, continuous[2].route);
+        assert_ne!(continuous[0].route, continuous[1].route);
+        assert_ne!(continuous[1].route, continuous[2].route);
+    }
 }
