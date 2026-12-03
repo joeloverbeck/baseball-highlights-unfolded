@@ -8,11 +8,13 @@ use serde_json::Value;
 use std::{
     collections::HashSet,
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, ErrorKind},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+use tempfile::NamedTempFile;
+use unfolded_dev_tools::digest;
 
 /// The checkout this harness belongs to.
 pub fn root() -> PathBuf {
@@ -146,18 +148,71 @@ impl Executable {
         Ok(())
     }
 
-    /// Copy the executable, with its mode, into the evidence root, where a later run's
-    /// `replay_from` finds it, and return that copy to launch. Cargo may replace its
-    /// output during a run, so each run owns the bytes it launches.
+    /// Retain the executable, with its mode, in the evidence root, where a later run's
+    /// `replay_from` finds it, and return that retained path to launch. Cargo may replace
+    /// its output during a run, so each run owns immutable bytes; runs sharing a parent
+    /// directory deduplicate identical binaries by SHA-256 hardlink into a sibling cache.
     pub fn retain(&self, evidence: &Path) -> Result<Self> {
         let path = evidence.join(RETAINED);
-        fs::copy(&self.path, &path).with_context(|| {
-            format!("Cannot copy {} to {}", self.path.display(), path.display())
-        })?;
+        if !try_retain_hardlinked(&self.path, evidence, &path)? {
+            fs::copy(&self.path, &path).with_context(|| {
+                format!("Cannot copy {} to {}", self.path.display(), path.display())
+            })?;
+        }
         Ok(Self {
             path,
             origin: self.origin.clone(),
         })
+    }
+}
+
+const RETAINED_CACHE: &str = ".baseball-retained-executables";
+
+/// Deduplicate identical retained binaries across evidence runs under one parent directory.
+/// Copies once into a content-addressed file (preserving mode) so overwriting `source`
+/// later cannot mutate any retained link, then hardlinks that file into `destination`.
+/// Returns `Ok(false)` when hardlinking is unavailable (for example, across filesystems).
+fn try_retain_hardlinked(source: &Path, evidence: &Path, destination: &Path) -> Result<bool> {
+    let Some(parent) = evidence.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(false);
+    };
+    let hash = digest(source)
+        .with_context(|| format!("Cannot digest {} before retaining", source.display()))?;
+    let cache = parent.join(RETAINED_CACHE);
+    fs::create_dir_all(&cache)
+        .with_context(|| format!("Cannot create retained-binary cache {}", cache.display()))?;
+    let cached = cache.join(&hash);
+    if !cached.exists() {
+        let mode = fs::metadata(source)
+            .with_context(|| format!("Cannot read metadata for {}", source.display()))?
+            .permissions();
+        let staged = NamedTempFile::new_in(&cache)
+            .with_context(|| format!("Cannot stage retained binary in {}", cache.display()))?;
+        fs::copy(source, staged.path()).with_context(|| {
+            format!(
+                "Cannot copy {} into cache {}",
+                source.display(),
+                cache.display()
+            )
+        })?;
+        fs::set_permissions(staged.path(), mode)?;
+        if let Err(err) = staged.persist_noclobber(&cached)
+            && err.error.kind() != ErrorKind::AlreadyExists
+        {
+            return Err(err.error)
+                .with_context(|| format!("Cannot persist cached binary {}", cached.display()));
+        }
+    }
+    match fs::hard_link(&cached, destination) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == ErrorKind::CrossesDevices => Ok(false),
+        Err(err) => Err(err).with_context(|| {
+            format!(
+                "Cannot hardlink {} to {}",
+                cached.display(),
+                destination.display()
+            )
+        }),
     }
 }
 

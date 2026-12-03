@@ -464,3 +464,24 @@ fn scripts_check_resolves_checkout_root_when_invoked_from_outside_directory() {
     assert!(stdout.contains("Delivery verification plan"), "{stdout}");
     assert!(stdout.contains("hosted:core-tests"), "{stdout}");
 }
+
+#[test]
+fn scripts_native_routes_list_works_from_outside_directory() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let routes_script = repo_root.join("scripts/native-routes");
+    let outside_dir = tempfile::tempdir().unwrap();
+
+    let out = Command::new(&routes_script)
+        .current_dir(outside_dir.path())
+        .arg("--list")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "scripts/native-routes --list failed from outside checkout!\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.lines().any(|line| line == "buy-round"), "{stdout}");
+    assert!(stdout.lines().any(|line| line == "start-game"), "{stdout}");
+}

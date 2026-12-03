@@ -127,3 +127,40 @@ fn the_opener_launches_the_retained_game_on_a_fresh_save() {
         ]
     );
 }
+
+#[test]
+fn retained_executables_share_an_inode_and_survive_source_replacement() {
+    use std::os::unix::fs::MetadataExt;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let built = scratch.path().join("cargo-output");
+    let original_bytes = b"#!/bin/sh\necho original\n";
+    fs::write(&built, original_bytes).unwrap();
+    fs::set_permissions(&built, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let run1 = scratch.path().join("run-1");
+    let run2 = scratch.path().join("run-2");
+    fs::create_dir(&run1).unwrap();
+    fs::create_dir(&run2).unwrap();
+
+    let exe = Executable {
+        path: built.clone(),
+        origin: format!("commit {COMMIT}"),
+    };
+    let kept1 = exe.retain(&run1).unwrap();
+    let kept2 = exe.retain(&run2).unwrap();
+
+    let meta1 = fs::metadata(&kept1.path).unwrap();
+    let meta2 = fs::metadata(&kept2.path).unwrap();
+    assert_eq!(
+        meta1.ino(),
+        meta2.ino(),
+        "identical binaries share one inode"
+    );
+    assert_eq!(meta1.permissions().mode() & 0o777, 0o755);
+
+    // Overwriting Cargo's output in place must not alter retained runs.
+    fs::write(&built, b"#!/bin/sh\necho rebuilt\n").unwrap();
+    assert_eq!(fs::read(&kept1.path).unwrap(), original_bytes);
+    assert_eq!(fs::read(&kept2.path).unwrap(), original_bytes);
+}
