@@ -164,3 +164,26 @@ fn retained_executables_share_an_inode_and_survive_source_replacement() {
     assert_eq!(fs::read(&kept1.path).unwrap(), original_bytes);
     assert_eq!(fs::read(&kept2.path).unwrap(), original_bytes);
 }
+
+/// Linked worktrees have no `local/`, so Game 1 native smoke routes that launch the
+/// ordinary game must resolve the owner-local collection through
+/// `source::game_collection` or `source::collection` rather than forwarding raw `None`.
+#[test]
+fn native_smoke_routes_resolve_assets_for_linked_worktrees() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("tools crate sits inside repo root");
+    for relative in [
+        "tools/src/camera.rs",
+        "tools/src/capture.rs",
+        "tools/src/game_one.rs",
+        "tools/src/pinch_hit.rs",
+        "tools/src/runner_targets.rs",
+    ] {
+        let content = fs::read_to_string(root.join(relative)).unwrap();
+        assert!(
+            content.contains("game_collection(") || content.contains("collection("),
+            "{relative} launches the game without resolving linked-worktree assets via source::game_collection or source::collection"
+        );
+    }
+}

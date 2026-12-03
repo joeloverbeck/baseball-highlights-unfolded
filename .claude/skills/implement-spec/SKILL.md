@@ -33,7 +33,7 @@ Communication to and from subagents should be sparse. Communicate primarily thro
    - calls the Skill tool with `tdd` to build the ticket;
    - merges the integration branch tip into its own branch before reporting done
 
-5. Once an **implementer subagent** completes, merge its work to the integration branch with a **merger subagent**. Before merging a review repair that changes code earlier tickets share, review the repair's delta and rerun the merged behaviour it touches (in this repository, `scripts/native-routes` with those routes).
+5. Once an **implementer subagent** completes, merge its work to the integration branch with a **merger subagent**, then retire the completed implementer's worktree right away so Bevy `target/` directories do not accumulate on disk. In this repository, run at most two concurrent Bevy implementers under the 8 GB scope cap (passing `CARGO_BUILD_JOBS=1` whenever two compile concurrently). Before merging a review repair that changes code earlier tickets share, review the repair's delta and rerun the merged behaviour it touches (in this repository, `scripts/native-routes` with those routes).
 
 6. If this changes the **frontier** of available tickets, kick off more **implementer subagents** to work on the new tickets. This allows for maximum concurrency.
 

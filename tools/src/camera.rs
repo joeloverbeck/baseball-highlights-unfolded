@@ -3,7 +3,7 @@
 //! park in each frame by its clear sky, never from the game's layout code.
 use crate::{
     desktop::{Desktop, Launch, xdotool},
-    source::{Executable, evidence_directory},
+    source::{self, Executable, evidence_directory},
     wait,
 };
 use anyhow::{Result, anyhow, bail};
@@ -343,6 +343,7 @@ fn review(executable: &Executable, assets: Option<&Path>) -> Result<()> {
     // centered at shallow close zoom. In regulation the active SF shelf sits outside
     // the home gate (#82), so check_view verifies edge clearance on the full park+shelf
     // silhouette across every orbit and pitch limit without requiring vertical symmetry.
+    let assets = source::game_collection(assets);
     for (label, save, sizes, centered) in [
         ("on-deck", opening, &[COMPACT, WIDE][..], true),
         ("regulation", regulation, &[COMPACT, WIDE][..], false),
@@ -352,7 +353,7 @@ fn review(executable: &Executable, assets: Option<&Path>) -> Result<()> {
         let desktop = Desktop::launch(
             Launch::new(binary, &save, &log, TITLE)
                 .seat("sf")
-                .assets(assets)
+                .assets(assets.as_deref())
                 .startup(TIMEOUT),
         )?;
         for &size in sizes {

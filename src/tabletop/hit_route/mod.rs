@@ -531,6 +531,89 @@ pub(in crate::tabletop) fn plan_route(ctx: RouteContext<'_>) -> Option<HitRoute>
 }
 
 #[cfg(test)]
+impl HitRoute {
+    /// Mechanical guardrail checking park-boundary and full-sphere wall-cap
+    /// invariants shared across all 22 hit families.
+    pub(super) fn assert_geometry_invariants(&self) {
+        assert!((self.contact_time - CONTACT_SECS).abs() < 1e-6);
+        assert!(self.bearing_deg >= -45.01 && self.bearing_deg <= 45.01);
+        assert!(!self.legs.is_empty());
+        assert!(self.end_time.is_finite() && self.end_time > self.contact_time);
+        for leg in &self.legs {
+            assert!(leg.start.is_finite() && leg.end.is_finite());
+            assert!(leg.duration > 0.0 && leg.lift_m.is_finite());
+        }
+        // Every fielding glove must start inside Harbor Arcade's fair wall.
+        for (idx, glove) in self.gloves.iter().enumerate() {
+            let dist_ft =
+                glove.approach_from.x.hypot(glove.approach_from.z) / geometry::FEET_TO_METERS;
+            if dist_ft > 1.0 {
+                let bearing = glove
+                    .approach_from
+                    .x
+                    .atan2(-glove.approach_from.z)
+                    .to_degrees();
+                assert!(
+                    bearing.abs() <= 45.1,
+                    "{} glove {idx} started outside fair lines at {bearing:.2} deg",
+                    self.family
+                );
+                let wall_ft = geometry::wall_distance_ft(bearing.clamp(-45.0, 45.0));
+                assert!(
+                    dist_ft <= wall_ft + 0.5,
+                    "{} glove {idx} started behind wall ({dist_ft:.1} ft > {wall_ft:.1} ft at {bearing:.2} deg)",
+                    self.family
+                );
+            }
+        }
+        // Sub-cap wall caroms must keep the full ball sphere below WALL_CAP_FT.
+        if self.family != "Off the foul pole" {
+            for leg in &self.legs {
+                if leg.kind == LegKind::Carom {
+                    let top_ft = leg.start.y / geometry::FEET_TO_METERS + geometry::BALL_RADIUS_FT;
+                    assert!(
+                        top_ft < geometry::WALL_CAP_FT,
+                        "{} wall carom top ({top_ft:.2} ft) protruded above wall cap ({} ft)",
+                        self.family,
+                        geometry::WALL_CAP_FT
+                    );
+                }
+            }
+        }
+        // Over-the-fence and bounce-into-seats routes must clear the wall cap with
+        // the full ball sphere before fading.
+        if let Some((fade_start, fade_end)) = self.fence_fade {
+            assert!(
+                fade_end > fade_start,
+                "{} fade window inverted",
+                self.family
+            );
+            if self.family != "Off the foul pole" {
+                let crossing_leg = if self.family == "Bounce into the seats" {
+                    &self.legs[1]
+                } else {
+                    &self.legs[0]
+                };
+                let bottom_ft =
+                    crossing_leg.end.y / geometry::FEET_TO_METERS - geometry::BALL_RADIUS_FT;
+                assert!(
+                    bottom_ft > geometry::WALL_CAP_FT,
+                    "{} wall crossing bottom ({bottom_ft:.2} ft) clipped wall cap ({} ft)",
+                    self.family,
+                    geometry::WALL_CAP_FT
+                );
+                assert!(
+                    fade_start >= crossing_leg.end_time() - 1e-4,
+                    "{} began fading ({fade_start:.3}s) before wall crossing ({:.3}s)",
+                    self.family,
+                    crossing_leg.end_time()
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use baseball_highlights_unfolded::{Card, HitBox, RunnerAdvance, RunnerSpeed, Threat};
@@ -980,14 +1063,7 @@ mod tests {
                 }
 
                 // Core geometric & timing invariants across all 16,000 sampled routes.
-                assert!((route.contact_time - CONTACT_SECS).abs() < 1e-6);
-                assert!(route.bearing_deg >= -45.01 && route.bearing_deg <= 45.01);
-                assert!(!route.legs.is_empty());
-                assert!(route.end_time.is_finite() && route.end_time > route.contact_time);
-                for leg in &route.legs {
-                    assert!(leg.start.is_finite() && leg.end.is_finite());
-                    assert!(leg.duration > 0.0 && leg.lift_m.is_finite());
-                }
+                route.assert_geometry_invariants();
 
                 // Verify bat sweep aligns with outgoing bearing on sampled routes.
                 if occ <= 40 {
