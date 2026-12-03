@@ -170,7 +170,7 @@ const RETAINED_CACHE: &str = ".baseball-retained-executables";
 /// Deduplicate identical retained binaries across evidence runs under one parent directory.
 /// Publish a verified copy under its digest, then hardlink it into the run. Verify
 /// existing entries before use, including a concurrent writer's winning entry.
-/// Returns `Ok(false)` when hardlinking is unavailable across filesystems.
+/// Returns `Ok(false)` when the run has no cache parent or hardlinking crosses filesystems.
 fn try_retain_hardlinked(
     source: &Path,
     evidence: &Path,
