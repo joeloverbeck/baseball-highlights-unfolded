@@ -13,6 +13,7 @@ const MIGRATED_ROUTES: &[&str] = &[
     "tools/src/game_one/late.rs",
     "tools/src/game_one/opening.rs",
     "tools/src/game_one/save.rs",
+    "tools/src/glove.rs",
     "tools/src/pinch_hit.rs",
     "tools/src/stadium.rs",
 ];
@@ -27,9 +28,21 @@ const UNGUARDED_CALLS: &[&str] = &[
     "wait_checked(",
 ];
 
-/// `window.take(...)` with arguments (as opposed to `Option::take()`).
+/// `window.take(...)` with arguments (as opposed to `Option::take()` or `Iterator::take(N)`).
 fn is_window_take(trimmed: &str) -> bool {
-    trimmed.contains(".take(") && !trimmed.contains(".take()")
+    let Some((_, after)) = trimmed.split_once(".take(") else {
+        return false;
+    };
+    if after.starts_with(')') {
+        return false;
+    }
+    if let Some((arg, _)) = after.split_once(')')
+        && !arg.is_empty()
+        && arg.chars().all(|c| c.is_ascii_digit())
+    {
+        return false;
+    }
+    true
 }
 
 /// An unguarded `capture_when` / `try_capture_until` call passing `None` as `before`.
@@ -140,6 +153,7 @@ fn demo() {
     // Exempt: first render of a fresh window.
     window.capture(\"opening\", PARTS)?;
     let prior = before.take();
+    let _first_two: Vec<_> = items.iter().take(2).collect();
     wait::wait_for(\"save matches\", TIMEOUT, || {
         Ok((fs::read(save)? == expected).then_some(()))
     })?;
@@ -155,11 +169,7 @@ fn route_waits_do_not_hand_roll_settled_closures_that_bypass_before_refusal() {
         .parent()
         .expect("tools crate sits inside repo root");
     let mut violations = Vec::new();
-    for relative in MIGRATED_ROUTES
-        .iter()
-        .copied()
-        .chain(std::iter::once("tools/src/glove.rs"))
-    {
+    for relative in MIGRATED_ROUTES {
         let content = fs::read_to_string(root.join(relative))
             .unwrap_or_else(|error| panic!("cannot read {relative}: {error}"));
         for (index, raw) in content.lines().enumerate() {

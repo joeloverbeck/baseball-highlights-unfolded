@@ -62,6 +62,8 @@ Jon's standing choice for `/code-review` in Claude Code (2026-11-30): the Standa
 
 Jon's standing choice for `/code-review` in Antigravity (2026-12-02): both the Standards reviewer and the Spec reviewer run on `inherit`.
 
+Jon's standing choice for `/implement-spec` in Antigravity (2026-12-03): read-only exploration and clean merges run on `flash`; ticket implementers, conflict merges and review fixes run on `inherit`.
+
 ## Agent skills
 
 ### Issue tracker
