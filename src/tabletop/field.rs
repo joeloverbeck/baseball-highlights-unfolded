@@ -544,6 +544,28 @@ pub(super) fn recent_plays(view: &Observation) -> Vec<String> {
 const CHIP_RIM: Color = Color::srgb_u8(213, 200, 158);
 const CHIP_INK: Color = Color::srgb_u8(255, 247, 226);
 
+fn hit_badge(
+    parent: &mut ChildSpawnerCommands,
+    hit: Hit,
+    node: Node,
+    glyph_font_size: f32,
+    fallback_font_size: f32,
+    fallback_color: Color,
+) {
+    let Some((glyph, fill)) = shelves::hit_glyph(hit) else {
+        text(parent, hit.label(), fallback_font_size, fallback_color);
+        return;
+    };
+    parent
+        .spawn((
+            node,
+            BackgroundColor(fill),
+            BorderColor::all(CHIP_RIM),
+            Pickable::IGNORE,
+        ))
+        .with_children(|badge| text(badge, glyph, glyph_font_size, CHIP_INK));
+}
+
 /// Compact Score disc badge (`1B`/`2B`/`3B`/`HR`) matching the 3D shelf discs.
 /// Non-hit outcomes such as `Hit::Walk` keep their word instead of a hit disc.
 pub(super) fn hit_chip(
@@ -552,25 +574,48 @@ pub(super) fn hit_chip(
     font_size: f32,
     text_color: Color,
 ) {
-    let Some((glyph, fill)) = shelves::hit_glyph(hit) else {
-        text(parent, hit.label(), font_size, text_color);
-        return;
-    };
-    parent
-        .spawn((
-            Node {
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                padding: UiRect::axes(px(font_size * 0.36), px(font_size * 0.08)),
-                border: UiRect::all(px((font_size * 0.09).max(1.))),
-                border_radius: BorderRadius::all(px(font_size * 0.7)),
-                ..default()
-            },
-            BackgroundColor(fill),
-            BorderColor::all(CHIP_RIM),
-            Pickable::IGNORE,
-        ))
-        .with_children(|chip| text(chip, glyph, font_size * 0.82, CHIP_INK));
+    hit_badge(
+        parent,
+        hit,
+        Node {
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            padding: UiRect::axes(px(font_size * 0.36), px(font_size * 0.08)),
+            border: UiRect::all(px((font_size * 0.09).max(1.))),
+            border_radius: BorderRadius::all(px(font_size * 0.7)),
+            ..default()
+        },
+        font_size * 0.82,
+        font_size,
+        text_color,
+    );
+}
+
+/// Circular Score disc badge (`1B`/`2B`/`3B`/`HR`) for Glove outcome tickets.
+pub(super) fn hit_disc(
+    parent: &mut ChildSpawnerCommands,
+    hit: Hit,
+    diameter: f32,
+    font_size: f32,
+    fallback_color: Color,
+) {
+    hit_badge(
+        parent,
+        hit,
+        Node {
+            width: px(diameter),
+            height: px(diameter),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border: UiRect::all(px((diameter * 0.065).max(1.5))),
+            border_radius: BorderRadius::all(px(diameter * 0.5)),
+            flex_shrink: 0.,
+            ..default()
+        },
+        font_size,
+        font_size,
+        fallback_color,
+    );
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -581,6 +626,22 @@ enum PlayEntry {
         hit: Hit,
         after: String,
     },
+}
+
+impl PlayEntry {
+    fn into_plain(self) -> String {
+        match self {
+            Self::Plain(line) => line,
+            Self::WithHit { before, hit, after } => {
+                let word = hit.label().to_lowercase();
+                if after.starts_with('.') || after.starts_with(',') {
+                    format!("{before} a {word}{after}")
+                } else {
+                    format!("{before} {word} {after}")
+                }
+            }
+        }
+    }
 }
 
 fn resolved_hit_entry(name: &str, hit: Hit, runs: u16) -> PlayEntry {
@@ -599,19 +660,12 @@ fn resolved_hit_entry(name: &str, hit: Hit, runs: u16) -> PlayEntry {
     }
 }
 
-/// Live-UI play entries: omits duplicated current-state `ThreatsPlaced` narration
-/// for cards currently shown on the home-gate shelves while retaining causal events
-/// (cancellations, scoring plays, removals) and past history.
-fn visible_recent_plays_before(
+fn collect_recent_plays(
     view: &Observation,
-    game: &FieldView,
     limit: usize,
+    hide_threats_for: impl Fn(Card) -> bool,
+    standalone_threat_verb: &str,
 ) -> Vec<PlayEntry> {
-    let is_live_shelf_card = |card: Card| {
-        game.threatened
-            .iter()
-            .any(|threat| threat.target.card == card)
-    };
     let mut recent = Vec::new();
     let mut previous = None;
     let events = &view.events[..limit];
@@ -622,7 +676,7 @@ fn visible_recent_plays_before(
     for &event in &events[start..] {
         match event {
             Event::ThreatsPlaced { seat, card, count } if count > 0 => {
-                if !is_live_shelf_card(card)
+                if !hide_threats_for(card)
                     && let Some(player) = Player::describe(card)
                 {
                     let threats = hits(player.threatened_hits.iter().copied());
@@ -633,7 +687,7 @@ fn visible_recent_plays_before(
                         *last = format!("{play}, threatening {threats}.");
                     } else {
                         recent.push(PlayEntry::Plain(format!(
-                            "{} threatened {threats}.",
+                            "{} {standalone_threat_verb} {threats}.",
                             player.name
                         )));
                     }
@@ -642,9 +696,10 @@ fn visible_recent_plays_before(
             Event::GloveCancelled {
                 seat,
                 threat,
-                chosen: false,
+                chosen,
             } => {
-                if let Some(Event::CardPlayed { seat: actor, card }) = previous
+                if !chosen
+                    && let Some(Event::CardPlayed { seat: actor, card }) = previous
                     && actor == seat
                     && recent.last().is_some()
                     && let Some(play) = play_text(seat, card)
@@ -656,23 +711,6 @@ fn visible_recent_plays_before(
                         after: "with Glove.".into(),
                     };
                 } else if let Some(batter) = Player::describe(threat.target.card) {
-                    recent.push(PlayEntry::WithHit {
-                        before: format!(
-                            "{} used Glove to cancel {}'s",
-                            club_name(seat),
-                            batter.name
-                        ),
-                        hit: threat.hit,
-                        after: format!("(box {}).", threat.target.number),
-                    });
-                }
-            }
-            Event::GloveCancelled {
-                seat,
-                threat,
-                chosen: true,
-            } => {
-                if let Some(batter) = Player::describe(threat.target.card) {
                     recent.push(PlayEntry::WithHit {
                         before: format!(
                             "{} used Glove to cancel {}'s",
@@ -706,6 +744,26 @@ fn visible_recent_plays_before(
     }
     let start = recent.len().saturating_sub(4);
     recent.into_iter().skip(start).collect()
+}
+
+/// Live-UI play entries: omits duplicated current-state `ThreatsPlaced` narration
+/// for cards currently shown on the home-gate shelves while retaining causal events
+/// (cancellations, scoring plays, removals) and past history.
+fn visible_recent_plays_before(
+    view: &Observation,
+    game: &FieldView,
+    limit: usize,
+) -> Vec<PlayEntry> {
+    collect_recent_plays(
+        view,
+        limit,
+        |card| {
+            game.threatened
+                .iter()
+                .any(|threat| threat.target.card == card)
+        },
+        "threatened",
+    )
 }
 
 fn draw_play_entry(
@@ -744,60 +802,15 @@ fn recent_plays_before(view: &Observation, limit: usize) -> Vec<String> {
         .filter(|field| field.glove_pending)
         .and_then(|field| field.threatened.first())
         .map(|threat| threat.target.card);
-    let mut recent = Vec::new();
-    let mut previous = None;
-    let events = &view.events[..limit];
-    let start = events
-        .iter()
-        .rposition(|event| matches!(event, Event::GameStarted { .. }))
-        .map_or(0, |index| index + 1);
-    for &event in &events[start..] {
-        match event {
-            Event::ThreatsPlaced { seat, card, count }
-                if count > 0 && Some(card) != displayed_threat =>
-            {
-                if let Some(player) = Player::describe(card) {
-                    let threats = hits(player.threatened_hits.iter().copied());
-                    if previous == Some(Event::CardPlayed { seat, card })
-                        && let Some(last) = recent.last_mut()
-                        && let Some(play) = play_text(seat, card)
-                    {
-                        *last = format!("{play}, threatening {threats}.");
-                    } else {
-                        recent.push(format!("{} now threatens {threats}.", player.name));
-                    }
-                }
-            }
-            Event::GloveCancelled {
-                seat,
-                threat,
-                chosen: false,
-            } => {
-                if let Some(Event::CardPlayed { seat: actor, card }) = previous
-                    && actor == seat
-                    && let Some(last) = recent.last_mut()
-                    && let Some(play) = play_text(seat, card)
-                    && let Some(batter) = Player::describe(threat.target.card)
-                {
-                    *last = format!(
-                        "{play} and canceled {}'s {} with Glove.",
-                        batter.name,
-                        threat.hit.label().to_lowercase()
-                    );
-                } else if let Some(line) = field_event(event) {
-                    recent.push(line);
-                }
-            }
-            _ => {
-                if let Some(line) = field_event(event) {
-                    recent.push(line);
-                }
-            }
-        }
-        previous = Some(event);
-    }
-    let start = recent.len().saturating_sub(4);
-    recent.into_iter().skip(start).collect()
+    collect_recent_plays(
+        view,
+        limit,
+        |card| Some(card) == displayed_threat,
+        "now threatens",
+    )
+    .into_iter()
+    .map(PlayEntry::into_plain)
+    .collect()
 }
 
 fn game_header(

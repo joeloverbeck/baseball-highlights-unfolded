@@ -70,27 +70,6 @@ const MIN_CHASE_SECS: f32 = 0.78;
 const RELAY_MARGIN_MIN_SECS: f32 = 0.22;
 const RELAY_MARGIN_MAX_SECS: f32 = 0.52;
 
-fn clamp_to_fence_section(bearing_deg: f32, drifted_deg: f32) -> f32 {
-    let a = bearing_deg.clamp(-45.0, 45.0);
-    for pair in geometry::FENCE_STATIONS.windows(2) {
-        let (lo, _) = pair[0];
-        let (hi, _) = pair[1];
-        if a <= hi {
-            return drifted_deg.clamp(lo, hi);
-        }
-    }
-    drifted_deg.clamp(-45.0, 45.0)
-}
-
-fn clamp_fair_infield_point(raw: Vec3, min_ft: f32, wall_margin_ft: f32, y_m: f32) -> Vec3 {
-    let bearing = raw.x.atan2(-raw.z).to_degrees().clamp(-44.0, 44.0);
-    let max_ft = (geometry::wall_distance_ft(bearing) - wall_margin_ft).max(min_ft);
-    let dist_ft = (raw.x.hypot(raw.z) / geometry::FEET_TO_METERS).clamp(min_ft, max_ft);
-    let mut pt = geometry::field_point(bearing, dist_ft, 0.0);
-    pt.y = y_m;
-    pt
-}
-
 fn clamp_inside_wall(raw: Vec3, wall_margin_ft: f32, y_m: f32) -> Vec3 {
     let bearing = raw.x.atan2(-raw.z).to_degrees().clamp(-44.5, 44.5);
     let max_ft = (geometry::wall_distance_ft(bearing) - wall_margin_ft).max(10.0);
@@ -98,57 +77,6 @@ fn clamp_inside_wall(raw: Vec3, wall_margin_ft: f32, y_m: f32) -> Vec3 {
     let mut pt = geometry::field_point(bearing, dist_ft, 0.0);
     pt.y = y_m;
     pt
-}
-
-/// Compute the batter's actual arrival time at third base from `ctx.resolution.advances`,
-/// matching `play_motion`'s speed durations, lead-runner stagger, and non-passing clearance.
-fn batter_arrival_secs(ctx: RouteContext<'_>) -> f32 {
-    let mut ordered = ctx.resolution.advances.clone();
-    if ordered.is_empty() {
-        let speed = ctx.batter().map_or(RunnerSpeed::Average, |b| b.speed);
-        return CONTACT_SECS + 3.0 * play_motion::base_duration(speed);
-    }
-    ordered.sort_by_key(|a| std::cmp::Reverse(a.from_base.unwrap_or(0)));
-
-    let mut finishes: Vec<(usize, usize, f32, f32, f32)> = Vec::with_capacity(ordered.len());
-    let mut batter_finish = None;
-
-    for (idx, adv) in ordered.iter().enumerate() {
-        let start_s = adv.from_base.unwrap_or(0);
-        let end_s = adv.to_base.unwrap_or(4);
-        let bases = end_s.saturating_sub(start_s) as f32;
-        let start_t = CONTACT_SECS + idx as f32 * play_motion::LEAD_STAGGER_SECS;
-        let nat_dur = bases * play_motion::base_duration(adv.runner.speed);
-        let mut finish = start_t + nat_dur;
-
-        // If a runner directly ahead is slower, the trailing runner cannot reach `end_s`
-        // until the lead runner passes `end_s + MIN_RUNNER_SEPARATION`.
-        if let Some(&(p_start, p_end, p_t0, p_dur, p_finish)) = finishes.last() {
-            let needed = end_s as f32 + play_motion::MIN_RUNNER_SEPARATION;
-            let blocker_clear_t = if needed >= p_end as f32 {
-                // Virtual continuation past home plate for scoring lead runner.
-                let extra_bases = (needed - p_end as f32).max(0.0);
-                p_finish + extra_bases * play_motion::base_duration(ordered[idx - 1].runner.speed)
-            } else {
-                let p_bases = (p_end - p_start).max(1) as f32;
-                let frac = ((needed - p_start as f32) / p_bases).clamp(0.0, 1.0);
-                // Account conservatively for cascading blocks and trapezoid cruise (+0.08 s margin).
-                let p_eff_start = p_t0.max(p_finish - p_dur);
-                p_eff_start + p_dur * frac + 0.08
-            };
-            finish = finish.max(blocker_clear_t);
-        }
-
-        finishes.push((start_s, end_s, start_t, nat_dur, finish));
-        if adv.from_base.is_none() {
-            batter_finish = Some(finish);
-        }
-    }
-
-    batter_finish.unwrap_or_else(|| {
-        let speed = ctx.batter().map_or(RunnerSpeed::Average, |b| b.speed);
-        CONTACT_SECS + 3.0 * play_motion::base_duration(speed)
-    })
 }
 
 /// Plan one triple across all four triple families: mound pitch -> bat contact at
@@ -193,9 +121,9 @@ pub(super) fn plan(ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<H
 
     let (first_contact, first_ft, pickup_bearing, pickup_pocket, past_bag) = match family.kind {
         TripleKind::CornerCarom => {
-            // Strike the actual directional wall strictly below WALL_CAP_FT (10.6 ft).
+            // Strike the actual directional wall with the full ball sphere below WALL_CAP_FT (10.6 ft).
             let wall_hit_ft = wall_ft - 2.0;
-            let wall_z_ft = rng.range(3.2, 9.6);
+            let wall_z_ft = rng.range(3.0, 7.6);
             let wall_pt = geometry::field_point(bearing_deg, wall_hit_ft, wall_z_ft);
 
             let kick_mag = rng.range(3.0, 8.0);
@@ -243,7 +171,7 @@ pub(super) fn plan(ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<H
             } else {
                 5.0
             };
-            let pick_bearing = clamp_to_fence_section(
+            let pick_bearing = geometry::clamp_to_fence_section(
                 bearing_deg,
                 bearing_deg + rng.range(-drift_span, drift_span),
             );
@@ -283,7 +211,7 @@ pub(super) fn plan(ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<H
     .try_normalize()
     .unwrap_or(Vec3::X);
     let third_base_pocket =
-        clamp_fair_infield_point(third_bag + to_cutoff * 1.5, 82.0, 20.0, GLOVE_POCKET_Y_M);
+        geometry::clamp_fair_point(third_bag + to_cutoff * 1.5, 82.0, 20.0, GLOVE_POCKET_Y_M);
 
     let first_m = first_ft * geometry::FEET_TO_METERS;
     let (flight_lift, flight_dur, hop_lifts) = match family.kind {
@@ -336,7 +264,14 @@ pub(super) fn plan(ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<H
     let throw2_lift = rng.range(1.2, 2.8);
 
     // Fit total chase + pickup + relay timing to actual batter arrival at 3B.
-    let batter_arrive = batter_arrival_secs(ctx);
+    let batter_arrive = play_motion::batter_finish_secs(&ctx.resolution.advances, CONTACT_SECS)
+        .map_or_else(
+            || {
+                let speed = ctx.batter().map_or(RunnerSpeed::Average, |b| b.speed);
+                CONTACT_SECS + 3.0 * play_motion::base_duration(speed)
+            },
+            |(actual_finish, _)| actual_finish,
+        );
     let target_third_catch =
         batter_arrive + rng.range(RELAY_MARGIN_MIN_SECS, RELAY_MARGIN_MAX_SECS);
     let relay_total = 2.0 * POCKET_HOLD_SECS + throw1_dur + throw2_dur;
@@ -440,19 +375,19 @@ pub(super) fn plan(ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<H
     let out_dir = geometry::bearing_dir(fair_pick_bearing);
     let side_dir = Vec3::new(-out_dir.z, 0.0, out_dir.x);
     let lateral = if fair_pick_bearing < 0.0 { 8.5 } else { -8.5 };
-    let fielder_start = clamp_fair_infield_point(
+    let fielder_start = geometry::clamp_fair_point(
         pickup_pocket - out_dir * 9.0 + side_dir * lateral,
         120.0,
         8.0,
         GLOVE_POCKET_Y_M,
     );
-    let cutoff_start = clamp_fair_infield_point(
+    let cutoff_start = geometry::clamp_fair_point(
         cutoff_pocket + Vec3::new(if cutoff_bearing < 0.0 { 2.5 } else { -2.5 }, 0.0, -3.5),
         85.0,
         20.0,
         cutoff_pocket.y,
     );
-    let third_start = clamp_fair_infield_point(
+    let third_start = geometry::clamp_fair_point(
         third_base_pocket + Vec3::new(2.4, 0.0, -1.6),
         75.0,
         20.0,
@@ -497,13 +432,13 @@ pub(super) fn plan(ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<H
         let dive_side = Vec3::new(-dive_dir.z, 0.0, dive_dir.x);
         let inward = if bearing_deg <= 0.0 { 1.0 } else { -1.0 };
         let dive_anchor = geometry::field_point(bearing_deg, dive_ft, 0.0);
-        let dive_end = clamp_fair_infield_point(
+        let dive_end = geometry::clamp_fair_point(
             dive_anchor + dive_side * (inward * rng.range(3.8, 5.2)),
             35.0,
             12.0,
             GLOVE_POCKET_Y_M,
         );
-        let dive_start = clamp_fair_infield_point(
+        let dive_start = geometry::clamp_fair_point(
             dive_end + dive_side * (inward * 7.5),
             35.0,
             12.0,
@@ -587,7 +522,6 @@ mod tests {
     #[test]
     fn triple_plans_live_chase_cutoff_relay_and_fits_batter_speed_timing() {
         let before = [Diamond::default(); 2];
-        let after = [Diamond::default(); 2];
         let third_base_xz = geometry::field_point(-45.0, 90.0, 0.0);
 
         let mut finish_by_speed = [0.0_f32; 3];
@@ -600,7 +534,6 @@ mod tests {
                 game_number: 1,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .expect("Triple must plan a complete HitRoute");
 
@@ -689,7 +622,6 @@ mod tests {
     #[test]
     fn fixed_seed_exercises_all_four_triple_families_and_distinct_physical_signatures() {
         let before = [Diamond::default(); 2];
-        let after = [Diamond::default(); 2];
         let mut found: std::collections::BTreeMap<&'static str, HitRoute> =
             std::collections::BTreeMap::new();
         let mut saw_foul_roll_past_bag = false;
@@ -700,7 +632,6 @@ mod tests {
                 game_number: 2,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .unwrap();
 
@@ -777,8 +708,11 @@ mod tests {
                         "Corner carom must strike the actual wall at {wall_ft:.1} ft, got {first_ft:.1} ft"
                     );
                     assert!(
-                        wall_z_ft > 1.0 && wall_z_ft < geometry::WALL_CAP_FT,
-                        "Corner carom wall contact ({wall_z_ft:.2} ft) must be strictly below WALL_CAP_FT"
+                        wall_z_ft > 1.0
+                            && wall_z_ft + geometry::BALL_RADIUS_FT < geometry::WALL_CAP_FT,
+                        "Corner carom ball top ({:.2} ft) must stay strictly below WALL_CAP_FT ({})",
+                        wall_z_ft + geometry::BALL_RADIUS_FT,
+                        geometry::WALL_CAP_FT
                     );
                     assert_eq!(
                         route.legs[1].kind,
@@ -803,7 +737,6 @@ mod tests {
     fn broad_sweep_covers_all_four_families_nine_sectors_both_alleys_corners_deep_pocket_and_timing()
      {
         let before = [Diamond::default(); 2];
-        let after = [Diamond::default(); 2];
         let third_base_xz = geometry::field_point(-45.0, 90.0, 0.0);
 
         let mut family_counts: std::collections::BTreeMap<&'static str, usize> =
@@ -834,7 +767,6 @@ mod tests {
                 game_number,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .expect("every triple plans a route");
 
@@ -890,8 +822,11 @@ mod tests {
                     let wall_z_ft = first_pt.y / geometry::FEET_TO_METERS;
                     assert!(first_ft >= wall_ft - 3.0 && first_ft <= wall_ft + 0.1);
                     assert!(
-                        wall_z_ft > 1.0 && wall_z_ft < geometry::WALL_CAP_FT,
-                        "Corner carom hit above WALL_CAP_FT: {wall_z_ft:.2}"
+                        wall_z_ft > 1.0
+                            && wall_z_ft + geometry::BALL_RADIUS_FT < geometry::WALL_CAP_FT,
+                        "Corner carom ball top ({:.2} ft) protruded above WALL_CAP_FT ({})",
+                        wall_z_ft + geometry::BALL_RADIUS_FT,
+                        geometry::WALL_CAP_FT
                     );
                     assert_eq!(route.legs[1].kind, LegKind::Carom);
                     assert!((-45.05..=45.05).contains(&pickup_bearing));

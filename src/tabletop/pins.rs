@@ -3,22 +3,19 @@ use super::{
     Session,
     card_focus::{Interaction, Part, Region, Source, Target},
     controls::{self, Control, Interface},
-    field, harbor, stage,
+    field,
+    glb_bundle::{self, Bundle, Spec},
+    harbor, stage,
 };
 use baseball_highlights_unfolded::{
     Card, FieldView, Observation, Player, Runner, RunnerSpeed, Seat,
 };
 use bevy::{
-    asset::{AssetPath, io::embedded::EmbeddedAssetRegistry},
-    gltf::GltfAssetLabel,
     picking::{hover::Hovered, prelude::Pickable},
     prelude::*,
 };
 use serde_json::{Value, json};
-use std::path::Path;
-use unfolded_tabletop::{
-    label_anchor::LabelAnchor, loading::required_assets, seat::Name as SeatName,
-};
+use unfolded_tabletop::{label_anchor::LabelAnchor, seat::Name as SeatName};
 
 const GLB: &str = "stadium/turned-pin.glb";
 const SCENE_COUNT: usize = 4;
@@ -26,7 +23,7 @@ const SCENE_COUNT: usize = 4;
 /// Height of the Turned pin's ball-head top above its foot pivot, in meters.
 pub(super) const PIN_HEIGHT: f32 = 6.6;
 /// Mid-body aim height above the foot pivot for agent-seat 3D screen targeting.
-pub(super) const PICK_AIM_HEIGHT: f32 = 3.2;
+const PICK_AIM_HEIGHT: f32 = 3.2;
 /// Horizontal X offset from base center when both clubs share a base.
 pub(super) const SHARED_BASE_OFFSET: f32 = 2.50;
 /// Base-bag top elevation in Harbor Arcade meters.
@@ -279,6 +276,32 @@ pub(super) fn place_ticket(
     }
 }
 
+/// Project a 3D `RunnerPin` into window-logical coordinates for `AgentTable`.
+pub(super) fn pin_target(world: &mut World, entity: Entity) -> Option<(Vec2, bool)> {
+    world.get::<RunnerPin>(entity)?;
+    let shows_stadium = {
+        let has_field = world.resource::<Session>().game.has_field();
+        let layout = world.query::<&field::Layout>().iter(world).next().copied();
+        let ui = world.resource::<Interface>();
+        has_field && layout.is_some_and(|layout| layout.shows_stadium(ui))
+    };
+    if !shows_stadium {
+        return None;
+    }
+    let translation = world.get::<Transform>(entity)?.translation;
+    let (camera, camera_tf) = world
+        .query_filtered::<(&Camera, &GlobalTransform), With<stage::StageCamera>>()
+        .iter(world)
+        .next()?;
+    let position = camera
+        .world_to_viewport(camera_tf, translation + Vec3::Y * PICK_AIM_HEIGHT)
+        .ok()?;
+    let on_screen = camera
+        .logical_viewport_rect()
+        .is_some_and(|rect| rect.contains(position));
+    Some((position, on_screen))
+}
+
 pub(super) fn base_position(base: usize, seat: Seat, shared: bool) -> Vec3 {
     let offset = if !shared {
         0.
@@ -380,108 +403,67 @@ impl PinScenes {
     }
 }
 
-#[derive(Resource)]
-pub(super) enum Pins {
-    Loading([Handle<WorldAsset>; SCENE_COUNT]),
-    Ready(PinScenes),
-    Failed(String),
+impl Spec for PinScenes {
+    const PATH: &'static str = GLB;
+    const BYTES: &'static [u8] = include_bytes!("../../assets/stadium/turned-pin.glb");
+    const SCENE_COUNT: usize = SCENE_COUNT;
+    const FAILURE_PREFIX: &'static str = "Turned runner pins could not open.";
+
+    fn from_scenes(scenes: &[Handle<WorldAsset>]) -> Self {
+        Self {
+            slow: scenes[0].clone(),
+            average: scenes[1].clone(),
+            fast: scenes[2].clone(),
+            opponent_rim: scenes[3].clone(),
+        }
+    }
 }
 
-fn scene_path(index: usize) -> AssetPath<'static> {
-    GltfAssetLabel::Scene(index).from_asset(AssetPath::from(GLB).with_source("embedded"))
-}
+pub(super) type Pins = Bundle<PinScenes>;
 
 pub(super) fn load(app: &mut App) {
-    app.world()
-        .resource::<EmbeddedAssetRegistry>()
-        .insert_asset(
-            Path::new(GLB).into(),
-            Path::new(GLB),
-            include_bytes!("../../assets/stadium/turned-pin.glb").as_slice(),
-        );
-    let server = app.world().resource::<AssetServer>();
-    let scenes = std::array::from_fn(|index| server.load(scene_path(index)));
-    app.insert_resource(Pins::Loading(scenes))
-        .add_systems(PreUpdate, check);
-}
-
-fn check(mut pins: ResMut<Pins>, server: Res<AssetServer>, scenes: Res<Assets<WorldAsset>>) {
-    let Pins::Loading(handles) = &*pins else {
-        return;
-    };
-    let ids: Vec<_> = handles.iter().map(|handle| handle.id().untyped()).collect();
-    let report = required_assets(&server, &ids, |id| {
-        id.try_typed::<WorldAsset>()
-            .is_ok_and(|typed| scenes.contains(typed))
-    });
-    if report.loaded {
-        let [slow, average, fast, opponent_rim] = handles.clone();
-        *pins = Pins::Ready(PinScenes {
-            slow,
-            average,
-            fast,
-            opponent_rim,
-        });
-    } else if !report.failures.is_empty() {
-        *pins = Pins::Failed(format!(
-            "Turned runner pins could not open. {}",
-            report.failures.join("\n")
-        ));
-    }
+    glb_bundle::load::<PinScenes>(app);
 }
 
 pub(super) fn ready(pins: Option<Res<Pins>>) -> bool {
-    matches!(pins.as_deref(), Some(Pins::Ready(_)))
+    glb_bundle::ready(pins)
 }
 
-pub(super) fn report_failure(pins: Res<Pins>, mut exit: MessageWriter<AppExit>) {
-    if let Pins::Failed(error) = &*pins {
-        eprintln!("{error}");
-        exit.write(AppExit::error());
-    }
+pub(super) fn report_failure(pins: Res<Pins>, exit: MessageWriter<AppExit>) {
+    glb_bundle::report_failure(pins, exit);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::{
-        asset::{AssetApp, AssetPlugin},
-        gltf::GltfPlugin,
-    };
-    use std::time::{Duration, Instant};
 
     #[test]
     fn the_turned_pins_admit_all_four_scenes_and_report_a_missing_scene() {
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            GltfPlugin::default(),
-        ))
-        .init_asset::<WorldAsset>()
-        .init_asset::<Mesh>()
-        .init_asset::<StandardMaterial>();
+        let mut app = glb_bundle::test_app();
         load(&mut app);
         app.finish();
         app.cleanup();
-        finish_loading(&mut app);
+        glb_bundle::finish_loading::<PinScenes>(&mut app, "Turned runner pins");
         assert!(
             matches!(app.world().resource::<Pins>(), Pins::Ready(_)),
             "All four embedded Turned pin scenes (Slow, Average, Fast, OpponentRim) must load"
         );
 
-        let missing = app.world().resource::<AssetServer>().load(scene_path(4));
+        let missing = app
+            .world()
+            .resource::<AssetServer>()
+            .load(glb_bundle::scene_path(GLB, 4));
         let ready = match app.world().resource::<Pins>() {
             Pins::Ready(scenes) => scenes.clone(),
             _ => unreachable!(),
         };
-        app.insert_resource(Pins::Loading([
+        app.insert_resource(Pins::Loading(vec![
             ready.slow,
             ready.average,
             ready.fast,
             missing,
         ]));
-        finish_loading(&mut app);
+        glb_bundle::finish_loading::<PinScenes>(&mut app, "Turned runner pins");
         match app.world().resource::<Pins>() {
             Pins::Failed(error) => {
                 assert!(error.contains("Turned runner pins could not open"));
@@ -1318,17 +1300,5 @@ mod tests {
             }
         }
         assert_eq!(seen, expected);
-    }
-
-    fn finish_loading(app: &mut App) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while matches!(app.world().resource::<Pins>(), Pins::Loading(_)) {
-            assert!(
-                Instant::now() < deadline,
-                "Timed out loading Turned runner pins"
-            );
-            app.update();
-            std::thread::sleep(Duration::from_millis(5));
-        }
     }
 }

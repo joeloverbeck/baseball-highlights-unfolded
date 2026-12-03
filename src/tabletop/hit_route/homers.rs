@@ -58,7 +58,7 @@ fn plan_over_the_fence(rng: &mut PresentationRng, kind: OverFenceKind) -> HitRou
         }
         OverFenceKind::Scrape => {
             let clearance_ft = rng.range(0.6, 4.0);
-            let z_wall_ft = geometry::WALL_CAP_FT + clearance_ft;
+            let z_wall_ft = geometry::WALL_CAP_FT + geometry::BALL_RADIUS_FT + clearance_ft;
             let u_wall = solve_wall_fraction(start_z_ft, height_ft, z_wall_ft);
             (u_wall, wall_ft / u_wall, z_wall_ft)
         }
@@ -207,27 +207,6 @@ fn plan_off_the_foul_pole(rng: &mut PresentationRng) -> HitRoute {
     }
 }
 
-fn clamp_to_fence_section(bearing_deg: f32, drifted_deg: f32) -> f32 {
-    let a = bearing_deg.clamp(-45.0, 45.0);
-    for pair in geometry::FENCE_STATIONS.windows(2) {
-        let (lo, _) = pair[0];
-        let (hi, _) = pair[1];
-        if a <= hi {
-            return drifted_deg.clamp(lo, hi);
-        }
-    }
-    drifted_deg.clamp(-45.0, 45.0)
-}
-
-fn clamp_fair_point(raw: Vec3, min_ft: f32, wall_margin_ft: f32, y_m: f32) -> Vec3 {
-    let bearing = raw.x.atan2(-raw.z).to_degrees().clamp(-44.0, 44.0);
-    let max_ft = (geometry::wall_distance_ft(bearing) - wall_margin_ft).max(min_ft);
-    let dist_ft = (raw.x.hypot(raw.z) / geometry::FEET_TO_METERS).clamp(min_ft, max_ft);
-    let mut pt = geometry::field_point(bearing, dist_ft, 0.0);
-    pt.y = y_m;
-    pt
-}
-
 /// An inside-the-park home run is eligible ONLY when a Fast or Average batter
 /// completes the full 4-base circuit without being slowed/blocked by a Slow
 /// lead runner or heavy bases-loaded traffic. Returns `Some(batter_finish_secs)`
@@ -279,7 +258,8 @@ fn plan_inside_the_park(rng: &mut PresentationRng, batter_finish_secs: f32) -> H
     };
     let wall_ft = geometry::wall_distance_ft(bearing_deg);
 
-    let pickup_bearing = clamp_to_fence_section(bearing_deg, bearing_deg + rng.range(-5.0, 5.0));
+    let pickup_bearing =
+        geometry::clamp_to_fence_section(bearing_deg, bearing_deg + rng.range(-5.0, 5.0));
     let pick_wall_ft = geometry::wall_distance_ft(pickup_bearing);
     let first_ft = (wall_ft * rng.range(0.12, 0.89))
         .max(40.0)
@@ -402,13 +382,13 @@ fn plan_inside_the_park(rng: &mut PresentationRng, batter_finish_secs: f32) -> H
     let out_dir = geometry::bearing_dir(fair_pick_bearing);
     let side_dir = Vec3::new(-out_dir.z, 0.0, out_dir.x);
     let lateral = if fair_pick_bearing < 0.0 { 9.0 } else { -9.0 };
-    let fielder_start = clamp_fair_point(
+    let fielder_start = geometry::clamp_fair_point(
         pickup_pocket - out_dir * 10.0 + side_dir * lateral,
         120.0,
         8.0,
         GLOVE_POCKET_Y_M,
     );
-    let cutoff_start = clamp_fair_point(
+    let cutoff_start = geometry::clamp_fair_point(
         cutoff_pocket + Vec3::new(if cutoff_bearing < 0.0 { 2.5 } else { -2.5 }, 0.0, -3.5),
         85.0,
         20.0,
@@ -424,13 +404,13 @@ fn plan_inside_the_park(rng: &mut PresentationRng, batter_finish_secs: f32) -> H
     let dive_side = Vec3::new(-dive_dir.z, 0.0, dive_dir.x);
     let inward = if bearing_deg <= 0.0 { 1.0 } else { -1.0 };
     let dive_anchor = geometry::field_point(bearing_deg, dive_ft, 0.0);
-    let dive_end = clamp_fair_point(
+    let dive_end = geometry::clamp_fair_point(
         dive_anchor + dive_side * (inward * rng.range(3.8, 5.2)),
         35.0,
         12.0,
         GLOVE_POCKET_Y_M,
     );
-    let dive_start = clamp_fair_point(
+    let dive_start = geometry::clamp_fair_point(
         dive_end + dive_side * (inward * 7.5),
         35.0,
         12.0,
@@ -534,7 +514,7 @@ mod tests {
         speed: RunnerSpeed,
         before: [Diamond; 2],
         extra_advances: Vec<RunnerAdvance>,
-    ) -> (PlayResolution, [Diamond; 2], [Diamond; 2]) {
+    ) -> (PlayResolution, [Diamond; 2]) {
         let batter = make_runner("FA-067", 1, speed);
         let mut advances = extra_advances;
         advances.push(RunnerAdvance {
@@ -565,7 +545,7 @@ mod tests {
             runs,
             diamonds: after,
         };
-        (res, before, after)
+        (res, before)
     }
 
     fn horiz_ft(p: Vec3) -> f32 {
@@ -576,7 +556,7 @@ mod tests {
     fn over_the_fence_homers_clear_directional_wall_before_fading_across_all_four_fence_families() {
         let mut by_family: BTreeMap<&'static str, Vec<HitRoute>> = BTreeMap::new();
         for occ in 1_u32..=1200 {
-            let (res, before, after) = make_homer(
+            let (res, before) = make_homer(
                 occ,
                 Seat::NewYork,
                 RunnerSpeed::Slow,
@@ -587,7 +567,6 @@ mod tests {
                 game_number: 1,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .expect("HomeRun must plan a complete HitRoute");
             by_family.entry(route.family).or_default().push(route);
@@ -625,22 +604,25 @@ mod tests {
                     "{expected} leg 0 end ({dist_at_wall:.2} ft) must intersect directional wall ({wall_ft:.2} ft)"
                 );
                 let z_at_wall_ft = at_wall.transform.translation.y / geometry::FEET_TO_METERS;
-                let clearance_ft = z_at_wall_ft - geometry::WALL_CAP_FT;
+                let ball_bottom_ft = z_at_wall_ft - geometry::BALL_RADIUS_FT;
+                let bottom_clearance_ft = ball_bottom_ft - geometry::WALL_CAP_FT;
                 assert!(
-                    clearance_ft > 0.5,
-                    "{expected} clearance ({clearance_ft:.2} ft) must be strictly positive above WALL_CAP_FT"
+                    ball_bottom_ft > geometry::WALL_CAP_FT,
+                    "{expected} ball bottom ({ball_bottom_ft:.2} ft) clipped WALL_CAP_FT ({})",
+                    geometry::WALL_CAP_FT
                 );
+                let center_clearance_ft = z_at_wall_ft - geometry::WALL_CAP_FT;
                 match expected {
                     "Just over the wall" => {
                         assert!(
-                            (0.55..=4.05).contains(&clearance_ft),
-                            "Just over the wall clearance {clearance_ft:.2} ft outside [0.6, 4.0]"
+                            (0.55..=4.05).contains(&bottom_clearance_ft),
+                            "Just over the wall ball-bottom clearance {bottom_clearance_ft:.2} ft outside [0.6, 4.0]"
                         );
                     }
                     "Drive over the fence" | "High fly into the seats" => {
                         assert!(
-                            (5.95..=32.05).contains(&clearance_ft),
-                            "{expected} clearance {clearance_ft:.2} ft outside [6.0, 32.0]"
+                            (5.95..=32.05).contains(&center_clearance_ft),
+                            "{expected} clearance {center_clearance_ft:.2} ft outside [6.0, 32.0]"
                         );
                     }
                     "Deep drive beyond the seats" => {
@@ -677,7 +659,7 @@ mod tests {
         let mut left_hits = 0usize;
         let mut right_hits = 0usize;
         for occ in 1_u32..=2500 {
-            let (res, before, after) = make_homer(
+            let (res, before) = make_homer(
                 occ,
                 Seat::NewYork,
                 RunnerSpeed::Slow,
@@ -688,7 +670,6 @@ mod tests {
                 game_number: 2,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .unwrap();
             if route.family != "Off the foul pole" {
@@ -776,7 +757,7 @@ mod tests {
         for speed in [RunnerSpeed::Fast, RunnerSpeed::Average] {
             let mut found = 0usize;
             for occ in 1_u32..=2500 {
-                let (res, before, after) = make_homer(
+                let (res, before) = make_homer(
                     occ,
                     Seat::NewYork,
                     speed,
@@ -787,7 +768,6 @@ mod tests {
                     game_number: 3,
                     resolution: &res,
                     before_diamonds: &before,
-                    after_diamonds: &after,
                 })
                 .unwrap();
                 if route.family != "Inside the park" {
@@ -899,7 +879,7 @@ mod tests {
 
         // 2. Ineligible: Slow batter on empty bases -> NEVER Inside the park.
         for occ in 1_u32..=2000 {
-            let (res, before, after) = make_homer(
+            let (res, before) = make_homer(
                 occ,
                 Seat::NewYork,
                 RunnerSpeed::Slow,
@@ -910,7 +890,6 @@ mod tests {
                 game_number: 3,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .unwrap();
             assert_ne!(
@@ -924,7 +903,7 @@ mod tests {
         let mut before_blocked = [Diamond::default(); 2];
         before_blocked[1].bases[0] = Some(slow_lead);
         for occ in 1_u32..=2000 {
-            let (res, before, after) = make_homer(
+            let (res, before) = make_homer(
                 occ,
                 Seat::NewYork,
                 RunnerSpeed::Fast,
@@ -939,7 +918,6 @@ mod tests {
                 game_number: 3,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .unwrap();
             assert_ne!(
@@ -955,7 +933,7 @@ mod tests {
         let mut before_loaded = [Diamond::default(); 2];
         before_loaded[1].bases = [Some(r1), Some(r2), Some(r3)];
         for occ in 1_u32..=2000 {
-            let (res, before, after) = make_homer(
+            let (res, before) = make_homer(
                 occ,
                 Seat::NewYork,
                 RunnerSpeed::Average,
@@ -982,7 +960,6 @@ mod tests {
                 game_number: 3,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .unwrap();
             assert_ne!(
@@ -1011,7 +988,7 @@ mod tests {
             } else {
                 RunnerSpeed::Average
             };
-            let (res, before, after) = make_homer(
+            let (res, before) = make_homer(
                 occ,
                 if occ % 3 == 0 {
                     Seat::SanFrancisco
@@ -1026,7 +1003,6 @@ mod tests {
                 game_number: ((occ % 7) + 1) as u8,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .expect("Every HomeRun must plan a valid HitRoute");
 
@@ -1150,7 +1126,7 @@ mod tests {
     fn cross_seat_replay_parity_and_mild_repeat_avoidance_for_homers() {
         use super::super::{PreviousRoute, plan_route_with_previous};
 
-        let (res, before, after) = make_homer(
+        let (res, before) = make_homer(
             19,
             Seat::NewYork,
             RunnerSpeed::Average,
@@ -1161,7 +1137,6 @@ mod tests {
             game_number: 2,
             resolution: &res,
             before_diamonds: &before,
-            after_diamonds: &after,
         };
         let seat_a = plan_route_with_previous(ctx, None).unwrap();
         let seat_b = plan_route_with_previous(ctx, None).unwrap();
@@ -1187,7 +1162,7 @@ mod tests {
         let mut prev = None;
         let mut last_bearing = None;
         for occ in 1_u32..=12 {
-            let (r, b, a) = make_homer(
+            let (r, b) = make_homer(
                 occ,
                 Seat::NewYork,
                 RunnerSpeed::Average,
@@ -1199,7 +1174,6 @@ mod tests {
                     game_number: 2,
                     resolution: &r,
                     before_diamonds: &b,
-                    after_diamonds: &a,
                 },
                 prev,
             )

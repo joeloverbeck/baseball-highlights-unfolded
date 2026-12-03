@@ -138,8 +138,6 @@ pub(in crate::tabletop) struct RouteContext<'a> {
     pub(in crate::tabletop) game_number: u8,
     pub(in crate::tabletop) resolution: &'a PlayResolution,
     pub(in crate::tabletop) before_diamonds: &'a [Diamond; 2],
-    #[allow(dead_code)] // Available for route eligibility checks that inspect post-hit bases.
-    pub(in crate::tabletop) after_diamonds: &'a [Diamond; 2],
 }
 
 impl RouteContext<'_> {
@@ -256,13 +254,7 @@ pub(in crate::tabletop) struct GloveSample {
     pub(in crate::tabletop) visible: bool,
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    if edge1 <= edge0 {
-        return if x >= edge1 { 1.0 } else { 0.0 };
-    }
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
+use geometry::smoothstep;
 
 impl HitRoute {
     pub(in crate::tabletop) fn home_contact_pos() -> Vec3 {
@@ -579,13 +571,11 @@ mod tests {
     fn single_route_pitches_meets_barrel_at_0_600s_bounces_before_pickup_occludes_and_returns_from_pocket()
      {
         let before = [Diamond::default(); 2];
-        let after = [Diamond::default(); 2];
         let res = single_resolution(1, Seat::NewYork, 1);
         let ctx = RouteContext {
             game_number: 2,
             resolution: &res,
             before_diamonds: &before,
-            after_diamonds: &after,
         };
         let route = plan_route(ctx).expect("Single must plan a full HitRoute");
 
@@ -694,13 +684,11 @@ mod tests {
     #[test]
     fn bat_sweeps_toward_sampled_bearing_across_entire_fair_fan() {
         let before = [Diamond::default(); 2];
-        let after = [Diamond::default(); 2];
         let res = single_resolution(1, Seat::SanFrancisco, 1);
         let mut route = plan_route(RouteContext {
             game_number: 1,
             resolution: &res,
             before_diamonds: &before,
-            after_diamonds: &after,
         })
         .expect("Single plans a route");
 
@@ -731,7 +719,6 @@ mod tests {
     #[test]
     fn presentation_rng_is_deterministic_per_occurrence_and_suppresses_walks() {
         let before = [Diamond::default(); 2];
-        let after = [Diamond::default(); 2];
         let res_a = single_resolution(4, Seat::NewYork, 1);
         let res_b = single_resolution(5, Seat::NewYork, 2);
 
@@ -739,14 +726,12 @@ mod tests {
             game_number: 2,
             resolution: &res_a,
             before_diamonds: &before,
-            after_diamonds: &after,
         })
         .unwrap();
         let route_seat2 = plan_route(RouteContext {
             game_number: 2,
             resolution: &res_a,
             before_diamonds: &before,
-            after_diamonds: &after,
         })
         .unwrap();
         assert_eq!(
@@ -758,7 +743,6 @@ mod tests {
             game_number: 2,
             resolution: &res_b,
             before_diamonds: &before,
-            after_diamonds: &after,
         })
         .unwrap();
         assert_ne!(
@@ -781,7 +765,6 @@ mod tests {
                 game_number: 2,
                 resolution: &walk_res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .is_none(),
             "Walk must not plan bat contact or ball flight"
@@ -791,13 +774,11 @@ mod tests {
     #[test]
     fn mild_repeat_avoidance_resamples_only_same_family_and_sector_deterministically() {
         let before = [Diamond::default(); 2];
-        let after = [Diamond::default(); 2];
         let res = single_resolution(7, Seat::NewYork, 1);
         let ctx = RouteContext {
             game_number: 2,
             resolution: &res,
             before_diamonds: &before,
-            after_diamonds: &after,
         };
 
         let baseline = plan_route_with_previous(ctx, None).expect("single route");
@@ -854,7 +835,6 @@ mod tests {
                     game_number: 1,
                     resolution: &step,
                     before_diamonds: &before,
-                    after_diamonds: &after,
                 },
                 prev,
             )
@@ -989,7 +969,6 @@ mod tests {
                     game_number: 2,
                     resolution: &res,
                     before_diamonds: &before,
-                    after_diamonds: &res.diamonds,
                 };
                 let route = plan_route_with_previous(ctx, prev)
                     .unwrap_or_else(|| panic!("{hit:?} occurrence {occ} must plan a route"));
@@ -1060,10 +1039,11 @@ mod tests {
                 if route.family == "Just over the wall" {
                     let wall_cross = route.legs[0].end;
                     let cross_z_ft = wall_cross.y / geometry::FEET_TO_METERS;
-                    let clear_ft = cross_z_ft - geometry::WALL_CAP_FT;
+                    let bottom_clear_ft =
+                        cross_z_ft - geometry::BALL_RADIUS_FT - geometry::WALL_CAP_FT;
                     assert!(
-                        (0.5..=4.1).contains(&clear_ft),
-                        "Just over the wall clearance {clear_ft} ft out of short-clearance range"
+                        (0.5..=4.1).contains(&bottom_clear_ft),
+                        "Just over the wall ball-bottom clearance {bottom_clear_ft:.2} ft out of short-clearance range"
                     );
                     let (fade_start, fade_end) = route
                         .fence_fade
@@ -1170,7 +1150,6 @@ mod tests {
                             game_number: 1,
                             resolution: step,
                             before_diamonds: &cur,
-                            after_diamonds: &step.diamonds,
                         },
                         prev_route,
                     ) {

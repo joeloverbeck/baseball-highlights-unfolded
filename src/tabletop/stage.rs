@@ -68,10 +68,10 @@ pub fn setup(
             ..default()
         },
     ));
-    if let Park::Loading(scene) | Park::Ready(scene) = &*park {
+    if let Some(scene) = super::harbor::scene(&park) {
         commands.spawn((
             Backdrop::Harbor,
-            WorldAssetRoot(scene.clone()),
+            WorldAssetRoot(scene),
             Pickable::IGNORE,
             Visibility::Hidden,
         ));
@@ -340,7 +340,7 @@ pub fn draw(
         _ => None,
     };
     let assets = match shelves.as_deref() {
-        Some(Shelves::Ready(assets)) => Some(assets.as_ref()),
+        Some(Shelves::Ready(assets)) => Some(assets),
         _ => None,
     };
     if let Some(field) = draw.map(|draw| &draw.field).or(view.field.as_ref()) {

@@ -4,15 +4,12 @@ use super::{
     card_focus::{Interaction, Part, Region, Source, Target},
     controls::{self, CREAM, Control, DARK, INK, Input, Interface, Selection},
     field,
+    glb_bundle::{self, Bundle, Spec},
     stage::{Scene, StageCamera},
 };
-use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{Decision, FieldView, Hit, Observation, Player, Seat, Threat};
 use bevy::{
-    a11y::AccessibilityNode,
-    asset::{AssetPath, io::embedded::EmbeddedAssetRegistry},
     camera::RenderTarget,
-    gltf::GltfAssetLabel,
     picking::{
         backend::{HitData, PointerHits},
         hover::{HoverMap, Hovered},
@@ -23,10 +20,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use serde_json::{Value, json};
-use std::path::Path;
-use unfolded_tabletop::{
-    label_anchor::LabelAnchor, loading::required_assets, seat::Name as SeatName,
-};
+use unfolded_tabletop::{label_anchor::LabelAnchor, seat::Name as SeatName};
 
 const GLB: &str = "stadium/threat-shelves.glb";
 
@@ -60,7 +54,7 @@ pub(super) const SHELF_WIDTHS: [f32; 3] = [24.3, 33.8, 43.3];
 
 #[derive(Clone)]
 pub(super) struct ShelfAssets {
-    scenes: [Handle<WorldAsset>; SCENE_COUNT],
+    scenes: Box<[Handle<WorldAsset>; SCENE_COUNT]>,
 }
 
 impl ShelfAssets {
@@ -103,64 +97,35 @@ impl ShelfAssets {
     }
 }
 
-#[derive(Resource)]
-pub(super) enum Shelves {
-    Loading(Vec<Handle<WorldAsset>>),
-    Ready(Box<ShelfAssets>),
-    Failed(String),
-}
+impl Spec for ShelfAssets {
+    const PATH: &'static str = GLB;
+    const BYTES: &'static [u8] = include_bytes!("../../assets/stadium/threat-shelves.glb");
+    const SCENE_COUNT: usize = SCENE_COUNT;
+    const FAILURE_PREFIX: &'static str = "Threat shelves could not open.";
 
-fn scene_path(index: usize) -> AssetPath<'static> {
-    GltfAssetLabel::Scene(index).from_asset(AssetPath::from(GLB).with_source("embedded"))
-}
-
-pub(super) fn load(app: &mut App) {
-    app.world()
-        .resource::<EmbeddedAssetRegistry>()
-        .insert_asset(
-            Path::new(GLB).into(),
-            Path::new(GLB),
-            include_bytes!("../../assets/stadium/threat-shelves.glb").as_slice(),
-        );
-    let server = app.world().resource::<AssetServer>();
-    let scenes = (0..SCENE_COUNT)
-        .map(|i| server.load(scene_path(i)))
-        .collect();
-    app.insert_resource(Shelves::Loading(scenes))
-        .add_systems(PreUpdate, check);
-}
-
-fn check(mut shelves: ResMut<Shelves>, server: Res<AssetServer>, scenes: Res<Assets<WorldAsset>>) {
-    let Shelves::Loading(pending) = &*shelves else {
-        return;
-    };
-    let ids: Vec<_> = pending.iter().map(|handle| handle.id().untyped()).collect();
-    let report = required_assets(&server, &ids, |id| {
-        scenes.contains(id.typed::<WorldAsset>())
-    });
-    if report.loaded {
-        let ready: [Handle<WorldAsset>; SCENE_COUNT] = pending
-            .clone()
+    fn from_scenes(scenes: &[Handle<WorldAsset>]) -> Self {
+        let ready: [Handle<WorldAsset>; SCENE_COUNT] = scenes
+            .to_vec()
             .try_into()
             .expect("the threat shelf loader queues all 14 scenes");
-        *shelves = Shelves::Ready(Box::new(ShelfAssets { scenes: ready }));
-    } else if !report.failures.is_empty() {
-        *shelves = Shelves::Failed(format!(
-            "Threat shelves could not open. {}",
-            report.failures.join("\n")
-        ));
+        Self {
+            scenes: Box::new(ready),
+        }
     }
+}
+
+pub(super) type Shelves = Bundle<ShelfAssets>;
+
+pub(super) fn load(app: &mut App) {
+    glb_bundle::load::<ShelfAssets>(app);
 }
 
 pub(super) fn ready(shelves: Option<Res<Shelves>>) -> bool {
-    matches!(shelves.as_deref(), Some(Shelves::Ready(_)))
+    glb_bundle::ready(shelves)
 }
 
-pub(super) fn report_failure(shelves: Res<Shelves>, mut exit: MessageWriter<AppExit>) {
-    if let Shelves::Failed(error) = &*shelves {
-        eprintln!("{error}");
-        exit.write(AppExit::error());
-    }
+pub(super) fn report_failure(shelves: Res<Shelves>, exit: MessageWriter<AppExit>) {
+    glb_bundle::report_failure(shelves, exit);
 }
 
 /// Marker on the 3D shelf tray and club pennant entities.
@@ -326,9 +291,6 @@ pub(super) fn spawn_shelves(
             } else {
                 (disc_accessible_label(disc), Input::ReadCard(region))
             };
-            let mut accessible = AccessibleNode::new(Role::Button);
-            accessible.set_label(label.as_str());
-            accessible.add_action(AccessibleAction::Click);
             let name = SeatName::Component(format!(
                 "threat-disc-{}-box-{}",
                 disc.seat.abbreviation().to_lowercase(),
@@ -341,7 +303,7 @@ pub(super) fn spawn_shelves(
                 Visibility::Visible,
                 region,
                 Hovered::default(),
-                AccessibilityNode::from(accessible),
+                controls::accessible_button(&label),
                 Control::disc(name, label, input),
             ));
             entity.observe(controls::click);
@@ -695,24 +657,14 @@ mod tests {
     };
     use baseball_highlights_unfolded::{Action, Card, Decision, Game, GloveReview, PinchHitSource};
     use bevy::{
-        asset::{AssetApp, AssetPlugin},
-        gltf::{Gltf, GltfPlugin},
-        input::keyboard::Key,
+        a11y::AccessibilityNode, asset::AssetPath, gltf::Gltf, input::keyboard::Key,
         input_focus::InputFocus,
     };
-    use std::time::{Duration, Instant};
+    use std::{path::Path, time::Duration};
 
     #[test]
     fn the_shelves_admit_every_named_scene_and_report_a_missing_scene() {
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            GltfPlugin::default(),
-        ))
-        .init_asset::<WorldAsset>()
-        .init_asset::<Mesh>()
-        .init_asset::<StandardMaterial>();
+        let mut app = glb_bundle::test_app();
         load(&mut app);
         let gltf_handle: Handle<Gltf> = app
             .world()
@@ -720,10 +672,10 @@ mod tests {
             .load(AssetPath::from(GLB).with_source("embedded"));
         app.finish();
         app.cleanup();
-        finish_loading(&mut app);
+        glb_bundle::finish_loading::<ShelfAssets>(&mut app, "threat shelves");
 
         let ready = match app.world().resource::<Shelves>() {
-            Shelves::Ready(assets) => (**assets).clone(),
+            Shelves::Ready(assets) => assets.clone(),
             Shelves::Failed(error) => panic!("Embedded threat shelves failed: {error}"),
             Shelves::Loading(_) => panic!("Threat shelves remained loading"),
         };
@@ -763,27 +715,15 @@ mod tests {
         let missing = app
             .world()
             .resource::<AssetServer>()
-            .load(scene_path(SCENE_COUNT));
+            .load(glb_bundle::scene_path(GLB, SCENE_COUNT));
         app.insert_resource(Shelves::Loading(vec![missing]));
-        finish_loading(&mut app);
+        glb_bundle::finish_loading::<ShelfAssets>(&mut app, "threat shelves");
         match app.world().resource::<Shelves>() {
             Shelves::Failed(error) => {
                 assert!(error.contains("Threat shelves could not open"));
                 assert!(error.contains("threat-shelves.glb#Scene14"));
             }
             _ => panic!("A missing GLB scene must be reported"),
-        }
-    }
-
-    fn finish_loading(app: &mut App) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while matches!(app.world().resource::<Shelves>(), Shelves::Loading(_)) {
-            assert!(
-                Instant::now() < deadline,
-                "Timed out loading threat shelves"
-            );
-            app.update();
-            std::thread::sleep(Duration::from_millis(5));
         }
     }
 

@@ -78,18 +78,6 @@ const SHALLOW_THROW_FT: f32 = 115.0;
 /// Minimum advance in feet from first turf contact to glove pickup.
 const MIN_ROLL_FT: f32 = 4.5;
 
-fn clamp_to_fence_section(bearing_deg: f32, drifted_deg: f32) -> f32 {
-    let a = bearing_deg.clamp(-45.0, 45.0);
-    for pair in geometry::FENCE_STATIONS.windows(2) {
-        let (lo, _) = pair[0];
-        let (hi, _) = pair[1];
-        if a <= hi {
-            return drifted_deg.clamp(lo, hi);
-        }
-    }
-    drifted_deg.clamp(-45.0, 45.0)
-}
-
 /// Plan one single across all six single families: mound pitch -> bat contact at
 /// `0.600 s` -> family-specific flight & turf bounce(s) strictly before pickup ->
 /// brief recessed glove pocket occlusion -> return throw from that exact pocket
@@ -110,7 +98,7 @@ pub(super) fn plan(_ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<
     } else {
         5.0
     };
-    let pickup_bearing = clamp_to_fence_section(
+    let pickup_bearing = geometry::clamp_to_fence_section(
         bearing_deg,
         bearing_deg + rng.range(-drift_span, drift_span),
     );
@@ -315,16 +303,7 @@ pub(super) fn plan(_ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<
         -lateral_mag
     };
     let raw_start = pickup_pocket + out_dir * radial + side_dir * lateral;
-    let start_bearing = raw_start
-        .x
-        .atan2(-raw_start.z)
-        .to_degrees()
-        .clamp(-44.0, 44.0);
-    let start_max_ft = (geometry::wall_distance_ft(start_bearing) - 6.0).max(8.0);
-    let start_ft =
-        (raw_start.x.hypot(raw_start.z) / geometry::FEET_TO_METERS).clamp(8.0, start_max_ft);
-    let mut fielder_start = geometry::field_point(start_bearing, start_ft, 0.0);
-    fielder_start.y = GLOVE_POCKET_Y_M;
+    let fielder_start = geometry::clamp_fair_point(raw_start, 8.0, 6.0, GLOVE_POCKET_Y_M);
     let receiver_start = if shallow {
         return_pocket + Vec3::new(0.0, 0.0, -2.5)
     } else {
@@ -429,7 +408,6 @@ mod tests {
     fn broad_sweep_covers_all_six_families_both_lines_nine_sectors_ten_depth_bands_and_invariants()
     {
         let before = [Diamond::default(); 2];
-        let after = [Diamond::default(); 2];
         let first_base_xz = geometry::field_point(45.0, 90.0, 0.0);
 
         let mut family_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -452,7 +430,6 @@ mod tests {
                 game_number,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .expect("every single plans a route");
 
@@ -615,7 +592,6 @@ mod tests {
     #[test]
     fn fixed_seed_family_signatures_and_both_sides_contact_and_fair_fielder_approach() {
         let before = [Diamond::default(); 2];
-        let after = [Diamond::default(); 2];
         let first_base_xz = geometry::field_point(45.0, 90.0, 0.0);
 
         let mut found_families: BTreeMap<&'static str, HitRoute> = BTreeMap::new();
@@ -628,7 +604,6 @@ mod tests {
                 game_number: 2,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .unwrap();
 

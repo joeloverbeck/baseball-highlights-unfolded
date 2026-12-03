@@ -3,6 +3,9 @@
 use bevy::prelude::Vec3;
 
 pub(in crate::tabletop) const FEET_TO_METERS: f32 = 0.3048;
+/// Radius of the authored baseball sphere in Harbor Arcade feet.
+pub(in crate::tabletop) const BALL_RADIUS_FT: f32 =
+    crate::tabletop::equipment::BALL_RADIUS_M / FEET_TO_METERS;
 /// Outfield wall cap height in feet.
 pub(in crate::tabletop) const WALL_CAP_FT: f32 = 10.6;
 /// Fair foul pole height in feet.
@@ -55,6 +58,44 @@ pub(in crate::tabletop) fn field_point(bearing_deg: f32, dist_ft: f32, z_ft: f32
 pub(in crate::tabletop) fn bearing_dir(bearing_deg: f32) -> Vec3 {
     let rad = bearing_deg.to_radians();
     Vec3::new(rad.sin(), 0.0, -rad.cos())
+}
+
+/// Clamp `raw` inside Harbor Arcade's fair ground (`[-44, +44]` deg) and strictly in
+/// front of the directional outfield wall by `wall_margin_ft`, at elevation `y_m`.
+pub(in crate::tabletop) fn clamp_fair_point(
+    raw: Vec3,
+    min_ft: f32,
+    wall_margin_ft: f32,
+    y_m: f32,
+) -> Vec3 {
+    let bearing = raw.x.atan2(-raw.z).to_degrees().clamp(-44.0, 44.0);
+    let max_ft = (wall_distance_ft(bearing) - wall_margin_ft).max(min_ft);
+    let dist_ft = (raw.x.hypot(raw.z) / FEET_TO_METERS).clamp(min_ft, max_ft);
+    let mut pt = field_point(bearing, dist_ft, 0.0);
+    pt.y = y_m;
+    pt
+}
+
+/// Clamp `drifted_deg` inside the straight fence section that contains `bearing_deg`.
+pub(in crate::tabletop) fn clamp_to_fence_section(bearing_deg: f32, drifted_deg: f32) -> f32 {
+    let a = bearing_deg.clamp(-45.0, 45.0);
+    for pair in FENCE_STATIONS.windows(2) {
+        let (lo, _) = pair[0];
+        let (hi, _) = pair[1];
+        if a <= hi {
+            return drifted_deg.clamp(lo, hi);
+        }
+    }
+    drifted_deg.clamp(-45.0, 45.0)
+}
+
+/// Hermite smoothstep interpolation over `[edge0, edge1]`.
+pub(in crate::tabletop) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if edge1 <= edge0 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]

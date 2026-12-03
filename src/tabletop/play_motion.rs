@@ -13,7 +13,7 @@ use super::{
     controls::Interface,
     equipment::{Equipment, EquipmentAssets},
     field, harbor,
-    hit_route::{self, HitRoute, PreviousRoute, RouteContext},
+    hit_route::{self, HitRoute, PreviousRoute, RouteContext, geometry::smoothstep},
     pins::{self, OpponentRim, PIN_HEIGHT, PinScenes, Pins},
     shelves::{self, DiscSlot, ShelfAssets, Shelves},
     shuffle,
@@ -54,14 +54,6 @@ pub(super) fn base_duration(speed: RunnerSpeed) -> f32 {
         RunnerSpeed::Average => AVERAGE_BASE_SECS,
         RunnerSpeed::Fast => FAST_BASE_SECS,
     }
-}
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    if edge1 <= edge0 {
-        return if x >= edge1 { 1.0 } else { 0.0 };
-    }
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// Smooth ease-in/out along a trip of `bases` base lengths: eases in at the start,
@@ -569,7 +561,6 @@ pub(super) fn previous_route_from_history(
                 game_number,
                 resolution,
                 before_diamonds: &current,
-                after_diamonds: &after,
             },
             previous,
         ) {
@@ -649,7 +640,6 @@ pub(super) fn plan_beats_with_previous(
                         game_number,
                         resolution,
                         before_diamonds: &current,
-                        after_diamonds: &after,
                     },
                     previous,
                 );
@@ -1138,7 +1128,7 @@ pub(super) fn draw(
         _ => None,
     };
     let shelf_assets = match shelves_res.as_deref() {
-        Some(Shelves::Ready(assets)) => Some(assets.as_ref()),
+        Some(Shelves::Ready(assets)) => Some(assets),
         _ => None,
     };
     let equipment_assets = match equipment_res.as_deref() {
@@ -3107,7 +3097,6 @@ mod tests {
                         game_number: 1,
                         resolution: &res,
                         before_diamonds: &before,
-                        after_diamonds: &after,
                     })?;
                     (route.family == family).then_some(res)
                 })
@@ -3267,7 +3256,6 @@ mod tests {
                         game_number: 1,
                         resolution: &res,
                         before_diamonds: &before,
-                        after_diamonds: &after,
                     })?;
                     (route.family == family).then_some(res)
                 })

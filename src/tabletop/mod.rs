@@ -4,6 +4,7 @@ mod card_help;
 mod controls;
 mod equipment;
 mod field;
+mod glb_bundle;
 mod harbor;
 mod hit_route;
 mod market;
