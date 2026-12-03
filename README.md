@@ -82,7 +82,16 @@ For delivery verification, `scripts/check --delivery --base REV` (`--list` previ
 
 Delivery checks stream each obligation's stdout and stderr into the live log while it runs. The terminal report still uses the complete output and exit status to account for every result.
 
-CI also runs the native resize regression under Xvfb and checks that the named test passed. To reproduce it locally, run `xvfb-run -a cargo test --locked -p baseball-tools --lib resize_tests -- --ignored`.
+CI also runs the native resize regression under Xvfb and checks that the named test passed. To reproduce it locally, run `xvfb-run -a cargo test --locked -p baseball-tools --lib resize_waits_for_the_client_to_paint_the_bottom_strip -- --ignored`.
+
+The geometry report check needs two isolated X11 screens. It compares the
+saved report with xdotool on a bare second screen and checks root-relative
+coordinates after reparenting and resizing the client.
+
+```bash
+xvfb-run -a -s '-screen 0 640x480x24 -screen 1 640x480x24 -nolisten tcp' \
+  cargo test --locked -p baseball-tools --lib geometry_report_tracks_the_client_inside_its_frame_on_screen_one -- --ignored
+```
 
 For long check runs, save the full log locally. When reporting a failure, show the command, the failing test or check, and the relevant excerpt.
 

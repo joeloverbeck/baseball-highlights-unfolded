@@ -8,7 +8,7 @@
 use crate::{
     buy_round::{self, FIXTURE, HANDS, position, purchase},
     checks::{DUGOUT_PAPER, PANEL_COLOUR, Part, pixel, point},
-    desktop::{self, Geometry},
+    desktop,
     json::array,
     run::{Run, quit_all},
     seat::{ManagerSeat, Target, named, revision, truthy},
@@ -342,14 +342,12 @@ fn exercise_native(run: &Run, size: (u32, u32), expected: &str) -> Result<()> {
         let desktop = run.launch(&save, &log, team)?;
         // Python read the geometry once, right after the synchronous resize.
         desktop.resize_sync(size)?;
-        let Geometry {
-            report, size: got, ..
-        } = desktop.geometry()?;
-        fs::write(
-            evidence.join(format!("{label}-{team}-geometry.txt")),
-            format!("{report}\n"),
-        )?;
-        ensure!(got == size, "Client did not acquire {size:?} bounds");
+        let geometry = desktop.geometry()?;
+        geometry.write_report(&evidence.join(format!("{label}-{team}-geometry.txt")))?;
+        ensure!(
+            geometry.size == size,
+            "Client did not acquire {size:?} bounds"
+        );
         let path = |name: &str| evidence.join(format!("{label}-{team}-{name}.png"));
         let capture =
             |name: &str, parts: &[Part]| desktop.capture_when(size, &path(name), parts, None);

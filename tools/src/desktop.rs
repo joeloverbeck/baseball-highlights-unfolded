@@ -111,39 +111,32 @@ fn drain(pipe: Option<impl Read>) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// A window's geometry as `xdotool getwindowgeometry --shell` reports it.
+/// A client drawable's geometry on its root window.
 pub struct Geometry {
-    /// The report, trimmed.
-    pub report: String,
-    /// `(X, Y)`.
+    window: Window,
+    screen: usize,
+    /// Root-relative position of client pixel `(0, 0)`.
     pub origin: (i32, i32),
-    /// `(WIDTH, HEIGHT)`.
+    /// Drawable width and height in pixels.
     pub size: (u32, u32),
 }
 
 impl Geometry {
-    fn read(window: &str) -> Result<Self> {
-        let report = xdotool(&["getwindowgeometry", "--shell", window])?;
-        let field = |key: &str| {
-            report
-                .lines()
-                .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-                .context("xdotool did not report the window geometry")
-        };
-        let invalid = || format!("xdotool reported an invalid window geometry: {report}");
-        let origin = (
-            field("X")?.parse().with_context(invalid)?,
-            field("Y")?.parse().with_context(invalid)?,
-        );
-        let size = (
-            field("WIDTH")?.parse().with_context(invalid)?,
-            field("HEIGHT")?.parse().with_context(invalid)?,
-        );
-        Ok(Self {
-            report,
-            origin,
-            size,
-        })
+    /// Write the six fields retained in Start Game evidence.
+    pub fn write_report(&self, path: &Path) -> Result<()> {
+        let Self {
+            window,
+            screen,
+            origin: (x, y),
+            size: (width, height),
+        } = self;
+        std::fs::write(
+            path,
+            format!(
+                "WINDOW={window}\nX={x}\nY={y}\nWIDTH={width}\nHEIGHT={height}\nSCREEN={screen}\n"
+            ),
+        )?;
+        Ok(())
     }
 }
 
@@ -419,9 +412,17 @@ impl Desktop {
         Ok(desktop)
     }
 
-    /// The window's geometry as xdotool reports it now.
+    /// Read the current client geometry on the open X11 connection.
     pub fn geometry(&self) -> Result<Geometry> {
-        Geometry::read(&self.window.to_string())
+        let geometry = window_capture::geometry(&self.connection, self.window)?;
+        let (x, y) = geometry.origin;
+        let (width, height) = geometry.size;
+        Ok(Geometry {
+            window: self.window,
+            screen: geometry.screen,
+            origin: (x.into(), y.into()),
+            size: (width.into(), height.into()),
+        })
     }
 
     /// Resize the client and wait until it reports the new size.
@@ -442,7 +443,7 @@ impl Desktop {
         )
     }
 
-    /// Resize the client to `size`, then wait, as `description`, until xdotool reports
+    /// Resize the client to `size`, then wait, as `description`, until the client has
     /// that size and, when `origin` is given, that position: Python's wait on
     /// `client_bounds(window)`. A timeout names the part that last failed.
     pub fn resize_to(
