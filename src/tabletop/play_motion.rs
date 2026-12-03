@@ -2390,4 +2390,344 @@ mod tests {
         );
         assert_eq!(settled_pins(&mut app).len(), 0);
     }
+
+    #[test]
+    fn committed_double_replays_identically_across_seats_varies_across_occurrences_and_settles_via_skip_or_reopen()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("double-parity.json");
+        let mut writer = Game::open_game_one(&path, Some(3)).unwrap();
+        for seat in [Seat::SanFrancisco, Seat::NewYork] {
+            writer
+                .submit(writer.observe(seat).submission(Action::KeepSix))
+                .unwrap();
+        }
+        let play_serial = |g: &mut Game, seat: Seat, serial: u8| {
+            let v = g.observe(seat);
+            let Some(Decision::PlayCard { hand, .. }) = &v.decision else {
+                panic!("expected PlayCard");
+            };
+            let card = hand
+                .iter()
+                .find(|p| p.card.identity.serial() == serial)
+                .unwrap()
+                .card;
+            g.submit(v.submission(Action::PlayCard { card })).unwrap();
+        };
+
+        // Play 1: SF plays card 8 (Double threat).
+        play_serial(&mut writer, Seat::SanFrancisco, 8);
+        let pre_resolve_bytes = std::fs::read(&path).unwrap();
+
+        let sf_game = Game::open_game_one(&path, Some(3)).unwrap();
+        let ny_game = Game::open_game_one(&path, Some(3)).unwrap();
+        let mut sf_app = setup_motion_app(sf_game, Seat::SanFrancisco);
+        let mut ny_app = setup_motion_app(ny_game, Seat::NewYork);
+
+        // Play 2: NY plays card 60 -> resolves SF's Double!
+        play_serial(&mut writer, Seat::NewYork, 60);
+        let save_after_double = std::fs::read(&path).unwrap();
+
+        for app in [&mut sf_app, &mut ny_app] {
+            app.world_mut()
+                .resource_mut::<Session>()
+                .game
+                .refresh()
+                .unwrap();
+            step_app(app, 0.016);
+            step_app(app, 0.25);
+        }
+
+        let sf_route = sf_app
+            .world()
+            .resource::<Playback>()
+            .current_route()
+            .cloned()
+            .expect("Committed Double must attach a HitRoute");
+        let ny_route = ny_app
+            .world()
+            .resource::<Playback>()
+            .current_route()
+            .cloned()
+            .expect("Opponent seat must attach the same Double HitRoute");
+        assert_eq!(
+            sf_route, ny_route,
+            "Both seats must replay the exact same Double route"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            save_after_double,
+            "Double route sampling must never touch authoritative save or card RNG"
+        );
+
+        // Surviving Double disc stays visible before 0.600 s contact, then clears at contact.
+        let disc_before = sf_app
+            .world_mut()
+            .query::<(&AnimatedDisc, &Visibility)>()
+            .iter(sf_app.world())
+            .next()
+            .map(|(_, v)| *v)
+            .expect("Surviving Double disc spawned");
+        assert_eq!(disc_before, Visibility::Visible);
+
+        step_app(&mut sf_app, 0.40);
+        let disc_after = sf_app
+            .world_mut()
+            .query::<(&AnimatedDisc, &Visibility)>()
+            .iter(sf_app.world())
+            .next()
+            .map(|(_, v)| *v)
+            .expect("Surviving Double disc entity");
+        assert_eq!(disc_after, Visibility::Hidden);
+
+        // Finish uninterrupted playback on SF seat.
+        for _ in 0..45 {
+            step_app(&mut sf_app, 0.1);
+        }
+        assert!(!sf_app.world().resource::<Playback>().moving());
+        let uninterrupted_pins = settled_pins(&mut sf_app);
+        let uninterrupted_obs = sf_app
+            .world()
+            .resource::<Session>()
+            .game
+            .observe(Seat::SanFrancisco);
+        assert_eq!(uninterrupted_pins.len(), 1);
+        assert_eq!(uninterrupted_pins[0].1, 1); // SF batter settled on 2B
+
+        // Skip mid-motion on a fresh copy from pre-resolution state -> exact same decision & pins.
+        let skip_path = dir.path().join("double-skip.json");
+        std::fs::write(&skip_path, &pre_resolve_bytes).unwrap();
+        let mut skip_app = setup_motion_app(
+            Game::open_game_one(&skip_path, Some(3)).unwrap(),
+            Seat::SanFrancisco,
+        );
+        let mut skip_writer = Game::open_game_one(&skip_path, Some(3)).unwrap();
+        play_serial(&mut skip_writer, Seat::NewYork, 60);
+        skip_app
+            .world_mut()
+            .resource_mut::<Session>()
+            .game
+            .refresh()
+            .unwrap();
+        step_app(&mut skip_app, 0.016);
+        step_app(&mut skip_app, 0.35);
+        assert!(skip_app.world().resource::<Playback>().moving());
+        skip_app
+            .world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Space);
+        step_app(&mut skip_app, 0.016);
+        skip_app
+            .world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::Space);
+        assert!(!skip_app.world().resource::<Playback>().moving());
+        assert_eq!(settled_pins(&mut skip_app), uninterrupted_pins);
+        assert_eq!(
+            skip_app
+                .world()
+                .resource::<Session>()
+                .game
+                .observe(Seat::SanFrancisco),
+            uninterrupted_obs
+        );
+
+        // Same-build reopen lands identically with zero motion.
+        let mut reopen_app = setup_motion_app(
+            Game::open_game_one(&path, Some(3)).unwrap(),
+            Seat::SanFrancisco,
+        );
+        assert!(!reopen_app.world().resource::<Playback>().moving());
+        assert_eq!(settled_pins(&mut reopen_app), uninterrupted_pins);
+        assert_eq!(
+            reopen_app
+                .world()
+                .resource::<Session>()
+                .game
+                .observe(Seat::SanFrancisco),
+            uninterrupted_obs
+        );
+
+        // Play 3 commits a second Double (SF 11 Clutch Double) -> distinct occurrence sample!
+        play_serial(&mut writer, Seat::SanFrancisco, 11);
+        sf_app
+            .world_mut()
+            .resource_mut::<Session>()
+            .game
+            .refresh()
+            .unwrap();
+        step_app(&mut sf_app, 0.016);
+        step_app(&mut sf_app, 0.20);
+        let second_double = sf_app
+            .world()
+            .resource::<Playback>()
+            .current_route()
+            .cloned()
+            .expect("Second committed Double must attach a HitRoute");
+        assert_ne!(
+            sf_route.bearing_deg, second_double.bearing_deg,
+            "Distinct Double occurrences should produce distinct route samples"
+        );
+    }
+
+    #[test]
+    fn double_ecs_props_distinguish_below_cap_wall_carom_from_bounce_into_seats_award() {
+        let batter = make_runner("FA-065", 1, RunnerSpeed::Slow);
+        let before = [Diamond::default(); 2];
+        let mut after = [Diamond::default(); 2];
+        after[0].bases[1] = Some(batter);
+
+        let make_double = |occurrence: u32| PlayResolution {
+            occurrence,
+            seat: Seat::SanFrancisco,
+            kind: ResolutionKind::Hit {
+                threat: Threat {
+                    target: HitBox {
+                        card: batter.card,
+                        number: 1,
+                    },
+                    hit: Hit::Double,
+                    batter,
+                },
+            },
+            advances: vec![RunnerAdvance {
+                runner: batter,
+                from_base: None,
+                to_base: Some(2),
+            }],
+            removed: [None; 3],
+            runs: 0,
+            diamonds: after,
+        };
+
+        let find_family = |family: &str| {
+            (1_u32..=2000)
+                .find_map(|occ| {
+                    let res = make_double(occ);
+                    let route = hit_route::plan_route(RouteContext {
+                        game_number: 1,
+                        resolution: &res,
+                        before_diamonds: &before,
+                        after_diamonds: &after,
+                    })?;
+                    (route.family == family).then_some(res)
+                })
+                .unwrap_or_else(|| panic!("Expected family {family} within 2000 occurrences"))
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("double-props.json");
+        let prop_vis = |app: &mut App, kind: AnimatedProp| -> Option<Visibility> {
+            app.world_mut()
+                .query::<(&AnimatedProp, &Visibility)>()
+                .iter(app.world())
+                .find_map(|(p, v)| (*p == kind).then_some(*v))
+        };
+
+        // 1. Bounce into the seats: ZERO gloves, ball clears above WALL_CAP_FT then fades hidden.
+        let bounce_res = find_family("Bounce into the seats");
+        let bounce_beats = plan_beats(1, before, &[bounce_res]);
+        let bounce_route = bounce_beats[0].route.clone().unwrap();
+        let mut app_bounce = setup_motion_app(
+            Game::open_game_one(&path, Some(3)).unwrap(),
+            Seat::SanFrancisco,
+        );
+        app_bounce
+            .world_mut()
+            .resource_mut::<Playback>()
+            .start(PendingPlay {
+                beats: bounce_beats,
+                shelves: Vec::new(),
+            });
+        step_app(&mut app_bounce, 0.01);
+        let glove_count = app_bounce
+            .world_mut()
+            .query::<&AnimatedProp>()
+            .iter(app_bounce.world())
+            .filter(|p| matches!(p, AnimatedProp::Glove(_)))
+            .count();
+        assert_eq!(
+            glove_count, 0,
+            "Bounce into the seats must spawn zero fielding gloves"
+        );
+
+        let wall_exit_t = bounce_route.legs[1].end_time();
+        step_app(&mut app_bounce, wall_exit_t - 0.01);
+        let (ball_tf, ball_vis) = app_bounce
+            .world_mut()
+            .query::<(&AnimatedProp, &Transform, &Visibility)>()
+            .iter(app_bounce.world())
+            .find_map(|(p, tf, vis)| (*p == AnimatedProp::Ball).then_some((*tf, *vis)))
+            .expect("Ball entity spawned");
+        assert_eq!(ball_vis, Visibility::Visible);
+        assert!(
+            ball_tf.translation.y
+                > hit_route::geometry::WALL_CAP_FT * hit_route::geometry::FEET_TO_METERS,
+            "Bounce-out ball must be visibly above WALL_CAP_FT at wall crossing"
+        );
+        let (_, fade_end) = bounce_route.fence_fade.unwrap();
+        step_app(&mut app_bounce, fade_end - wall_exit_t + 0.05);
+        assert_eq!(
+            prop_vis(&mut app_bounce, AnimatedProp::Ball),
+            Some(Visibility::Hidden),
+            "Bounce-out ball must fade out hidden beyond the wall"
+        );
+
+        // 2. Off the wall: 2 gloves, below-cap wall contact, carom inward, pocket occlusion & return!
+        let wall_res = find_family("Off the wall");
+        let wall_beats = plan_beats(1, before, &[wall_res]);
+        let wall_route = wall_beats[0].route.clone().unwrap();
+        let mut app_wall = setup_motion_app(
+            Game::open_game_one(&path, Some(3)).unwrap(),
+            Seat::SanFrancisco,
+        );
+        app_wall
+            .world_mut()
+            .resource_mut::<Playback>()
+            .start(PendingPlay {
+                beats: wall_beats,
+                shelves: Vec::new(),
+            });
+        let wall_t = wall_route.first_bounce_time.unwrap();
+        step_app(&mut app_wall, wall_t);
+        let wall_gloves = app_wall
+            .world_mut()
+            .query::<&AnimatedProp>()
+            .iter(app_wall.world())
+            .filter(|p| matches!(p, AnimatedProp::Glove(_)))
+            .count();
+        assert_eq!(
+            wall_gloves, 2,
+            "Off the wall must spawn primary + cutoff gloves"
+        );
+        let wall_ball_y = app_wall
+            .world_mut()
+            .query::<(&AnimatedProp, &Transform)>()
+            .iter(app_wall.world())
+            .find_map(|(p, tf)| (*p == AnimatedProp::Ball).then_some(tf.translation.y))
+            .expect("Ball entity spawned");
+        assert!(
+            wall_ball_y < hit_route::geometry::WALL_CAP_FT * hit_route::geometry::FEET_TO_METERS,
+            "Off the wall ball must strike strictly below WALL_CAP_FT"
+        );
+
+        let pickup_t = wall_route.pickup_time.unwrap();
+        let occ_t = pickup_t + hit_route::POCKET_HOLD_SECS * 0.5;
+        step_app(&mut app_wall, occ_t - wall_t);
+        assert_eq!(
+            prop_vis(&mut app_wall, AnimatedProp::Glove(0)),
+            Some(Visibility::Visible)
+        );
+        assert_eq!(
+            prop_vis(&mut app_wall, AnimatedProp::Ball),
+            Some(Visibility::Hidden),
+            "Ball must occlude inside primary glove pocket after wall carom"
+        );
+        step_app(&mut app_wall, hit_route::POCKET_HOLD_SECS + 0.08);
+        assert_eq!(
+            prop_vis(&mut app_wall, AnimatedProp::Ball),
+            Some(Visibility::Visible),
+            "Ball must reappear from pocket on return throw"
+        );
+    }
 }
