@@ -829,6 +829,7 @@ struct PlaySequence {
     shelves: Vec<PlaybackShelf>,
     index: usize,
     elapsed: f32,
+    // Identifies the whole sequence, including all of its beats.
     generation: u64,
 }
 
@@ -1068,7 +1069,6 @@ pub(super) fn advance(
         }
         sequence.elapsed -= total;
         sequence.index += 1;
-        sequence.generation += 1;
     }
     if sequence.index >= sequence.beats.len() {
         playback.sequence = None;
@@ -1089,17 +1089,14 @@ pub(super) fn draw(
     existing_props: Query<Entity, With<AnimatedProp>>,
     existing_shelves: Query<Entity, With<AnimatedShelf>>,
     existing_discs: Query<Entity, With<AnimatedDisc>>,
-    mut shown: Local<Option<(u64, Seat, bool)>>,
+    mut shown: Local<Option<(u64, usize, Seat)>>,
 ) {
     let shows_stadium = session.game.has_field()
         && board
             .single()
             .map_or(true, |layout| layout.shows_stadium(&interface));
-    let key = playback
-        .sequence
-        .as_ref()
-        .filter(|_| shows_stadium)
-        .map(|seq| (seq.generation, session.seat, shows_stadium));
+    let sequence = playback.sequence.as_ref().filter(|_| shows_stadium);
+    let key = sequence.map(|seq| (seq.generation, seq.index, session.seat));
     if *shown == key {
         return;
     }
@@ -1117,7 +1114,7 @@ pub(super) fn draw(
     }
     *shown = key;
 
-    let Some(sequence) = playback.sequence.as_ref().filter(|_| shows_stadium) else {
+    let Some(sequence) = sequence else {
         return;
     };
     let Some((beat, elapsed)) = sequence.current() else {
@@ -1952,31 +1949,35 @@ mod tests {
         }
     }
 
+    fn play_serial(game: &mut Game, seat: Seat, serial: u8) {
+        let view = game.observe(seat);
+        let Some(Decision::PlayCard { hand, .. }) = &view.decision else {
+            panic!("expected play");
+        };
+        let card = hand
+            .iter()
+            .find(|player| player.card.identity.serial() == serial)
+            .unwrap()
+            .card;
+        game.submit(view.submission(Action::PlayCard { card }))
+            .unwrap();
+    }
+
+    fn seed_3_after_visitor_opener(path: &std::path::Path) -> Game {
+        let mut game = Game::open_game_one(path, Some(3)).unwrap();
+        for seat in [Seat::SanFrancisco, Seat::NewYork] {
+            game.submit(game.observe(seat).submission(Action::KeepSix))
+                .unwrap();
+        }
+        play_serial(&mut game, Seat::SanFrancisco, 8);
+        game
+    }
+
     #[test]
     fn second_committed_play_during_motion_never_duplicates_pins_or_double_applies_runs() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mid-motion.json");
-        let mut writer = Game::open_game_one(&path, Some(3)).unwrap();
-        for seat in [Seat::SanFrancisco, Seat::NewYork] {
-            writer
-                .submit(writer.observe(seat).submission(Action::KeepSix))
-                .unwrap();
-        }
-        // Play 1 (SF 8, Double threat), Play 2 (NY 60, Triple threat -> resolves SF Double!).
-        let play_serial = |g: &mut Game, seat: Seat, serial: u8| {
-            let v = g.observe(seat);
-            let Some(Decision::PlayCard { hand, .. }) = &v.decision else {
-                panic!("expected play");
-            };
-            let card = hand
-                .iter()
-                .find(|p| p.card.identity.serial() == serial)
-                .unwrap()
-                .card;
-            g.submit(v.submission(Action::PlayCard { card })).unwrap();
-        };
-        play_serial(&mut writer, Seat::SanFrancisco, 8);
-
+        let mut writer = seed_3_after_visitor_opener(&path);
         // Open SF's tabletop before NY plays 60.
         let sf_game = Game::open_game_one(&path, Some(3)).unwrap();
         let mut app = setup_motion_app(sf_game, Seat::SanFrancisco);
@@ -2043,6 +2044,86 @@ mod tests {
         );
         // Exactly 2 pins on field: SF on 2B (card 11) and NY on 3B (card 60).
         assert_eq!(settled_pins(&mut app).len(), 2);
+    }
+
+    #[test]
+    fn play_interrupting_second_beat_replaces_visible_threat_disc_on_first_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("second-beat-interruption.json");
+        let mut writer = seed_3_after_visitor_opener(&path);
+        let mut app = setup_motion_app(
+            Game::open_game_one(&path, None).unwrap(),
+            Seat::SanFrancisco,
+        );
+        let mut play_and_refresh = |app: &mut App, seat, serial| {
+            play_serial(&mut writer, seat, serial);
+            assert!(
+                app.world_mut()
+                    .resource_mut::<Session>()
+                    .game
+                    .refresh()
+                    .unwrap()
+            );
+            step_app(app, 0.01);
+        };
+        let visible_discs = |app: &mut App| -> Vec<(Entity, HitBox)> {
+            let world = app.world_mut();
+            world
+                .query::<(Entity, &AnimatedDisc, &Visibility)>()
+                .iter(world)
+                .filter(|(_, _, visibility)| **visibility == Visibility::Visible)
+                .map(|(entity, disc, _)| (entity, disc.hit_box))
+                .collect()
+        };
+
+        play_and_refresh(&mut app, Seat::NewYork, 60);
+        // Interrupt SF's Double with a Clutch Double followed by NY's Triple.
+        play_and_refresh(&mut app, Seat::SanFrancisco, 11);
+        let first_beat_duration = app
+            .world()
+            .resource::<Playback>()
+            .sequence
+            .as_ref()
+            .and_then(PlaySequence::current)
+            .unwrap()
+            .0
+            .total_duration();
+        step_app(&mut app, first_beat_duration + 0.01);
+        let old_discs = visible_discs(&mut app);
+        let [(old_entity, old_disc)] = old_discs.as_slice() else {
+            panic!("expected only NY's Triple disc, got {old_discs:?}");
+        };
+        assert_eq!(
+            *old_disc,
+            HitBox {
+                card: Card {
+                    identity: "ST-060".parse().unwrap(),
+                    instance: 45
+                },
+                number: 1
+            }
+        );
+
+        play_and_refresh(&mut app, Seat::NewYork, 48);
+        let replacement_discs = visible_discs(&mut app);
+        let replacement = HitBox {
+            card: Card {
+                identity: "ST-011".parse().unwrap(),
+                instance: 118,
+            },
+            number: 1,
+        };
+        assert_eq!(
+            replacement_discs
+                .iter()
+                .map(|(_, disc)| *disc)
+                .collect::<Vec<_>>(),
+            [replacement]
+        );
+        assert!(app.world().get_entity(*old_entity).is_err());
+
+        step_app(&mut app, 0.01);
+        assert_eq!(visible_discs(&mut app), replacement_discs);
     }
 
     #[test]
