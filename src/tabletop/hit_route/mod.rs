@@ -8,6 +8,7 @@
 pub(in crate::tabletop) mod doubles;
 pub(in crate::tabletop) mod geometry;
 pub(in crate::tabletop) mod homers;
+mod relay;
 pub(in crate::tabletop) mod singles;
 pub(in crate::tabletop) mod triples;
 
@@ -633,6 +634,71 @@ impl HitRoute {
             }
         }
     }
+}
+
+#[cfg(test)]
+fn assert_cutoff_relay_samples(route: &HitRoute) -> &BallLeg {
+    let [.., pickup, incoming, outgoing] = route.legs.as_slice() else {
+        panic!("{} must contain the pickup and both throws", route.family);
+    };
+    assert_eq!([incoming.kind, outgoing.kind], [LegKind::Throw; 2]);
+    assert!(
+        route.legs[..route.legs.len() - 2]
+            .iter()
+            .all(|leg| leg.kind != LegKind::Throw)
+    );
+
+    for (index, arrival) in [pickup, incoming, outgoing].into_iter().enumerate() {
+        let catch = arrival.end_time();
+        let approaching = route.sample_ball(catch.next_down());
+        let caught = route.sample_ball(catch);
+        let glove = route.sample_glove(index, catch);
+        assert!(approaching.visible && approaching.shadow_visible);
+        assert!(approaching.transform.translation.distance(arrival.end) < 1e-3);
+        assert!(glove.visible, "{} glove {index} at catch", route.family);
+        let miss = glove.transform.translation.distance(arrival.end);
+        assert!(
+            miss < 1e-4,
+            "{} glove {index} missed the arriving ball by {miss:.5} m",
+            route.family,
+        );
+        assert!(!caught.visible && !caught.shadow_visible);
+        assert!(caught.transform.translation.distance(arrival.end) < 1e-4);
+    }
+
+    for (index, (arrival, departure)) in [(pickup, incoming), (incoming, outgoing)]
+        .into_iter()
+        .enumerate()
+    {
+        let catch = arrival.end_time();
+        let release = departure.start_time;
+        assert!((release - catch - 0.110).abs() < 1e-6);
+        for held_at in [catch + 0.055, release.next_down()] {
+            let held = route.sample_ball(held_at);
+            assert!(!held.visible && !held.shadow_visible);
+            assert!(held.transform.translation.distance(arrival.end) < 1e-4);
+        }
+
+        let released = route.sample_ball(release);
+        let glove = route.sample_glove(index, release);
+        assert!(released.visible && released.shadow_visible && glove.visible);
+        assert!(
+            released
+                .transform
+                .translation
+                .distance(glove.transform.translation)
+                < 1e-4
+        );
+        assert!(released.transform.translation.distance(arrival.end) < 1e-4);
+
+        let midflight = route.sample_ball(release + departure.duration * 0.5);
+        let midpoint =
+            released.transform.translation.midpoint(departure.end) + Vec3::Y * departure.lift_m;
+        assert!(midflight.visible && midflight.shadow_visible);
+        assert!(midflight.transform.translation.distance(midpoint) < 1e-3);
+    }
+
+    outgoing
 }
 
 #[cfg(test)]

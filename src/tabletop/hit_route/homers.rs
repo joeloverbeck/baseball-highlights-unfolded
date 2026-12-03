@@ -1,7 +1,8 @@
 //! Home run hit routes: all six Harbor Arcade home-run families (#89).
+use super::relay::{CutoffRelay, GloveApproach, RelayThrow};
 use super::{
-    BALL_CONTACT_Y_M, BallLeg, CONTACT_SECS, GloveAppearance, HitRoute, LegKind, POCKET_HOLD_SECS,
-    PresentationRng, RouteContext, geometry,
+    BALL_CONTACT_Y_M, BallLeg, CONTACT_SECS, GloveAppearance, HitRoute, LegKind, PresentationRng,
+    RouteContext, geometry,
 };
 use crate::tabletop::{
     equipment::{BALL_RADIUS_M, GLOVE_POCKET_Y_M},
@@ -307,9 +308,20 @@ fn plan_inside_the_park(rng: &mut PresentationRng, batter_finish_secs: f32) -> H
     // Fit chase + cutoff relay so the throw to home arrives strictly AFTER the batter scores.
     let target_home_catch =
         batter_finish_secs + rng.range(HOME_RELAY_MARGIN_MIN_SECS, HOME_RELAY_MARGIN_MAX_SECS);
-    let relay_total = 2.0 * POCKET_HOLD_SECS + throw1_dur + throw2_dur;
+    let relay = CutoffRelay {
+        to_cutoff: RelayThrow {
+            pocket: cutoff_pocket,
+            duration: throw1_dur,
+            lift_m: throw1_lift,
+        },
+        to_receiver: RelayThrow {
+            pocket: home_catcher_pocket,
+            duration: throw2_dur,
+            lift_m: throw2_lift,
+        },
+    };
     let t_first = CONTACT_SECS + flight_dur;
-    let chase_dur = (target_home_catch - relay_total - t_first).max(MIN_INSIDE_CHASE_SECS);
+    let chase_dur = (target_home_catch - relay.duration() - t_first).max(MIN_INSIDE_CHASE_SECS);
 
     let mut hop1 = first_bounce.lerp(pickup_pocket, 1.0 / 3.0);
     hop1.y = BALL_RADIUS_M;
@@ -319,14 +331,8 @@ fn plan_inside_the_park(rng: &mut PresentationRng, batter_finish_secs: f32) -> H
 
     let t_hop1 = t_first + hop_durs[0];
     let t_hop2 = t_hop1 + hop_durs[1];
-    let t_pickup = t_hop2 + hop_durs[2];
-    let t_outfield_release = t_pickup + POCKET_HOLD_SECS;
-    let t_cutoff_catch = t_outfield_release + throw1_dur;
-    let t_relay_release = t_cutoff_catch + POCKET_HOLD_SECS;
-    let t_home_catch = t_relay_release + throw2_dur;
-    let end_time = t_home_catch + 0.18;
-
-    let legs = vec![
+    let mut legs = Vec::with_capacity(6);
+    legs.extend([
         BallLeg {
             kind: LegKind::Flight,
             start: home_contact,
@@ -351,31 +357,16 @@ fn plan_inside_the_park(rng: &mut PresentationRng, batter_finish_secs: f32) -> H
             start_time: t_hop1,
             duration: hop_durs[1],
         },
-        BallLeg {
-            kind: LegKind::Bounce,
-            start: hop2,
-            end: pickup_pocket,
-            lift_m: hop_lifts[2],
-            start_time: t_hop2,
-            duration: hop_durs[2],
-        },
-        BallLeg {
-            kind: LegKind::Throw,
-            start: pickup_pocket,
-            end: cutoff_pocket,
-            lift_m: throw1_lift,
-            start_time: t_outfield_release,
-            duration: throw1_dur,
-        },
-        BallLeg {
-            kind: LegKind::Throw,
-            start: cutoff_pocket,
-            end: home_catcher_pocket,
-            lift_m: throw2_lift,
-            start_time: t_relay_release,
-            duration: throw2_dur,
-        },
-    ];
+    ]);
+    let pickup = BallLeg {
+        kind: LegKind::Bounce,
+        start: hop2,
+        end: pickup_pocket,
+        lift_m: hop_lifts[2],
+        start_time: t_hop2,
+        duration: hop_durs[2],
+    };
+    let t_pickup = pickup.end_time();
 
     let fair_pick_bearing = pickup_bearing.clamp(-44.0, 44.0);
     let out_dir = geometry::bearing_dir(fair_pick_bearing);
@@ -417,44 +408,29 @@ fn plan_inside_the_park(rng: &mut PresentationRng, batter_finish_secs: f32) -> H
     );
     let t_dive = t_first + hop_durs[0] * 0.18;
 
-    let gloves = vec![
-        GloveAppearance {
-            approach_from: fielder_start,
-            pocket_pos: pickup_pocket,
-            face_target: Vec3::ZERO,
-            appear_time: (t_pickup - 0.90).max(t_first),
-            catch_time: t_pickup,
-            hide_time: t_outfield_release + 0.24,
-            pocket_occlude_until: Some(t_outfield_release),
+    let (mut gloves, end_time) = relay.append(
+        &mut legs,
+        pickup,
+        t_first,
+        GloveApproach {
+            from: fielder_start,
+            lead_secs: 0.90,
         },
-        GloveAppearance {
-            approach_from: cutoff_start,
-            pocket_pos: cutoff_pocket,
-            face_target: pickup_pocket,
-            appear_time: (t_cutoff_catch - 0.38).max(t_outfield_release),
-            catch_time: t_cutoff_catch,
-            hide_time: t_relay_release + 0.24,
-            pocket_occlude_until: Some(t_relay_release),
+        cutoff_start,
+        GloveApproach {
+            from: catcher_start,
+            lead_secs: 0.32,
         },
-        GloveAppearance {
-            approach_from: catcher_start,
-            pocket_pos: home_catcher_pocket,
-            face_target: cutoff_pocket,
-            appear_time: (t_home_catch - 0.32).max(t_relay_release),
-            catch_time: t_home_catch,
-            hide_time: end_time,
-            pocket_occlude_until: Some(end_time),
-        },
-        GloveAppearance {
-            approach_from: dive_start,
-            pocket_pos: dive_end,
-            face_target: Vec3::ZERO,
-            appear_time: (t_dive - 0.42).max(CONTACT_SECS + 0.10),
-            catch_time: t_dive,
-            hide_time: (t_dive + 0.42).min(t_pickup),
-            pocket_occlude_until: None,
-        },
-    ];
+    );
+    gloves.push(GloveAppearance {
+        approach_from: dive_start,
+        pocket_pos: dive_end,
+        face_target: Vec3::ZERO,
+        appear_time: (t_dive - 0.42).max(CONTACT_SECS + 0.10),
+        catch_time: t_dive,
+        hide_time: (t_dive + 0.42).min(t_pickup),
+        pocket_occlude_until: None,
+    });
 
     HitRoute {
         family: INSIDE_THE_PARK,
@@ -753,7 +729,7 @@ mod tests {
     #[test]
     fn inside_the_park_is_live_relayed_to_home_after_batter_scores_and_strictly_eligibility_gated()
     {
-        use super::super::{LegKind, POCKET_HOLD_SECS};
+        use super::super::assert_cutoff_relay_samples;
         use crate::tabletop::play_motion;
 
         // 1. Eligible cases: Fast and Average batters on empty bases.
@@ -811,36 +787,10 @@ mod tests {
                     "Inside the park pickup fraction {pick_frac:.3} outside [0.85, 0.992]"
                 );
 
-                // Two-throw cutoff relay to home plate (outfielder -> cutoff -> home).
-                let throws: Vec<_> = route
-                    .legs
-                    .iter()
-                    .filter(|leg| leg.kind == LegKind::Throw)
-                    .collect();
-                assert_eq!(
-                    throws.len(),
-                    2,
-                    "Inside the park must execute a two-throw cutoff relay to home"
-                );
-                assert!(route.gloves.len() >= 3);
-
-                // Pocket occlusion at outfielder and cutoff gloves.
-                assert!(!route.sample_ball(pickup_t + POCKET_HOLD_SECS * 0.5).visible);
-                assert!(throws[0].start.distance(pickup_pocket) < 1e-4);
-                assert!(throws[0].start_time >= pickup_t + POCKET_HOLD_SECS - 1e-4);
-
-                let cutoff_catch = throws[0].end_time();
-                let cutoff_pos = throws[0].end;
-                assert!(
-                    !route
-                        .sample_ball(cutoff_catch + POCKET_HOLD_SECS * 0.5)
-                        .visible
-                );
-                assert!(throws[1].start.distance(cutoff_pos) < 1e-4);
-                assert!(throws[1].start_time >= cutoff_catch + POCKET_HOLD_SECS - 1e-4);
+                let relay_throw = assert_cutoff_relay_samples(&route);
 
                 // Relay targets home plate (within 3.5 m of origin).
-                let home_target = throws[1].end;
+                let home_target = relay_throw.end;
                 assert!(
                     home_target.x.hypot(home_target.z) < 3.5,
                     "Inside the park relay must throw to home plate, landed {:.2} m away",
@@ -849,7 +799,7 @@ mod tests {
 
                 // Relay MUST arrive strictly AFTER batter crosses home plate!
                 let batter_finish = route.contact_time + 4.0 * play_motion::base_duration(speed);
-                let relay_arrive = throws[1].end_time();
+                let relay_arrive = relay_throw.end_time();
                 assert!(
                     relay_arrive > batter_finish + 0.15,
                     "{speed:?} batter crosses home at {batter_finish:.2} s, but relay arrived at {relay_arrive:.2} s"

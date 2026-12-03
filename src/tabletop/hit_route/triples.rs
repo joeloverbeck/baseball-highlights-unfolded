@@ -2,10 +2,8 @@
 //! long chase in the alley, drive past a diving glove, corner carom,
 //! and grounder to the corner, with deep retrieval, two-throw cutoff relay
 //! (outfielder -> cutoff -> third base), and batter-speed timing fit.
-use super::{
-    BallLeg, CONTACT_SECS, GloveAppearance, HitRoute, LegKind, POCKET_HOLD_SECS, PresentationRng,
-    geometry,
-};
+use super::relay::{CutoffRelay, GloveApproach, RelayThrow};
+use super::{BallLeg, CONTACT_SECS, GloveAppearance, HitRoute, LegKind, PresentationRng, geometry};
 use crate::tabletop::{
     equipment::{BALL_RADIUS_M, GLOVE_POCKET_Y_M},
     play_motion::{BatterFinish, base_duration},
@@ -270,9 +268,20 @@ pub(super) fn plan(batter: Option<BatterFinish>, rng: &mut PresentationRng) -> O
     );
     let target_third_catch =
         batter_arrive + rng.range(RELAY_MARGIN_MIN_SECS, RELAY_MARGIN_MAX_SECS);
-    let relay_total = 2.0 * POCKET_HOLD_SECS + throw1_dur + throw2_dur;
+    let relay = CutoffRelay {
+        to_cutoff: RelayThrow {
+            pocket: cutoff_pocket,
+            duration: throw1_dur,
+            lift_m: throw1_lift,
+        },
+        to_receiver: RelayThrow {
+            pocket: third_base_pocket,
+            duration: throw2_dur,
+            lift_m: throw2_lift,
+        },
+    };
     let t_first = CONTACT_SECS + flight_dur;
-    let chase_dur = (target_third_catch - relay_total - t_first).max(MIN_CHASE_SECS);
+    let chase_dur = (target_third_catch - relay.duration() - t_first).max(MIN_CHASE_SECS);
 
     let mut legs = Vec::with_capacity(7);
     legs.push(BallLeg {
@@ -313,12 +322,6 @@ pub(super) fn plan(batter: Option<BatterFinish>, rng: &mut PresentationRng) -> O
 
     let t_hop1 = t_roll_start + hop_durs[0];
     let t_hop2 = t_hop1 + hop_durs[1];
-    let t_pickup = t_hop2 + hop_durs[2];
-    let t_outfield_release = t_pickup + POCKET_HOLD_SECS;
-    let t_cutoff_catch = t_outfield_release + throw1_dur;
-    let t_relay_release = t_cutoff_catch + POCKET_HOLD_SECS;
-    let t_third_catch = t_relay_release + throw2_dur;
-    let end_time = t_third_catch + 0.18;
 
     let first_chase_kind = if family.kind == TripleKind::CornerCarom {
         LegKind::Carom
@@ -341,30 +344,15 @@ pub(super) fn plan(batter: Option<BatterFinish>, rng: &mut PresentationRng) -> O
         start_time: t_hop1,
         duration: hop_durs[1],
     });
-    legs.push(BallLeg {
+    let pickup = BallLeg {
         kind: LegKind::Bounce,
         start: hop2_pt,
         end: pickup_pocket,
         lift_m: hop_lifts[2],
         start_time: t_hop2,
         duration: hop_durs[2],
-    });
-    legs.push(BallLeg {
-        kind: LegKind::Throw,
-        start: pickup_pocket,
-        end: cutoff_pocket,
-        lift_m: throw1_lift,
-        start_time: t_outfield_release,
-        duration: throw1_dur,
-    });
-    legs.push(BallLeg {
-        kind: LegKind::Throw,
-        start: cutoff_pocket,
-        end: third_base_pocket,
-        lift_m: throw2_lift,
-        start_time: t_relay_release,
-        duration: throw2_dur,
-    });
+    };
+    let t_pickup = pickup.end_time();
 
     // Outfielder starts strictly inside fair territory and in front of the wall.
     let fair_pick_bearing = pickup_bearing.clamp(-44.0, 44.0);
@@ -390,35 +378,20 @@ pub(super) fn plan(batter: Option<BatterFinish>, rng: &mut PresentationRng) -> O
         GLOVE_POCKET_Y_M,
     );
 
-    let mut gloves = vec![
-        GloveAppearance {
-            approach_from: fielder_start,
-            pocket_pos: pickup_pocket,
-            face_target: Vec3::ZERO,
-            appear_time: (t_pickup - 0.85).max(t_first),
-            catch_time: t_pickup,
-            hide_time: t_outfield_release + 0.24,
-            pocket_occlude_until: Some(t_outfield_release),
+    let (mut gloves, end_time) = relay.append(
+        &mut legs,
+        pickup,
+        t_first,
+        GloveApproach {
+            from: fielder_start,
+            lead_secs: 0.85,
         },
-        GloveAppearance {
-            approach_from: cutoff_start,
-            pocket_pos: cutoff_pocket,
-            face_target: pickup_pocket,
-            appear_time: (t_cutoff_catch - 0.38).max(t_outfield_release),
-            catch_time: t_cutoff_catch,
-            hide_time: t_relay_release + 0.24,
-            pocket_occlude_until: Some(t_relay_release),
+        cutoff_start,
+        GloveApproach {
+            from: third_start,
+            lead_secs: 0.30,
         },
-        GloveAppearance {
-            approach_from: third_start,
-            pocket_pos: third_base_pocket,
-            face_target: cutoff_pocket,
-            appear_time: (t_third_catch - 0.30).max(t_relay_release),
-            catch_time: t_third_catch,
-            hide_time: end_time,
-            pocket_occlude_until: Some(end_time),
-        },
-    ];
+    );
 
     if family.kind == TripleKind::DrivePastDivingGlove {
         // Diving fielder lunges laterally near the first-bounce zone and misses cleanly
@@ -470,7 +443,7 @@ pub(super) fn plan(batter: Option<BatterFinish>, rng: &mut PresentationRng) -> O
 mod tests {
     use super::*;
     use crate::tabletop::hit_route::{
-        LegKind, POCKET_HOLD_SECS, RouteContext, geometry, plan_route,
+        LegKind, POCKET_HOLD_SECS, RouteContext, assert_cutoff_relay_samples, geometry, plan_route,
     };
     use crate::tabletop::play_motion;
     use baseball_highlights_unfolded::{
@@ -540,49 +513,15 @@ mod tests {
                 .first_bounce_time
                 .expect("Triple must record first bounce or wall carom");
             let pickup_t = route.pickup_time.expect("Triple must record pickup time");
-            let pickup_pos = route
-                .pickup_pocket
-                .expect("Triple must record pickup pocket");
             assert!(
                 first_contact > route.contact_time && pickup_t - first_contact >= 0.70,
                 "Triple must sustain a live chase before pickup (first={first_contact}, pickup={pickup_t})"
             );
 
-            // Cutoff relay: at least 2 throw legs (outfielder -> cutoff -> 3B) and >= 3 gloves.
-            let throws: Vec<_> = route
-                .legs
-                .iter()
-                .filter(|leg| leg.kind == LegKind::Throw)
-                .collect();
-            assert!(
-                throws.len() >= 2,
-                "Triple must include a two-throw cutoff relay, got {} throws",
-                throws.len()
-            );
-            assert!(
-                route.gloves.len() >= 3,
-                "Triple must stage outfielder, cutoff, and 3B receiver gloves, got {}",
-                route.gloves.len()
-            );
-
-            // Outfielder pocket occlusion and exact origin of first throw.
-            assert!(!route.sample_ball(pickup_t + POCKET_HOLD_SECS * 0.5).visible);
-            assert!(throws[0].start.distance(pickup_pos) < 1e-4);
-            assert!(throws[0].start_time >= pickup_t + POCKET_HOLD_SECS - 1e-4);
-
-            // Cutoff pocket occlusion and exact origin of second throw to 3B.
-            let cutoff_catch = throws[0].end_time();
-            let cutoff_pos = throws[0].end;
-            assert!(
-                !route
-                    .sample_ball(cutoff_catch + POCKET_HOLD_SECS * 0.5)
-                    .visible
-            );
-            assert!(throws[1].start.distance(cutoff_pos) < 1e-4);
-            assert!(throws[1].start_time >= cutoff_catch + POCKET_HOLD_SECS - 1e-4);
+            let relay_throw = assert_cutoff_relay_samples(&route);
 
             // Relay finishes near third base.
-            let relay_end = throws[1].end;
+            let relay_end = relay_throw.end;
             let dx = relay_end.x - third_base_xz.x;
             let dz = relay_end.z - third_base_xz.z;
             assert!(
@@ -594,7 +533,7 @@ mod tests {
 
             // Relay MUST NOT beat the batter to third base!
             let batter_arrive = route.contact_time + 3.0 * play_motion::base_duration(speed);
-            let relay_arrive = throws[1].end_time();
+            let relay_arrive = relay_throw.end_time();
             assert!(
                 relay_arrive > batter_arrive + 0.10,
                 "{speed:?} batter reaches 3B at {batter_arrive:.2} s, but relay arrived at {relay_arrive:.2} s"
