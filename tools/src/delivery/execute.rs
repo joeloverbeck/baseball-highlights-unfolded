@@ -1,0 +1,764 @@
+//! Delivery check execution, evidence recording, and 4-category post-execution
+//! accounting (#215 / #216).
+use super::classify::DeliveryImpact;
+use super::evidence::{
+    EVIDENCE_SCHEMA_VERSION, EvidenceRecord, EvidenceRejection, EvidenceScope, JobStatus,
+    RecordedCheck, ReusedObligation, tier_to_str,
+};
+use super::obligations::{CheckKind, DeliveryCheck, ObligationTier, OptionalRoute};
+use super::plan::{DeliveryFingerprint, DeliveryPlan, PlannedCheckStatus};
+use crate::select::{TestOutcome, parse_cargo_test_output, parse_libtest_output};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+/// Raw process output from running one delivery check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckRunOutput {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Executes one delivery check and returns its raw process output.
+pub trait DeliveryRunner {
+    fn run_check(&self, check: &DeliveryCheck) -> Result<CheckRunOutput>;
+}
+
+/// Real process runner for delivery checks.
+pub struct RealDeliveryRunner {
+    pub repo_root: PathBuf,
+    pub assets_override: Option<PathBuf>,
+}
+
+impl DeliveryRunner for RealDeliveryRunner {
+    fn run_check(&self, check: &DeliveryCheck) -> Result<CheckRunOutput> {
+        println!("\n== {} ({})", check.id, check.label);
+        let mut command = match &check.kind {
+            CheckKind::Script { path, args } => {
+                let mut cmd = Command::new(self.repo_root.join(path));
+                cmd.args(args);
+                cmd
+            }
+            CheckKind::Cargo { args, .. } => {
+                let mut cmd = Command::new("cargo");
+                cmd.args(args);
+                cmd
+            }
+            CheckKind::XvfbExactTest { package, test_name } => {
+                let mut cmd = Command::new("xvfb-run");
+                cmd.args([
+                    "-a",
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "-p",
+                    package,
+                    "--lib",
+                    "--",
+                    "--include-ignored",
+                    "--exact",
+                    test_name,
+                ]);
+                cmd
+            }
+            CheckKind::NativeRoute {
+                script,
+                args,
+                accepts_assets_flag,
+                ..
+            } => {
+                let mut cmd = Command::new(self.repo_root.join(script));
+                cmd.args(args);
+                if *accepts_assets_flag && let Some(assets) = &self.assets_override {
+                    cmd.arg("--assets").arg(assets);
+                }
+                cmd
+            }
+        };
+        // Close stdin so xvfb-run's `stty size` and child processes never stop on
+        // SIGTTIN in a backgrounded PTY (matching scripts/harness.sh).
+        let output = command
+            .current_dir(&self.repo_root)
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("running delivery check {}", check.id))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        if !stdout.is_empty() {
+            print!("{stdout}");
+        }
+        if !output.status.success() && !stderr.is_empty() {
+            eprint!("{stderr}");
+        }
+        Ok(CheckRunOutput {
+            exit_code: output.status.code(),
+            stdout,
+            stderr,
+        })
+    }
+}
+
+/// Post-execution outcome for one delivery check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountedCheckOutcome {
+    Passed { detail: String },
+    Failed { detail: String },
+    ReusedEarlierEvidence { evidence: Box<ReusedObligation> },
+    SkippedUnrelated { reason: String },
+    OutstandingMissingPrerequisites { missing: Vec<String> },
+}
+
+/// One delivery check paired with its post-execution accounted outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountedDeliveryCheck {
+    pub id: String,
+    pub tier: ObligationTier,
+    pub command_summary: String,
+    pub outcome: AccountedCheckOutcome,
+    pub preserves: Vec<String>,
+    pub passed_tests: Vec<String>,
+}
+
+/// Terminal verdict for a delivery verification run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryVerdict {
+    Passed,
+    Incomplete,
+    Failed,
+}
+
+impl DeliveryVerdict {
+    fn as_str(self) -> &'static str {
+        match self {
+            DeliveryVerdict::Passed => "passed",
+            DeliveryVerdict::Incomplete => "incomplete",
+            DeliveryVerdict::Failed => "failed",
+        }
+    }
+
+    pub fn job_status(self) -> JobStatus {
+        match self {
+            DeliveryVerdict::Passed => JobStatus::Finished,
+            DeliveryVerdict::Incomplete => JobStatus::Incomplete,
+            DeliveryVerdict::Failed => JobStatus::Failed,
+        }
+    }
+
+    pub fn exit_code(self) -> i32 {
+        match self {
+            DeliveryVerdict::Passed => 0,
+            DeliveryVerdict::Incomplete => 3,
+            DeliveryVerdict::Failed => 1,
+        }
+    }
+}
+
+/// Complete post-execution accounting report, structured for `#216` evidence reuse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliveryAccounting {
+    pub run_id: String,
+    pub verdict: DeliveryVerdict,
+    pub fresh_full: bool,
+    pub impact: DeliveryImpact,
+    pub fingerprint: Option<DeliveryFingerprint>,
+    pub checks: Vec<AccountedDeliveryCheck>,
+    pub evidence_rejections: Vec<EvidenceRejection>,
+    pub evidence_override_notes: Vec<String>,
+    pub focused_evidence_notes: Vec<String>,
+    pub optional_catalog: Vec<OptionalRoute>,
+}
+
+impl DeliveryAccounting {
+    pub fn passed(&self) -> bool {
+        self.verdict == DeliveryVerdict::Passed
+    }
+
+    /// Converts this accounting report into a structured [`EvidenceRecord`] ready to write
+    /// to disk for subsequent `--reuse-evidence` runs (#216).
+    pub fn to_evidence_record(&self) -> Result<EvidenceRecord> {
+        let Some(fingerprint) = self.fingerprint.clone() else {
+            bail!("cannot build evidence record without a delivery fingerprint");
+        };
+        let mut checks = Vec::new();
+        let mut covered_checks = Vec::new();
+        let mut covered_tests_set = BTreeSet::new();
+        for c in &self.checks {
+            let (status, detail) = match &c.outcome {
+                AccountedCheckOutcome::Passed { detail } => {
+                    covered_checks.push(c.id.clone());
+                    for t in &c.passed_tests {
+                        covered_tests_set.insert(t.clone());
+                    }
+                    ("passed".to_string(), detail.clone())
+                }
+                AccountedCheckOutcome::ReusedEarlierEvidence { evidence } => {
+                    covered_checks.push(c.id.clone());
+                    for t in &c.passed_tests {
+                        covered_tests_set.insert(t.clone());
+                    }
+                    ("reused".to_string(), evidence.detail.clone())
+                }
+                AccountedCheckOutcome::Failed { detail } => ("failed".to_string(), detail.clone()),
+                AccountedCheckOutcome::SkippedUnrelated { reason } => {
+                    ("skipped_unrelated".to_string(), reason.clone())
+                }
+                AccountedCheckOutcome::OutstandingMissingPrerequisites { missing } => (
+                    "outstanding_missing_prerequisites".to_string(),
+                    missing.join("; "),
+                ),
+            };
+            checks.push(RecordedCheck {
+                id: c.id.clone(),
+                tier: c.tier,
+                command_summary: c.command_summary.clone(),
+                status,
+                detail,
+                passed_tests: c.passed_tests.clone(),
+            });
+        }
+        Ok(EvidenceRecord {
+            schema_version: EVIDENCE_SCHEMA_VERSION,
+            run_id: self.run_id.clone(),
+            source_path: None,
+            scope: EvidenceScope::Full,
+            fingerprint,
+            job_status: self.verdict.job_status(),
+            exit_code: Some(self.verdict.exit_code()),
+            detached: false,
+            shard: None,
+            verdict: Some(self.verdict.as_str().to_string()),
+            checks,
+            covered_checks,
+            covered_tests: covered_tests_set.into_iter().collect(),
+            notes: self.evidence_override_notes.clone(),
+        })
+    }
+
+    /// Serializes the accounting report into a versioned JSON record for `#216` evidence reuse.
+    pub fn to_json(&self) -> Value {
+        let mut covered_checks = Vec::new();
+        let mut reused_evidence = Vec::new();
+        let checks: Vec<Value> = self
+            .checks
+            .iter()
+            .map(|c| {
+                let (status, detail, missing, reused) = match &c.outcome {
+                    AccountedCheckOutcome::Passed { detail } => {
+                        covered_checks.push(c.id.clone());
+                        ("passed", detail.clone(), None, None)
+                    }
+                    AccountedCheckOutcome::Failed { detail } => {
+                        ("failed", detail.clone(), None, None)
+                    }
+                    AccountedCheckOutcome::ReusedEarlierEvidence { evidence } => {
+                        covered_checks.push(c.id.clone());
+                        reused_evidence.push(json!({
+                            "check_id": c.id,
+                            "evidence": evidence.to_json(),
+                        }));
+                        (
+                            "reused",
+                            evidence.detail.clone(),
+                            None,
+                            Some(evidence.to_json()),
+                        )
+                    }
+                    AccountedCheckOutcome::SkippedUnrelated { reason } => {
+                        ("skipped_unrelated", reason.clone(), None, None)
+                    }
+                    AccountedCheckOutcome::OutstandingMissingPrerequisites { missing } => (
+                        "outstanding_missing_prerequisites",
+                        missing.join("; "),
+                        Some(missing.clone()),
+                        None,
+                    ),
+                };
+                json!({
+                    "id": c.id,
+                    "tier": tier_to_str(c.tier),
+                    "command": c.command_summary,
+                    "status": status,
+                    "detail": detail,
+                    "missing_prerequisites": missing,
+                    "reused_evidence": reused,
+                    "preserves": c.preserves,
+                    "passed_tests": c.passed_tests,
+                })
+            })
+            .collect();
+        let impact = match self.impact {
+            DeliveryImpact::Unrelated => "unrelated",
+            DeliveryImpact::NativeImpacting => "native_impacting",
+            DeliveryImpact::Uncertain => "uncertain",
+        };
+        let optional: Vec<&str> = self
+            .optional_catalog
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect();
+        let rejected: Vec<Value> = self
+            .evidence_rejections
+            .iter()
+            .map(EvidenceRejection::to_json)
+            .collect();
+        json!({
+            "schema_version": EVIDENCE_SCHEMA_VERSION,
+            "run_id": self.run_id,
+            "scope": "full",
+            "verdict": self.verdict.as_str(),
+            "job_status": self.verdict.job_status().as_str(),
+            "exit_code": self.verdict.exit_code(),
+            "detached": false,
+            "shard": Value::Null,
+            "fresh_full": self.fresh_full,
+            "impact": impact,
+            "fingerprint": self.fingerprint.as_ref().map(DeliveryFingerprint::to_json),
+            "checks": checks,
+            "covered_checks": covered_checks,
+            "reused_evidence": reused_evidence,
+            "rejected_evidence": rejected,
+            "override_notes": self.evidence_override_notes,
+            "optional_catalog": optional,
+        })
+    }
+}
+
+fn evaluate_run_output(
+    check: &DeliveryCheck,
+    output: &CheckRunOutput,
+) -> (AccountedCheckOutcome, Vec<String>) {
+    let status_text = output.exit_code.map_or_else(
+        || "terminated by signal".into(),
+        |c| format!("exit code {c}"),
+    );
+
+    match &check.kind {
+        CheckKind::XvfbExactTest { test_name, .. } => {
+            let observed = parse_libtest_output(&output.stdout);
+            let suffix = format!("::{test_name}");
+            let matched = observed.get(test_name).copied().or_else(|| {
+                observed
+                    .iter()
+                    .find(|(k, _)| k.ends_with(&suffix))
+                    .map(|(_, &v)| v)
+            });
+            match (output.exit_code, matched) {
+                (Some(0), Some(TestOutcome::Ok)) => (
+                    AccountedCheckOutcome::Passed {
+                        detail: format!("exact test `{test_name}` passed (ok)"),
+                    },
+                    vec![test_name.clone()],
+                ),
+                (_, Some(TestOutcome::Failed)) => (
+                    AccountedCheckOutcome::Failed {
+                        detail: format!("exact test `{test_name}` reported FAILED ({status_text})"),
+                    },
+                    Vec::new(),
+                ),
+                (_, Some(TestOutcome::Ignored)) => (
+                    AccountedCheckOutcome::Failed {
+                        detail: format!(
+                            "exact test `{test_name}` was ignored instead of running ({status_text})"
+                        ),
+                    },
+                    Vec::new(),
+                ),
+                (_, None) => (
+                    AccountedCheckOutcome::Failed {
+                        detail: format!(
+                            "exact test `{test_name}` did not report terminal `ok` ({status_text})"
+                        ),
+                    },
+                    Vec::new(),
+                ),
+                (code, Some(TestOutcome::Ok)) => (
+                    AccountedCheckOutcome::Failed {
+                        detail: format!(
+                            "exact test `{test_name}` printed ok but process exited with {code:?}"
+                        ),
+                    },
+                    Vec::new(),
+                ),
+            }
+        }
+        CheckKind::Cargo {
+            expect_libtest: true,
+            ..
+        } => {
+            let observed = parse_cargo_test_output(&output.stdout, &output.stderr);
+            let passed_tests: Vec<String> = observed
+                .iter()
+                .filter_map(|(name, &o)| (o == TestOutcome::Ok).then_some(name.clone()))
+                .collect();
+            let passed = passed_tests.len();
+            let failed = observed
+                .values()
+                .filter(|&&o| o == TestOutcome::Failed)
+                .count();
+            if output.exit_code != Some(0) {
+                (
+                    AccountedCheckOutcome::Failed {
+                        detail: format!(
+                            "process failed ({status_text}; {passed} passed, {failed} failed)"
+                        ),
+                    },
+                    Vec::new(),
+                )
+            } else if passed == 0 || failed > 0 {
+                (
+                    AccountedCheckOutcome::Failed {
+                        detail: format!(
+                            "process exited 0 without positive passing tests ({passed} passed, \
+                             {failed} failed)"
+                        ),
+                    },
+                    Vec::new(),
+                )
+            } else {
+                (
+                    AccountedCheckOutcome::Passed {
+                        detail: format!("{passed} test(s) passed (ok)"),
+                    },
+                    passed_tests,
+                )
+            }
+        }
+        CheckKind::Script { .. }
+        | CheckKind::Cargo {
+            expect_libtest: false,
+            ..
+        }
+        | CheckKind::NativeRoute { .. } => {
+            let outcome = if output.exit_code == Some(0) {
+                AccountedCheckOutcome::Passed {
+                    detail: "ok (exit code 0)".into(),
+                }
+            } else {
+                let tail = output
+                    .stderr
+                    .lines()
+                    .rev()
+                    .chain(output.stdout.lines().rev())
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| format!(": {}", l.trim()))
+                    .unwrap_or_default();
+                AccountedCheckOutcome::Failed {
+                    detail: format!("failed with {status_text}{tail}"),
+                }
+            };
+            (outcome, Vec::new())
+        }
+    }
+}
+
+fn extract_observed_adapter(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Vulkan adapter (")
+            && let Some((_, adapter)) = rest.split_once(") ")
+        {
+            let name = adapter.trim();
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Executes all runnable checks in `plan` via `runner` and accounts for every check's
+/// exact outcome, reused earlier evidence, explained skip, or missing-prerequisite
+/// outstanding status.
+pub fn execute_delivery(
+    plan: &DeliveryPlan,
+    runner: &dyn DeliveryRunner,
+) -> Result<DeliveryAccounting> {
+    let mut checks = Vec::new();
+    let mut executed_passed = 0usize;
+    let mut reused_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut outstanding_count = 0usize;
+    let mut fingerprint = plan.fingerprint.clone();
+
+    for planned in plan.hosted.iter().chain(&plan.native) {
+        let (outcome, passed_tests) = match &planned.status {
+            PlannedCheckStatus::WillRun => {
+                let output = runner.run_check(&planned.check)?;
+                if matches!(planned.check.kind, CheckKind::NativeRoute { .. })
+                    && let Some(fp) = fingerprint.as_mut()
+                    && fp.renderer_env.observed_adapter.is_none()
+                    && let Some(adapter) = extract_observed_adapter(&output.stdout)
+                {
+                    fp.renderer_env.observed_adapter = Some(adapter);
+                }
+                let (evaluated, passed_tests) = evaluate_run_output(&planned.check, &output);
+                match &evaluated {
+                    AccountedCheckOutcome::Passed { .. } => executed_passed += 1,
+                    AccountedCheckOutcome::Failed { .. } => failed_count += 1,
+                    _ => {}
+                }
+                (evaluated, passed_tests)
+            }
+            PlannedCheckStatus::ReusedEarlierEvidence { evidence } => {
+                reused_count += 1;
+                let tests = evidence.passed_tests.clone();
+                (
+                    AccountedCheckOutcome::ReusedEarlierEvidence {
+                        evidence: evidence.clone(),
+                    },
+                    tests,
+                )
+            }
+            PlannedCheckStatus::SkippedUnrelated { reason } => (
+                AccountedCheckOutcome::SkippedUnrelated {
+                    reason: reason.clone(),
+                },
+                Vec::new(),
+            ),
+            PlannedCheckStatus::BlockedMissingPrerequisites { missing } => {
+                outstanding_count += 1;
+                (
+                    AccountedCheckOutcome::OutstandingMissingPrerequisites {
+                        missing: missing.clone(),
+                    },
+                    Vec::new(),
+                )
+            }
+        };
+
+        checks.push(AccountedDeliveryCheck {
+            id: planned.check.id.clone(),
+            tier: planned.check.tier,
+            command_summary: planned.check.command_summary.clone(),
+            outcome,
+            preserves: planned.check.preserves.clone(),
+            passed_tests,
+        });
+    }
+
+    let satisfied_count = executed_passed + reused_count;
+    let verdict = if failed_count > 0 || (satisfied_count == 0 && outstanding_count == 0) {
+        DeliveryVerdict::Failed
+    } else if outstanding_count > 0 {
+        DeliveryVerdict::Incomplete
+    } else {
+        DeliveryVerdict::Passed
+    };
+
+    let commit_hint = fingerprint
+        .as_ref()
+        .map(|fp| fp.commit.as_str())
+        .unwrap_or("unknown");
+    let run_id = EvidenceRecord::generate_run_id("delivery", commit_hint);
+
+    Ok(DeliveryAccounting {
+        run_id,
+        verdict,
+        fresh_full: plan.fresh_full,
+        impact: plan.classification.impact,
+        fingerprint,
+        checks,
+        evidence_rejections: plan.evidence.rejections.clone(),
+        evidence_override_notes: plan.evidence.override_notes.clone(),
+        focused_evidence_notes: plan.evidence.focused_notes.clone(),
+        optional_catalog: plan.optional_catalog.clone(),
+    })
+}
+
+/// Renders the post-execution accounting report across all 4 required categories:
+/// 1. Checks executed now
+/// 2. Earlier evidence used
+/// 3. Explained unrelated skips
+/// 4. Incomplete, outstanding, or failed work (including rejected prior-evidence reasons).
+pub fn render_delivery_accounting(accounting: &DeliveryAccounting) -> String {
+    let mut out = String::new();
+    out.push_str("\nDelivery verification accounting:\n");
+
+    let executed: Vec<&AccountedDeliveryCheck> = accounting
+        .checks
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.outcome,
+                AccountedCheckOutcome::Passed { .. } | AccountedCheckOutcome::Failed { .. }
+            )
+        })
+        .collect();
+    let reused: Vec<&AccountedDeliveryCheck> = accounting
+        .checks
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.outcome,
+                AccountedCheckOutcome::ReusedEarlierEvidence { .. }
+            )
+        })
+        .collect();
+    let skipped: Vec<&AccountedDeliveryCheck> = accounting
+        .checks
+        .iter()
+        .filter(|c| matches!(c.outcome, AccountedCheckOutcome::SkippedUnrelated { .. }))
+        .collect();
+    let outstanding: Vec<&AccountedDeliveryCheck> = accounting
+        .checks
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.outcome,
+                AccountedCheckOutcome::OutstandingMissingPrerequisites { .. }
+            )
+        })
+        .collect();
+    let failed: Vec<&AccountedDeliveryCheck> = accounting
+        .checks
+        .iter()
+        .filter(|c| matches!(c.outcome, AccountedCheckOutcome::Failed { .. }))
+        .collect();
+
+    // 1. Checks executed now
+    out.push_str(&format!("Checks executed now ({}):\n", executed.len()));
+    if executed.is_empty() {
+        out.push_str("  (none)\n");
+    } else {
+        for c in &executed {
+            match &c.outcome {
+                AccountedCheckOutcome::Passed { detail } => {
+                    out.push_str(&format!("  {:<22} ok      ({detail})\n", c.id));
+                    if !c.passed_tests.is_empty() {
+                        out.push_str(&format!(
+                            "    passed tests ({}): {}\n",
+                            c.passed_tests.len(),
+                            c.passed_tests.join(", ")
+                        ));
+                    }
+                }
+                AccountedCheckOutcome::Failed { detail } => {
+                    out.push_str(&format!("  {:<22} FAILED  ({detail})\n", c.id));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 2. Earlier evidence used
+    out.push_str(&format!("Earlier evidence used ({}):\n", reused.len()));
+    if reused.is_empty() {
+        out.push_str("  (none)\n");
+    } else {
+        for c in &reused {
+            if let AccountedCheckOutcome::ReusedEarlierEvidence { evidence } = &c.outcome {
+                out.push_str(&format!(
+                    "  {:<22} reused  (run: {}; scope: {}; verified: {})\n",
+                    c.id,
+                    evidence.display_source(),
+                    evidence.scope_summary,
+                    evidence.verified.summary()
+                ));
+            }
+        }
+    }
+
+    // 3. Explained unrelated change / skips
+    out.push_str(&format!("Explained unrelated skips ({}):\n", skipped.len()));
+    if skipped.is_empty() {
+        out.push_str("  (none)\n");
+    } else {
+        for c in &skipped {
+            if let AccountedCheckOutcome::SkippedUnrelated { reason } = &c.outcome {
+                out.push_str(&format!("  {:<22} skipped ({reason})\n", c.id));
+            }
+        }
+    }
+
+    // 4. Incomplete, outstanding, or failed work (including rejected prior evidence)
+    let incomplete_or_failed = outstanding.len() + failed.len();
+    out.push_str(&format!(
+        "Incomplete, outstanding, or failed work ({incomplete_or_failed}):\n"
+    ));
+    if incomplete_or_failed == 0 {
+        out.push_str("  (none)\n");
+    }
+    if !outstanding.is_empty() {
+        let mut all_missing = BTreeSet::new();
+        for c in &outstanding {
+            if let AccountedCheckOutcome::OutstandingMissingPrerequisites { missing } = &c.outcome {
+                for m in missing {
+                    all_missing.insert(m.as_str());
+                }
+                out.push_str(&format!(
+                    "  {:<22} OUTSTANDING (missing: {})\n",
+                    c.id,
+                    missing.join("; ")
+                ));
+                if !c.preserves.is_empty() {
+                    out.push_str(&format!(
+                        "    preserves (not substituted): {}\n",
+                        c.preserves.join(", ")
+                    ));
+                }
+            }
+        }
+        out.push_str("  Missing prerequisites blocking completion:\n");
+        for m in all_missing {
+            out.push_str(&format!("    - {m}\n"));
+        }
+    }
+    if !failed.is_empty() {
+        for c in &failed {
+            if let AccountedCheckOutcome::Failed { detail } = &c.outcome {
+                out.push_str(&format!("  {:<22} FAILED  ({detail})\n", c.id));
+            }
+        }
+    }
+    if !accounting.evidence_override_notes.is_empty()
+        || !accounting.focused_evidence_notes.is_empty()
+        || !accounting.evidence_rejections.is_empty()
+    {
+        out.push_str("  Prior evidence notes & rejections:\n");
+        for note in &accounting.evidence_override_notes {
+            out.push_str(&format!("    - [override] {note}\n"));
+        }
+        for note in &accounting.focused_evidence_notes {
+            out.push_str(&format!("    - [focused] {note}\n"));
+        }
+        for rej in &accounting.evidence_rejections {
+            out.push_str(&format!(
+                "    - [rejected] {} (affected: {}): {}\n",
+                rej.source,
+                rej.affected_obligations.join(", "),
+                rej.reasons.join("; ")
+            ));
+        }
+    }
+
+    out.push_str(&format!(
+        "Optional route catalog (separate from delivery obligations; {} routes not run): {}\n",
+        accounting.optional_catalog.len(),
+        accounting
+            .optional_catalog
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+
+    let executed_passed_count = executed.len().saturating_sub(failed.len());
+    let verdict_label = match accounting.verdict {
+        DeliveryVerdict::Passed => "PASSED",
+        DeliveryVerdict::Incomplete => "INCOMPLETE (missing hardware/environment prerequisites)",
+        DeliveryVerdict::Failed => "FAILED",
+    };
+    out.push_str(&format!(
+        "Delivery verdict ({verdict_label}): {executed_passed_count} executed passed, {} reused \
+         from earlier evidence, {} failed, {} skipped (unrelated), {} outstanding.\n",
+        reused.len(),
+        failed.len(),
+        skipped.len(),
+        outstanding.len()
+    ));
+
+    out
+}

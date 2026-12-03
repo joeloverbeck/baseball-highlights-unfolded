@@ -1,8 +1,20 @@
 #!/bin/sh
 # Run the display-independent CI checks and name the commit they checked.
+# Pass `--changed-since REV [--list]` or `--select SELECTOR... [--exact] [--list]`
+# for focused test selection and exact pass accounting (see tools/src/select.rs), or
+# `--delivery [--base REV] [--full] [--reuse-evidence PATH]... [--record-evidence PATH] [--list]`
+# for delivery-mode verification, hardware prerequisite accounting, and evidence reuse
+# (see tools/src/delivery.rs and tools/src/delivery/evidence.rs).
 set -eu
 
-cd -- "$(dirname -- "$0")/.."
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+cd -- "$repo"
+if [ "$#" -gt 0 ]; then
+    . "$repo/scripts/harness.sh"
+    build_harness "$repo"
+    exec "$harness" check "$@"
+fi
+
 commit=$(git rev-parse HEAD)
 edited=$(git status --porcelain --untracked-files=no)
 
