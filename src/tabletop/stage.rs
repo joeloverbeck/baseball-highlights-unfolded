@@ -104,7 +104,10 @@ const FIELD_HOME_PITCH: f32 = 0.76;
 const FIELD_SHALLOW_PITCH: f32 = 0.57;
 const FIELD_HOME_DISTANCE: f32 = 198.;
 const FIELD_SHALLOW_CLOSE: f32 = 168.;
-const FIELD_STEEP_CLOSE: f32 = 191.;
+const FIELD_STEEP_CLOSE: f32 = 212.;
+const FIELD_YAW_LIMIT: f32 = 0.48;
+const FIELD_SHALLOW_YAW_PULLBACK: f32 = 38.;
+const FIELD_STEEP_YAW_PULLBACK: f32 = 24.;
 
 pub(super) fn field_orbit() -> Orbit {
     Orbit::new((Vec3::new(0., 0., -47.), FIELD_HOME_DISTANCE))
@@ -114,23 +117,31 @@ pub(super) fn field_orbit() -> Orbit {
             FIELD_SHALLOW_CLOSE..=244.,
         )
         .expect("Harbor Arcade pitch and zoom include Home")
-        .with_yaw_limits(-0.48..=0.48)
+        .with_yaw_limits(-FIELD_YAW_LIMIT..=FIELD_YAW_LIMIT)
         .expect("Harbor Arcade front sector includes Home")
 }
 
 fn field_camera_transform(mut pose: camera::Pose) -> Transform {
-    // Distribute the close zoom steps across the distance available at this tilt.
+    // Distribute the close zoom steps across the distance available at this tilt,
+    // and ease back slightly toward the yaw limits so the near home-gate threat shelf
+    // stays inside the viewport at every pitch and orbit extreme.
     let close_zoom = ((FIELD_HOME_DISTANCE - pose.distance)
         / (FIELD_HOME_DISTANCE - FIELD_SHALLOW_CLOSE))
         .clamp(0., 1.);
     let steepness = ((pose.pitch - FIELD_SHALLOW_PITCH) / (FIELD_HOME_PITCH - FIELD_SHALLOW_PITCH))
         .clamp(0., 1.);
-    pose.distance += close_zoom * steepness * (FIELD_STEEP_CLOSE - FIELD_SHALLOW_CLOSE);
+    let yaw_frac = (pose.yaw.abs() / FIELD_YAW_LIMIT).clamp(0., 1.);
+    let yaw_pullback = FIELD_SHALLOW_YAW_PULLBACK
+        + steepness * (FIELD_STEEP_YAW_PULLBACK - FIELD_SHALLOW_YAW_PULLBACK);
+    pose.distance += close_zoom * steepness * (FIELD_STEEP_CLOSE - FIELD_SHALLOW_CLOSE)
+        + yaw_pullback * yaw_frac;
 
-    // Recentre the silhouette as the additional close zoom enlarges the foreground.
+    // Recentre the silhouette as close zoom or steep yaw enlarges the near home-gate foreground.
     let mut transform = pose.transform();
     let down = transform.rotation * Vec3::NEG_Y;
-    transform.translation += down * (3.6 * close_zoom * (1. - steepness));
+    let shift =
+        3.6 * close_zoom * (1. - steepness) * (1. - 0.35 * yaw_frac) + 9.5 * steepness * yaw_frac;
+    transform.translation += down * shift;
     transform
 }
 
