@@ -96,6 +96,7 @@ impl Fake {
                 ),
             )
             .env_remove("RUST_LOG")
+            .env_remove("BASEBALL_NATIVE_TIMINGS")
             .env("WAYLAND_DISPLAY", "wayland-7");
         command
     }
