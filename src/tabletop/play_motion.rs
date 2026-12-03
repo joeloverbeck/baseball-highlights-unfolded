@@ -1968,8 +1968,11 @@ mod tests {
             "Second committed play should immediately start its own motion sequence"
         );
 
-        // Let Play 3's two beats (Clutch Double + NY Triple) finish completely.
-        for _ in 0..80 {
+        // Let Play 3's two beats (routed Clutch Double + routed NY Triple) finish completely.
+        for _ in 0..160 {
+            if !app.world().resource::<Playback>().moving() {
+                break;
+            }
             step_app(&mut app, 0.1);
         }
         assert!(!app.world().resource::<Playback>().moving());
