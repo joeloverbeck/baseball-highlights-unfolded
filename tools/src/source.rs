@@ -3,7 +3,7 @@
 //! wording `scripts/build_game.py` and the Python routes used, so the grader can
 //! trace any capture to the commit that built it.
 //! That Python file is readable at commit `ca9a65f`.
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -13,8 +13,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
-use tempfile::NamedTempFile;
-use unfolded_dev_tools::digest;
+use unfolded_dev_tools::{copy_verified, digest};
 
 /// The checkout this harness belongs to.
 pub fn root() -> PathBuf {
@@ -154,10 +153,10 @@ impl Executable {
     /// directory deduplicate identical binaries by SHA-256 hardlink into a sibling cache.
     pub fn retain(&self, evidence: &Path) -> Result<Self> {
         let path = evidence.join(RETAINED);
-        if !try_retain_hardlinked(&self.path, evidence, &path)? {
-            fs::copy(&self.path, &path).with_context(|| {
-                format!("Cannot copy {} to {}", self.path.display(), path.display())
-            })?;
+        let selected = digest(&self.path)
+            .with_context(|| format!("Cannot digest {} before retaining", self.path.display()))?;
+        if !try_retain_hardlinked(&self.path, evidence, &path, &selected)? {
+            retain_copy(&self.path, &path, &selected)?;
         }
         Ok(Self {
             path,
@@ -169,39 +168,55 @@ impl Executable {
 const RETAINED_CACHE: &str = ".baseball-retained-executables";
 
 /// Deduplicate identical retained binaries across evidence runs under one parent directory.
-/// Copies once into a content-addressed file (preserving mode) so overwriting `source`
-/// later cannot mutate any retained link, then hardlinks that file into `destination`.
-/// Returns `Ok(false)` when hardlinking is unavailable (for example, across filesystems).
-fn try_retain_hardlinked(source: &Path, evidence: &Path, destination: &Path) -> Result<bool> {
+/// Publish a verified copy under its digest, then hardlink it into the run. Verify
+/// existing entries before use, including a concurrent writer's winning entry.
+/// Returns `Ok(false)` when the run has no cache parent or hardlinking crosses filesystems.
+fn try_retain_hardlinked(
+    source: &Path,
+    evidence: &Path,
+    destination: &Path,
+    selected: &str,
+) -> Result<bool> {
     let Some(parent) = evidence.parent().filter(|p| !p.as_os_str().is_empty()) else {
         return Ok(false);
     };
-    let hash = digest(source)
-        .with_context(|| format!("Cannot digest {} before retaining", source.display()))?;
     let cache = parent.join(RETAINED_CACHE);
     fs::create_dir_all(&cache)
         .with_context(|| format!("Cannot create retained-binary cache {}", cache.display()))?;
-    let cached = cache.join(&hash);
-    if !cached.exists() {
-        let mode = fs::metadata(source)
-            .with_context(|| format!("Cannot read metadata for {}", source.display()))?
-            .permissions();
-        let staged = NamedTempFile::new_in(&cache)
-            .with_context(|| format!("Cannot stage retained binary in {}", cache.display()))?;
-        fs::copy(source, staged.path()).with_context(|| {
-            format!(
-                "Cannot copy {} into cache {}",
-                source.display(),
-                cache.display()
-            )
-        })?;
-        fs::set_permissions(staged.path(), mode)?;
-        if let Err(err) = staged.persist_noclobber(&cached)
-            && err.error.kind() != ErrorKind::AlreadyExists
-        {
-            return Err(err.error)
-                .with_context(|| format!("Cannot persist cached binary {}", cached.display()));
+    let cached = cache.join(selected);
+    let installed = if cached
+        .try_exists()
+        .with_context(|| format!("Cannot inspect cached executable {}", cached.display()))?
+    {
+        false
+    } else {
+        match retain_copy(source, &cached, selected) {
+            Ok(()) => true,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|cause| cause.kind() == ErrorKind::AlreadyExists) =>
+            {
+                false
+            }
+            Err(error) => return Err(error),
         }
+    };
+    if !installed {
+        let metadata = fs::symlink_metadata(&cached)
+            .with_context(|| format!("Cannot inspect cached executable {}", cached.display()))?;
+        ensure!(
+            metadata.is_file(),
+            "Cached executable {} is not a regular file",
+            cached.display()
+        );
+        let actual = digest(&cached)
+            .with_context(|| format!("Cannot verify cached executable {}", cached.display()))?;
+        ensure!(
+            actual == selected,
+            "Cached executable {} digest does not match the selected executable (expected {selected}, got {actual})",
+            cached.display()
+        );
     }
     match fs::hard_link(&cached, destination) {
         Ok(()) => Ok(true),
@@ -214,6 +229,13 @@ fn try_retain_hardlinked(source: &Path, evidence: &Path, destination: &Path) -> 
             )
         }),
     }
+}
+
+fn retain_copy(source: &Path, destination: &Path, selected: &str) -> Result<()> {
+    let permissions = fs::metadata(source)
+        .with_context(|| format!("Cannot read metadata for {}", source.display()))?
+        .permissions();
+    copy_verified(source, destination, selected, Some(permissions))
 }
 
 /// Write `open.sh` beside a retained executable: it opens that game with `assets` on a
