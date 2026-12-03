@@ -623,6 +623,7 @@ enum PlayEntry {
     Plain(String),
     WithHit {
         before: String,
+        hit_player: &'static str,
         hit: Hit,
         after: String,
     },
@@ -632,7 +633,9 @@ impl PlayEntry {
     fn into_plain(self) -> String {
         match self {
             Self::Plain(line) => line,
-            Self::WithHit { before, hit, after } => {
+            Self::WithHit {
+                before, hit, after, ..
+            } => {
                 let word = hit.label().to_lowercase();
                 if after.starts_with('.') || after.starts_with(',') {
                     format!("{before} a {word}{after}")
@@ -644,7 +647,7 @@ impl PlayEntry {
     }
 }
 
-fn resolved_hit_entry(name: &str, hit: Hit, runs: u16) -> PlayEntry {
+fn resolved_hit_entry(name: &'static str, hit: Hit, runs: u16) -> PlayEntry {
     if hit == Hit::Walk {
         return PlayEntry::Plain(resolved_hit(name, hit.label(), runs));
     }
@@ -655,6 +658,7 @@ fn resolved_hit_entry(name: &str, hit: Hit, runs: u16) -> PlayEntry {
     };
     PlayEntry::WithHit {
         before: format!("{name} hit"),
+        hit_player: name,
         hit,
         after,
     }
@@ -707,6 +711,7 @@ fn collect_recent_plays(
                 {
                     *recent.last_mut().unwrap() = PlayEntry::WithHit {
                         before: format!("{play} and canceled {}'s", batter.name),
+                        hit_player: batter.name,
                         hit: threat.hit,
                         after: "with Glove.".into(),
                     };
@@ -717,6 +722,7 @@ fn collect_recent_plays(
                             club_name(seat),
                             batter.name
                         ),
+                        hit_player: batter.name,
                         hit: threat.hit,
                         after: format!("(box {}).", threat.target.number),
                     });
@@ -774,25 +780,71 @@ fn draw_play_entry(
 ) {
     match entry {
         PlayEntry::Plain(line) => text(parent, line.as_str(), font_size, color),
-        PlayEntry::WithHit { before, hit, after } => {
+        PlayEntry::WithHit {
+            before,
+            hit_player,
+            hit,
+            after,
+        } => {
+            let mut accessible = accesskit::Node::new(accesskit::Role::Label);
+            accessible.set_label(entry.clone().into_plain());
+            let before = before.replace(*hit_player, &hit_player.replace(' ', "\u{a0}"));
             parent
                 .spawn((
                     Node {
                         align_items: AlignItems::Center,
                         flex_wrap: FlexWrap::Wrap,
-                        column_gap: px(font_size * 0.25),
+                        flex_shrink: 0.,
+                        column_gap: px(font_size * 0.6),
                         row_gap: px(font_size * 0.15),
                         ..default()
                     },
+                    AccessibilityNode::from(accessible),
                     Pickable::IGNORE,
                 ))
                 .with_children(|line| {
-                    text(line, before.as_str(), font_size, color);
-                    hit_chip(line, *hit, font_size, color);
-                    text(line, after.as_str(), font_size, color);
+                    for word in before.split_ascii_whitespace() {
+                        play_word(line, word, font_size, color);
+                    }
+                    let tail = if after.starts_with(['.', ',']) {
+                        let (punctuation, tail) = after.split_at(1);
+                        line.spawn((
+                            Node {
+                                align_items: AlignItems::Center,
+                                flex_shrink: 0.,
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ))
+                        .with_children(|badge| {
+                            hit_chip(badge, *hit, font_size, color);
+                            play_word(badge, punctuation, font_size, color);
+                        });
+                        tail
+                    } else {
+                        hit_chip(line, *hit, font_size, color);
+                        after.as_str()
+                    };
+                    for word in tail.split_whitespace() {
+                        play_word(line, word, font_size, color);
+                    }
                 });
         }
     }
+}
+
+fn play_word(parent: &mut ChildSpawnerCommands, word: &str, font_size: f32, color: Color) {
+    parent.spawn((
+        Node {
+            flex_shrink: 0.,
+            ..default()
+        },
+        Text::new(word),
+        TextLayout::no_wrap(),
+        TextFont::from_font_size(FontSize::Px(font_size)),
+        TextColor(color),
+        Pickable::IGNORE,
+    ));
 }
 
 fn recent_plays_before(view: &Observation, limit: usize) -> Vec<String> {
@@ -1212,65 +1264,84 @@ fn adjacent(
         extra::draw(root, layout, view, game, prints, ui);
         return;
     }
+    let hand = match (&view.decision, ui.pinch_card) {
+        (Some(Decision::PlayCard { hand, .. }), None) => Some(hand.as_slice()),
+        _ => None,
+    };
     root.spawn((
         Node {
             flex_direction: FlexDirection::Column,
-            row_gap: px(3. * s),
-            ..layout.place(1130., 147., 744., 113.)
+            row_gap: px(8. * s),
+            height: Val::Auto,
+            ..layout.place(1130., 147., 744., 0.)
         },
         Pickable::IGNORE,
     ))
-    .with_children(|heading| {
-        if view.acting_manager == Some(view.seat)
-            && !matches!(view.game_one_end, Some(GameOneEnd::Decided { .. }))
-        {
-            text(
-                heading,
-                format!(
-                    "{} to {}",
-                    club_name(view.seat),
-                    if game.runner_choice.is_some() {
-                        "choose runners"
-                    } else if game.glove_pending {
-                        "choose a Glove target"
-                    } else if view.game_one_end == Some(GameOneEnd::VisitorSave) {
-                        "choose the Save"
+    .with_children(|column| {
+        column
+            .spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(3. * s),
+                    min_height: px(103. * s),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .with_children(|heading| {
+                if view.acting_manager == Some(view.seat)
+                    && !matches!(view.game_one_end, Some(GameOneEnd::Decided { .. }))
+                {
+                    text(
+                        heading,
+                        format!(
+                            "{} to {}",
+                            club_name(view.seat),
+                            if game.runner_choice.is_some() {
+                                "choose runners"
+                            } else if game.glove_pending {
+                                "choose a Glove target"
+                            } else if view.game_one_end == Some(GameOneEnd::VisitorSave) {
+                                "choose the Save"
+                            } else {
+                                "play"
+                            },
+                        ),
+                        19. * s,
+                        GOLD,
+                    );
+                }
+                text(
+                    heading,
+                    if ui.pinch_card.is_some() {
+                        "Pinch hit".into()
                     } else {
-                        "play"
+                        prompt(view, game)
                     },
-                ),
-                19. * s,
-                GOLD,
-            );
-        }
-        text(
-            heading,
-            if ui.pinch_card.is_some() {
-                "Pinch hit".into()
-            } else {
-                prompt(view, game)
-            },
-            34. * s,
-            CREAM,
-        );
-        if draw.is_none()
-            && view.game_one_end == Some(GameOneEnd::VisitorSave)
-            && game.threatened.is_empty()
-        {
-            text(
-                heading,
-                "Home has no threatened hits.",
-                22. * s,
-                FIELD_LABEL,
-            );
-        } else if ui.pinch_card.is_none()
-            && !game.glove_pending
-            && game.runner_choice.is_none()
-            && view.game_one_end != Some(GameOneEnd::VisitorSave)
-            && matches!(view.decision, Some(Decision::PlayCard { .. }))
-            && let Some(line) = recent.last()
-        {
-            draw_play_entry(heading, line, 19. * s, FIELD_LABEL);
+                    34. * s,
+                    CREAM,
+                );
+                if draw.is_none()
+                    && view.game_one_end == Some(GameOneEnd::VisitorSave)
+                    && game.threatened.is_empty()
+                {
+                    text(
+                        heading,
+                        "Home has no threatened hits.",
+                        22. * s,
+                        FIELD_LABEL,
+                    );
+                } else if !game.glove_pending
+                    && game.runner_choice.is_none()
+                    && view.game_one_end != Some(GameOneEnd::VisitorSave)
+                    && hand.is_some()
+                    && let Some(line) = recent.last()
+                {
+                    draw_play_entry(heading, line, 19. * s, FIELD_LABEL);
+                }
+            });
+        if let Some(hand) = hand {
+            hand::draw(column, s, view, hand, prints);
         }
     });
     if let Some(effect) = game.runner_choice {
@@ -1279,13 +1350,9 @@ fn adjacent(
         opening::nav(root, layout, view);
     }
     match &view.decision {
-        Some(Decision::PlayCard { hand, .. }) => {
-            if let Some(target) = ui.pinch_card {
-                opening::nav(root, layout, view);
-                pinch_hit::draw(root, layout, view, prints, target);
-            } else {
-                hand::draw(root, layout, view, hand, prints);
-            }
+        Some(Decision::PlayCard { .. }) if let Some(target) = ui.pinch_card => {
+            opening::nav(root, layout, view);
+            pinch_hit::draw(root, layout, view, prints, target);
         }
         Some(Decision::Glove { targets }) => {
             glove::draw_outcomes(
@@ -1756,6 +1823,127 @@ mod threat_copy_tests {
     use crate::tabletop::{controls, test_support};
     use baseball_highlights_unfolded::{Game, GloveReview, PinchHitSource};
 
+    fn seed_53_layout(pairs: usize, seat: Seat) -> App {
+        use bevy::{
+            a11y::AccessibilityPlugin,
+            asset::AssetPlugin,
+            camera::{ComputedCameraValues, RenderTargetInfo},
+            image::TextureAtlasPlugin,
+            input::InputPlugin,
+            input_focus::InputFocusPlugin,
+            picking::DefaultPickingPlugins,
+            text::TextPlugin,
+            ui::UiPlugin,
+            window::WindowPlugin,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut game = Game::open_game_one(dir.path().join("series.json"), Some(53)).unwrap();
+        let [sf, ny] = [Seat::SanFrancisco, Seat::NewYork];
+        for seat in [sf, ny] {
+            game.submit(game.observe(seat).submission(Action::KeepSix))
+                .unwrap();
+        }
+        for seat in [ny, sf].into_iter().cycle().take(pairs * 2) {
+            let view = game.observe(seat);
+            let Some(Decision::PlayCard { ref hand, .. }) = view.decision else {
+                panic!("expected the seed-53 regulation hand for {seat:?}");
+            };
+            game.submit(view.submission(Action::PlayCard { card: hand[0].card }))
+                .unwrap();
+        }
+        let view = game.observe(seat);
+        let faces = view.rosters.iter().flat_map(|roster| {
+            roster
+                .hand
+                .iter()
+                .flatten()
+                .copied()
+                .chain(roster.in_play.iter().map(|player| player.card))
+                .map(|card| card.identity)
+        });
+        let (mut app, window) = test_support::tabletop(game, seat, faces);
+        let size = UVec2::new(1280, 800);
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(size.x, size.y);
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            ImagePlugin::default(),
+            TextureAtlasPlugin,
+            InputPlugin,
+            InputFocusPlugin,
+            WindowPlugin {
+                primary_window: None,
+                ..default()
+            },
+            AccessibilityPlugin,
+            DefaultPickingPlugins,
+            TextPlugin,
+            UiPlugin,
+        ));
+        app.world_mut().spawn((
+            Camera2d,
+            Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: size,
+                        scale_factor: 1.,
+                    }),
+                    ..default()
+                },
+                ..default()
+            },
+        ));
+        app.add_systems(Update, controls::draw);
+        app.finish();
+        app.cleanup();
+        app.update();
+        app
+    }
+
+    fn text_bounds(app: &mut App, matches: impl Fn(&str) -> bool) -> Rect {
+        let world = app.world_mut();
+        let (_, node, transform) = world
+            .query::<(&Text, &ComputedNode, &UiGlobalTransform)>()
+            .iter(world)
+            .find(|(text, _, _)| matches(&text.0))
+            .expect("expected text in seed-53 table");
+        assert!(!node.is_empty());
+        Rect::from_center_size(transform.translation, node.size())
+    }
+
+    #[test]
+    fn recent_plays_wraps_the_glove_badge_on_the_same_line_as_the_remaining_words() {
+        let mut app = seed_53_layout(1, Seat::SanFrancisco);
+        let word = text_bounds(&mut app, |text| text == "Veteran\u{a0}Natural's");
+        let badge = text_bounds(&mut app, |text| text == "HR");
+        assert!(
+            badge.min.x >= word.max.x && (badge.center().y - word.center().y).abs() <= 2.,
+            "expected the hit badge immediately after the final word: {word:?} and {badge:?}"
+        );
+    }
+
+    #[test]
+    fn regulation_hand_clears_the_wrapped_glove_heading() {
+        let mut app = seed_53_layout(5, Seat::NewYork);
+        let suffix = text_bounds(&mut app, |text| text.starts_with("with"));
+        let world = app.world_mut();
+        let (_, card, transform) = world
+            .query::<(&controls::Control, &ComputedNode, &UiGlobalTransform)>()
+            .iter(world)
+            .find(|(control, _, _)| control.label() == "Inspect Rookie Robot, position 1")
+            .expect("NY's last card");
+        let card = Rect::from_center_size(transform.translation, card.size());
+        assert!(
+            card.min.y >= suffix.max.y + 3.,
+            "heading and hand need a visible gap: {suffix:?} and {card:?}"
+        );
+    }
+
     fn board_texts(game: Game, seat: Seat) -> Vec<String> {
         let view = game.observe(seat);
         let faces = view
@@ -1879,7 +2067,7 @@ mod threat_copy_tests {
         )));
         assert!(visible.iter().any(|e| matches!(
             e,
-            PlayEntry::WithHit { before, hit: Hit::HomeRun, after }
+            PlayEntry::WithHit { before, hit: Hit::HomeRun, after, .. }
             if before == "Mickey Maris hit" && after == ", scoring 2 runs."
         )));
         assert!(
