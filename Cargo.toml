@@ -30,11 +30,11 @@ getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
-unfolded-assets = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1097ea652f9cad37673cc8cf960e57417902c856" }
-unfolded-hover = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1097ea652f9cad37673cc8cf960e57417902c856", optional = true }
-unfolded-random = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1097ea652f9cad37673cc8cf960e57417902c856" }
-unfolded-record-replacement = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1097ea652f9cad37673cc8cf960e57417902c856" }
-unfolded-tabletop = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1097ea652f9cad37673cc8cf960e57417902c856", features = ["seat"], optional = true }
+unfolded-assets = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "8ce9bb236ecc7a653f4f275a6feac3cacbcee00a" }
+unfolded-hover = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "8ce9bb236ecc7a653f4f275a6feac3cacbcee00a", optional = true }
+unfolded-random = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "8ce9bb236ecc7a653f4f275a6feac3cacbcee00a" }
+unfolded-record-replacement = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "8ce9bb236ecc7a653f4f275a6feac3cacbcee00a" }
+unfolded-tabletop = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "8ce9bb236ecc7a653f4f275a6feac3cacbcee00a", features = ["seat"], optional = true }
 bevy = { version = "=0.20.0", optional = true, default-features = false, features = [
     "std", "3d_bevy_render", "ui_bevy_render", "bevy_winit",
     "bevy_picking", "mesh_picking", "ui_picking", "default_font", "x11", "accesskit_unix",
@@ -102,4 +102,4 @@ opt-level = 3
 opt-level = 3
 
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1097ea652f9cad37673cc8cf960e57417902c856" }
+wgpu-hal = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "8ce9bb236ecc7a653f4f275a6feac3cacbcee00a" }
