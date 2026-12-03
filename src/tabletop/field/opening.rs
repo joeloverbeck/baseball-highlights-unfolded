@@ -7,7 +7,9 @@ use crate::tabletop::{
     controls::{self, Input, Interface, Selection, col, picture, text},
 };
 use accesskit::{Node as AccessibleNode, Role};
-use baseball_highlights_unfolded::{Action, Card, Decision, FieldView, Observation, Player, Seat};
+use baseball_highlights_unfolded::{
+    Action, Card, Decision, Event, FieldView, Observation, Player, Seat,
+};
 use bevy::{a11y::AccessibilityNode, picking::prelude::Pickable, prelude::*};
 use unfolded_tabletop::seat::Name;
 
@@ -22,9 +24,13 @@ const LABEL: Color = Color::srgb_u8(185, 208, 204);
 const DISABLED: Color = Color::srgb_u8(38, 58, 61);
 const PRICE: Color = Color::srgb_u8(40, 67, 71);
 
+pub(super) fn is_series_game(view: &Observation) -> bool {
+    view.standing.is_some() && matches!(view.events.first(), Some(Event::GameStarted { .. }))
+}
+
 pub(in crate::tabletop) fn on_opening_screen(view: &Observation) -> bool {
     view.field.is_some()
-        && view.standing.is_some_and(|standing| standing.game == 1)
+        && is_series_game(view)
         && view.rosters.iter().all(|roster| roster.in_play.is_empty())
 }
 
@@ -157,10 +163,14 @@ fn header(
         BorderColor::all(Color::srgb_u8(141, 115, 82)),
         Pickable::IGNORE,
     ));
+    let title = format!(
+        "EXPERT / GAME {}",
+        view.standing.map_or(1, |standing| standing.game)
+    );
     label(
         root,
         layout.place(19., 18., 220., 25.),
-        "EXPERT / GAME 1",
+        title,
         14. * s,
         LABEL,
     );
@@ -583,7 +593,7 @@ pub(super) fn draw(
                 );
             }
             for (i, player) in dugout.iter().enumerate() {
-                let face = layout.hand_face(i);
+                let face = dugout_face(layout, dugout.len(), i);
                 root.spawn((position(face), Pickable::IGNORE))
                     .with_children(|picture_node| {
                         picture(
@@ -728,6 +738,28 @@ pub(super) fn draw(
             SELECTED,
         );
     }
+}
+
+fn dugout_face(layout: Layout, count: usize, index: usize) -> Rect {
+    if count <= 6 {
+        return layout.hand_face(index);
+    }
+    let columns = if count <= 8 { 4 } else { 5 };
+    let rows = count.div_ceil(columns);
+    let gap = 14.;
+    let available_w = layout.content_width() - gap * (columns - 1) as f32;
+    let available_h = (630. - 109.) - gap * (rows - 1) as f32;
+    let aspect = 174. / 242.;
+    let width = (available_w / columns as f32).min((available_h / rows as f32) * aspect);
+    let height = width / aspect;
+    let col = (index % columns) as f32;
+    let row = (index / columns) as f32;
+    layout.rect(
+        layout.content_x() + col * (width + gap),
+        109. + row * (height + gap),
+        width,
+        height,
+    )
 }
 
 pub(super) fn disclose(

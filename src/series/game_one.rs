@@ -221,6 +221,20 @@ impl Position {
         Ok(card)
     }
 
+    pub(super) fn start_game_two(&mut self, home: Seat, private_seed: u64) {
+        self.events.push(Event::GameStarted { home });
+        let mut random = recycle_stream(self.recycle_random, private_seed);
+        let before = random.state();
+        for (seat, club) in SEATS.into_iter().zip(&mut self.clubs) {
+            club.deal_opening(seat, &mut random, &mut self.events);
+        }
+        if random.state() != before {
+            self.recycle_random = Some(random.state());
+        }
+        self.opening = Some(Field::opening(home));
+        self.phase = Phase::GameTwo { pending: [true; 2] };
+    }
+
     pub(super) fn new_game_one(private_seed: u64) -> Self {
         let mut random = SeededRandom::new(private_seed);
         let home = SEATS[random.index(SEATS.len())];
@@ -258,6 +272,24 @@ impl Position {
 }
 
 impl Club {
+    fn deal_opening(&mut self, seat: Seat, random: &mut SeededRandom, events: &mut Vec<Event>) {
+        self.hand.clear();
+        for drawn in 0..REGULATION_CARDS {
+            let (card, recycled) = self
+                .draw_response(ResponseSource::Lineup, random)
+                .expect("opening deal has a Lineup or Dugout card");
+            if recycled > 0 {
+                events.push(Event::OpeningLineupRecycled {
+                    seat,
+                    count: recycled,
+                    drawn,
+                    needed: REGULATION_CARDS,
+                });
+            }
+            self.hand.push(card);
+        }
+    }
+
     fn draw_extra_hand(&mut self, seat: Seat, random: &mut SeededRandom, events: &mut Vec<Event>) {
         for drawn in 0..EXTRA_HAND_SIZE {
             if self.lineup.is_empty() && self.dugout.is_empty() {
@@ -367,18 +399,24 @@ impl Club {
         Some((incoming, recycled))
     }
 
-    pub(super) fn arrange_opening(&mut self, action: Action) -> Result<(), Refusal> {
+    pub(super) fn arrange_opening(
+        &mut self,
+        action: Action,
+        random: &mut SeededRandom,
+    ) -> Result<usize, Refusal> {
         match action {
-            Action::KeepSix => Ok(()),
+            Action::KeepSix => Ok(0),
             Action::SetOnDeck { card } => {
                 let index = self
                     .hand
                     .iter()
                     .position(|&held| held == card)
                     .ok_or(Refusal::CardNotInHand)?;
-                let replacement = self.lineup.pop().expect("opening replacement in Lineup");
+                let (replacement, recycled) = self
+                    .draw_response(ResponseSource::Lineup, random)
+                    .expect("opening replacement in Lineup or Dugout");
                 self.on_deck = Some(std::mem::replace(&mut self.hand[index], replacement));
-                Ok(())
+                Ok(recycled)
             }
             _ => Err(Refusal::WrongDecision),
         }

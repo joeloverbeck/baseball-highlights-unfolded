@@ -69,7 +69,7 @@ pub(super) fn draw(
     let acting = matches!(view.decision, Some(Decision::RemoveRunners { .. }));
     let bases = ui.runner_bases;
     let count = bases.iter().filter(|chosen| **chosen).count();
-    if view.standing.is_some_and(|standing| standing.game == 1) {
+    if opening::is_series_game(view) {
         opening::nav(root, layout, view);
     }
     let instruction = match effect {
