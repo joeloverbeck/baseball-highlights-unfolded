@@ -20,20 +20,26 @@ pub use analyse::{
 pub use git::{GitSources, changed_paths_since, repo_root, resolve_commit, working_tree_dirty};
 pub use plan::{FOCUSED_SCOPE_DISCLOSURE, PlanMode, render_plan, select_by_filters};
 
+use crate::delivery::{self, DeliveryArgs};
 use anyhow::{Result, bail};
 use clap::{ArgAction, Args as ClapArgs};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// Focused changed-test selection and exact pass accounting behind `scripts/check`.
+/// Focused changed-test selection, delivery-mode verification, and exact pass accounting
+/// behind `scripts/check`.
 #[derive(ClapArgs)]
 #[command(
-    about = "Select and run changed or explicitly named tests with exact pass accounting.",
+    about = "Run focused changed/selected tests or delivery-mode verification with exact accounting.",
     after_help = "Run `scripts/check` with no arguments for the full display-independent CI suite."
 )]
 pub struct Args {
     /// Select tests whose code or reachable test helpers changed since REV.
-    #[arg(long = "changed-since", value_name = "REV", conflicts_with = "select")]
+    #[arg(
+        long = "changed-since",
+        value_name = "REV",
+        conflicts_with_all = ["select", "delivery"]
+    )]
     pub changed_since: Option<String>,
 
     /// Select tests explicitly by name or `<target>::<name>` selector.
@@ -42,7 +48,7 @@ pub struct Args {
         value_name = "SELECTOR",
         num_args = 1..,
         action = ArgAction::Append,
-        conflicts_with = "changed_since"
+        conflicts_with_all = ["changed_since", "delivery"]
     )]
     pub select: Vec<String>,
 
@@ -50,7 +56,32 @@ pub struct Args {
     #[arg(long = "exact", requires = "select")]
     pub exact: bool,
 
-    /// Print the pre-execution selection plan without running tests.
+    /// Run delivery-mode verification (hosted CI + equipped-machine native impact & accounting).
+    #[arg(long = "delivery", conflicts_with_all = ["changed_since", "select"])]
+    pub delivery: bool,
+
+    /// Base revision to classify delivery impact against (requires `--delivery`).
+    #[arg(long = "base", value_name = "REV", requires = "delivery")]
+    pub base: Option<String>,
+
+    /// Bypass comparison-based skips (and prior evidence) and run the complete required delivery suite fresh.
+    #[arg(long = "full", visible_alias = "fresh-full", requires = "delivery")]
+    pub full: bool,
+
+    /// Audited card assets directory for equipped-machine native delivery checks.
+    #[arg(long = "assets", value_name = "DIR", requires = "delivery")]
+    pub assets: Option<PathBuf>,
+
+    /// Additionally include a route from `scripts/native-routes --list` in this delivery run.
+    #[arg(
+        long = "native-route",
+        value_name = "ROUTE",
+        action = ArgAction::Append,
+        requires = "delivery"
+    )]
+    pub native_routes: Vec<String>,
+
+    /// Print the pre-execution plan without running checks or tests.
     #[arg(long = "list")]
     pub list: bool,
 
@@ -59,12 +90,23 @@ pub struct Args {
     pub root: Option<PathBuf>,
 }
 
-/// Run the focused selection / exact accounting command.
+/// Run the focused selection, delivery verification, and exact accounting command.
 pub fn run(args: Args) -> Result<ExitCode> {
+    if args.delivery {
+        return delivery::run(DeliveryArgs {
+            base: args.base,
+            full: args.full,
+            list: args.list,
+            assets: args.assets,
+            native_routes: args.native_routes,
+            root: args.root,
+        });
+    }
+
     if args.changed_since.is_none() && args.select.is_empty() {
         eprintln!(
-            "Pass --changed-since <REV> or --select <SELECTOR>... (or run `scripts/check` with \
-             no arguments for the full CI suite)."
+            "Pass --changed-since <REV>, --select <SELECTOR>..., or --delivery [--base <REV>] \
+             [--full] (or run `scripts/check` with no arguments for the full CI suite)."
         );
         return Ok(ExitCode::from(2));
     }
