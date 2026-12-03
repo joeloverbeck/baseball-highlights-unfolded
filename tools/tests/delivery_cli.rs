@@ -397,7 +397,36 @@ fn cli_missing_hardware_prerequisites_exits_nonzero_and_names_missing_prereqs_an
 }
 
 #[test]
-fn cli_refuses_invalid_delivery_flag_combinations_and_unknown_native_routes() {
+fn cli_full_without_base_records_uncertain_impact_never_unrelated() {
+    let _guard = common::scripts();
+    let fx = DeliveryFixture::new();
+
+    // Dirty production edit in src/lib.rs with `--delivery --full` and NO `--base` (#215):
+    // must NEVER fabricate a resolved HEAD base or report `UNRELATED`!
+    write_file(
+        &fx.root,
+        "src/lib.rs",
+        "pub mod assets;\npub fn runs(n: u8) -> u8 { n + 99 + assets::ledger_len() as u8 }\n",
+    );
+    let (code, stdout, stderr, log) = fx.run_equipped(&["--delivery", "--full"]);
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(
+        stdout.contains("Impact classification: UNCERTAIN"),
+        "expected UNCERTAIN impact when --base is omitted under --full:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("Impact classification: UNRELATED"),
+        "must NEVER claim UNRELATED when --base is omitted under --full:\n{stdout}"
+    );
+    assert!(stdout.contains("working tree modified"), "{stdout}");
+    assert!(stdout.contains("Delivery verdict (PASSED)"), "{stdout}");
+    assert!(log.contains("script:native-buy-round"), "{log}");
+    assert!(log.contains("script:native-glove"), "{log}");
+    assert!(log.contains("script:native-stadium"), "{log}");
+}
+
+#[test]
+fn cli_refuses_invalid_delivery_flag_combinations_and_removed_native_route_flag() {
     let _guard = common::scripts();
     let fx = DeliveryFixture::new();
 
@@ -406,6 +435,7 @@ fn cli_refuses_invalid_delivery_flag_combinations_and_unknown_native_routes() {
         vec!["--base", "HEAD"],
         vec!["--delivery", "--changed-since", "HEAD"],
         vec!["--delivery", "--select", "foo"],
+        vec!["--delivery", "--native-route", "camera"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
             .args(["check", "--root"])
@@ -420,15 +450,4 @@ fn cli_refuses_invalid_delivery_flag_combinations_and_unknown_native_routes() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-
-    let (code, _stdout, stderr, _log) = fx.run_equipped(&[
-        "--delivery",
-        "--base",
-        &fx.base_sha,
-        "--native-route",
-        "no-such-route-xyz",
-        "--list",
-    ]);
-    assert_ne!(code, 0);
-    assert!(stderr.contains("no-such-route-xyz"), "{stderr}");
 }

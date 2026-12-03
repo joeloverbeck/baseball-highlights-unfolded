@@ -5,7 +5,7 @@
 //! `--full-market`, `--signing`, `--names` and `--start-game`, `scripts/native-stadium`
 //! with and without `--camera`, `scripts/native-glove`, `scripts/native-capture`,
 //! `scripts/play-two-seats`, `scripts/frame-check`, `scripts/pixels`, and focused
-//! runs of `scripts/check`.
+//! selection or delivery-mode runs (`--delivery`) of `scripts/check`.
 use crate::{
     camera, capture, default_round, frame_check, full_market, game_one, game_two, glove, market,
     names, order, pinch_hit, pixels, play_two_seats, runner_targets, select, signing, stadium,
@@ -68,7 +68,7 @@ enum Route {
     FrameCheck(frame_check::Args),
     /// Count the colours retained captures show at match-study points.
     Pixels(pixels::Args),
-    /// Select and run changed or explicitly named tests with exact pass accounting.
+    /// Run focused changed/selected tests or delivery-mode verification (`--delivery`) with exact accounting.
     Check(select::Args),
 }
 

@@ -1,6 +1,5 @@
 //! Independent inventory of Baseball Highlights' verification obligations and hardware
 //! prerequisites (#215).
-use anyhow::{Result, bail};
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
@@ -14,8 +13,6 @@ pub const RESIZE_REGRESSION_TEST: &str =
 
 /// Default owner-local audited card collection relative to the checkout.
 pub const DEFAULT_CARD_ASSETS: &str = "local/issue-43/assets";
-/// Default owner-local directory containing `printed-market.csv` and `provenance.json`.
-pub const DEFAULT_OWNER_LOCAL: &str = "local/issue-43";
 
 /// Which verification tier owns a required delivery check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -35,8 +32,6 @@ pub enum Prerequisite {
     Command(String),
     /// Audited owner-local card collection containing `SHA256SUMS` (`local/issue-43/assets` or `--assets`).
     CardAssets,
-    /// Additional audited files required by `full-market` (`printed-market.csv`, `provenance.json`).
-    FullMarketAudit,
     /// Available Vulkan ICD / renderer for native Bevy window checks.
     VulkanRenderer,
 }
@@ -53,7 +48,7 @@ pub enum CheckKind {
     },
     /// `.github/workflows/check.yml` Xvfb resize regression verified by exact libtest `ok` line.
     XvfbExactTest { package: String, test_name: String },
-    /// Native smoke route (invoked via its wrapper script or `scripts/native-routes`).
+    /// Native smoke route (invoked via its wrapper script).
     NativeRoute {
         route_name: String,
         script: String,
@@ -121,7 +116,6 @@ pub struct RendererEnvironment {
 pub trait EnvironmentProbe {
     fn command_available(&self, command: &str) -> bool;
     fn card_assets(&self, repo_root: &Path, override_dir: Option<&Path>) -> AssetsStatus;
-    fn full_market_audit(&self, repo_root: &Path) -> Result<PathBuf, String>;
     fn vulkan(&self) -> VulkanStatus;
     fn renderer_env(&self) -> RendererEnvironment;
 }
@@ -426,11 +420,6 @@ impl ObligationCatalog {
                         ));
                     }
                 }
-                Prerequisite::FullMarketAudit => {
-                    if let Err(reason) = probe.full_market_audit(repo_root) {
-                        missing.push(format!("full-market audit inputs unavailable ({reason})"));
-                    }
-                }
                 Prerequisite::VulkanRenderer => {
                     if let VulkanStatus::Missing { reason } = probe.vulkan() {
                         missing.push(format!("Vulkan renderer unavailable ({reason})"));
@@ -439,106 +428,6 @@ impl ObligationCatalog {
             }
         }
         missing
-    }
-
-    /// Resolves an explicitly requested native route name from either required or optional
-    /// catalog entries into a [`DeliveryCheck`].
-    pub fn resolve_native_route(&self, name: &str) -> Result<DeliveryCheck> {
-        if let Some(existing) = self
-            .required_native
-            .iter()
-            .find(|c| c.id.strip_prefix("native:") == Some(name))
-        {
-            return Ok(existing.clone());
-        }
-        let Some(opt) = self.optional_catalog.iter().find(|r| r.name == name) else {
-            bail!(
-                "Unknown native route '{name}'. Run `scripts/native-routes --list` to see the \
-                 available route catalog."
-            );
-        };
-        let mut prerequisites = standard_native_prerequisites();
-        if name == "full-market" {
-            prerequisites.push(Prerequisite::FullMarketAudit);
-        }
-        let (script, args, accepts_assets_flag) = match name {
-            "camera" => ("scripts/native-stadium", vec!["--camera".into()], true),
-            "order" => ("scripts/native-buy-round", vec!["--order".into()], true),
-            "market" => ("scripts/native-buy-round", vec!["--market".into()], true),
-            "signing" => ("scripts/native-buy-round", vec!["--signing".into()], true),
-            "names" => ("scripts/native-buy-round", vec!["--names".into()], true),
-            "start-game" => (
-                "scripts/native-buy-round",
-                vec!["--start-game".into()],
-                true,
-            ),
-            "game-two" => ("scripts/native-buy-round", vec!["--game-two".into()], true),
-            "runner-targets" => (
-                "scripts/native-buy-round",
-                vec!["--runner-targets".into()],
-                true,
-            ),
-            "pinch-hit" => ("scripts/native-buy-round", vec!["--pinch-hit".into()], true),
-            "game-one" => ("scripts/native-buy-round", vec!["--game-one".into()], true),
-            "game-one-opening" => (
-                "scripts/native-buy-round",
-                vec!["--game-one".into(), "--opening".into()],
-                true,
-            ),
-            "game-one-extra" => (
-                "scripts/native-buy-round",
-                vec!["--game-one".into(), "--extra-inning".into()],
-                true,
-            ),
-            "game-one-earned" => (
-                "scripts/native-buy-round",
-                vec!["--game-one".into(), "--earned-buy-round".into()],
-                true,
-            ),
-            "game-one-earned-after-extras" => (
-                "scripts/native-buy-round",
-                vec![
-                    "--game-one".into(),
-                    "--earned-buy-round-after-extras".into(),
-                ],
-                true,
-            ),
-            s if s.starts_with("game-one-save-") => (
-                "scripts/native-buy-round",
-                vec![
-                    "--game-one".into(),
-                    "--save-case".into(),
-                    s.trim_start_matches("game-one-save-").into(),
-                ],
-                true,
-            ),
-            s if s.starts_with("game-one-late-") => (
-                "scripts/native-buy-round",
-                vec![
-                    "--game-one".into(),
-                    "--long-extra-inning".into(),
-                    s.trim_start_matches("game-one-late-").into(),
-                ],
-                true,
-            ),
-            "full-market" => ("scripts/native-routes", vec!["full-market".into()], false),
-            other => ("scripts/native-routes", vec![other.into()], false),
-        };
-
-        Ok(DeliveryCheck {
-            id: format!("native:{name}"),
-            tier: ObligationTier::EquippedNative,
-            label: format!("Native catalog route `{name}` (explicitly requested)"),
-            command_summary: opt.command_summary.clone(),
-            prerequisites,
-            preserves: standard_native_preserves(),
-            kind: CheckKind::NativeRoute {
-                route_name: name.into(),
-                script: script.into(),
-                args,
-                accepts_assets_flag,
-            },
-        })
     }
 }
 
@@ -672,24 +561,6 @@ impl EnvironmentProbe for HostEnvironmentProbe {
             };
         }
         AssetsStatus::Available { dir, manifest }
-    }
-
-    fn full_market_audit(&self, repo_root: &Path) -> Result<PathBuf, String> {
-        let dir = owner_local_dir(repo_root, DEFAULT_OWNER_LOCAL);
-        let audit = dir.join("printed-market.csv");
-        let provenance = dir.join("provenance.json");
-        let mut missing = Vec::new();
-        if !audit.is_file() {
-            missing.push(audit.display().to_string());
-        }
-        if !provenance.is_file() {
-            missing.push(provenance.display().to_string());
-        }
-        if missing.is_empty() {
-            Ok(dir)
-        } else {
-            Err(format!("missing {}", missing.join(", ")))
-        }
     }
 
     fn vulkan(&self) -> VulkanStatus {

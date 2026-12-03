@@ -130,28 +130,121 @@ impl AccountingReport {
 ///
 /// Only lines inside libtest's `running N test(s)` result block (before `failures:` or
 /// `test result:`) are read, so captured stdout from a failing test cannot spoof an `ok`
-/// line.
+/// line. Tracks Cargo suite headers (`Running unittests ...` / `Running tests/...` /
+/// `Doc-tests ...`) and block boundaries so identically named tests across different test
+/// binaries in one `cargo test` invocation never overwrite each other.
 pub fn parse_libtest_output(stdout: &str) -> BTreeMap<String, TestOutcome> {
-    let mut outcomes = BTreeMap::new();
-    let mut in_results = false;
+    parse_cargo_test_output(stdout, "")
+}
+
+/// Parses exact test names and terminal outcomes from a `cargo test` invocation's
+/// `stdout` and `stderr`, pairing Cargo's `Running ...` / `Doc-tests ...` suite headers
+/// with each libtest `running N test(s)` block when multiple test binaries execute.
+pub fn parse_cargo_test_output(stdout: &str, stderr: &str) -> BTreeMap<String, TestOutcome> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ParseState {
+        BetweenSuites,
+        InResults,
+        InFailures,
+    }
+
+    struct Block {
+        suite: Option<String>,
+        entries: Vec<(String, TestOutcome)>,
+    }
+
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut state = ParseState::BetweenSuites;
+    let mut pending_suite: Option<String> = None;
+
     for raw_line in stdout.lines() {
         let line = raw_line.trim_end_matches('\r');
-        if is_running_header(line) {
-            in_results = true;
-            continue;
+        match state {
+            ParseState::BetweenSuites => {
+                if let Some(suite) = parse_suite_header(line) {
+                    pending_suite = Some(suite);
+                } else if is_running_header(line) {
+                    blocks.push(Block {
+                        suite: pending_suite.take(),
+                        entries: Vec::new(),
+                    });
+                    state = ParseState::InResults;
+                }
+            }
+            ParseState::InResults => {
+                if line == "failures:" {
+                    state = ParseState::InFailures;
+                } else if line.starts_with("test result:") {
+                    state = ParseState::BetweenSuites;
+                } else if let Some((name, outcome)) = parse_result_line(line)
+                    && let Some(block) = blocks.last_mut()
+                {
+                    block.entries.push((name, outcome));
+                }
+            }
+            ParseState::InFailures => {
+                if line.starts_with("test result:") {
+                    state = ParseState::BetweenSuites;
+                }
+            }
         }
-        if !in_results {
-            continue;
+    }
+
+    if blocks.iter().all(|b| b.suite.is_none()) && !stderr.is_empty() {
+        let stderr_suites: Vec<String> = stderr
+            .lines()
+            .filter_map(|l| parse_suite_header(l.trim_end_matches('\r')))
+            .collect();
+        if stderr_suites.len() == blocks.len() {
+            for (block, suite) in blocks.iter_mut().zip(stderr_suites) {
+                block.suite = Some(suite);
+            }
         }
-        if line == "failures:" || line.starts_with("test result:") {
-            in_results = false;
-            continue;
-        }
-        if let Some((name, outcome)) = parse_result_line(line) {
-            outcomes.insert(name, outcome);
+    }
+
+    let multi_block = blocks.len() > 1;
+    let mut outcomes = BTreeMap::new();
+    for (block_idx, block) in blocks.into_iter().enumerate() {
+        for (name, outcome) in block.entries {
+            let base_key = match &block.suite {
+                Some(suite) if multi_block || stderr.is_empty() => format!("{suite}::{name}"),
+                _ => name.clone(),
+            };
+            let key = if !outcomes.contains_key(&base_key) {
+                base_key
+            } else {
+                let prefix = block
+                    .suite
+                    .as_deref()
+                    .map(|s| format!("{s}#{}", block_idx + 1))
+                    .unwrap_or_else(|| format!("suite#{}", block_idx + 1));
+                format!("{prefix}::{name}")
+            };
+            outcomes.insert(key, outcome);
         }
     }
     outcomes
+}
+
+fn parse_suite_header(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix("Running ") {
+        let label = rest
+            .split_once(" (")
+            .map(|(head, _)| head)
+            .unwrap_or(rest)
+            .trim();
+        if !label.is_empty() {
+            return Some(label.to_string());
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("Doc-tests ") {
+        let label = rest.trim();
+        if !label.is_empty() {
+            return Some(format!("doc-tests {label}"));
+        }
+    }
+    None
 }
 
 fn is_running_header(line: &str) -> bool {

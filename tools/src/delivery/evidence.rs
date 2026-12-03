@@ -576,16 +576,11 @@ fn load_single_file(path: &Path) -> CandidateLoad {
     };
     match EvidenceRecord::from_json(&parsed, Some(path.to_path_buf())) {
         Ok(mut record) => {
-            // For detached job records with explicit `finished` status and omitted `exit_code`,
-            // allow reading a sibling `exit` file when present (never upgrades non-finished status).
-            if record.detached
-                && record.job_status == JobStatus::Finished
-                && record.exit_code.is_none()
-                && let Some(parent) = path.parent()
-                && let Ok(raw_exit) = fs::read_to_string(parent.join("exit"))
-                && let Ok(code) = raw_exit.trim().parse::<i32>()
-            {
-                record.exit_code = Some(code);
+            if let Err(reason) = apply_detached_dir_markers(path, &mut record) {
+                return CandidateLoad::Invalid {
+                    path: path.to_path_buf(),
+                    reason,
+                };
             }
             CandidateLoad::Loaded(Box::new(record))
         }
@@ -594,6 +589,58 @@ fn load_single_file(path: &Path) -> CandidateLoad {
             reason: format!("{err:#}"),
         },
     }
+}
+
+/// Applies sibling detached-job lifecycle markers (`start` and `exit`) in `path`'s
+/// directory as authoritative terminal state:
+/// - If sibling `start` exists and sibling `exit` is absent, the job is unfinished
+///   (`JobStatus::Running`, `exit_code = None`) regardless of what the JSON claims.
+/// - If sibling `start` and `exit` both exist (or `record.detached && exit` exists),
+///   the integer exit code in `exit` is authoritative (`0` finishes a `Finished`/`Running`
+///   record; any non-zero code marks it `JobStatus::Failed`).
+fn apply_detached_dir_markers(path: &Path, record: &mut EvidenceRecord) -> Result<(), String> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    let has_start = parent.join("start").is_file();
+    let exit_path = parent.join("exit");
+    let has_exit = exit_path.is_file();
+
+    if has_start {
+        record.detached = true;
+        if !has_exit {
+            record.job_status = JobStatus::Running;
+            record.exit_code = None;
+            return Ok(());
+        }
+    } else if !(record.detached && has_exit) {
+        return Ok(());
+    }
+
+    let raw_exit = fs::read_to_string(&exit_path).map_err(|err| {
+        format!(
+            "unable to read detached sibling exit file `{}`: {err}",
+            exit_path.display()
+        )
+    })?;
+    let code = raw_exit.trim().parse::<i32>().map_err(|_| {
+        format!(
+            "detached sibling exit file `{}` does not contain a valid integer exit code",
+            exit_path.display()
+        )
+    })?;
+    record.exit_code = Some(code);
+    if code == 0 {
+        if matches!(record.job_status, JobStatus::Finished | JobStatus::Running) {
+            record.job_status = JobStatus::Finished;
+            if record.verdict.as_deref() == Some("running") {
+                record.verdict = None;
+            }
+        }
+    } else {
+        record.job_status = JobStatus::Failed;
+    }
+    Ok(())
 }
 
 /// Verified qualifying conditions attached to a reused obligation.
@@ -677,6 +724,7 @@ pub struct ReusedObligation {
     pub shard_summary: Option<String>,
     pub verified: VerifiedConditions,
     pub detail: String,
+    pub passed_tests: Vec<String>,
 }
 
 impl ReusedObligation {
@@ -870,8 +918,13 @@ fn check_global_record_conditions(
         let code_str = record
             .exit_code
             .map_or_else(|| "none".into(), |c| c.to_string());
+        let verb = if record.job_status == JobStatus::Failed {
+            "failed"
+        } else {
+            "is unfinished"
+        };
         reasons.push(format!(
-            "{prefix} is not finished (status={}, exit_code={code_str}); only a finished run \
+            "{prefix} {verb} (status={}, exit_code={code_str}); only a finished run \
              with terminal exit code 0 qualifies",
             record.job_status.as_str()
         ));
@@ -910,20 +963,49 @@ fn check_global_record_conditions(
     reasons
 }
 
+fn is_passing_check_status(status: &str) -> bool {
+    matches!(status, "passed" | "reused")
+}
+
+fn non_passing_recorded_status<'a>(record: &'a EvidenceRecord, check_id: &str) -> Option<&'a str> {
+    record
+        .checks
+        .iter()
+        .find(|c| c.id == check_id && !is_passing_check_status(&c.status))
+        .map(|c| c.status.as_str())
+}
+
+fn recorded_passed_tests(record: &EvidenceRecord, check_id: &str) -> Vec<String> {
+    record
+        .checks
+        .iter()
+        .find(|c| c.id == check_id && is_passing_check_status(&c.status))
+        .map(|c| c.passed_tests.clone())
+        .unwrap_or_default()
+}
+
+fn check_needs_assets(check: &DeliveryCheck) -> bool {
+    check
+        .prerequisites
+        .iter()
+        .any(|p| matches!(p, Prerequisite::CardAssets))
+}
+
+fn check_needs_vulkan(check: &DeliveryCheck) -> bool {
+    check
+        .prerequisites
+        .iter()
+        .any(|p| matches!(p, Prerequisite::VulkanRenderer))
+}
+
 fn check_hardware_conditions(
     check: &DeliveryCheck,
     prior: &DeliveryFingerprint,
     current: &DeliveryFingerprint,
 ) -> Vec<String> {
     let mut reasons = Vec::new();
-    let needs_assets = check
-        .prerequisites
-        .iter()
-        .any(|p| matches!(p, Prerequisite::CardAssets));
-    let needs_vulkan = check
-        .prerequisites
-        .iter()
-        .any(|p| matches!(p, Prerequisite::VulkanRenderer));
+    let needs_assets = check_needs_assets(check);
+    let needs_vulkan = check_needs_vulkan(check);
 
     if needs_assets {
         match (&prior.assets_manifest_hash, &current.assets_manifest_hash) {
@@ -1056,10 +1138,22 @@ fn evaluate_full_record(
         return;
     }
 
+    let mut check_rejected_ids = Vec::new();
+    let mut check_rejection_reasons: BTreeSet<String> = BTreeSet::new();
     let mut hw_rejected_checks = Vec::new();
     let mut hw_rejection_reasons: BTreeSet<String> = BTreeSet::new();
 
     for check in due_checks {
+        if let Some(bad_status) = non_passing_recorded_status(record, &check.id) {
+            if covered.contains(check.id.as_str()) || bad_status != "skipped_unrelated" {
+                check_rejected_ids.push(check.id.clone());
+                check_rejection_reasons.insert(format!(
+                    "recorded check '{}' has non-passing status '{bad_status}'",
+                    check.id
+                ));
+            }
+            continue;
+        }
         if !covered.contains(check.id.as_str()) {
             continue;
         }
@@ -1086,8 +1180,17 @@ fn evaluate_full_record(
                 shard_summary: None,
                 verified,
                 detail: format!("reused from prior run {} (finished, exit 0)", record.run_id),
+                passed_tests: recorded_passed_tests(record, &check.id),
             },
         );
+    }
+
+    if !check_rejected_ids.is_empty() {
+        eval.rejections.push(EvidenceRejection {
+            source: record_label(record),
+            affected_obligations: check_rejected_ids,
+            reasons: check_rejection_reasons.into_iter().collect(),
+        });
     }
 
     if !hw_rejected_checks.is_empty() {
@@ -1099,6 +1202,40 @@ fn evaluate_full_record(
     }
 }
 
+fn shard_covers_assets(
+    record: &EvidenceRecord,
+    due_by_id: &BTreeMap<&str, &DeliveryCheck>,
+) -> bool {
+    record.covered_checks.iter().any(|id| {
+        if let Some(check) = due_by_id.get(id.as_str()) {
+            check_needs_assets(check)
+        } else {
+            record
+                .checks
+                .iter()
+                .any(|c| c.id == *id && c.tier == ObligationTier::EquippedNative)
+                || id.starts_with("native:")
+        }
+    })
+}
+
+fn shard_covers_vulkan(
+    record: &EvidenceRecord,
+    due_by_id: &BTreeMap<&str, &DeliveryCheck>,
+) -> bool {
+    record.covered_checks.iter().any(|id| {
+        if let Some(check) = due_by_id.get(id.as_str()) {
+            check_needs_vulkan(check)
+        } else {
+            record
+                .checks
+                .iter()
+                .any(|c| c.id == *id && c.tier == ObligationTier::EquippedNative)
+                || id.starts_with("native:")
+        }
+    })
+}
+
 fn evaluate_shard_group(
     group_key: &str,
     shards: &[&EvidenceRecord],
@@ -1108,8 +1245,15 @@ fn evaluate_shard_group(
 ) {
     let mut reasons = Vec::new();
     let mut totals: BTreeSet<u32> = BTreeSet::new();
+    let due_by_id: BTreeMap<&str, &DeliveryCheck> =
+        due_checks.iter().map(|c| (c.id.as_str(), *c)).collect();
 
     for record in shards {
+        let tag = record
+            .shard
+            .as_ref()
+            .map(|s| format!("shard {}/{} ({})", s.index, s.total, record.run_id))
+            .unwrap_or_else(|| record.run_id.clone());
         if record.scope != EvidenceScope::Full {
             reasons.push(format!(
                 "shard {} has non-full scope '{}'",
@@ -1134,12 +1278,15 @@ fn evaluate_shard_group(
             }
         }
         for r in check_global_record_conditions(record, current) {
-            let tag = record
-                .shard
-                .as_ref()
-                .map(|s| format!("shard {}/{} ({})", s.index, s.total, record.run_id))
-                .unwrap_or_else(|| record.run_id.clone());
             reasons.push(format!("{tag}: {r}"));
+        }
+        for c in &record.checks {
+            if !is_passing_check_status(&c.status) {
+                reasons.push(format!(
+                    "{tag}: recorded check '{}' did not pass (status='{}')",
+                    c.id, c.status
+                ));
+            }
         }
     }
 
@@ -1150,7 +1297,10 @@ fn evaluate_shard_group(
         ));
     }
 
-    // Check shards agree with each other on suite_inputs_hash, assets_manifest_hash, and renderer_env.
+    // Require matching suite_inputs_hash across ALL shards; require matching
+    // assets_manifest_hash and renderer_env ONLY among shards covering obligations
+    // that depend on assets or Vulkan, so split-host shards (headless hosted shard +
+    // equipped native shard) qualify cleanly.
     if let Some(first) = shards.first() {
         for other in shards.iter().skip(1) {
             if other.fingerprint.suite_inputs_hash != first.fingerprint.suite_inputs_hash {
@@ -1162,12 +1312,32 @@ fn evaluate_shard_group(
                     short_hash(&other.fingerprint.suite_inputs_hash)
                 ));
             }
+        }
+    }
+
+    let asset_shards: Vec<&EvidenceRecord> = shards
+        .iter()
+        .copied()
+        .filter(|s| shard_covers_assets(s, &due_by_id))
+        .collect();
+    if let Some(first) = asset_shards.first() {
+        for other in asset_shards.iter().skip(1) {
             if other.fingerprint.assets_manifest_hash != first.fingerprint.assets_manifest_hash {
                 reasons.push(format!(
                     "shards {} and {} disagree on assets_manifest_hash",
                     first.run_id, other.run_id
                 ));
             }
+        }
+    }
+
+    let vulkan_shards: Vec<&EvidenceRecord> = shards
+        .iter()
+        .copied()
+        .filter(|s| shard_covers_vulkan(s, &due_by_id))
+        .collect();
+    if let Some(first) = vulkan_shards.first() {
+        for other in vulkan_shards.iter().skip(1) {
             if other.fingerprint.renderer_env != first.fingerprint.renderer_env {
                 reasons.push(format!(
                     "shards {} and {} disagree on renderer/environment",
@@ -1215,13 +1385,13 @@ fn evaluate_shard_group(
     }
 
     // Complete passing shard set 1/N..N/N with matching inputs across every shard!
-    let mut covered_union: BTreeSet<&str> = BTreeSet::new();
+    let mut covering_shards: BTreeMap<&str, Vec<&EvidenceRecord>> = BTreeMap::new();
     let mut all_paths = Vec::new();
     let mut shard_ids = Vec::new();
     let mut all_detached = true;
     for (idx, record) in &by_index {
         for c in &record.covered_checks {
-            covered_union.insert(c.as_str());
+            covering_shards.entry(c.as_str()).or_default().push(record);
         }
         if let Some(p) = &record.source_path {
             all_paths.push(p.clone());
@@ -1232,18 +1402,21 @@ fn evaluate_shard_group(
         }
     }
 
-    let Some(representative) = by_index.values().next().copied() else {
-        return;
-    };
-
     let mut hw_rejected_checks = Vec::new();
     let mut hw_rejection_reasons: BTreeSet<String> = BTreeSet::new();
 
     for check in due_checks {
-        if !covered_union.contains(check.id.as_str()) {
+        let Some(covering) = covering_shards.get(check.id.as_str()) else {
             continue;
+        };
+        let mut hw_reasons = Vec::new();
+        for shard in covering {
+            hw_reasons.extend(check_hardware_conditions(
+                check,
+                &shard.fingerprint,
+                current,
+            ));
         }
-        let hw_reasons = check_hardware_conditions(check, &representative.fingerprint, current);
         if !hw_reasons.is_empty() {
             hw_rejected_checks.push(check.id.clone());
             hw_rejection_reasons.extend(hw_reasons);
@@ -1252,7 +1425,8 @@ fn evaluate_shard_group(
         if eval.reused.contains_key(&check.id) {
             continue;
         }
-        let mut verified = verified_from_record(representative);
+        let owner = covering[0];
+        let mut verified = verified_from_record(owner);
         verified.detached = all_detached;
         let shard_summary = format!(
             "complete shard set 1/{expected_total}..{expected_total}/{expected_total} [{}]",
@@ -1271,6 +1445,7 @@ fn evaluate_shard_group(
                 shard_summary: Some(shard_summary.clone()),
                 verified,
                 detail: format!("reused from {shard_summary}"),
+                passed_tests: recorded_passed_tests(owner, &check.id),
             },
         );
     }
@@ -1304,10 +1479,20 @@ fn evaluate_focused_record(
     let covered_tests: BTreeSet<&str> = record.covered_tests.iter().map(String::as_str).collect();
     let mut matched_ids = Vec::new();
     let mut uncovered_ids = Vec::new();
+    let mut check_rejected_ids = Vec::new();
+    let mut check_rejection_reasons: BTreeSet<String> = BTreeSet::new();
     let mut hw_rejected_checks = Vec::new();
     let mut hw_rejection_reasons: BTreeSet<String> = BTreeSet::new();
 
     for check in due_checks {
+        if let Some(bad_status) = non_passing_recorded_status(record, &check.id) {
+            check_rejected_ids.push(check.id.clone());
+            check_rejection_reasons.insert(format!(
+                "recorded check '{}' has non-passing status '{bad_status}'",
+                check.id
+            ));
+            continue;
+        }
         let explicitly_exercised = covered_checks.contains(check.id.as_str())
             || matches!(
                 &check.kind,
@@ -1341,6 +1526,7 @@ fn evaluate_focused_record(
                      delivery suite)",
                     check.id, record.run_id
                 ),
+                passed_tests: recorded_passed_tests(record, &check.id),
             },
         );
     }
@@ -1359,6 +1545,14 @@ fn evaluate_focused_record(
          obligations",
         record_label(record)
     ));
+
+    if !check_rejected_ids.is_empty() {
+        eval.rejections.push(EvidenceRejection {
+            source: record_label(record),
+            affected_obligations: check_rejected_ids,
+            reasons: check_rejection_reasons.into_iter().collect(),
+        });
+    }
 
     if !hw_rejected_checks.is_empty() {
         eval.rejections.push(EvidenceRejection {

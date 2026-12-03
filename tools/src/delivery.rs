@@ -26,8 +26,8 @@ pub use obligations::{
     RendererEnvironment, VulkanStatus,
 };
 pub use plan::{
-    DeliveryFingerprint, DeliveryPlan, PlannedCheck, PlannedCheckStatus, build_delivery_plan,
-    build_delivery_plan_with_evidence, render_delivery_plan,
+    DeliveryFingerprint, DeliveryPlan, DeliveryPlanRequest, PlannedCheck, PlannedCheckStatus,
+    build_delivery_plan, render_delivery_plan,
 };
 
 use crate::select::{
@@ -43,7 +43,6 @@ pub struct DeliveryArgs {
     pub full: bool,
     pub list: bool,
     pub assets: Option<PathBuf>,
-    pub native_routes: Vec<String>,
     pub record_evidence: Option<PathBuf>,
     pub reuse_evidence: Vec<PathBuf>,
     pub root: Option<PathBuf>,
@@ -79,27 +78,13 @@ pub fn run(args: DeliveryArgs) -> Result<ExitCode> {
                 "HEAD".to_string(),
             ),
         },
-        None => {
-            if args.full {
-                let head = resolve_commit(&root, "HEAD")?;
-                (
-                    BaseResolution::Resolved {
-                        label: "HEAD (fresh full run)".into(),
-                        commit: head,
-                    },
-                    Vec::new(),
-                    "HEAD".to_string(),
-                )
-            } else {
-                (
-                    BaseResolution::Missing {
-                        reason: "no comparison base provided (pass --base <REV>)".into(),
-                    },
-                    Vec::new(),
-                    "HEAD".to_string(),
-                )
-            }
-        }
+        None => (
+            BaseResolution::Missing {
+                reason: "no comparison base provided (pass --base <REV>)".into(),
+            },
+            Vec::new(),
+            "HEAD".to_string(),
+        ),
     };
 
     let sources = GitSources::new(&root, &sources_rev);
@@ -108,17 +93,16 @@ pub fn run(args: DeliveryArgs) -> Result<ExitCode> {
     let probe = HostEnvironmentProbe;
     let fingerprint = DeliveryFingerprint::compute(&root, &probe, args.assets.as_deref())?;
     let candidates = load_evidence_candidates(&args.reuse_evidence);
-    let plan = build_delivery_plan_with_evidence(
+    let plan = build_delivery_plan(DeliveryPlanRequest {
         classification,
-        &catalog,
-        &probe,
-        &root,
-        args.assets.as_deref(),
-        args.full,
-        &args.native_routes,
-        Some(fingerprint),
-        &candidates,
-    )?;
+        catalog: &catalog,
+        probe: &probe,
+        repo_root: &root,
+        assets_override: args.assets.as_deref(),
+        fresh_full: args.full,
+        fingerprint: Some(fingerprint),
+        evidence_candidates: &candidates,
+    });
 
     print!("{}", render_delivery_plan(&plan));
     if args.list {

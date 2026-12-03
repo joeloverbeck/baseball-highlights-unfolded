@@ -7,12 +7,12 @@ use super::evidence::{
 };
 use super::obligations::{CheckKind, DeliveryCheck, ObligationTier, OptionalRoute};
 use super::plan::{DeliveryFingerprint, DeliveryPlan, PlannedCheckStatus};
-use crate::select::{TestOutcome, parse_libtest_output};
+use crate::select::{TestOutcome, parse_cargo_test_output, parse_libtest_output};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Raw process output from running one delivery check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,8 +78,11 @@ impl DeliveryRunner for RealDeliveryRunner {
                 cmd
             }
         };
+        // Close stdin so xvfb-run's `stty size` and child processes never stop on
+        // SIGTTIN in a backgrounded PTY (matching scripts/harness.sh).
         let output = command
             .current_dir(&self.repo_root)
+            .stdin(Stdio::null())
             .output()
             .with_context(|| format!("running delivery check {}", check.id))?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -116,6 +119,7 @@ pub struct AccountedDeliveryCheck {
     pub command_summary: String,
     pub outcome: AccountedCheckOutcome,
     pub preserves: Vec<String>,
+    pub passed_tests: Vec<String>,
 }
 
 /// Terminal verdict for a delivery verification run.
@@ -180,14 +184,21 @@ impl DeliveryAccounting {
         };
         let mut checks = Vec::new();
         let mut covered_checks = Vec::new();
+        let mut covered_tests_set = BTreeSet::new();
         for c in &self.checks {
             let (status, detail) = match &c.outcome {
                 AccountedCheckOutcome::Passed { detail } => {
                     covered_checks.push(c.id.clone());
+                    for t in &c.passed_tests {
+                        covered_tests_set.insert(t.clone());
+                    }
                     ("passed".to_string(), detail.clone())
                 }
                 AccountedCheckOutcome::ReusedEarlierEvidence { evidence } => {
                     covered_checks.push(c.id.clone());
+                    for t in &c.passed_tests {
+                        covered_tests_set.insert(t.clone());
+                    }
                     ("reused".to_string(), evidence.detail.clone())
                 }
                 AccountedCheckOutcome::Failed { detail } => ("failed".to_string(), detail.clone()),
@@ -205,7 +216,7 @@ impl DeliveryAccounting {
                 command_summary: c.command_summary.clone(),
                 status,
                 detail,
-                passed_tests: Vec::new(),
+                passed_tests: c.passed_tests.clone(),
             });
         }
         Ok(EvidenceRecord {
@@ -221,7 +232,7 @@ impl DeliveryAccounting {
             verdict: Some(self.verdict.as_str().to_string()),
             checks,
             covered_checks,
-            covered_tests: Vec::new(),
+            covered_tests: covered_tests_set.into_iter().collect(),
             notes: self.evidence_override_notes.clone(),
         })
     }
@@ -274,6 +285,7 @@ impl DeliveryAccounting {
                     "missing_prerequisites": missing,
                     "reused_evidence": reused,
                     "preserves": c.preserves,
+                    "passed_tests": c.passed_tests,
                 })
             })
             .collect();
@@ -314,7 +326,10 @@ impl DeliveryAccounting {
     }
 }
 
-fn evaluate_run_output(check: &DeliveryCheck, output: &CheckRunOutput) -> AccountedCheckOutcome {
+fn evaluate_run_output(
+    check: &DeliveryCheck,
+    output: &CheckRunOutput,
+) -> (AccountedCheckOutcome, Vec<String>) {
     let status_text = output.exit_code.map_or_else(
         || "terminated by signal".into(),
         |c| format!("exit code {c}"),
@@ -323,57 +338,92 @@ fn evaluate_run_output(check: &DeliveryCheck, output: &CheckRunOutput) -> Accoun
     match &check.kind {
         CheckKind::XvfbExactTest { test_name, .. } => {
             let observed = parse_libtest_output(&output.stdout);
-            match (output.exit_code, observed.get(test_name)) {
-                (Some(0), Some(TestOutcome::Ok)) => AccountedCheckOutcome::Passed {
-                    detail: format!("exact test `{test_name}` passed (ok)"),
-                },
-                (_, Some(TestOutcome::Failed)) => AccountedCheckOutcome::Failed {
-                    detail: format!("exact test `{test_name}` reported FAILED ({status_text})"),
-                },
-                (_, Some(TestOutcome::Ignored)) => AccountedCheckOutcome::Failed {
-                    detail: format!(
-                        "exact test `{test_name}` was ignored instead of running ({status_text})"
-                    ),
-                },
-                (_, None) => AccountedCheckOutcome::Failed {
-                    detail: format!(
-                        "exact test `{test_name}` did not report terminal `ok` ({status_text})"
-                    ),
-                },
-                (code, Some(TestOutcome::Ok)) => AccountedCheckOutcome::Failed {
-                    detail: format!(
-                        "exact test `{test_name}` printed ok but process exited with {code:?}"
-                    ),
-                },
+            let suffix = format!("::{test_name}");
+            let matched = observed.get(test_name).copied().or_else(|| {
+                observed
+                    .iter()
+                    .find(|(k, _)| k.ends_with(&suffix))
+                    .map(|(_, &v)| v)
+            });
+            match (output.exit_code, matched) {
+                (Some(0), Some(TestOutcome::Ok)) => (
+                    AccountedCheckOutcome::Passed {
+                        detail: format!("exact test `{test_name}` passed (ok)"),
+                    },
+                    vec![test_name.clone()],
+                ),
+                (_, Some(TestOutcome::Failed)) => (
+                    AccountedCheckOutcome::Failed {
+                        detail: format!("exact test `{test_name}` reported FAILED ({status_text})"),
+                    },
+                    Vec::new(),
+                ),
+                (_, Some(TestOutcome::Ignored)) => (
+                    AccountedCheckOutcome::Failed {
+                        detail: format!(
+                            "exact test `{test_name}` was ignored instead of running ({status_text})"
+                        ),
+                    },
+                    Vec::new(),
+                ),
+                (_, None) => (
+                    AccountedCheckOutcome::Failed {
+                        detail: format!(
+                            "exact test `{test_name}` did not report terminal `ok` ({status_text})"
+                        ),
+                    },
+                    Vec::new(),
+                ),
+                (code, Some(TestOutcome::Ok)) => (
+                    AccountedCheckOutcome::Failed {
+                        detail: format!(
+                            "exact test `{test_name}` printed ok but process exited with {code:?}"
+                        ),
+                    },
+                    Vec::new(),
+                ),
             }
         }
         CheckKind::Cargo {
             expect_libtest: true,
             ..
         } => {
-            let observed = parse_libtest_output(&output.stdout);
-            let passed = observed.values().filter(|&&o| o == TestOutcome::Ok).count();
+            let observed = parse_cargo_test_output(&output.stdout, &output.stderr);
+            let passed_tests: Vec<String> = observed
+                .iter()
+                .filter_map(|(name, &o)| (o == TestOutcome::Ok).then_some(name.clone()))
+                .collect();
+            let passed = passed_tests.len();
             let failed = observed
                 .values()
                 .filter(|&&o| o == TestOutcome::Failed)
                 .count();
             if output.exit_code != Some(0) {
-                AccountedCheckOutcome::Failed {
-                    detail: format!(
-                        "process failed ({status_text}; {passed} passed, {failed} failed)"
-                    ),
-                }
+                (
+                    AccountedCheckOutcome::Failed {
+                        detail: format!(
+                            "process failed ({status_text}; {passed} passed, {failed} failed)"
+                        ),
+                    },
+                    Vec::new(),
+                )
             } else if passed == 0 || failed > 0 {
-                AccountedCheckOutcome::Failed {
-                    detail: format!(
-                        "process exited 0 without positive passing tests ({passed} passed, \
-                         {failed} failed)"
-                    ),
-                }
+                (
+                    AccountedCheckOutcome::Failed {
+                        detail: format!(
+                            "process exited 0 without positive passing tests ({passed} passed, \
+                             {failed} failed)"
+                        ),
+                    },
+                    Vec::new(),
+                )
             } else {
-                AccountedCheckOutcome::Passed {
-                    detail: format!("{passed} test(s) passed (ok)"),
-                }
+                (
+                    AccountedCheckOutcome::Passed {
+                        detail: format!("{passed} test(s) passed (ok)"),
+                    },
+                    passed_tests,
+                )
             }
         }
         CheckKind::Script { .. }
@@ -382,7 +432,7 @@ fn evaluate_run_output(check: &DeliveryCheck, output: &CheckRunOutput) -> Accoun
             ..
         }
         | CheckKind::NativeRoute { .. } => {
-            if output.exit_code == Some(0) {
+            let outcome = if output.exit_code == Some(0) {
                 AccountedCheckOutcome::Passed {
                     detail: "ok (exit code 0)".into(),
                 }
@@ -398,7 +448,8 @@ fn evaluate_run_output(check: &DeliveryCheck, output: &CheckRunOutput) -> Accoun
                 AccountedCheckOutcome::Failed {
                     detail: format!("failed with {status_text}{tail}"),
                 }
-            }
+            };
+            (outcome, Vec::new())
         }
     }
 }
@@ -433,7 +484,7 @@ pub fn execute_delivery(
     let mut fingerprint = plan.fingerprint.clone();
 
     for planned in plan.hosted.iter().chain(&plan.native) {
-        let outcome = match &planned.status {
+        let (outcome, passed_tests) = match &planned.status {
             PlannedCheckStatus::WillRun => {
                 let output = runner.run_check(&planned.check)?;
                 if matches!(planned.check.kind, CheckKind::NativeRoute { .. })
@@ -443,30 +494,38 @@ pub fn execute_delivery(
                 {
                     fp.renderer_env.observed_adapter = Some(adapter);
                 }
-                let evaluated = evaluate_run_output(&planned.check, &output);
+                let (evaluated, passed_tests) = evaluate_run_output(&planned.check, &output);
                 match &evaluated {
                     AccountedCheckOutcome::Passed { .. } => executed_passed += 1,
                     AccountedCheckOutcome::Failed { .. } => failed_count += 1,
                     _ => {}
                 }
-                evaluated
+                (evaluated, passed_tests)
             }
             PlannedCheckStatus::ReusedEarlierEvidence { evidence } => {
                 reused_count += 1;
-                AccountedCheckOutcome::ReusedEarlierEvidence {
-                    evidence: evidence.clone(),
-                }
+                let tests = evidence.passed_tests.clone();
+                (
+                    AccountedCheckOutcome::ReusedEarlierEvidence {
+                        evidence: evidence.clone(),
+                    },
+                    tests,
+                )
             }
-            PlannedCheckStatus::SkippedUnrelated { reason } => {
+            PlannedCheckStatus::SkippedUnrelated { reason } => (
                 AccountedCheckOutcome::SkippedUnrelated {
                     reason: reason.clone(),
-                }
-            }
+                },
+                Vec::new(),
+            ),
             PlannedCheckStatus::BlockedMissingPrerequisites { missing } => {
                 outstanding_count += 1;
-                AccountedCheckOutcome::OutstandingMissingPrerequisites {
-                    missing: missing.clone(),
-                }
+                (
+                    AccountedCheckOutcome::OutstandingMissingPrerequisites {
+                        missing: missing.clone(),
+                    },
+                    Vec::new(),
+                )
             }
         };
 
@@ -476,6 +535,7 @@ pub fn execute_delivery(
             command_summary: planned.check.command_summary.clone(),
             outcome,
             preserves: planned.check.preserves.clone(),
+            passed_tests,
         });
     }
 
@@ -567,6 +627,13 @@ pub fn render_delivery_accounting(accounting: &DeliveryAccounting) -> String {
             match &c.outcome {
                 AccountedCheckOutcome::Passed { detail } => {
                     out.push_str(&format!("  {:<22} ok      ({detail})\n", c.id));
+                    if !c.passed_tests.is_empty() {
+                        out.push_str(&format!(
+                            "    passed tests ({}): {}\n",
+                            c.passed_tests.len(),
+                            c.passed_tests.join(", ")
+                        ));
+                    }
                 }
                 AccountedCheckOutcome::Failed { detail } => {
                     out.push_str(&format!("  {:<22} FAILED  ({detail})\n", c.id));

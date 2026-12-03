@@ -3,7 +3,8 @@ use anyhow::Result;
 use baseball_tools::select::{
     AccountedOutcome, PlanMode, SelectedTest, SelectionReport, Sources, Target, TargetRunOutput,
     TargetSpec, TestOutcome, TestRunner, WorkspaceLayout, analyse, discover_tests, execute_plan,
-    parse_libtest_output, render_accounting, render_plan, select_by_filters,
+    parse_cargo_test_output, parse_libtest_output, render_accounting, render_plan,
+    select_by_filters,
 };
 use std::collections::HashMap;
 
@@ -597,6 +598,90 @@ test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 5 filtered out; 
     assert_eq!(parsed.get("a::skipped"), Some(&TestOutcome::Ignored));
     // Must NOT be spoofed by `test a::breaks ... ok` printed inside failure stdout!
     assert_eq!(parsed.get("a::breaks"), Some(&TestOutcome::Failed));
+}
+
+#[test]
+fn libtest_parser_preserves_identically_named_tests_across_multiple_binaries() {
+    // 1. Inline Cargo suite headers in combined output (#214 / #216).
+    let combined = "\
+     Running unittests src/lib.rs (target/debug/deps/game-111)
+running 1 test
+test smoke ... FAILED
+
+failures:
+
+---- smoke stdout ----
+running 1 test
+test smoke ... ok
+assertion failed
+
+failures:
+    smoke
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/buy_round.rs (target/debug/deps/buy_round-222)
+running 1 test
+test smoke ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+";
+    let parsed = parse_libtest_output(combined);
+    assert_eq!(parsed.len(), 2, "{parsed:?}");
+    assert_eq!(
+        parsed.get("unittests src/lib.rs::smoke"),
+        Some(&TestOutcome::Failed)
+    );
+    assert_eq!(
+        parsed.get("tests/buy_round.rs::smoke"),
+        Some(&TestOutcome::Ok)
+    );
+
+    // 2. Separate stdout + stderr from `cargo test` (where Cargo writes `Running ...` to stderr) (#214 / #216).
+    let stdout_only = "\
+running 1 test
+test smoke ... FAILED
+
+failures:
+    smoke
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+running 1 test
+test smoke ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+";
+    let stderr_headers = "\
+     Running unittests src/lib.rs (target/debug/deps/game-111)
+     Running tests/buy_round.rs (target/debug/deps/buy_round-222)
+";
+    let paired = parse_cargo_test_output(stdout_only, stderr_headers);
+    assert_eq!(paired.len(), 2, "{paired:?}");
+    assert_eq!(
+        paired.get("unittests src/lib.rs::smoke"),
+        Some(&TestOutcome::Failed)
+    );
+    assert_eq!(
+        paired.get("tests/buy_round.rs::smoke"),
+        Some(&TestOutcome::Ok)
+    );
+
+    // 3. Even without stderr headers, block 2 `ok` MUST NOT overwrite block 1 `FAILED` (#214 / #216).
+    let unpaired = parse_libtest_output(stdout_only);
+    assert_eq!(unpaired.len(), 2, "{unpaired:?}");
+    assert_eq!(
+        unpaired
+            .values()
+            .filter(|&&o| o == TestOutcome::Failed)
+            .count(),
+        1,
+        "{unpaired:?}"
+    );
+    assert_eq!(
+        unpaired.values().filter(|&&o| o == TestOutcome::Ok).count(),
+        1,
+        "{unpaired:?}"
+    );
 }
 
 #[test]

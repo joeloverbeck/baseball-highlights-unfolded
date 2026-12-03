@@ -11,27 +11,10 @@ use super::obligations::{
 use crate::select::{resolve_commit, working_tree_dirty};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use unfolded_dev_tools::digest;
-
-/// Pathspecs whose contents affect the delivery suite fingerprint (#215 / #216).
-const SUITE_INPUT_PATHS: &[&str] = &[
-    "Cargo.toml",
-    "Cargo.lock",
-    "tools/Cargo.toml",
-    "src",
-    "tools/src",
-    "examples",
-    "assets",
-    "art",
-    "docs/foundation/card-content.csv",
-    "tests/fixtures",
-    "scripts",
-    ".github/workflows",
-];
 
 /// Input, asset, and renderer fingerprint for a delivery verification candidate (#215 / #216).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,13 +69,20 @@ impl DeliveryFingerprint {
     }
 }
 
+/// Computes a sound content hash over all tracked repository files (`git ls-files -s`)
+/// plus any tracked working-tree diff (`git diff HEAD`).
+///
+/// Hosted checks inspect tracked files across the whole repository (`scripts/no-python`
+/// checks every tracked path and shebang, `tests/named_paths.rs` reads tracked text,
+/// `tests/` and `tools/tests/` compile test targets, and `rust-toolchain*` / `.cargo/`
+/// affect builds), so hashing every tracked file prevents stale evidence reuse whenever
+/// any consumed input changes.
 fn compute_suite_inputs_hash(repo_root: &Path) -> Result<String> {
     let mut payload = Vec::new();
     let ls = Command::new("git")
         .arg("-C")
         .arg(repo_root)
-        .args(["ls-files", "-s", "--"])
-        .args(SUITE_INPUT_PATHS)
+        .args(["ls-files", "-s"])
         .output()
         .context("running git ls-files for suite inputs fingerprint")?;
     if !ls.status.success() {
@@ -107,8 +97,7 @@ fn compute_suite_inputs_hash(repo_root: &Path) -> Result<String> {
     let diff = Command::new("git")
         .arg("-C")
         .arg(repo_root)
-        .args(["diff", "--no-ext-diff", "HEAD", "--"])
-        .args(SUITE_INPUT_PATHS)
+        .args(["diff", "--no-ext-diff", "HEAD"])
         .output()
         .context("running git diff for suite inputs fingerprint")?;
     if !diff.status.success() {
@@ -185,47 +174,33 @@ fn plan_due_check(
     PlannedCheck { check, status }
 }
 
+/// Inputs for building a pre-execution [`DeliveryPlan`].
+pub struct DeliveryPlanRequest<'a> {
+    pub classification: ImpactClassification,
+    pub catalog: &'a ObligationCatalog,
+    pub probe: &'a dyn EnvironmentProbe,
+    pub repo_root: &'a Path,
+    pub assets_override: Option<&'a Path>,
+    pub fresh_full: bool,
+    pub fingerprint: Option<DeliveryFingerprint>,
+    pub evidence_candidates: &'a [CandidateLoad],
+}
+
 /// Builds the pre-execution delivery plan from an independent [`ObligationCatalog`],
 /// impact classification, host prerequisite probe, fresh full-run override, and any
-/// explicitly requested optional native routes.
-#[allow(clippy::too_many_arguments)]
-pub fn build_delivery_plan(
-    classification: ImpactClassification,
-    catalog: &ObligationCatalog,
-    probe: &dyn EnvironmentProbe,
-    repo_root: &Path,
-    assets_override: Option<&Path>,
-    fresh_full: bool,
-    extra_routes: &[String],
-    fingerprint: Option<DeliveryFingerprint>,
-) -> Result<DeliveryPlan> {
-    build_delivery_plan_with_evidence(
+/// candidate prior verification evidence (#215 / #216).
+pub fn build_delivery_plan(request: DeliveryPlanRequest<'_>) -> DeliveryPlan {
+    let DeliveryPlanRequest {
         classification,
         catalog,
         probe,
         repo_root,
         assets_override,
         fresh_full,
-        extra_routes,
         fingerprint,
-        &[],
-    )
-}
+        evidence_candidates,
+    } = request;
 
-/// Builds the pre-execution delivery plan including evaluation of candidate prior
-/// verification evidence (#216).
-#[allow(clippy::too_many_arguments)]
-pub fn build_delivery_plan_with_evidence(
-    classification: ImpactClassification,
-    catalog: &ObligationCatalog,
-    probe: &dyn EnvironmentProbe,
-    repo_root: &Path,
-    assets_override: Option<&Path>,
-    fresh_full: bool,
-    extra_routes: &[String],
-    fingerprint: Option<DeliveryFingerprint>,
-    evidence_candidates: &[CandidateLoad],
-) -> Result<DeliveryPlan> {
     let native_required = fresh_full || classification.requires_native();
     let skip_reason = if classification.changed_paths.is_empty() {
         "no changes relative to comparison base; game executable, native harness, runtime assets, \
@@ -244,29 +219,12 @@ pub fn build_delivery_plan_with_evidence(
         .cloned()
         .collect();
 
-    let mut native_entries: Vec<(DeliveryCheck, bool)> = catalog
+    let native_entries: Vec<(DeliveryCheck, bool)> = catalog
         .required_native
         .iter()
         .cloned()
         .map(|c| (c, native_required))
         .collect();
-    let mut included_native_ids: BTreeSet<String> = catalog
-        .required_native
-        .iter()
-        .map(|c| c.id.clone())
-        .collect();
-    let mut requested_optional = BTreeSet::new();
-    for route_name in extra_routes {
-        let resolved = catalog.resolve_native_route(route_name)?;
-        requested_optional.insert(route_name.clone());
-        if included_native_ids.insert(resolved.id.clone()) {
-            native_entries.push((resolved, true));
-        } else if !native_required
-            && let Some(slot) = native_entries.iter_mut().find(|(c, _)| c.id == resolved.id)
-        {
-            slot.1 = true;
-        }
-    }
 
     let due_checks: Vec<&DeliveryCheck> = hosted_checks
         .iter()
@@ -314,14 +272,9 @@ pub fn build_delivery_plan_with_evidence(
         })
         .collect();
 
-    let optional_catalog = catalog
-        .optional_catalog
-        .iter()
-        .filter(|r| !requested_optional.contains(&r.name))
-        .cloned()
-        .collect();
+    let optional_catalog = catalog.optional_catalog.clone();
 
-    Ok(DeliveryPlan {
+    DeliveryPlan {
         fresh_full,
         classification,
         fingerprint,
@@ -329,7 +282,7 @@ pub fn build_delivery_plan_with_evidence(
         hosted,
         native,
         optional_catalog,
-    })
+    }
 }
 
 /// Renders the human-readable pre-execution plan before any check runs.
@@ -559,8 +512,8 @@ pub fn render_delivery_plan(plan: &DeliveryPlan) -> String {
     }
 
     out.push_str(&format!(
-        "\nOptional native route catalog (`scripts/native-routes --list`, {} routes — NOT required \
-         for delivery unless requested via --native-route):\n",
+        "\nOptional native route catalog (`scripts/native-routes --list`, {} routes — run \
+         separately via `scripts/native-routes`, not part of delivery obligations):\n",
         plan.optional_catalog.len()
     ));
     let names: Vec<&str> = plan

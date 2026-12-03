@@ -6,12 +6,13 @@
 //! accounting types.
 pub mod accounting;
 pub mod analyse;
+pub(crate) mod ast;
 pub mod git;
 pub mod plan;
 
 pub use accounting::{
     AccountedOutcome, AccountedTest, AccountingReport, CargoRunner, TargetRunOutput, TestOutcome,
-    TestRunner, execute_plan, parse_libtest_output, render_accounting,
+    TestRunner, execute_plan, parse_cargo_test_output, parse_libtest_output, render_accounting,
 };
 pub use analyse::{
     SelectedTest, SelectionReport, Sources, Target, TargetSpec, TestEntry, WorkspaceLayout,
@@ -75,15 +76,6 @@ pub struct Args {
     #[arg(long = "assets", value_name = "DIR", requires = "delivery")]
     pub assets: Option<PathBuf>,
 
-    /// Additionally include a route from `scripts/native-routes --list` in this delivery run.
-    #[arg(
-        long = "native-route",
-        value_name = "ROUTE",
-        action = ArgAction::Append,
-        requires = "delivery"
-    )]
-    pub native_routes: Vec<String>,
-
     /// Write a structured verification evidence record to this JSON file or directory.
     #[arg(
         long = "record-evidence",
@@ -119,7 +111,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
             full: args.full,
             list: args.list,
             assets: args.assets,
-            native_routes: args.native_routes,
             record_evidence: args.record_evidence,
             reuse_evidence: args.reuse_evidence,
             root: args.root,

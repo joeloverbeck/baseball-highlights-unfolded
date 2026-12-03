@@ -7,14 +7,14 @@
 # (see tools/src/delivery.rs and tools/src/delivery/evidence.rs).
 set -eu
 
-repo=$(dirname -- "$0")/..
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+cd -- "$repo"
 if [ "$#" -gt 0 ]; then
-    . "$(dirname -- "$0")/harness.sh"
+    . "$repo/scripts/harness.sh"
     build_harness "$repo"
     exec "$harness" check "$@"
 fi
 
-cd -- "$repo"
 commit=$(git rev-parse HEAD)
 edited=$(git status --porcelain --untracked-files=no)
 

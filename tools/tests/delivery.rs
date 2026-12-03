@@ -3,10 +3,10 @@
 //! accounting.
 use baseball_tools::delivery::{
     AccountedCheckOutcome, AssetsStatus, BaseResolution, CheckKind, CheckRunOutput, DeliveryCheck,
-    DeliveryFingerprint, DeliveryImpact, DeliveryRunner, DeliveryVerdict, EnvironmentProbe,
-    ObligationCatalog, ObligationTier, PlannedCheckStatus, RendererEnvironment, VulkanStatus,
-    build_delivery_plan, classify_delivery, execute_delivery, render_delivery_accounting,
-    render_delivery_plan,
+    DeliveryFingerprint, DeliveryImpact, DeliveryPlanRequest, DeliveryRunner, DeliveryVerdict,
+    EnvironmentProbe, ObligationCatalog, ObligationTier, PlannedCheckStatus,
+    RESIZE_REGRESSION_TEST, RendererEnvironment, VulkanStatus, build_delivery_plan,
+    classify_delivery, execute_delivery, render_delivery_accounting, render_delivery_plan,
 };
 use baseball_tools::select::{GitSources, Sources, Target, TargetSpec, WorkspaceLayout};
 use std::cell::RefCell;
@@ -17,7 +17,6 @@ use std::process::Command;
 struct StubProbe {
     commands: BTreeSet<String>,
     assets: AssetsStatus,
-    full_market: Result<PathBuf, String>,
     vulkan: VulkanStatus,
 }
 
@@ -32,7 +31,6 @@ impl StubProbe {
                 dir: PathBuf::from("/cards/assets"),
                 manifest: PathBuf::from("/cards/assets/SHA256SUMS"),
             },
-            full_market: Ok(PathBuf::from("/cards")),
             vulkan: VulkanStatus::Available {
                 detail: "mock-icd.json".into(),
             },
@@ -47,10 +45,6 @@ impl EnvironmentProbe for StubProbe {
 
     fn card_assets(&self, _repo_root: &Path, _override_dir: Option<&Path>) -> AssetsStatus {
         self.assets.clone()
-    }
-
-    fn full_market_audit(&self, _repo_root: &Path) -> Result<PathBuf, String> {
-        self.full_market.clone()
     }
 
     fn vulkan(&self) -> VulkanStatus {
@@ -193,7 +187,6 @@ fn prerequisite_probing_names_each_missing_tool_asset_and_vulkan_requirement() {
             expected: PathBuf::from("/repo/local/issue-43/assets"),
             reason: "directory does not exist".into(),
         },
-        full_market: Err("missing printed-market.csv".into()),
         vulkan: VulkanStatus::Missing {
             reason: "no Vulkan ICD manifest found".into(),
         },
@@ -747,17 +740,16 @@ fn unrelated_doc_delivery_skips_native_with_explanation_runs_hosted_and_separate
     let catalog = ObligationCatalog::baseball();
     let probe = StubProbe::equipped();
 
-    let plan = build_delivery_plan(
+    let plan = build_delivery_plan(DeliveryPlanRequest {
         classification,
-        &catalog,
-        &probe,
-        Path::new("/repo"),
-        None,
-        false,
-        &[],
-        None,
-    )
-    .unwrap();
+        catalog: &catalog,
+        probe: &probe,
+        repo_root: Path::new("/repo"),
+        assets_override: None,
+        fresh_full: false,
+        fingerprint: None,
+        evidence_candidates: &[],
+    });
 
     // All 7 hosted checks run; all 3 required native routes are skipped with explanation.
     assert_eq!(plan.hosted.len(), 7);
@@ -800,10 +792,26 @@ fn unrelated_doc_delivery_skips_native_with_explanation_runs_hosted_and_separate
 
     let rendered = render_delivery_accounting(&accounting);
     assert!(rendered.contains("Checks executed now"), "{rendered}");
+    assert!(rendered.contains("passed tests (2): a, b"), "{rendered}");
+    assert!(rendered.contains(RESIZE_REGRESSION_TEST), "{rendered}");
     assert!(rendered.contains("Explained unrelated skips"), "{rendered}");
     assert!(rendered.contains("native:buy-round"), "{rendered}");
     assert!(rendered.contains("Optional route catalog"), "{rendered}");
     assert!(rendered.contains("PASSED"), "{rendered}");
+
+    // Hosted Cargo test checks record their exact passed test names (#216).
+    let core_check = accounting
+        .checks
+        .iter()
+        .find(|c| c.id == "hosted:core-tests")
+        .unwrap();
+    assert_eq!(core_check.passed_tests, vec!["a", "b"]);
+    let resize_check = accounting
+        .checks
+        .iter()
+        .find(|c| c.id == "hosted:xvfb-resize")
+        .unwrap();
+    assert_eq!(resize_check.passed_tests, vec![RESIZE_REGRESSION_TEST]);
 }
 
 #[test]
@@ -822,17 +830,16 @@ fn fresh_full_override_bypasses_unrelated_skip_runs_complete_required_suite_and_
     let catalog = ObligationCatalog::baseball();
     let probe = StubProbe::equipped();
 
-    let plan = build_delivery_plan(
+    let plan = build_delivery_plan(DeliveryPlanRequest {
         classification,
-        &catalog,
-        &probe,
-        Path::new("/repo"),
-        None,
-        true,
-        &[],
-        None,
-    )
-    .unwrap();
+        catalog: &catalog,
+        probe: &probe,
+        repo_root: Path::new("/repo"),
+        assets_override: None,
+        fresh_full: true,
+        fingerprint: None,
+        evidence_candidates: &[],
+    });
 
     assert!(plan.fresh_full);
     assert!(
@@ -885,23 +892,21 @@ fn missing_hardware_prerequisites_never_claim_pass_and_list_missing_prereqs_and_
             expected: PathBuf::from("/repo/local/issue-43/assets"),
             reason: "directory does not exist".into(),
         },
-        full_market: Err("missing printed-market.csv".into()),
         vulkan: VulkanStatus::Missing {
             reason: "no Vulkan ICD found".into(),
         },
     };
 
-    let plan = build_delivery_plan(
+    let plan = build_delivery_plan(DeliveryPlanRequest {
         classification,
-        &catalog,
-        &probe,
-        Path::new("/repo"),
-        None,
-        false,
-        &[],
-        None,
-    )
-    .unwrap();
+        catalog: &catalog,
+        probe: &probe,
+        repo_root: Path::new("/repo"),
+        assets_override: None,
+        fresh_full: false,
+        fingerprint: None,
+        evidence_candidates: &[],
+    });
 
     // Hosted checks can run; all 3 required native checks are blocked.
     assert!(
@@ -964,23 +969,22 @@ fn failed_check_or_silent_zero_test_cargo_run_or_missing_resize_ok_fails_deliver
     .unwrap();
     let catalog = ObligationCatalog::baseball();
     let probe = StubProbe::equipped();
-    let plan = build_delivery_plan(
+    let plan = build_delivery_plan(DeliveryPlanRequest {
         classification,
-        &catalog,
-        &probe,
-        Path::new("/repo"),
-        None,
-        false,
-        &[],
-        Some(DeliveryFingerprint {
+        catalog: &catalog,
+        probe: &probe,
+        repo_root: Path::new("/repo"),
+        assets_override: None,
+        fresh_full: false,
+        fingerprint: Some(DeliveryFingerprint {
             commit: "abc1234".into(),
             working_tree_dirty: false,
             suite_inputs_hash: "deadbeef".into(),
             assets_manifest_hash: Some("cafebabe".into()),
             renderer_env: probe.renderer_env(),
         }),
-    )
-    .unwrap();
+        evidence_candidates: &[],
+    });
 
     // Case 1: hosted:core-tests exits 0 after running 0 tests!
     let zero_runner = StubDeliveryRunner::all_passing().with_override(

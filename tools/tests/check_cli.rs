@@ -398,3 +398,69 @@ fn cli_refuses_invalid_flag_combinations_and_missing_base_revision() {
     assert_ne!(code, 0);
     assert!(stderr.contains("no-such-revision-xyz"), "{stderr}");
 }
+
+#[test]
+fn scripts_check_resolves_checkout_root_when_invoked_from_outside_directory() {
+    let _guard = common::scripts();
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let check_script = repo_root.join("scripts/check");
+    let outside_dir = tempfile::tempdir().unwrap();
+    let fake_bin = tempfile::tempdir().unwrap();
+
+    // Shim `cargo` so `scripts/harness.sh` immediately returns the already-built test binary (#214).
+    let fake_cargo = fake_bin.path().join("cargo");
+    let bin_exe = env!("CARGO_BIN_EXE_baseball-tools");
+    fs::write(
+        &fake_cargo,
+        format!("#!/bin/sh\nprintf '{{\"executable\":\"{bin_exe}\"}}\\n'\nexit 0\n"),
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&fake_cargo).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_cargo, perms).unwrap();
+
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    // 1. Focused `--select --list` from a temp directory outside any git repo (#214).
+    let select_out = Command::new(&check_script)
+        .current_dir(outside_dir.path())
+        .args([
+            "--select",
+            "revenue_chooses_who_sets_purchase_order",
+            "--exact",
+            "--list",
+        ])
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&select_out.stdout);
+    let stderr = String::from_utf8_lossy(&select_out.stderr);
+    assert!(
+        select_out.status.success(),
+        "scripts/check --select from outside checkout failed!\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("revenue_chooses_who_sets_purchase_order"),
+        "{stdout}"
+    );
+
+    // 2. `--delivery --base HEAD --list` from a temp directory outside any git repo (#215).
+    let delivery_out = Command::new(&check_script)
+        .current_dir(outside_dir.path())
+        .args(["--delivery", "--base", "HEAD", "--list"])
+        .env("PATH", &path_env)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&delivery_out.stdout);
+    let stderr = String::from_utf8_lossy(&delivery_out.stderr);
+    assert!(
+        delivery_out.status.success(),
+        "scripts/check --delivery from outside checkout failed!\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("Delivery verification plan"), "{stdout}");
+    assert!(stdout.contains("hosted:core-tests"), "{stdout}");
+}

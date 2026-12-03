@@ -3,12 +3,13 @@
 mod common;
 
 use baseball_tools::delivery::{
-    AccountedCheckOutcome, AssetsStatus, BaseResolution, CheckKind, CheckRunOutput, DeliveryCheck,
-    DeliveryFingerprint, DeliveryRunner, DeliveryVerdict, EnvironmentProbe, EvidenceRecord,
-    EvidenceScope, JobStatus, ObligationCatalog, PlannedCheckStatus, RESIZE_REGRESSION_TEST,
-    RecordedCheck, RendererEnvironment, ShardInfo, VulkanStatus, build_delivery_plan_with_evidence,
-    classify_delivery, execute_delivery, load_evidence_candidates, render_delivery_accounting,
-    render_delivery_plan, write_evidence_record,
+    AccountedCheckOutcome, AssetsStatus, BaseResolution, CandidateLoad, CheckKind, CheckRunOutput,
+    DeliveryCheck, DeliveryFingerprint, DeliveryPlan, DeliveryPlanRequest, DeliveryRunner,
+    DeliveryVerdict, EnvironmentProbe, EvidenceRecord, EvidenceScope, ImpactClassification,
+    JobStatus, ObligationCatalog, PlannedCheckStatus, RESIZE_REGRESSION_TEST, RecordedCheck,
+    RendererEnvironment, ShardInfo, VulkanStatus, build_delivery_plan, classify_delivery,
+    execute_delivery, load_evidence_candidates, render_delivery_accounting, render_delivery_plan,
+    write_evidence_record,
 };
 use baseball_tools::select::{Sources, Target, TargetSpec, WorkspaceLayout};
 use std::cell::RefCell;
@@ -59,10 +60,6 @@ impl EnvironmentProbe for StubProbe {
 
     fn card_assets(&self, _repo_root: &Path, _override_dir: Option<&Path>) -> AssetsStatus {
         self.assets.clone()
-    }
-
-    fn full_market_audit(&self, _repo_root: &Path) -> Result<PathBuf, String> {
-        Ok(PathBuf::from("/cards"))
     }
 
     fn vulkan(&self) -> VulkanStatus {
@@ -239,6 +236,26 @@ impl DeliveryRunner for StubDeliveryRunner {
     }
 }
 
+fn plan_with_evidence(
+    classification: ImpactClassification,
+    catalog: &ObligationCatalog,
+    probe: &dyn EnvironmentProbe,
+    fresh_full: bool,
+    fingerprint: Option<DeliveryFingerprint>,
+    evidence_candidates: &[CandidateLoad],
+) -> DeliveryPlan {
+    build_delivery_plan(DeliveryPlanRequest {
+        classification,
+        catalog,
+        probe,
+        repo_root: Path::new("/repo"),
+        assets_override: None,
+        fresh_full,
+        fingerprint,
+        evidence_candidates,
+    })
+}
+
 #[test]
 fn qualifying_complete_prior_run_satisfies_all_obligations_with_zero_reexecutions() {
     let dir = tempfile::tempdir().unwrap();
@@ -260,18 +277,14 @@ fn qualifying_complete_prior_run_satisfies_all_obligations_with_zero_reexecution
     )
     .unwrap();
 
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         classification,
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(fp),
         &candidates,
-    )
-    .unwrap();
+    );
 
     // Every required obligation is satisfied by the prior run BEFORE execution.
     assert_eq!(plan.hosted.len(), 7);
@@ -331,18 +344,14 @@ fn absent_stale_dirty_and_changed_assets_or_renderer_reject_reuse_with_reasons()
 
     // 1. Missing evidence path -> rejected, all 10 checks run.
     let missing_candidates = load_evidence_candidates(&[dir.path().join("does-not-exist.json")]);
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         classification_base(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(current_fp.clone()),
         &missing_candidates,
-    )
-    .unwrap();
+    );
     assert!(
         plan.hosted
             .iter()
@@ -361,18 +370,14 @@ fn absent_stale_dirty_and_changed_assets_or_renderer_reject_reuse_with_reasons()
         &full_passing_record("stale-run", &stale_fp, &catalog),
     )
     .unwrap();
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         classification_base(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(current_fp.clone()),
         &load_evidence_candidates(&[stale_file]),
-    )
-    .unwrap();
+    );
     assert!(
         plan.hosted
             .iter()
@@ -391,7 +396,7 @@ fn absent_stale_dirty_and_changed_assets_or_renderer_reject_reuse_with_reasons()
     .unwrap();
     let mut dirty_current = current_fp.clone();
     dirty_current.working_tree_dirty = true;
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         classify_delivery(
             &native_impacting_sources(),
             &synthetic_layout(),
@@ -402,14 +407,10 @@ fn absent_stale_dirty_and_changed_assets_or_renderer_reject_reuse_with_reasons()
         .unwrap(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(dirty_current),
         &load_evidence_candidates(std::slice::from_ref(&matching_file)),
-    )
-    .unwrap();
+    );
     assert!(
         plan.hosted
             .iter()
@@ -428,18 +429,14 @@ fn absent_stale_dirty_and_changed_assets_or_renderer_reject_reuse_with_reasons()
         &full_passing_record("dirty-prior-run", &dirty_prior_fp, &catalog),
     )
     .unwrap();
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         classification_base(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(current_fp.clone()),
         &load_evidence_candidates(&[dirty_prior_file]),
-    )
-    .unwrap();
+    );
     assert!(
         plan.hosted
             .iter()
@@ -453,18 +450,14 @@ fn absent_stale_dirty_and_changed_assets_or_renderer_reject_reuse_with_reasons()
     // 4. Changed assets_manifest_hash -> rejects native obligations and explains why.
     let mut changed_assets = current_fp.clone();
     changed_assets.assets_manifest_hash = Some("dddddddddddddddddddddddddddddddddddddddd".into());
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         classification_base(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(changed_assets),
         &load_evidence_candidates(std::slice::from_ref(&matching_file)),
-    )
-    .unwrap();
+    );
     assert!(
         plan.native
             .iter()
@@ -500,18 +493,14 @@ fn absent_stale_dirty_and_changed_assets_or_renderer_reject_reuse_with_reasons()
     for (label, mutate) in env_mutations {
         let mut mutated_fp = current_fp.clone();
         mutate(&mut mutated_fp.renderer_env);
-        let plan = build_delivery_plan_with_evidence(
+        let plan = plan_with_evidence(
             classification_base(),
             &catalog,
             &probe,
-            Path::new("/repo"),
-            None,
             false,
-            &[],
             Some(mutated_fp),
             &load_evidence_candidates(std::slice::from_ref(&matching_file)),
-        )
-        .unwrap();
+        );
         assert!(
             plan.native
                 .iter()
@@ -643,18 +632,14 @@ fn complete_passing_shard_set_qualifies_atomically_and_reports_all_shards() {
     )
     .unwrap();
 
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         classification,
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(fp),
         &candidates,
-    )
-    .unwrap();
+    );
 
     assert!(
         plan.hosted
@@ -726,18 +711,14 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         ),
     )
     .unwrap();
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         make_classification(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(fp.clone()),
         &load_evidence_candidates(&[dir1.path().to_path_buf()]),
-    )
-    .unwrap();
+    );
     assert!(
         plan.hosted
             .iter()
@@ -792,18 +773,14 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         ),
     )
     .unwrap();
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         make_classification(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(fp.clone()),
         &load_evidence_candidates(&[dir2.path().to_path_buf()]),
-    )
-    .unwrap();
+    );
     assert!(
         plan.hosted
             .iter()
@@ -860,18 +837,14 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         ),
     )
     .unwrap();
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         make_classification(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(fp.clone()),
         &load_evidence_candidates(&[dir3.path().to_path_buf()]),
-    )
-    .unwrap();
+    );
     assert!(
         plan.hosted
             .iter()
@@ -881,7 +854,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
     let text = render_delivery_plan(&plan);
     assert!(text.contains("suite_inputs_hash"), "{text}");
 
-    // Case 4: Shards disagree on renderer -> 0 reused!
+    // Case 4: Two hardware-covering shards disagree on renderer -> 0 reused!
     let dir4 = tempfile::tempdir().unwrap();
     let mut bad_renderer = fp.clone();
     bad_renderer.renderer_env.wgpu_backend = Some("gl".into());
@@ -904,7 +877,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s2",
             &fp,
-            &all[4..7],
+            &all[4..8],
             2,
             3,
             Some("grp-rend"),
@@ -918,7 +891,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s3",
             &bad_renderer,
-            &all[7..10],
+            &all[8..10],
             3,
             3,
             Some("grp-rend"),
@@ -927,18 +900,14 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         ),
     )
     .unwrap();
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         make_classification(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(fp),
         &load_evidence_candidates(&[dir4.path().to_path_buf()]),
-    )
-    .unwrap();
+    );
     assert!(
         plan.hosted
             .iter()
@@ -981,18 +950,14 @@ fn detached_jobs_qualify_only_on_finished_exit_zero_terminal_outcome() {
         let path = dir.path().join("evidence.json");
         write_evidence_record(&path, &rec).unwrap();
 
-        let plan = build_delivery_plan_with_evidence(
+        let plan = plan_with_evidence(
             make_classification(),
             &catalog,
             &probe,
-            Path::new("/repo"),
-            None,
             false,
-            &[],
             Some(fp.clone()),
             &load_evidence_candidates(&[path]),
-        )
-        .unwrap();
+        );
         assert!(
             plan.hosted
                 .iter()
@@ -1012,18 +977,14 @@ fn detached_jobs_qualify_only_on_finished_exit_zero_terminal_outcome() {
     )
     .unwrap();
     fs::write(raw_detached_dir.path().join("run.log"), "running...\n").unwrap();
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         make_classification(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(fp.clone()),
         &load_evidence_candidates(&[raw_detached_dir.path().to_path_buf()]),
-    )
-    .unwrap();
+    );
     assert!(
         plan.hosted
             .iter()
@@ -1042,18 +1003,14 @@ fn detached_jobs_qualify_only_on_finished_exit_zero_terminal_outcome() {
     write_evidence_record(&dir_ok.path().join("evidence.json"), &rec_ok).unwrap();
     fs::write(dir_ok.path().join("exit"), "0\n").unwrap();
 
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         make_classification(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(fp),
         &load_evidence_candidates(&[dir_ok.path().to_path_buf()]),
-    )
-    .unwrap();
+    );
     assert!(
         plan.hosted
             .iter()
@@ -1105,18 +1062,14 @@ fn focused_prior_pass_accounts_only_for_exact_exercised_scope() {
     let p1 = dir.path().join("focused-unit.json");
     write_evidence_record(&p1, &focused_unit).unwrap();
 
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         make_classification(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(fp.clone()),
         &load_evidence_candidates(&[p1]),
-    )
-    .unwrap();
+    );
     assert!(
         plan.hosted
             .iter()
@@ -1152,18 +1105,14 @@ fn focused_prior_pass_accounts_only_for_exact_exercised_scope() {
     let p2 = dir.path().join("focused-exact.json");
     write_evidence_record(&p2, &focused_exact).unwrap();
 
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         make_classification(),
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &[],
         Some(fp),
         &load_evidence_candidates(&[p2]),
-    )
-    .unwrap();
+    );
 
     let reused_ids: BTreeSet<&str> = plan
         .hosted
@@ -1215,18 +1164,14 @@ fn full_override_ignores_qualifying_prior_evidence_and_runs_all_checks_fresh() {
     )
     .unwrap();
 
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         classification,
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         true,
-        &[],
         Some(fp),
         &load_evidence_candidates(&[prior_file]),
-    )
-    .unwrap();
+    );
 
     assert!(plan.fresh_full);
     assert!(plan.evidence.reused.is_empty());
@@ -1263,13 +1208,10 @@ fn full_override_ignores_qualifying_prior_evidence_and_runs_all_checks_fresh() {
 #[test]
 fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting() {
     let dir = tempfile::tempdir().unwrap();
-    // Host has Xvfb/xvfb-run/xauth for hosted checks, but lacks xdotool/Vulkan/assets
-    // so an explicitly requested `--native-route camera` is OUTSTANDING (#216).
+    // Host lacks Xvfb/xvfb-run/xdotool/Vulkan/assets, so `hosted:xvfb-resize` is OUTSTANDING
+    // while unrelated doc edits skip the 3 required native routes (#216).
     let probe = StubProbe {
-        commands: ["Xvfb", "xvfb-run", "xauth"]
-            .into_iter()
-            .map(String::from)
-            .collect(),
+        commands: ["xauth"].into_iter().map(String::from).collect(),
         assets: AssetsStatus::Missing {
             expected: PathBuf::from("/repo/local/issue-43/assets"),
             reason: "directory does not exist".into(),
@@ -1343,27 +1285,23 @@ fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting
     let missing_path = dir.path().join("missing-prior.json");
     let candidates = load_evidence_candidates(&[prior_path, missing_path]);
 
-    let plan = build_delivery_plan_with_evidence(
+    let plan = plan_with_evidence(
         classification,
         &catalog,
         &probe,
-        Path::new("/repo"),
-        None,
         false,
-        &["camera".into()],
         Some(fp),
         &candidates,
-    )
-    .unwrap();
+    );
 
-    // Pre-execution plan distinctly accounts for all 11 obligations across all 4 categories:
-    // 4 WillRun (clippy, app-tests, tools-tests, xvfb-resize)
+    // Pre-execution plan distinctly accounts for all 10 required obligations across all 4 categories:
+    // 3 WillRun (clippy, app-tests, tools-tests)
     // 3 ReusedEarlierEvidence (no-python, fmt, core-tests)
     // 3 SkippedUnrelated (buy-round, glove, stadium)
-    // 1 BlockedMissingPrerequisites (camera)
+    // 1 BlockedMissingPrerequisites (hosted:xvfb-resize)
     let plan_text = render_delivery_plan(&plan);
     assert!(
-        plan_text.contains("Checks to execute now (4)"),
+        plan_text.contains("Checks to execute now (3)"),
         "{plan_text}"
     );
     assert!(
@@ -1384,8 +1322,8 @@ fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting
     let runner = StubDeliveryRunner::new();
     let accounting = execute_delivery(&plan, &runner).unwrap();
     assert_eq!(accounting.verdict, DeliveryVerdict::Incomplete);
-    assert_eq!(runner.executed_ids().len(), 4);
-    assert_eq!(accounting.checks.len(), 11);
+    assert_eq!(runner.executed_ids().len(), 3);
+    assert_eq!(accounting.checks.len(), 10);
 
     let reused_count = accounting
         .checks
@@ -1419,11 +1357,11 @@ fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting
         .count();
     assert_eq!(
         (passed_count, reused_count, skipped_count, outstanding_count),
-        (4, 3, 3, 1)
+        (3, 3, 3, 1)
     );
 
     let rendered = render_delivery_accounting(&accounting);
-    assert!(rendered.contains("Checks executed now (4)"), "{rendered}");
+    assert!(rendered.contains("Checks executed now (3)"), "{rendered}");
     assert!(rendered.contains("Earlier evidence used (3)"), "{rendered}");
     assert!(
         rendered.contains("Explained unrelated skips (3)"),
@@ -1433,7 +1371,7 @@ fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting
         rendered.contains("Incomplete, outstanding, or failed work (1)"),
         "{rendered}"
     );
-    assert!(rendered.contains("native:camera"), "{rendered}");
+    assert!(rendered.contains("hosted:xvfb-resize"), "{rendered}");
     assert!(rendered.contains("missing-prior.json"), "{rendered}");
     assert!(rendered.contains("INCOMPLETE"), "{rendered}");
 }
@@ -1669,6 +1607,31 @@ fn cli_record_and_reuse_qualifying_delivery_evidence_and_full_override_end_to_en
     assert_eq!(recorded_json["job_status"], "finished");
     assert_eq!(recorded_json["exit_code"], 0);
     assert_eq!(recorded_json["scope"], "full");
+    // Recorded checks and top-level covered_tests carry exact parsed test names (#216).
+    let core_check = recorded_json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "hosted:core-tests")
+        .unwrap();
+    assert_eq!(
+        core_check["passed_tests"],
+        serde_json::json!(["tests::sample_ok"])
+    );
+    let resize_check = recorded_json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "hosted:xvfb-resize")
+        .unwrap();
+    assert_eq!(
+        resize_check["passed_tests"],
+        serde_json::json!([RESIZE_REGRESSION_TEST])
+    );
+    assert!(
+        stdout.contains("passed tests (1): tests::sample_ok"),
+        "{stdout}"
+    );
 
     // 2. Reuse qualifying prior evidence -> 0 checks executed, reuse explained before execution!
     let (code, stdout, stderr, log) = fx.run_with_env(
@@ -1977,6 +1940,510 @@ fn cli_partial_shard_and_unfinished_detached_job_leave_obligations_outstanding_a
             Some(2),
             "expected clap exit 2 for {bad:?}, stderr: {}",
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn detached_start_and_exit_markers_govern_terminal_outcome() {
+    let probe = StubProbe::equipped();
+    let catalog = ObligationCatalog::baseball();
+    let fp = clean_fingerprint(&probe);
+    let make_classification = || {
+        classify_delivery(
+            &native_impacting_sources(),
+            &synthetic_layout(),
+            resolved_base(),
+            false,
+            &["src/lib.rs".into()],
+        )
+        .unwrap()
+    };
+
+    // 1. `start` WITHOUT `exit` alongside a JSON file claiming `finished` + `exit_code: 0`
+    //    and `detached: false` MUST be rejected as unfinished (#216)!
+    let dir_unfinished = tempfile::tempdir().unwrap();
+    fs::write(dir_unfinished.path().join("start"), "revision: 22222222\n").unwrap();
+    let rec_claims_done = full_passing_record("unfinished-with-json", &fp, &catalog);
+    write_evidence_record(
+        &dir_unfinished.path().join("evidence.json"),
+        &rec_claims_done,
+    )
+    .unwrap();
+
+    let plan = plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        false,
+        Some(fp.clone()),
+        &load_evidence_candidates(&[dir_unfinished.path().to_path_buf()]),
+    );
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun)),
+        "start without exit alongside JSON MUST be rejected as unfinished"
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(text.contains("unfinished"), "{text}");
+
+    // 2. `start` + `running` JSON + sibling `exit` containing `0` -> QUALIFIES (#216)!
+    let dir_running_exit0 = tempfile::tempdir().unwrap();
+    fs::write(
+        dir_running_exit0.path().join("start"),
+        "revision: 22222222\n",
+    )
+    .unwrap();
+    fs::write(dir_running_exit0.path().join("exit"), "0\n").unwrap();
+    let mut rec_running_0 = full_passing_record("running-then-exit-0", &fp, &catalog);
+    rec_running_0.job_status = JobStatus::Running;
+    rec_running_0.exit_code = None;
+    rec_running_0.verdict = None;
+    rec_running_0.detached = false;
+    write_evidence_record(
+        &dir_running_exit0.path().join("evidence.json"),
+        &rec_running_0,
+    )
+    .unwrap();
+
+    let plan = plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        false,
+        Some(fp.clone()),
+        &load_evidence_candidates(&[dir_running_exit0.path().to_path_buf()]),
+    );
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::ReusedEarlierEvidence { .. })),
+        "running JSON + sibling exit 0 should qualify:\n{}",
+        render_delivery_plan(&plan)
+    );
+
+    // 3. `start` + `running` JSON + sibling `exit` containing `1` -> REJECTED as failed (#216)!
+    let dir_running_exit1 = tempfile::tempdir().unwrap();
+    fs::write(
+        dir_running_exit1.path().join("start"),
+        "revision: 22222222\n",
+    )
+    .unwrap();
+    fs::write(dir_running_exit1.path().join("exit"), "1\n").unwrap();
+    let mut rec_running_1 = full_passing_record("running-then-exit-1", &fp, &catalog);
+    rec_running_1.job_status = JobStatus::Running;
+    rec_running_1.exit_code = None;
+    rec_running_1.verdict = None;
+    write_evidence_record(
+        &dir_running_exit1.path().join("evidence.json"),
+        &rec_running_1,
+    )
+    .unwrap();
+
+    let plan = plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        false,
+        Some(fp.clone()),
+        &load_evidence_candidates(&[dir_running_exit1.path().to_path_buf()]),
+    );
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun)),
+        "running JSON + sibling exit 1 MUST be rejected as failed"
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(
+        text.contains("failed") && text.contains("exit_code=1"),
+        "{text}"
+    );
+
+    // 4. `start` + `finished` JSON (`exit_code: 0`, `detached: false`) + sibling `exit` = `1`
+    //    -> REJECTED as failed (#216)!
+    let dir_finished_exit1 = tempfile::tempdir().unwrap();
+    fs::write(
+        dir_finished_exit1.path().join("start"),
+        "revision: 22222222\n",
+    )
+    .unwrap();
+    fs::write(dir_finished_exit1.path().join("exit"), "1\n").unwrap();
+    let rec_finished_1 = full_passing_record("finished-but-exit-1", &fp, &catalog);
+    write_evidence_record(
+        &dir_finished_exit1.path().join("evidence.json"),
+        &rec_finished_1,
+    )
+    .unwrap();
+
+    let plan = plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        false,
+        Some(fp),
+        &load_evidence_candidates(&[dir_finished_exit1.path().to_path_buf()]),
+    );
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun)),
+        "finished JSON + sibling exit 1 MUST be rejected as failed"
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(
+        text.contains("failed") && text.contains("exit_code=1"),
+        "{text}"
+    );
+}
+
+#[test]
+fn recorded_check_non_passing_status_is_rejected_for_full_records_and_shards() {
+    let probe = StubProbe::equipped();
+    let catalog = ObligationCatalog::baseball();
+    let fp = clean_fingerprint(&probe);
+    let make_classification = || {
+        classify_delivery(
+            &native_impacting_sources(),
+            &synthetic_layout(),
+            resolved_base(),
+            false,
+            &["src/lib.rs".into()],
+        )
+        .unwrap()
+    };
+
+    // 1. Unsharded record claims finished/exit 0/passed and lists all checks in `covered_checks`,
+    //    but `hosted:core-tests` has status "failed" and `hosted:clippy` has status "incomplete" (#216).
+    let dir1 = tempfile::tempdir().unwrap();
+    let mut bad_full = full_passing_record("full-with-bad-checks", &fp, &catalog);
+    for c in &mut bad_full.checks {
+        if c.id == "hosted:core-tests" {
+            c.status = "failed".into();
+        } else if c.id == "hosted:clippy" {
+            c.status = "incomplete".into();
+        }
+    }
+    let p1 = dir1.path().join("bad-full.json");
+    write_evidence_record(&p1, &bad_full).unwrap();
+
+    let plan = plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        false,
+        Some(fp.clone()),
+        &load_evidence_candidates(&[p1]),
+    );
+    let will_run: BTreeSet<&str> = plan
+        .hosted
+        .iter()
+        .chain(&plan.native)
+        .filter_map(|c| {
+            matches!(c.status, PlannedCheckStatus::WillRun).then_some(c.check.id.as_str())
+        })
+        .collect();
+    assert_eq!(
+        will_run,
+        BTreeSet::from(["hosted:core-tests", "hosted:clippy"]),
+        "failed/incomplete entries in record.checks MUST NOT be reused"
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(text.contains("hosted:core-tests"), "{text}");
+    assert!(text.contains("hosted:clippy"), "{text}");
+
+    // 2. Shard 1/2 claims finished/exit 0/passed, but one entry in `shard1.checks` is "failed"
+    //    -> ENTIRE shard set rejected atomically (0 reused) (#216)!
+    let dir2 = tempfile::tempdir().unwrap();
+    let all: Vec<&DeliveryCheck> = catalog
+        .hosted_cpu
+        .iter()
+        .chain(&catalog.hosted_xvfb)
+        .chain(&catalog.required_native)
+        .collect();
+    let mut s1 = shard_record(
+        "s1-bad-check",
+        &fp,
+        &all[0..7],
+        1,
+        2,
+        Some("grp-check-fail"),
+        JobStatus::Finished,
+        Some(0),
+    );
+    s1.checks[2].status = "failed".into();
+    let s2 = shard_record(
+        "s2-ok",
+        &fp,
+        &all[7..10],
+        2,
+        2,
+        Some("grp-check-fail"),
+        JobStatus::Finished,
+        Some(0),
+    );
+    write_evidence_record(&dir2.path().join("shard-1.json"), &s1).unwrap();
+    write_evidence_record(&dir2.path().join("shard-2.json"), &s2).unwrap();
+
+    let plan = plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        false,
+        Some(fp),
+        &load_evidence_candidates(&[dir2.path().to_path_buf()]),
+    );
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun)),
+        "shard with a non-passing check entry MUST reject entire shard group"
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(text.contains("did not pass"), "{text}");
+}
+
+#[test]
+fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
+    let probe = StubProbe::equipped();
+    let catalog = ObligationCatalog::baseball();
+    let equipped_fp = clean_fingerprint(&probe);
+    let all: Vec<&DeliveryCheck> = catalog
+        .hosted_cpu
+        .iter()
+        .chain(&catalog.hosted_xvfb)
+        .chain(&catalog.required_native)
+        .collect();
+
+    let make_classification = || {
+        classify_delivery(
+            &native_impacting_sources(),
+            &synthetic_layout(),
+            resolved_base(),
+            false,
+            &["src/lib.rs".into()],
+        )
+        .unwrap()
+    };
+
+    // Headless shard 1/2: SAME commit & suite_inputs_hash, NO card assets, NO Vulkan ICD (#216).
+    let headless_fp = DeliveryFingerprint {
+        commit: equipped_fp.commit.clone(),
+        working_tree_dirty: false,
+        suite_inputs_hash: equipped_fp.suite_inputs_hash.clone(),
+        assets_manifest_hash: None,
+        renderer_env: RendererEnvironment {
+            wgpu_adapter_name: None,
+            wgpu_backend: None,
+            vk_driver_files: None,
+            vk_icd_filenames: None,
+            detected_vulkan: "missing (no Vulkan ICD manifests found)".into(),
+            observed_adapter: None,
+        },
+    };
+
+    // 1. Shard 1/2 (headless, hosted checks) + Shard 2/2 (equipped, native checks) -> ALL 10 reused!
+    let dir_ok = tempfile::tempdir().unwrap();
+    let s1 = shard_record(
+        "hosted-headless-1",
+        &headless_fp,
+        &all[0..7],
+        1,
+        2,
+        Some("split-host-1"),
+        JobStatus::Finished,
+        Some(0),
+    );
+    let s2 = shard_record(
+        "native-equipped-2",
+        &equipped_fp,
+        &all[7..10],
+        2,
+        2,
+        Some("split-host-1"),
+        JobStatus::Finished,
+        Some(0),
+    );
+    write_evidence_record(&dir_ok.path().join("shard-1.json"), &s1).unwrap();
+    write_evidence_record(&dir_ok.path().join("shard-2.json"), &s2).unwrap();
+
+    let plan = plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        false,
+        Some(equipped_fp.clone()),
+        &load_evidence_candidates(&[dir_ok.path().to_path_buf()]),
+    );
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::ReusedEarlierEvidence { .. })),
+        "split-host shards with matching suite_inputs_hash should reuse all 10 checks:\n{}",
+        render_delivery_plan(&plan)
+    );
+    // Native obligations report the equipped shard's verified asset hash and adapter!
+    let plan_text = render_delivery_plan(&plan);
+    assert!(plan_text.contains("bbbbbbbbbbbb"), "{plan_text}");
+    assert!(
+        plan_text.contains("NVIDIA GeForce RTX 2080 Ti"),
+        "{plan_text}"
+    );
+
+    // 2. Same split-host setup when equipped native shard 2/2 has mismatched assets ->
+    //    hosted checks from shard 1/2 still reuse, native checks from shard 2/2 are rejected!
+    let dir_bad_assets = tempfile::tempdir().unwrap();
+    let mut stale_assets_fp = equipped_fp.clone();
+    stale_assets_fp.assets_manifest_hash = Some("9999999999999999999999999999999999999999".into());
+    let s1 = shard_record(
+        "hosted-headless-1",
+        &headless_fp,
+        &all[0..7],
+        1,
+        2,
+        Some("split-host-2"),
+        JobStatus::Finished,
+        Some(0),
+    );
+    let s2 = shard_record(
+        "native-stale-assets-2",
+        &stale_assets_fp,
+        &all[7..10],
+        2,
+        2,
+        Some("split-host-2"),
+        JobStatus::Finished,
+        Some(0),
+    );
+    write_evidence_record(&dir_bad_assets.path().join("shard-1.json"), &s1).unwrap();
+    write_evidence_record(&dir_bad_assets.path().join("shard-2.json"), &s2).unwrap();
+
+    let plan = plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        false,
+        Some(equipped_fp),
+        &load_evidence_candidates(&[dir_bad_assets.path().to_path_buf()]),
+    );
+    assert!(
+        plan.hosted
+            .iter()
+            .all(|c| matches!(c.status, PlannedCheckStatus::ReusedEarlierEvidence { .. })),
+        "hosted shard checks should still reuse when only native shard assets changed"
+    );
+    assert!(
+        plan.native
+            .iter()
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun)),
+        "native shard checks MUST be rejected when assets_manifest_hash mismatches"
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(text.contains("assets_manifest_hash"), "{text}");
+}
+
+#[test]
+fn cli_suite_inputs_hash_invalidates_on_tests_tools_tests_toolchain_and_python_files() {
+    let _guard = common::scripts();
+    let fx = EvidenceCliFixture::new();
+
+    // Seed synthetic tracked paths consumed by hosted checks (#216):
+    // tests/sample_integration.rs, tools/tests/sample_tools.rs, rust-toolchain.toml.
+    write_repo_file(
+        &fx.root,
+        "tests/sample_integration.rs",
+        "#[test] fn ok() { assert_eq!(1, 1); }\n",
+    );
+    write_repo_file(
+        &fx.root,
+        "tools/tests/sample_tools.rs",
+        "#[test] fn ok() { assert_eq!(2, 2); }\n",
+    );
+    write_repo_file(
+        &fx.root,
+        "rust-toolchain.toml",
+        "[toolchain]\nchannel = \"1.100\"\n",
+    );
+    git(&fx.root, &["add", "-A"]);
+    git(&fx.root, &["commit", "-q", "-m", "add consumed inputs"]);
+
+    let evidence_file = fx._scratch.path().join("baseline.json");
+    let (code, stdout, stderr, _) = fx.run_with_env(
+        &[
+            "--delivery",
+            "--base",
+            &fx.base_sha,
+            "--assets",
+            fx.assets_dir.to_str().unwrap(),
+            "--record-evidence",
+            evidence_file.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+
+    // Each clean commit modifying a consumed file MUST change `suite_inputs_hash` and
+    // prevent stale reuse (0 reused, all checks execute fresh) (#216).
+    for (rel_path, new_content, label) in [
+        (
+            "tests/sample_integration.rs",
+            "#[test] fn ok() { assert_eq!(1 + 1, 2); }\n",
+            "tests/*.rs",
+        ),
+        (
+            "tools/tests/sample_tools.rs",
+            "#[test] fn ok() { assert_eq!(2 + 2, 4); }\n",
+            "tools/tests/",
+        ),
+        (
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"1.101\"\n",
+            "rust-toolchain.toml",
+        ),
+        (
+            "helper.py",
+            "print('should invalidate no-python evidence')\n",
+            "tracked .py file",
+        ),
+    ] {
+        write_repo_file(&fx.root, rel_path, new_content);
+        git(&fx.root, &["add", rel_path]);
+        git(
+            &fx.root,
+            &["commit", "-q", "-m", &format!("change {label}")],
+        );
+
+        let (code, stdout, stderr, log) = fx.run_with_env(
+            &[
+                "--delivery",
+                "--base",
+                &fx.base_sha,
+                "--assets",
+                fx.assets_dir.to_str().unwrap(),
+                "--reuse-evidence",
+                evidence_file.to_str().unwrap(),
+            ],
+            &[],
+        );
+        assert_eq!(code, 0, "{label}: stderr: {stderr}\nstdout: {stdout}");
+        assert!(
+            stdout.contains("suite_inputs_hash"),
+            "{label} change MUST invalidate suite_inputs_hash:\n{stdout}"
+        );
+        assert!(
+            stdout.contains("Earlier evidence used (0)"),
+            "{label} change MUST prevent stale evidence reuse:\n{stdout}"
+        );
+        assert!(
+            log.contains("script:no-python"),
+            "{label} change MUST re-execute checks:\n{log}"
         );
     }
 }
