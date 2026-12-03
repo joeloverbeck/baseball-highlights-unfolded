@@ -204,7 +204,6 @@ fn draw_previous_pair(
         BackgroundColor(DIVIDER),
         Pickable::IGNORE,
     ));
-    let visible = draw.map_or(game, |draw| &draw.field);
     let public_events = &view.events[..draw.map_or(view.events.len(), |draw| draw.history_len)];
     for (slot, (team, player)) in matchup(view, game).into_iter().enumerate() {
         let side = index(team);
@@ -255,17 +254,6 @@ fn draw_previous_pair(
                     12. * s,
                     FIELD_LABEL,
                 );
-            }
-            let bases: Vec<_> = visible.diamonds[side]
-                .bases
-                .iter()
-                .enumerate()
-                .filter_map(|(base, runner)| {
-                    runner.map(|runner| format!("{}B {}", base + 1, runner.speed.label()))
-                })
-                .collect();
-            if !bases.is_empty() {
-                text(caption, bases.join(" / "), 11. * s, FIELD_LABEL);
             }
         });
     }
@@ -320,7 +308,6 @@ pub(super) fn draw_faces(
         BackgroundColor(DIVIDER),
         Pickable::IGNORE,
     ));
-    let visible_field = draw.map_or(game, |draw| &draw.field);
     for (slot, (team, player)) in matchup(view, game).into_iter().enumerate() {
         let drawing =
             draw.is_some_and(|draw| player.is_some_and(|player| player.card == draw.card));
@@ -379,8 +366,7 @@ pub(super) fn draw_faces(
                 Pickable::IGNORE,
             ));
         }
-        let bases = runners(&visible_field.diamonds[side]);
-        let heading_top = if bases.is_empty() { 870. } else { 834. };
+        let heading_top = 870.;
         let justify = if side == 0 {
             Justify::Left
         } else {
@@ -411,9 +397,6 @@ pub(super) fn draw_faces(
                 line("Drawing from Lineup".into(), 22., FIELD_LABEL);
             } else {
                 line("No player yet".into(), 22., FIELD_LABEL);
-            }
-            for base in bases {
-                line(base, 16., FIELD_LABEL);
             }
         });
     }
@@ -763,6 +746,80 @@ mod tests {
         assert_eq!(
             previous_result(&[reveal, walk, resolved(2, Hit::Single, 1)], batter),
             "1 hit, 1 walk, 1 run"
+        );
+    }
+
+    #[test]
+    fn passive_runner_descriptions_are_omitted_from_in_play_faces_and_previous_pair() {
+        use baseball_highlights_unfolded::{Game, GloveReview};
+        let dir = tempfile::tempdir().unwrap();
+        let game =
+            Game::open_glove_review(dir.path().join("copy.json"), GloveReview::Maris).unwrap();
+        let view = game.observe(Seat::SanFrancisco);
+        let field_view = view.field.as_ref().unwrap();
+        assert!(
+            field_view.diamonds[1].bases[1].is_some(),
+            "Fixture must have a runner on second base"
+        );
+
+        let faces: std::collections::HashMap<_, _> = view
+            .rosters
+            .iter()
+            .flat_map(|r| &r.in_play)
+            .map(|p| (p.card.identity, Handle::default()))
+            .collect();
+        let prints = Prints { faces, ..default() };
+
+        // 1) Normal regulation draw_faces
+        let mut world = World::new();
+        {
+            let mut commands = world.commands();
+            let layout = Layout::new(Vec2::new(1920., 1080.), false);
+            commands.spawn(Node::default()).with_children(|root| {
+                draw_faces(root, layout, &view, field_view, &prints, None);
+            });
+        }
+        world.flush();
+        let texts: Vec<_> = world
+            .query::<&Text>()
+            .iter(&world)
+            .map(|t| t.0.clone())
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "Mickey Maris"),
+            "Public In Play player name must remain"
+        );
+        assert!(
+            !texts.iter().any(|t| t.starts_with("Second /")
+                || t.starts_with("First /")
+                || t.starts_with("Third /")),
+            "Passive base/name/speed list must be removed from draw_faces, found: {texts:?}"
+        );
+
+        // 2) Compact extra-inning draw_previous_pair
+        let mut world = World::new();
+        {
+            let mut commands = world.commands();
+            let desk = extra::Desk::new(Vec2::new(1080., 720.));
+            commands.spawn(Node::default()).with_children(|root| {
+                draw_previous_pair(root, &desk, &view, field_view, &prints, None);
+            });
+        }
+        world.flush();
+        let compact_texts: Vec<_> = world
+            .query::<&Text>()
+            .iter(&world)
+            .map(|t| t.0.clone())
+            .collect();
+        assert!(
+            compact_texts.iter().any(|t| t.contains("Mickey Maris")),
+            "Compact previous pair must preserve player name"
+        );
+        assert!(
+            !compact_texts
+                .iter()
+                .any(|t| t.contains("2B Average") || t.contains("1B ") || t.contains("3B ")),
+            "Passive compact base/speed summary must be removed from draw_previous_pair, found: {compact_texts:?}"
         );
     }
 }
