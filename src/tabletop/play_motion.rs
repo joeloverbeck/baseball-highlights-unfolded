@@ -13,7 +13,7 @@ use super::{
     controls::Interface,
     equipment::{Equipment, EquipmentAssets},
     field, harbor,
-    hit_route::{self, HitRoute, RouteContext},
+    hit_route::{self, HitRoute, PreviousRoute, RouteContext},
     pins::{self, OpponentRim, PIN_HEIGHT, PinScenes, Pins},
     shelves::{self, DiscSlot, ShelfAssets, Shelves},
     shuffle,
@@ -486,15 +486,56 @@ fn shared_base(diamonds: &[Diamond; 2], base: usize) -> bool {
     diamonds[0].bases[base].is_some() && diamonds[1].bases[base].is_some()
 }
 
+/// Reconstruct the previous routed hit summary strictly from public prior
+/// resolutions in this game, so both seats agree identically even after Skip
+/// or reopening mid-game.
+pub(super) fn previous_route_from_history(
+    game_number: u8,
+    prior_resolutions: &[PlayResolution],
+) -> Option<PreviousRoute> {
+    let mut current = [Diamond::default(); 2];
+    let mut previous = None;
+    for resolution in prior_resolutions {
+        let after = resolution.diamonds;
+        if let Some(route) = hit_route::plan_route_with_previous(
+            RouteContext {
+                game_number,
+                resolution,
+                before_diamonds: &current,
+                after_diamonds: &after,
+            },
+            previous,
+        ) {
+            previous = Some(PreviousRoute::from_route(&route));
+        }
+        current = after;
+    }
+    previous
+}
+
 /// Build the ordered `BoxBeat` sequence from `before_diamonds` across a batch of
-/// newly committed `PlayResolution`s.
+/// newly committed `PlayResolution`s without prior-hit repeat-avoidance history.
+#[cfg(test)]
 pub(super) fn plan_beats(
     game_number: u8,
     before_diamonds: [Diamond; 2],
     resolutions: &[PlayResolution],
 ) -> Vec<BoxBeat> {
+    plan_beats_with_previous(game_number, before_diamonds, resolutions, None)
+}
+
+/// Build the ordered `BoxBeat` sequence from `before_diamonds` across a batch of
+/// newly committed `PlayResolution`s, carrying deterministic mild repeat
+/// avoidance from `initial_previous` across each routed hit in the batch.
+pub(super) fn plan_beats_with_previous(
+    game_number: u8,
+    before_diamonds: [Diamond; 2],
+    resolutions: &[PlayResolution],
+    initial_previous: Option<PreviousRoute>,
+) -> Vec<BoxBeat> {
     let mut beats = Vec::new();
     let mut current = before_diamonds;
+    let mut previous = initial_previous;
 
     for resolution in resolutions {
         let after = resolution.diamonds;
@@ -536,12 +577,18 @@ pub(super) fn plan_beats(
                     current = after;
                     continue;
                 }
-                let route = hit_route::plan_route(RouteContext {
-                    game_number,
-                    resolution,
-                    before_diamonds: &current,
-                    after_diamonds: &after,
-                });
+                let route = hit_route::plan_route_with_previous(
+                    RouteContext {
+                        game_number,
+                        resolution,
+                        before_diamonds: &current,
+                        after_diamonds: &after,
+                    },
+                    previous,
+                );
+                if let Some(ref routed) = route {
+                    previous = Some(PreviousRoute::from_route(routed));
+                }
                 let lead_in = route.as_ref().map_or(0.0, |r| r.contact_time);
 
                 // Sort lead runner first (3B, 2B, 1B, then batter at Home = 0).
@@ -932,9 +979,16 @@ pub(super) fn advance(
         if let Some(field) = view.field.as_ref() {
             let sequential = prev_revision.checked_add(1) == Some(revision);
             if sequential && field.resolutions.len() > prev_seen {
+                let prior_steps = &field.resolutions[..prev_seen];
                 let new_steps = &field.resolutions[prev_seen..];
                 let game_number = view.standing.map_or(0, |s| s.game);
-                let beats = plan_beats(game_number, prev_diamonds, new_steps);
+                let initial_previous = previous_route_from_history(game_number, prior_steps);
+                let beats = plan_beats_with_previous(
+                    game_number,
+                    prev_diamonds,
+                    new_steps,
+                    initial_previous,
+                );
                 if !beats.is_empty() {
                     let shelves = build_playback_shelves(prev_field.as_ref(), field, &beats);
                     let pending = PendingPlay { beats, shelves };
@@ -2389,5 +2443,126 @@ mod tests {
             0
         );
         assert_eq!(settled_pins(&mut app).len(), 0);
+    }
+
+    #[test]
+    fn wiffle_equal_single_boxes_vary_across_occurrences_and_match_across_seats_skip_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wiffle-variety.json");
+        let sf_game = Game::open_glove_review(&path, GloveReview::Rulebook).unwrap();
+        let ny_game = Game::open_glove_review(&path, GloveReview::Rulebook).unwrap();
+        let mut sf_app = setup_motion_app(sf_game, Seat::SanFrancisco);
+        let mut ny_app = setup_motion_app(ny_game, Seat::NewYork);
+
+        // Cancel Wiffle box 2 so equal single boxes 1 and 3 resolve sequentially in one commit.
+        {
+            let mut writer = Game::open_glove_review(&path, GloveReview::Rulebook).unwrap();
+            let sf = writer.observe(Seat::SanFrancisco);
+            let Some(Decision::Glove { targets }) = sf.decision.clone() else {
+                panic!("expected Glove");
+            };
+            writer
+                .submit(sf.submission(Action::CancelHit {
+                    target: targets[1].target,
+                }))
+                .unwrap();
+        }
+        let save_after_commit = std::fs::read(&path).unwrap();
+
+        for app in [&mut sf_app, &mut ny_app] {
+            app.world_mut()
+                .resource_mut::<Session>()
+                .game
+                .refresh()
+                .unwrap();
+            step_app(app, 0.016);
+        }
+
+        let sf_routes: Vec<HitRoute> = sf_app
+            .world()
+            .resource::<Playback>()
+            .sequence
+            .as_ref()
+            .expect("SF Wiffle sequence")
+            .beats
+            .iter()
+            .map(|beat| beat.route.clone().expect("single route"))
+            .collect();
+        let ny_routes: Vec<HitRoute> = ny_app
+            .world()
+            .resource::<Playback>()
+            .sequence
+            .as_ref()
+            .expect("NY Wiffle sequence")
+            .beats
+            .iter()
+            .map(|beat| beat.route.clone().expect("single route"))
+            .collect();
+        assert_eq!(sf_routes.len(), 2);
+        assert_eq!(
+            sf_routes, ny_routes,
+            "Both seats must replay identical routes across multi-box equal singles"
+        );
+        assert_ne!(
+            sf_routes[0], sf_routes[1],
+            "Successive equal single boxes must produce distinct trajectories"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            save_after_commit,
+            "Single route sampling must never modify authoritative save or card RNG"
+        );
+
+        // Now verify cross-commit history parity: splitting a sequence of resolutions
+        // across separate commits (as happens after Skip or mid-game reopen) must yield
+        // the exact same routes as planning the sequence from the beginning.
+        let wiffle = make_runner("FA-096", 1, RunnerSpeed::Slow);
+        let mk_single = |occ: u32, box_num: u8| PlayResolution {
+            occurrence: occ,
+            seat: Seat::NewYork,
+            kind: ResolutionKind::Hit {
+                threat: Threat {
+                    target: HitBox {
+                        card: wiffle.card,
+                        number: box_num,
+                    },
+                    hit: Hit::Single,
+                    batter: wiffle,
+                },
+            },
+            advances: vec![RunnerAdvance {
+                runner: wiffle,
+                from_base: None,
+                to_base: Some(1),
+            }],
+            removed: [None; 3],
+            runs: 0,
+            diamonds: [Diamond::default(); 2],
+        };
+        let mut walk = mk_single(2, 1);
+        walk.kind = ResolutionKind::ImmediateHit {
+            card: wiffle.card,
+            hit: Hit::Walk,
+            clutch: false,
+        };
+        let history = vec![mk_single(1, 1), walk, mk_single(3, 2), mk_single(4, 3)];
+
+        let continuous = plan_beats_with_previous(2, [Diamond::default(); 2], &history, None);
+        // Simulate a seat that reopened at index 2 (after occurrence 1 + walk) and now plans [2..].
+        let prior = previous_route_from_history(2, &history[..2]);
+        assert!(
+            prior.is_some(),
+            "Walk between singles must preserve the prior batted-ball route for repeat avoidance"
+        );
+        let resumed = plan_beats_with_previous(2, [Diamond::default(); 2], &history[2..], prior);
+
+        assert_eq!(resumed.len(), 2);
+        assert_eq!(
+            resumed[0].route, continuous[2].route,
+            "Reopened/skipped seat must plan the exact same route as a continuous viewer"
+        );
+        assert_eq!(resumed[1].route, continuous[3].route);
+        assert_ne!(continuous[0].route, continuous[2].route);
+        assert_ne!(continuous[2].route, continuous[3].route);
     }
 }
