@@ -223,79 +223,80 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// One manager-seat process and its session. Not the rules library's `Seat`, the
-/// team a manager plays.
-pub struct ManagerSeat {
+struct SeatInfo {
     name: String,
     log: PathBuf,
     transcript: Transcript,
     timeout: Duration,
-    session: Session,
 }
 
-fn stopped(name: &str, log: &Path) -> anyhow::Error {
-    anyhow!(
-        "{name} manager seat stopped responding. See {}",
-        log.display()
-    )
-}
+impl SeatInfo {
+    fn message(&self, detail: impl std::fmt::Display) -> String {
+        format!(
+            "{} manager seat {detail}. See {}",
+            self.name,
+            self.log.display()
+        )
+    }
 
-fn not_json(name: &str, log: &Path, line: &str, error: serde_json::Error) -> anyhow::Error {
-    anyhow::Error::new(error).context(format!(
-        "{name} manager seat wrote {line:?}. See {}",
-        log.display()
-    ))
-}
+    fn stopped(&self) -> anyhow::Error {
+        anyhow!(self.message("stopped responding"))
+    }
 
-fn wait_check<'a>(
-    name: &'a str,
-    log: &'a Path,
-    timeout: Duration,
-) -> impl FnMut() -> Result<()> + 'a {
-    let deadline = Instant::now() + timeout;
-    move || {
-        check_interrupt()?;
-        if Instant::now() >= deadline {
-            return Err(stopped(name, log));
+    fn not_json(&self, line: &str, error: serde_json::Error) -> anyhow::Error {
+        anyhow::Error::new(error).context(self.message(format_args!("wrote {line:?}")))
+    }
+
+    fn deadline<'a>(
+        &'a self,
+        timeout: Duration,
+        on_timeout: impl Fn(&Self) -> anyhow::Error + 'a,
+    ) -> impl FnMut() -> Result<()> + 'a {
+        let limit = Instant::now() + timeout;
+        move || {
+            check_interrupt()?;
+            ensure!(Instant::now() < limit, on_timeout(self));
+            Ok(())
+        }
+    }
+
+    fn record_and_check(
+        &self,
+        request: Option<&str>,
+        line: &str,
+        reply: &Value,
+        expected: Status,
+    ) -> Result<()> {
+        self.transcript.record(&self.name, request, line)?;
+        let received = reply["status"].as_str().unwrap_or("nothing");
+        if reply["ok"] != true || received != expected.name() {
+            return Err(Refusal(format!(
+                "{} manager seat expected {expected}, received {received}. {} See {} and {}",
+                self.name,
+                reply["error"].as_str().unwrap_or(""),
+                self.log.display(),
+                self.transcript.path().display()
+            ))
+            .into());
         }
         Ok(())
     }
-}
 
-fn record_reply(
-    transcript: &Transcript,
-    name: &str,
-    log: &Path,
-    request: Option<&str>,
-    status: Status,
-    line: &str,
-    reply: Value,
-) -> Result<Value> {
-    transcript.record(name, request, line)?;
-    let received = reply["status"].as_str().unwrap_or("nothing");
-    if reply["ok"] != true || received != status.name() {
-        return Err(Refusal(format!(
-            "{name} manager seat expected {status}, received {received}. {} See {} and {}",
-            reply["error"].as_str().unwrap_or(""),
-            log.display(),
-            transcript.path().display()
-        ))
-        .into());
+    fn unrecognised(&self, request: Option<&str>, line: &str, expected: Status) -> anyhow::Error {
+        match serde_json::from_str(line) {
+            Ok(reply) => self
+                .record_and_check(request, line, &reply, expected)
+                .expect_err("unrecognised reply cannot match expected status"),
+            Err(error) => self.not_json(line, error),
+        }
     }
-    Ok(reply)
 }
 
-fn record_unrecognised(
-    transcript: &Transcript,
-    name: &str,
-    log: &Path,
-    request: Option<&str>,
-    status: Status,
-    line: &str,
-) -> Result<Value> {
-    let reply: Value =
-        serde_json::from_str(line).map_err(|error| not_json(name, log, line, error))?;
-    record_reply(transcript, name, log, request, status, line, reply)
+/// One manager-seat process and its session. Not the rules library's `Seat`, the
+/// team a manager plays.
+pub struct ManagerSeat {
+    info: SeatInfo,
+    session: Session,
 }
 
 impl ManagerSeat {
@@ -304,7 +305,8 @@ impl ManagerSeat {
         Self::open_with_timeout(command, name, log, transcript, ANSWER)
     }
 
-    /// [`open`](Self::open) with an explicit per-answer timeout.
+    /// Like [`open`](Self::open), setting the per-reply timeout for deterministic timeout
+    /// testing while `open` uses the 120s default.
     pub fn open_with_timeout(
         command: Command,
         name: &str,
@@ -312,113 +314,69 @@ impl ManagerSeat {
         transcript: &Transcript,
         timeout: Duration,
     ) -> Result<Self> {
+        let info = SeatInfo {
+            name: name.to_owned(),
+            log: log.to_owned(),
+            transcript: transcript.clone(),
+            timeout,
+        };
         let stderr =
             File::create(log).with_context(|| format!("Cannot write {}", log.display()))?;
-        let session = timed(
-            &format!("{name} manager seat readiness. See {}", log.display()),
-            || match Session::open(command, stderr, wait_check(name, log, timeout)) {
+        let session = timed(&info.message("readiness"), || {
+            match Session::open(command, stderr, info.deadline(timeout, SeatInfo::stopped)) {
                 Ok(session) => {
                     let ready = session.ready();
-                    record_reply(
-                        transcript,
-                        name,
-                        log,
-                        None,
-                        Status::Ready,
-                        &ready.line,
-                        ready.response.clone(),
-                    )?;
+                    info.record_and_check(None, &ready.line, &ready.response, Status::Ready)?;
                     Ok(session)
                 }
                 Err(OpenError::Spawn(error)) => {
                     Err(error).with_context(|| format!("Cannot start the {name} manager seat"))
                 }
                 Err(OpenError::Stopped(error)) => Err(error),
-                Err(OpenError::Unreadable(_) | OpenError::Exited(_)) => Err(stopped(name, log)),
-                Err(OpenError::NotJson { line, error }) => Err(not_json(name, log, &line, error)),
+                Err(OpenError::Unreadable(_) | OpenError::Exited(_)) => Err(info.stopped()),
+                Err(OpenError::NotJson { line, error }) => Err(info.not_json(&line, error)),
                 Err(OpenError::Unrecognised { line }) => {
-                    record_unrecognised(transcript, name, log, None, Status::Ready, &line)?;
-                    unreachable!("unrecognised start line cannot match ready")
+                    Err(info.unrecognised(None, &line, Status::Ready))
                 }
-                Err(OpenError::Refused(answer) | OpenError::Unexpected(answer)) => {
-                    record_reply(
-                        transcript,
-                        name,
-                        log,
-                        None,
-                        Status::Ready,
-                        &answer.line,
-                        answer.response,
-                    )?;
-                    unreachable!("refused or unexpected start line cannot match ready")
-                }
-                Err(error) => Err(anyhow::Error::new(error)),
-            },
-        )?;
-        Ok(Self {
-            name: name.to_owned(),
-            log: log.to_owned(),
-            transcript: transcript.clone(),
-            timeout,
-            session,
-        })
+                Err(OpenError::Refused(answer) | OpenError::Unexpected(answer)) => Err(info
+                    .record_and_check(None, &answer.line, &answer.response, Status::Ready)
+                    .expect_err("refused or unexpected start line cannot match ready")),
+                Err(error) => Err(error.into()),
+            }
+        })?;
+        Ok(Self { info, session })
     }
 
     /// Send `request` and require a reply with `status`.
     pub fn request(&mut self, request: &Request, status: Status) -> Result<Value> {
         let line = request.to_string();
-        let check = wait_check(&self.name, &self.log, self.timeout);
+        let check = self.info.deadline(self.info.timeout, SeatInfo::stopped);
         match self.session.request_line(&line, check) {
-            Ok(Reply::Answer(answer)) => record_reply(
-                &self.transcript,
-                &self.name,
-                &self.log,
-                Some(&line),
-                status,
-                &answer.line,
-                answer.response,
-            ),
-            Ok(Reply::Ended(_)) | Err(RequestError::Unreadable(_)) => {
-                Err(stopped(&self.name, &self.log))
+            Ok(Reply::Answer(answer)) => {
+                self.info
+                    .record_and_check(Some(&line), &answer.line, &answer.response, status)?;
+                Ok(answer.response)
             }
+            Ok(Reply::Ended(_)) | Err(RequestError::Unreadable(_)) => Err(self.info.stopped()),
             Err(RequestError::Stopped(error)) => Err(error),
-            Err(RequestError::NotJson { line, error }) => {
-                Err(not_json(&self.name, &self.log, &line, error))
+            Err(RequestError::NotJson { line, error }) => Err(self.info.not_json(&line, error)),
+            Err(RequestError::Unrecognised { line: reply, .. }) => {
+                Err(self.info.unrecognised(Some(&line), &reply, status))
             }
-            Err(RequestError::Unrecognised {
-                line: reply_line, ..
-            }) => record_unrecognised(
-                &self.transcript,
-                &self.name,
-                &self.log,
-                Some(&line),
-                status,
-                &reply_line,
-            ),
         }
     }
 
     /// End the session: `quit` → `bye`, then a zero exit status within five seconds.
     pub fn quit(mut self) -> Result<()> {
         self.request(&Request::Quit {}, Status::Bye)?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let failed = || {
-            anyhow!(
-                "{} manager seat failed at exit. See {}",
-                self.name,
-                self.log.display()
-            )
-        };
-        match self.session.wait_exit(|| {
-            check_interrupt()?;
-            if Instant::now() >= deadline {
-                return Err(failed());
-            }
-            Ok(())
-        }) {
+        let failed = |info: &SeatInfo| anyhow!(info.message("failed at exit"));
+        match self
+            .session
+            .wait_exit(self.info.deadline(Duration::from_secs(5), failed))
+        {
             Ok(status) if status.success() => Ok(()),
             Err(WaitError::Stopped(error)) => Err(error),
-            Ok(_) | Err(_) => Err(failed()),
+            Ok(_) | Err(_) => Err(failed(&self.info)),
         }
     }
 
@@ -439,7 +397,7 @@ impl ManagerSeat {
         let Some(control) = control.filter(|control| truthy(&control["on_screen"])) else {
             bail!(
                 "{} cannot reach {} {}",
-                self.name,
+                self.info.name,
                 target.member(),
                 target.name()
             );
@@ -482,19 +440,15 @@ impl ManagerSeat {
     pub fn refusal(&mut self, revision: u64, choice: &str) -> Result<String> {
         match self.press(revision, Target::Choice(choice)) {
             Ok(_) => bail!("The manager incorrectly activated {choice}."),
-            Err(error) => match error.downcast::<Refusal>() {
-                Ok(Refusal(text)) => Ok(text),
-                Err(error) => Err(error),
-            },
+            Err(error) => error.downcast::<Refusal>().map(|Refusal(text)| text),
         }
     }
 
     /// Rest the seat's pointer on `component` at `revision`: Python's `point` request.
     pub fn point(&mut self, revision: u64, component: &str) -> Result<Value> {
-        let component = Some(component.to_owned());
         let request = Request::Point {
             revision,
-            component,
+            component: Some(component.to_owned()),
             choice: None,
         };
         self.request(&request, Status::Pointed)
