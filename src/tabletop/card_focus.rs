@@ -7,7 +7,11 @@ use super::{
 use baseball_highlights_unfolded::{Card, HitBox, Observation, Seat};
 use bevy::{
     input::keyboard::{Key, KeyboardFocusLost, KeyboardInput},
-    picking::{hover::Hovered, prelude::Pickable},
+    picking::{
+        hover::{HoverMap, Hovered},
+        pointer::PointerId,
+        prelude::Pickable,
+    },
     prelude::*,
     window::PrimaryWindow,
 };
@@ -52,6 +56,7 @@ pub(super) enum Source {
     Finish,
     FieldControl(u8),
     Contribution(u8, Card),
+    RunnerPin(Seat, u8, Card),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +92,9 @@ impl Target {
                     Seat::NewYork => 1,
                 };
                 (1, 10 + side * 4 + hit_box.number)
+            }
+            Source::RunnerPin(seat, base, _) => {
+                (1, 30 + base * 2 + u8::from(seat == Seat::NewYork))
             }
             Source::GloveBox(hit_box) => (2, hit_box.number),
             Source::Finish | Source::UseGlove => (3, 0),
@@ -184,11 +192,16 @@ const fn key(name: &'static str, code: KeyCode, logical: Key, commits: bool) -> 
 fn move_focus(
     interaction: &mut Interaction,
     controls: &Query<(&Region, &Hovered, Option<&controls::Control>)>,
+    shows_stadium: bool,
     reverse: bool,
 ) {
     let mut order: Vec<_> = controls
         .iter()
-        .filter_map(|(region, _, control)| control.is_some().then_some(*region))
+        .filter_map(|(region, _, control)| {
+            (control.is_some()
+                && (shows_stadium || !matches!(region.target.source, Source::RunnerPin(..))))
+            .then_some(*region)
+        })
         .collect();
     order.sort_by_key(|region| (region.target.order(), region.part));
     if reverse {
@@ -202,6 +215,38 @@ fn move_focus(
     interaction.keyboard = true;
 }
 
+fn hovered_runner_pin(
+    hover_map: Option<&HoverMap>,
+    parents: &Query<&ChildOf>,
+    regions: &Query<(&Region, &Hovered, Option<&controls::Control>)>,
+    revision: u64,
+) -> Option<Region> {
+    if let Some(region) = regions.iter().find_map(|(region, hovered, _)| {
+        (matches!(region.target.source, Source::RunnerPin(..))
+            && region.target.revision == revision
+            && hovered.get())
+        .then_some(*region)
+    }) {
+        return Some(region);
+    }
+    let hits = hover_map?.get(&PointerId::Mouse)?;
+    let mut ordered: Vec<_> = hits.iter().collect();
+    ordered.sort_by(|(_, a), (_, b)| a.depth.total_cmp(&b.depth));
+    for (&entity, _) in ordered {
+        let mut cursor = Some(entity);
+        while let Some(node) = cursor {
+            if let Ok((region, _, _)) = regions.get(node)
+                && matches!(region.target.source, Source::RunnerPin(..))
+                && region.target.revision == revision
+            {
+                return Some(*region);
+            }
+            cursor = parents.get(node).ok().map(ChildOf::parent);
+        }
+    }
+    None
+}
+
 pub(super) fn interact(
     session: ResMut<Session>,
     mut ui: ResMut<Interface>,
@@ -211,6 +256,9 @@ pub(super) fn interact(
     mut shifts: Local<[bool; 2]>,
     mut keys: MessageReader<KeyboardInput>,
     mut focus_lost: MessageReader<KeyboardFocusLost>,
+    hover_map: Option<Res<HoverMap>>,
+    parents: Query<&ChildOf>,
+    ui_nodes: Query<(), With<Node>>,
     layout: Query<
         Option<&field::Layout>,
         Or<(
@@ -227,6 +275,9 @@ pub(super) fn interact(
     let opening_desk = board
         .as_ref()
         .is_ok_and(|field| field.is_some_and(|layout| layout.opening));
+    let shows_stadium = board
+        .as_ref()
+        .is_ok_and(|field| field.is_some_and(|layout| layout.shows_stadium(&ui)));
     let active = board.is_ok() && (opening_desk || ui.selection.is_none());
     let revision = session.game.revision();
     let shown_revision = active.then_some(revision);
@@ -237,6 +288,13 @@ pub(super) fn interact(
             revision: shown_revision,
             ..default()
         };
+    }
+    if let Some(focus) = interaction.focus
+        && matches!(focus.target.source, Source::RunnerPin(..))
+        && (!shows_stadium || !regions.iter().any(|(region, _, _)| *region == focus))
+    {
+        interaction.focus = None;
+        interaction.hover.dismiss();
     }
     if !focus_lost.is_empty() {
         focus_lost.clear();
@@ -249,10 +307,15 @@ pub(super) fn interact(
         interaction.pointer_ready = true;
         interaction.keyboard = false;
     }
-    let pointed = regions
+    let over_ui = hover_map
+        .as_deref()
+        .and_then(|map| map.get(&PointerId::Mouse))
+        .is_some_and(|hits| hits.keys().any(|entity| ui_nodes.contains(*entity)));
+    let pointed_ui = regions
         .iter()
         .filter(|(region, hovered, _)| {
-            region.target.revision == revision
+            !matches!(region.target.source, Source::RunnerPin(..))
+                && region.target.revision == revision
                 && hovered.get()
                 && cursor.is_some()
                 && interaction.pointer_ready
@@ -260,7 +323,15 @@ pub(super) fn interact(
         })
         .max_by_key(|(region, _, _)| region.part != Part::Gap)
         .map(|(region, _, _)| *region);
-    let clicked = interaction.clicked.take();
+    let pointed = pointed_ui.or_else(|| {
+        (shows_stadium && !over_ui && cursor.is_some() && interaction.pointer_ready)
+            .then(|| hovered_runner_pin(hover_map.as_deref(), &parents, &regions, revision))
+            .flatten()
+    });
+    let clicked = interaction
+        .clicked
+        .take()
+        .filter(|region| shows_stadium || !matches!(region.target.source, Source::RunnerPin(..)));
     if let Some(region) = clicked {
         interaction.focus = Some(region);
         interaction.pointer_ready = true;
@@ -280,7 +351,7 @@ pub(super) fn interact(
         match event.key_code {
             KeyCode::Tab => {
                 let reverse = event.logical_key == Key::NavigatePrevious || shifts.contains(&true);
-                move_focus(&mut interaction, &regions, reverse);
+                move_focus(&mut interaction, &regions, shows_stadium, reverse);
             }
             KeyCode::Escape => {
                 // Escape closes visible help first, as on the hand; with

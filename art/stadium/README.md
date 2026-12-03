@@ -8,11 +8,22 @@ The blockout follows the [approved measured plan](https://github.com/joeloverbec
 
 ## Export from Blender
 
-Run this from the repository root with Blender 5.3.0. The command writes the GLB the game embeds. The export contains the meshes and materials in the GLB buffer.
+Run these from the repository root with Blender 5.3.0. The commands write the GLBs the game embeds. Each export contains the meshes and materials in the GLB buffer.
 
 ```sh
 blender --background --factory-startup art/stadium/harbor-arcade.blend \
   --python-expr 'import bpy, pathlib; bpy.ops.export_scene.gltf(filepath=str(pathlib.Path("assets/stadium/harbor-arcade.glb").resolve()), export_format="GLB", export_yup=True, export_extras=True)'
+```
+
+### Turned runner pins
+
+[Editable Blender source](turned-pin.blend) · [Game GLB](../../assets/stadium/turned-pin.glb)
+
+`turned-pin.blend` holds four scenes in meters with each foot pivot at the origin (`Z = 0` in Blender, `Y = 0` in Bevy): `01_Slow` (`#E9E8E1` white, 1 pip), `02_Average` (`#0B8DB7` cyan-blue, 2 pips), `03_Fast` (`#C8212C` red, 3 pips), and `04_OpponentRim` (two-tone gold and dark-charcoal outer ownership collar legible against the white base). Pip clusters repeat every 90° around the lower foot (`-Y` faces home plate) so speed reads across the front-sector orbit.
+
+```sh
+blender --background --factory-startup art/stadium/turned-pin.blend \
+  --python-expr 'import bpy, pathlib; bpy.ops.export_scene.gltf(filepath=str(pathlib.Path("assets/stadium/turned-pin.glb").resolve()), export_format="GLB", export_yup=True, export_extras=True, use_active_scene=False)'
 ```
 
 ## Verification

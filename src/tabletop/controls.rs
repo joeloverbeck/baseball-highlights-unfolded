@@ -1,5 +1,6 @@
 use super::{
-    Prints, Session, between_games, card_focus, field, market, market_transfer, revenue, shelves,
+    Prints, Session, between_games, card_focus, field, market, market_transfer, pins, revenue,
+    shelves, stage,
 };
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
@@ -106,19 +107,35 @@ pub(super) struct Control {
 }
 
 impl Control {
-    pub(super) fn disc(name: SeatName, label: String, input: Input) -> Self {
+    pub(super) fn new(name: SeatName, label: String, input: Input, color: Color) -> Self {
         Self {
             name,
             label,
             input,
-            color: Color::NONE,
+            color,
         }
+    }
+
+    pub(super) fn disc(name: SeatName, label: String, input: Input) -> Self {
+        Self::new(name, label, input, Color::NONE)
     }
 
     #[cfg(test)]
     pub(super) fn name(&self) -> &SeatName {
         &self.name
     }
+
+    #[cfg(test)]
+    pub(super) fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+pub(super) fn accessible_button(label: &str) -> AccessibilityNode {
+    let mut accessible = AccessibleNode::new(Role::Button);
+    accessible.set_label(label);
+    accessible.add_action(AccessibleAction::Click);
+    AccessibilityNode::from(accessible)
 }
 
 #[derive(Component, Clone)]
@@ -584,6 +601,47 @@ fn viewport(world: &mut World) -> Option<Vec2> {
         .map(|window| Vec2::new(window.width(), window.height()))
 }
 
+fn control_target(
+    world: &mut World,
+    entity: Entity,
+    viewport: Option<Vec2>,
+) -> Option<seat::UiTarget> {
+    if let Some(target) = seat::ui_target(world, entity, viewport) {
+        return Some(target);
+    }
+    if let Some((position, on_screen)) = shelves::disc_target(world, entity, viewport) {
+        return Some(seat::UiTarget {
+            position,
+            on_screen,
+        });
+    }
+    world.get::<pins::RunnerPin>(entity)?;
+    let shows_stadium = {
+        let has_field = world.resource::<Session>().game.has_field();
+        let layout = world.query::<&field::Layout>().iter(world).next().copied();
+        let ui = world.resource::<Interface>();
+        has_field && layout.is_some_and(|layout| layout.shows_stadium(ui))
+    };
+    if !shows_stadium {
+        return None;
+    }
+    let translation = world.get::<Transform>(entity)?.translation;
+    let (camera, camera_tf) = world
+        .query_filtered::<(&Camera, &GlobalTransform), With<stage::StageCamera>>()
+        .iter(world)
+        .next()?;
+    let position = camera
+        .world_to_viewport(camera_tf, translation + Vec3::Y * pins::PICK_AIM_HEIGHT)
+        .ok()?;
+    let on_screen = camera
+        .logical_viewport_rect()
+        .is_some_and(|rect| rect.contains(position));
+    Some(seat::UiTarget {
+        position,
+        on_screen,
+    })
+}
+
 impl seat::Game for AgentTable {
     fn observe(&self, world: &mut World) -> Observed {
         let (view, refreshed) = {
@@ -615,6 +673,7 @@ impl seat::Game for AgentTable {
             };
         let on_deck_inspection = field::opening::on_deck_inspection(&view, selection);
         let revenue_inspection = revenue::inspection(&view, interaction.visible());
+        let runner_inspection = pins::reading(&view, interaction.visible());
         let focus = interaction.focus();
         let cards_in_motion = world.resource::<market_transfer::Playback>().moving();
         let observation = serde_json::to_value(&view).expect("public observation serializes");
@@ -652,17 +711,13 @@ impl seat::Game for AgentTable {
         let controls: Vec<_> = all_controls
             .into_iter()
             .filter_map(|(entity, control)| {
-                let (position, on_screen) = seat::ui_target(world, entity, viewport)
-                    .map(|target| (target.position, target.on_screen))
-                    .or_else(|| shelves::disc_target(world, entity, viewport))?;
+                let target = control_target(world, entity, viewport)?;
                 let (component, choice) = match control.name {
                     SeatName::Component(name) => (Some(name), None),
                     SeatName::Choice(name) => (None, Some(name)),
                 };
-                Some(
-                    json!({"component": component, "choice": choice, "label": control.label,
-                "position": [position.x, position.y], "on_screen": on_screen }),
-                )
+                Some(json!({"component": component, "choice": choice, "label": control.label,
+                    "position": [target.position.x, target.position.y], "on_screen": target.on_screen }))
             })
             .collect();
         Observed {
@@ -678,6 +733,7 @@ impl seat::Game for AgentTable {
                 "visitor_save_inspection": visitor_save_inspection,
                 "cleanup_inspection": cleanup_inspection,
                 "revenue_inspection": revenue_inspection,
+                "runner_inspection": runner_inspection,
                 "round_history": round_history,
                 "refresh_error": refresh_error,
                 "dugout_inspection": dugout_inspection,
@@ -698,12 +754,10 @@ impl seat::Game for AgentTable {
             .find(|(_, control)| control.name == *name)
             .ok_or("The named control is unavailable.")?
             .0;
-        let (position, _) = seat::ui_target(world, entity, viewport)
-            .map(|target| (target.position, target.on_screen))
-            .or_else(|| shelves::disc_target(world, entity, viewport))
-            .filter(|&(_, on_screen)| on_screen)
+        let target = control_target(world, entity, viewport)
+            .filter(|target| target.on_screen)
             .ok_or("The control is outside the table view.")?;
-        Ok(vec![position])
+        Ok(vec![target.position])
     }
 
     fn identify(&self, world: &mut World, entity: Entity) -> Hit {
@@ -781,16 +835,22 @@ impl seat::Game for AgentTable {
         {
             return Admission::Refused(error.clone());
         }
+        if let Some(pins::Pins::Failed(error)) = world.get_resource::<pins::Pins>() {
+            return Admission::Refused(error.clone());
+        }
         if let Some(shelves::Shelves::Failed(error)) = world.get_resource::<shelves::Shelves>() {
             return Admission::Refused(error.clone());
         }
         match (
             world.get_resource::<super::harbor::Park>(),
+            world.get_resource::<pins::Pins>(),
             world.get_resource::<shelves::Shelves>(),
         ) {
-            (Some(super::harbor::Park::Ready(_)), Some(shelves::Shelves::Ready(_))) => {
-                Admission::Admitted
-            }
+            (
+                Some(super::harbor::Park::Ready(_)),
+                Some(pins::Pins::Ready(_)),
+                Some(shelves::Shelves::Ready(_)),
+            ) => Admission::Admitted,
             _ => Admission::Checking,
         }
     }

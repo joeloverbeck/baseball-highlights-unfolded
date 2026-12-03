@@ -6,6 +6,7 @@ mod field;
 mod harbor;
 mod market;
 mod market_transfer;
+mod pins;
 mod revenue;
 mod shelves;
 mod shuffle;
@@ -108,12 +109,17 @@ impl Prints {
     }
 }
 
-fn assets_ready(park: Res<harbor::Park>, shelves: Option<Res<shelves::Shelves>>) -> bool {
-    harbor::ready(park) && shelves::ready(shelves)
+fn assets_ready(
+    park: Res<harbor::Park>,
+    pins: Option<Res<pins::Pins>>,
+    shelves: Option<Res<shelves::Shelves>>,
+) -> bool {
+    harbor::ready(park) && pins::ready(pins) && shelves::ready(shelves)
 }
 
 fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
     harbor::load(app);
+    pins::load(app);
     shelves::load(app);
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
     let mut texture =
@@ -131,7 +137,7 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
             .map(|(id, image)| (id, texture(image)))
             .collect(),
     };
-    app.add_plugins(LabelAnchorPlugin)
+    app.add_plugins((MeshPickingPlugin, LabelAnchorPlugin))
         .insert_resource(prints)
         .insert_resource(Session { game, seat })
         .init_resource::<controls::Interface>()
@@ -148,6 +154,7 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
         .add_systems(
             Update,
             (
+                stage::ignore_backdrop_picking,
                 controls::draw,
                 stage::draw,
                 shelves::sync_hover,
@@ -158,6 +165,7 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
                 market_transfer::animate,
                 field::hand::present,
                 field::glove::present,
+                pins::present_ticket,
                 shelves::present,
                 controls::hover,
             )
@@ -166,7 +174,13 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
         )
         .add_systems(
             PostUpdate,
-            stage::viewport.before(bevy::camera::CameraUpdateSystems),
+            (
+                stage::viewport.before(bevy::camera::CameraUpdateSystems),
+                pins::place_ticket
+                    .after(TransformSystems::Propagate)
+                    .after(bevy::camera::CameraUpdateSystems)
+                    .before(bevy::ui::UiSystems::Layout),
+            ),
         );
 }
 
@@ -206,7 +220,14 @@ pub fn run(game: Game, seat: Seat, art: Art) -> Result<(), String> {
     app.insert_resource(shuffle::Playback::new(&game, seat));
     install(&mut app, game, seat, art);
     app.add_systems(Startup, shuffle::setup);
-    app.add_systems(Last, (harbor::report_failure, shelves::report_failure));
+    app.add_systems(
+        Last,
+        (
+            harbor::report_failure,
+            pins::report_failure,
+            shelves::report_failure,
+        ),
+    );
     app.add_systems(
         Update,
         (

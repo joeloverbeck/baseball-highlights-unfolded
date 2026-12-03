@@ -860,10 +860,23 @@ impl Branch<'_> {
         let ny = self.window(evidence, &save, "ny", size, "resolved")?;
         let observer = capture(&ny, "ny-resolved.png", RESOLVED[target.index()])?;
         let stadium = stadium::geometry(size).park;
+        // Canceling box 2 leaves NY's runner on first, wearing the seat-relative
+        // opponent rim only from SF's seat (#81); canceling box 1 leaves empty bases.
+        let expected_same = if target == HitBox(1) {
+            stadium
+        } else {
+            study(size, PARK)
+        };
         ensure!(
-            same_within(&resolved, &observer, stadium),
+            same_within(&resolved, &observer, expected_same),
             "NY saw a different rendered stadium after the commitment"
         );
+        if target == HitBox(2) {
+            ensure!(
+                !same_within(&resolved, &observer, stadium),
+                "SF must see the seat-relative opponent rim on NY's first-base runner"
+            );
+        }
         ensure!(
             saved()? == committed,
             "Reopening the observing seat changed the save"
