@@ -114,6 +114,11 @@ impl Control {
             color: Color::NONE,
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn name(&self) -> &SeatName {
+        &self.name
+    }
 }
 
 #[derive(Component, Clone)]
@@ -494,6 +499,8 @@ pub fn draw(
     session: Res<Session>,
     ui: Res<Interface>,
     prints: Res<Prints>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    mut glove_textures: Local<field::glove::Textures>,
     existing: Query<Entity, With<Board>>,
     window: Single<&Window, With<PrimaryWindow>>,
     shuffle: Option<Res<super::shuffle::Playback>>,
@@ -518,6 +525,8 @@ pub fn draw(
             &view,
             position,
             &prints,
+            images.as_deref_mut(),
+            &mut glove_textures,
             &ui,
             shuffle,
         );
@@ -640,15 +649,22 @@ impl seat::Game for AgentTable {
                 }
             }
         }
-        let controls: Vec<_> = all_controls.into_iter().filter_map(|(entity, control)| {
-            let target = seat::ui_target(world, entity, viewport)?;
-            let (component, choice) = match control.name {
-                SeatName::Component(name) => (Some(name), None),
-                SeatName::Choice(name) => (None, Some(name)),
-            };
-            Some(json!({"component": component, "choice": choice, "label": control.label,
-                "position": [target.position.x, target.position.y], "on_screen": target.on_screen }))
-        }).collect();
+        let controls: Vec<_> = all_controls
+            .into_iter()
+            .filter_map(|(entity, control)| {
+                let (position, on_screen) = seat::ui_target(world, entity, viewport)
+                    .map(|target| (target.position, target.on_screen))
+                    .or_else(|| shelves::disc_target(world, entity, viewport))?;
+                let (component, choice) = match control.name {
+                    SeatName::Component(name) => (Some(name), None),
+                    SeatName::Choice(name) => (None, Some(name)),
+                };
+                Some(
+                    json!({"component": component, "choice": choice, "label": control.label,
+                "position": [position.x, position.y], "on_screen": on_screen }),
+                )
+            })
+            .collect();
         Observed {
             observation,
             table: json!({
@@ -682,10 +698,12 @@ impl seat::Game for AgentTable {
             .find(|(_, control)| control.name == *name)
             .ok_or("The named control is unavailable.")?
             .0;
-        let target = seat::ui_target(world, entity, viewport)
-            .filter(|target| target.on_screen)
+        let (position, _) = seat::ui_target(world, entity, viewport)
+            .map(|target| (target.position, target.on_screen))
+            .or_else(|| shelves::disc_target(world, entity, viewport))
+            .filter(|&(_, on_screen)| on_screen)
             .ok_or("The control is outside the table view.")?;
-        Ok(vec![target.position])
+        Ok(vec![position])
     }
 
     fn identify(&self, world: &mut World, entity: Entity) -> Hit {

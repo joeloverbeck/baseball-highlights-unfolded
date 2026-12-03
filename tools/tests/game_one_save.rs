@@ -15,9 +15,10 @@ use common::{SCOREBOOK_POINTS, desk, expect, fill, noise, paint_scorebook, verdi
 use image::{Rgb, RgbImage};
 use std::fs;
 
-/// Both Save targets with their actions at Python's `action_y=736`, client row 470.
+/// Both Save targets with the unified single Use Glove button at `action_y=723`,
+/// client row 463.
 fn targets() -> RgbImage {
-    common::targets(470)
+    common::targets(463)
 }
 
 #[test]
@@ -27,7 +28,7 @@ fn the_pending_save_waits_for_no_choices_and_a_runner_on_first() {
     expect("game_one.save_pending", &pending, "accept", None);
     expect("game_one.save_pending", &desk(), "reject", Some("ready"));
     let mut offered = pending.clone();
-    offered.put_pixel(641, 262, PAPER);
+    offered.put_pixel(709, 259, PAPER);
     expect("game_one.save_pending", &offered, "reject", Some("ready"));
     let mut bare = pending;
     fill(&mut bare, (22, 143), (604, 483), BOARD);
@@ -58,8 +59,8 @@ fn the_save_sources_wait_for_the_painted_back_and_on_deck_help() {
 fn save_targets_read_their_actions_at_the_saves_row() {
     expect("game_one.save_glove_pending", &targets(), "accept", None);
     let mut selected = targets();
-    selected.put_pixel(957, 252, GOLD);
-    selected.put_pixel(862, 470, GOLD);
+    selected.put_pixel(971, 252, GOLD);
+    selected.put_pixel(889, 463, GOLD);
     expect("game_one.save_glove_selected", &selected, "accept", None);
     expect(
         "game_one.save_glove_pending",
@@ -73,15 +74,13 @@ fn save_targets_read_their_actions_at_the_saves_row() {
         "reject",
         Some("ready"),
     );
-    // The Glove route's own row, 648, is not the Save's.
-    let mut glove_row = targets();
-    for x in [641, 862] {
-        glove_row.put_pixel(x, 470, BOARD);
-        glove_row.put_pixel(x, 421, PANEL);
-    }
+    // Moving the action off row 723 fails the check.
+    let mut wrong_row = targets();
+    wrong_row.put_pixel(889, 463, BOARD);
+    wrong_row.put_pixel(889, 421, PANEL);
     expect(
         "game_one.save_glove_pending",
-        &glove_row,
+        &wrong_row,
         "reject",
         Some("ready"),
     );
@@ -110,8 +109,8 @@ fn the_save_glove_desk_is_not_the_final_scorebook() {
     pending.put_pixel(x, y, PAPER);
     expect("game_one.save_final", &pending, "reject", Some("ready"));
     let mut selected = pending;
-    selected.put_pixel(957, 252, GOLD);
-    selected.put_pixel(862, 470, GOLD);
+    selected.put_pixel(971, 252, GOLD);
+    selected.put_pixel(889, 463, GOLD);
     expect("game_one.save_final", &selected, "reject", Some("ready"));
 }
 
@@ -297,41 +296,41 @@ fn a_regulation_hand_needs_its_faces_the_park_and_the_board_below() {
     assert_eq!(regulation_hand(&image, 3), Some("harbor"));
 }
 
-/// Python's `check_save_projections` at 1080 × 720: each card's inner edge is read
-/// from (636, 262) and (856, 262) down to row 475 (`action_top` 745), and ink below
-/// it between x 640–838 and 860–1059.
+/// `check_save_projections` at 1080 × 720: each ticket's inner edge is read
+/// from (704, 259) and (889, 259) down to row 448 (`action_top` 697), and ink below
+/// it between x 704–868 and 889–1053.
 #[test]
 fn save_projections_need_each_card_and_no_ink_below_it() {
     let card = || {
         let mut image = RgbImage::from_pixel(1080, 720, BOARD);
-        for x in [636, 856] {
-            fill(&mut image, (x, 262), (x + 1, 400), PAPER);
+        for x in [704, 889] {
+            fill(&mut image, (x, 259), (x + 1, 400), PAPER);
         }
         image
     };
-    let verdict = |image: &RgbImage| verdict(check_save_projections(image, 745.0));
+    let verdict = |image: &RgbImage| verdict(check_save_projections(image, 697.0));
     assert_eq!(verdict(&card()), "ok");
     let mut missing = card();
-    fill(&mut missing, (856, 262), (857, 400), BOARD);
+    fill(&mut missing, (889, 259), (890, 400), BOARD);
     assert_eq!(verdict(&missing), "Missing Glove projection card for box 2");
     let mut spilled = card();
-    spilled.put_pixel(700, 401, Rgb([60, 40, 30]));
+    spilled.put_pixel(750, 401, Rgb([60, 40, 30]));
     assert_eq!(
         verdict(&spilled),
         "Glove projection text spills below box 1"
     );
     let mut close = card();
-    close.put_pixel(700, 400, Rgb([60, 40, 30]));
+    close.put_pixel(750, 400, Rgb([60, 40, 30]));
     assert_eq!(
         verdict(&close),
         "ok",
         "ink beside the card's last row is not below it"
     );
-    // Paper down to row 473 leaves an empty strip; to 474, Pillow's crop refused.
+    // Paper down to row 446 leaves an empty strip; to 447, Pillow's crop refused.
     let mut long = card();
-    fill(&mut long, (636, 400), (637, 474), PAPER);
+    fill(&mut long, (704, 400), (705, 447), PAPER);
     assert_eq!(verdict(&long), "ok");
-    long.put_pixel(636, 474, PAPER);
+    long.put_pixel(704, 447, PAPER);
     assert_eq!(verdict(&long), "Coordinate 'lower' is less than 'upper'");
 }
 

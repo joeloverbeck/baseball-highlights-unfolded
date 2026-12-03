@@ -1,22 +1,26 @@
 //! Paired home-gate threat shelves and Score discs authored in Blender.
 use super::{
+    Session,
     card_focus::{Interaction, Part, Region, Source, Target},
-    controls::{self, CREAM, Control, DARK, INK, Input, Interface},
+    controls::{self, CREAM, Control, DARK, INK, Input, Interface, Selection},
     field,
-    stage::Scene,
+    stage::{Scene, StageCamera},
 };
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
-use baseball_highlights_unfolded::{FieldView, Hit, Observation, Player, Seat, Threat};
+use baseball_highlights_unfolded::{Decision, FieldView, Hit, Observation, Player, Seat, Threat};
 use bevy::{
     a11y::AccessibilityNode,
     asset::{AssetPath, io::embedded::EmbeddedAssetRegistry},
+    camera::RenderTarget,
     gltf::GltfAssetLabel,
     picking::{
+        backend::{HitData, PointerHits},
         hover::{HoverMap, Hovered},
-        pointer::PointerId,
+        pointer::{PointerId, PointerLocation},
         prelude::Pickable,
     },
     prelude::*,
+    window::PrimaryWindow,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -295,12 +299,33 @@ pub(super) fn spawn_shelves(
             pennant.insert(WorldAssetRoot(assets.pennant(shelf.seat)));
         }
 
+        let glove_targets = match &view.decision {
+            Some(Decision::Glove { targets }) => targets.as_slice(),
+            _ => &[],
+        };
         for disc in shelf.discs {
             let region = Region {
                 target: Target::new(view, Source::ThreatDisc(disc.seat, disc.threat.target)),
                 part: Part::Face,
             };
-            let label = disc_accessible_label(disc);
+            let eligible = glove_targets
+                .iter()
+                .find(|preview| preview.target == disc.threat.target);
+            let (label, input) = if let Some(preview) = eligible {
+                (
+                    format!(
+                        "{} - {}",
+                        disc_accessible_label(disc),
+                        field::glove::preview_accessible_label(field, preview),
+                    ),
+                    Input::Inspect(Selection::Glove(Target::new(
+                        view,
+                        Source::GloveBox(disc.threat.target),
+                    ))),
+                )
+            } else {
+                (disc_accessible_label(disc), Input::ReadCard(region))
+            };
             let mut accessible = AccessibleNode::new(Role::Button);
             accessible.set_label(label.as_str());
             accessible.add_action(AccessibleAction::Click);
@@ -317,7 +342,7 @@ pub(super) fn spawn_shelves(
                 region,
                 Hovered::default(),
                 AccessibilityNode::from(accessible),
-                Control::disc(name, label, Input::ReadCard(region)),
+                Control::disc(name, label, input),
             ));
             entity.observe(controls::click);
             if let Some(assets) = assets {
@@ -379,10 +404,114 @@ pub(super) fn sync_hover(
     }
 }
 
-/// Present the 3D gold ring and world-anchored Scorekeeper ticket for the hovered
-/// or keyboard-focused threat disc. Always hidden/despawned when the stadium is covered.
+const DISC_PICK_RADIUS: f32 = 4.0;
+const DISC_PICK_HEIGHT: f32 = 0.65;
+
+fn ray_disc_hit(ray: Ray3d, base: Vec3) -> Option<(f32, Vec3)> {
+    let center = base + Vec3::Y * DISC_PICK_HEIGHT;
+    let oc = ray.origin - center;
+    let dir = *ray.direction;
+    let b = oc.dot(dir);
+    let c = oc.length_squared() - DISC_PICK_RADIUS * DISC_PICK_RADIUS;
+    let discriminant = b * b - c;
+    if discriminant < 0. {
+        return None;
+    }
+    let root = discriminant.sqrt();
+    let t = if -b - root > 0. {
+        -b - root
+    } else if -b + root > 0. {
+        -b + root
+    } else {
+        return None;
+    };
+    Some((t, ray.origin + dir * t))
+}
+
+/// Picking backend for 3D stadium shelf Score discs. Raycasts each pointer through
+/// `StageCamera` against every live `ThreatDisc` so hover, primary click and
+/// `AgentTable` targeting work directly through `bevy_picking`.
+pub(super) fn pick_discs(
+    pointers: Query<(&PointerId, &PointerLocation)>,
+    cameras: Query<(Entity, &Camera, &GlobalTransform, &RenderTarget), With<StageCamera>>,
+    windows: Query<Entity, With<PrimaryWindow>>,
+    discs: Query<(Entity, &ThreatDisc)>,
+    mut output: MessageWriter<PointerHits>,
+) {
+    let Ok((camera_entity, camera, camera_transform, target)) = cameras.single() else {
+        return;
+    };
+    if !camera.is_active {
+        return;
+    }
+    let primary = windows.single().ok();
+    let Some(normalized_target) = target.normalize(primary) else {
+        return;
+    };
+    let viewport_rect = camera.logical_viewport_rect();
+    for (pointer_id, pointer_location) in &pointers {
+        let Some(location) = pointer_location.location() else {
+            continue;
+        };
+        if location.target != normalized_target {
+            continue;
+        }
+        if let Some(rect) = viewport_rect
+            && !rect.contains(location.position)
+        {
+            continue;
+        }
+        let Ok(ray) = camera.viewport_to_world(camera_transform, location.position) else {
+            continue;
+        };
+        let mut picks = Vec::new();
+        for (entity, disc) in &discs {
+            if let Some((depth, point)) = ray_disc_hit(ray, disc.slot.world_pos) {
+                picks.push((
+                    entity,
+                    HitData::new(camera_entity, depth, Some(point), Some(Vec3::Y)),
+                ));
+            }
+        }
+        if !picks.is_empty() {
+            picks.sort_by(|a, b| a.1.depth.total_cmp(&b.1.depth));
+            output.write(PointerHits::new(*pointer_id, picks, camera.order as f32));
+        }
+    }
+}
+
+/// Project a 3D `ThreatDisc` into window-logical coordinates for `AgentTable`.
+pub(super) fn disc_target(
+    world: &mut World,
+    entity: Entity,
+    viewport: Option<Vec2>,
+) -> Option<(Vec2, bool)> {
+    let slot = world.get::<ThreatDisc>(entity)?.slot;
+    let (camera, transform) = world
+        .query_filtered::<(&Camera, &GlobalTransform), With<StageCamera>>()
+        .single(world)
+        .ok()?;
+    if !camera.is_active {
+        return None;
+    }
+    let pos = camera
+        .world_to_viewport(transform, slot.world_pos + Vec3::Y * 0.6)
+        .ok()?;
+    let on_screen = camera
+        .logical_viewport_rect()
+        .is_some_and(|rect| rect.contains(pos))
+        && viewport
+            .is_none_or(|size| pos.x >= 0. && pos.y >= 0. && pos.x <= size.x && pos.y <= size.y);
+    Some((pos, on_screen))
+}
+
+/// Present 3D gold rings for the selected Glove shelf disc and/or hovered/focused
+/// threat disc, plus the world-anchored Scorekeeper ticket on hover/focus.
+/// Always hidden/despawned when the stadium is covered.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn present(
     mut commands: Commands,
+    session: Res<Session>,
     interaction: Res<Interaction>,
     interface: Res<Interface>,
     shelves: Option<Res<Shelves>>,
@@ -390,73 +519,104 @@ pub(super) fn present(
     discs: Query<(Entity, &ThreatDisc, &Region)>,
     highlights: Query<Entity, With<DiscHighlight>>,
     tickets: Query<Entity, With<DiscTicket>>,
-    mut shown: Local<Option<(Entity, Target)>>,
+    mut shown: Local<Option<(Option<(Entity, Target)>, Option<(Entity, Target)>)>>,
 ) {
     let layout = board.single().ok();
     let shows_stadium = layout.is_none_or(|layout| layout.shows_stadium(&interface));
-    let visible = shows_stadium
+    let focused = shows_stadium
         .then(|| {
             interaction
                 .visible()
                 .filter(|target| matches!(target.source, Source::ThreatDisc(..)))
+                .and_then(|target| {
+                    discs
+                        .iter()
+                        .find(|(_, _, region)| region.target == target)
+                        .map(|(entity, disc, _)| (entity, target, disc.slot))
+                })
         })
         .flatten();
-    let matched = visible.and_then(|target| {
-        discs
-            .iter()
-            .find(|(_, _, region)| region.target == target)
-            .map(|(entity, disc, _)| (entity, target, disc.slot))
-    });
-    let next = matched.map(|(entity, target, _)| (entity, target));
-    if *shown == next {
+    let selected = shows_stadium
+        .then(|| {
+            let target = interface.glove_target?;
+            let Source::GloveBox(hit_box) = target.source else {
+                return None;
+            };
+            let view = session.game.observe(session.seat);
+            if !target.matches(&view) {
+                return None;
+            }
+            discs
+                .iter()
+                .find(|(_, disc, _)| disc.slot.threat.target == hit_box)
+                .map(|(entity, disc, _)| (entity, target, disc.slot))
+        })
+        .flatten();
+    let expected_highlights = match (focused, selected) {
+        (Some((a, _, _)), Some((b, _, _))) if a != b => 2,
+        (Some(_), _) | (_, Some(_)) => 1,
+        (None, None) => 0,
+    };
+    let next = (
+        focused.map(|(entity, target, _)| (entity, target)),
+        selected.map(|(entity, target, _)| (entity, target)),
+    );
+    if *shown == Some(next) && highlights.iter().count() == expected_highlights {
         return;
     }
-    *shown = next;
+    *shown = Some(next);
     for entity in &highlights {
         commands.entity(entity).despawn();
     }
     for entity in &tickets {
         commands.entity(entity).despawn();
     }
-    let Some((_, _, slot)) = matched else {
-        return;
-    };
-    if let Some(Shelves::Ready(assets)) = shelves.as_deref() {
-        commands.spawn((
+    let spawn_ring = |commands: &mut Commands, pos: Vec3| {
+        let mut ring = commands.spawn((
             Scene,
             DiscHighlight,
-            Transform::from_translation(slot.world_pos),
+            Transform::from_translation(pos),
             Visibility::Visible,
-            WorldAssetRoot(assets.highlight()),
             Pickable::IGNORE,
         ));
+        if let Some(Shelves::Ready(assets)) = shelves.as_deref() {
+            ring.insert(WorldAssetRoot(assets.highlight()));
+        }
+    };
+    if let Some((_, _, slot)) = selected {
+        spawn_ring(&mut commands, slot.world_pos);
     }
-    let scale = layout.map_or(1., |layout| {
-        (layout.stadium().height() / 603.).clamp(0.55, 2.5)
-    });
-    let (top, bottom) = disc_ticket_lines(slot);
-    commands
-        .spawn((
-            DiscTicket,
-            Node {
-                position_type: PositionType::Absolute,
-                flex_direction: FlexDirection::Column,
-                row_gap: px(2. * scale),
-                padding: UiRect::axes(px(10. * scale), px(6. * scale)),
-                border: UiRect::all(px(2. * scale)),
-                border_radius: BorderRadius::all(px(6. * scale)),
-                ..default()
-            },
-            BackgroundColor(CREAM),
-            BorderColor::all(DARK),
-            ZIndex(3),
-            Pickable::IGNORE,
-            LabelAnchor::point(slot.world_pos + Vec3::new(0., 5.5, -24.0)).within_viewport(),
-        ))
-        .with_children(|ticket| {
-            controls::text(ticket, top, 18. * scale, INK);
-            controls::text(ticket, bottom, 15. * scale, INK);
+    if let Some((focused_entity, _, slot)) = focused {
+        if selected.is_none_or(|(selected_entity, _, _)| selected_entity != focused_entity) {
+            spawn_ring(&mut commands, slot.world_pos);
+        }
+        let scale = layout.map_or(1., |layout| {
+            (layout.stadium().height() / 603.).clamp(0.55, 2.5)
         });
+        let (top, bottom) = disc_ticket_lines(slot);
+        commands
+            .spawn((
+                DiscTicket,
+                Node {
+                    position_type: PositionType::Absolute,
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(2. * scale),
+                    padding: UiRect::axes(px(10. * scale), px(6. * scale)),
+                    border: UiRect::all(px(2. * scale)),
+                    border_radius: BorderRadius::all(px(6. * scale)),
+                    ..default()
+                },
+                BackgroundColor(CREAM),
+                BorderColor::all(DARK),
+                ZIndex(3),
+                Pickable::IGNORE,
+                LabelAnchor::point(slot.world_pos + Vec3::new(0., 5.5, -24.0)).within_viewport(),
+            ))
+            .with_children(|ticket| {
+                controls::text(ticket, top, 18. * scale, INK);
+                controls::text(ticket, bottom, 15. * scale, INK);
+            });
+    }
 }
 
 /// Structured observation of the currently inspected threat disc for `AgentTable`.
@@ -1051,5 +1211,26 @@ mod tests {
             .insert(PointerId::Mouse, hits.into());
         app.update();
         assert!(!app.world().get::<Hovered>(hr_disc).unwrap().get());
+    }
+
+    #[test]
+    fn ray_disc_hit_targets_exact_slot_without_overlapping_neighbors() {
+        let slot1 = Vec3::new(NY_LEFT_X + FIRST_SLOT_OFFSET_X, SHELF_DECK_Y, SHELF_Z);
+        let slot2 = Vec3::new(
+            NY_LEFT_X + FIRST_SLOT_OFFSET_X + SLOT_PITCH_X,
+            SHELF_DECK_Y,
+            SHELF_Z,
+        );
+        let origin = Vec3::new(0., 120., 140.);
+        let ray_to = |target: Vec3| {
+            Ray3d::new(
+                origin,
+                Dir3::new((target + Vec3::Y * DISC_PICK_HEIGHT - origin).normalize()).unwrap(),
+            )
+        };
+        assert!(ray_disc_hit(ray_to(slot1), slot1).is_some());
+        assert!(ray_disc_hit(ray_to(slot1), slot2).is_none());
+        assert!(ray_disc_hit(ray_to(slot2), slot2).is_some());
+        assert!(ray_disc_hit(ray_to(slot2), slot1).is_none());
     }
 }

@@ -140,6 +140,12 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
         .insert_resource(stage::field_orbit())
         .add_systems(Startup, (camera, stage::setup))
         .add_systems(
+            PreUpdate,
+            shelves::pick_discs
+                .in_set(bevy::picking::PickingSystems::Backend)
+                .run_if(assets_ready),
+        )
+        .add_systems(
             Update,
             (
                 controls::draw,
