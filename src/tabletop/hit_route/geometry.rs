@@ -4,10 +4,8 @@ use bevy::prelude::Vec3;
 
 pub(in crate::tabletop) const FEET_TO_METERS: f32 = 0.3048;
 /// Outfield wall cap height in feet.
-#[allow(dead_code)] // Consumed by #87/#88/#89 wall caroms and fence homers.
 pub(in crate::tabletop) const WALL_CAP_FT: f32 = 10.6;
 /// Fair foul pole height in feet.
-#[allow(dead_code)] // Consumed by #89 foul-pole home runs.
 pub(in crate::tabletop) const POLE_HEIGHT_FT: f32 = 49.0;
 /// Distance from home plate to the pitching rubber along center field (`0 deg`), in feet.
 pub(in crate::tabletop) const MOUND_DIST_FT: f32 = 60.5;

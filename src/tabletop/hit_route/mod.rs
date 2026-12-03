@@ -134,11 +134,11 @@ fn hit_discriminant(hit: Hit) -> u64 {
 
 /// Public context available when sampling a hit route for a committed box.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // `before_diamonds` / `after_diamonds` used by #87/#89 eligibility checks.
 pub(in crate::tabletop) struct RouteContext<'a> {
     pub(in crate::tabletop) game_number: u8,
     pub(in crate::tabletop) resolution: &'a PlayResolution,
     pub(in crate::tabletop) before_diamonds: &'a [Diamond; 2],
+    #[allow(dead_code)] // Available for route eligibility checks that inspect post-hit bases.
     pub(in crate::tabletop) after_diamonds: &'a [Diamond; 2],
 }
 
@@ -151,7 +151,6 @@ impl RouteContext<'_> {
         }
     }
 
-    #[allow(dead_code)] // Consumed by Wave 4 (#87/#89) eligibility checks.
     pub(in crate::tabletop) fn batter(&self) -> Option<Runner> {
         self.resolution
             .advances
@@ -162,7 +161,6 @@ impl RouteContext<'_> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // `Carom` consumed by #87/#88/#89 wall/pole hits.
 pub(in crate::tabletop) enum LegKind {
     /// Initial batted flight from home plate to first interaction.
     Flight,

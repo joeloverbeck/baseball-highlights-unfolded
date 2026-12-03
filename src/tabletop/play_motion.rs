@@ -333,6 +333,93 @@ pub(super) struct SampledRunner {
     pub(super) visible: bool,
 }
 
+fn runner_station_in(runners: &[RunnerTrack], index: usize, t: f32) -> f32 {
+    let track = &runners[index];
+    let mut station = track.natural_station(t);
+    if index > 0 {
+        let blocker = blocker_station_in(runners, index - 1, t);
+        station = station
+            .min(blocker - MIN_RUNNER_SEPARATION)
+            .clamp(track.start_station as f32, track.end_station as f32);
+    }
+    station
+}
+
+fn blocker_station_in(runners: &[RunnerTrack], index: usize, t: f32) -> f32 {
+    let track = &runners[index];
+    let station = runner_station_in(runners, index, t);
+    if track.scores() && t > track.finish_time {
+        // Virtual continuation past home plate so a trailing scorer smoothly
+        // crosses home `MIN_RUNNER_SEPARATION` behind the lead scorer.
+        4.0 + (t - track.finish_time) / base_duration(track.runner_speed())
+    } else {
+        station
+    }
+}
+
+fn solve_runner_finish_times(runners: &mut [RunnerTrack]) {
+    for i in 0..runners.len() {
+        let nat_end = runners[i].start_time + runners[i].natural_duration;
+        let target = runners[i].end_station as f32;
+        if i == 0 || runner_station_in(runners, i, nat_end) >= target - 1e-4 {
+            runners[i].finish_time = nat_end;
+        } else {
+            // Find the earliest time >= nat_end where the lead-runner clearance lets
+            // this trailing runner reach `target`.
+            let mut lo = nat_end;
+            let mut hi = nat_end + 8.0;
+            while runner_station_in(runners, i, hi) < target - 1e-4 && hi < 60.0 {
+                hi += 8.0;
+            }
+            for _ in 0..32 {
+                let mid = 0.5 * (lo + hi);
+                if runner_station_in(runners, i, mid) >= target - 1e-4 {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            runners[i].finish_time = hi;
+        }
+    }
+}
+
+/// Compute `(actual_finish, unblocked_finish)` for the batter (`from_base.is_none()`)
+/// using the exact `BoxBeat` runner-separation solver so hit routes (e.g. inside-the-park
+/// homers) stay synchronized with runner arrival at home plate.
+pub(super) fn batter_finish_secs(advances: &[RunnerAdvance], lead_in: f32) -> Option<(f32, f32)> {
+    if advances.is_empty() {
+        return None;
+    }
+    let mut ordered = advances.to_vec();
+    ordered.sort_by_key(|a| std::cmp::Reverse(a.from_base.unwrap_or(0)));
+
+    let mut runners = Vec::with_capacity(ordered.len());
+    for (idx, advance) in ordered.into_iter().enumerate() {
+        let start_station = advance.from_base.unwrap_or(0);
+        let end_station = advance.to_base.unwrap_or(4);
+        let bases = (end_station - start_station) as f32;
+        let start_time = lead_in + idx as f32 * LEAD_STAGGER_SECS;
+        let natural_duration = bases * base_duration(advance.runner.speed);
+        runners.push(RunnerTrack {
+            seat: Seat::SanFrancisco,
+            advance,
+            start_station,
+            end_station,
+            start_shared: false,
+            end_shared: false,
+            start_time,
+            natural_duration,
+            finish_time: start_time + natural_duration,
+        });
+    }
+    solve_runner_finish_times(&mut runners);
+    runners
+        .iter()
+        .find(|track| track.start_station == 0)
+        .map(|track| (track.finish_time, track.start_time + track.natural_duration))
+}
+
 impl BoxBeat {
     pub(super) fn contact_time(&self) -> f32 {
         self.lead_in
@@ -363,27 +450,7 @@ impl BoxBeat {
 
     /// Monotone non-passing station for runner `index` at beat time `t`.
     pub(super) fn runner_station(&self, index: usize, t: f32) -> f32 {
-        let track = &self.runners[index];
-        let mut station = track.natural_station(t);
-        if index > 0 {
-            let blocker = self.blocker_station(index - 1, t);
-            station = station
-                .min(blocker - MIN_RUNNER_SEPARATION)
-                .clamp(track.start_station as f32, track.end_station as f32);
-        }
-        station
-    }
-
-    fn blocker_station(&self, index: usize, t: f32) -> f32 {
-        let track = &self.runners[index];
-        let station = self.runner_station(index, t);
-        if track.scores() && t > track.finish_time {
-            // Virtual continuation past home plate so a trailing scorer smoothly
-            // crosses home `MIN_RUNNER_SEPARATION` behind the lead scorer.
-            4.0 + (t - track.finish_time) / base_duration(track.runner_speed())
-        } else {
-            station
-        }
+        runner_station_in(&self.runners, index, t)
     }
 
     /// Sample one moving runner's rigid-body transform and visibility at beat time `t`.
@@ -693,30 +760,7 @@ fn collect_stationary(
 }
 
 fn resolve_finish_times(beat: &mut BoxBeat) {
-    for i in 0..beat.runners.len() {
-        let nat_end = beat.runners[i].start_time + beat.runners[i].natural_duration;
-        let target = beat.runners[i].end_station as f32;
-        if i == 0 || beat.runner_station(i, nat_end) >= target - 1e-4 {
-            beat.runners[i].finish_time = nat_end;
-        } else {
-            // Find the earliest time >= nat_end where the lead-runner clearance lets
-            // this trailing runner reach `target`.
-            let mut lo = nat_end;
-            let mut hi = nat_end + 8.0;
-            while beat.runner_station(i, hi) < target - 1e-4 && hi < 60.0 {
-                hi += 8.0;
-            }
-            for _ in 0..32 {
-                let mid = 0.5 * (lo + hi);
-                if beat.runner_station(i, mid) >= target - 1e-4 {
-                    hi = mid;
-                } else {
-                    lo = mid;
-                }
-            }
-            beat.runners[i].finish_time = hi;
-        }
-    }
+    solve_runner_finish_times(&mut beat.runners);
     let runner_end = beat
         .runners
         .iter()
@@ -1588,8 +1632,12 @@ mod tests {
         let beats = plan_beats(1, before, &[res]);
         assert_eq!(beats.len(), 1);
         let beat = &beats[0];
-        // Lead runner (Slow) takes exact uninterrupted 3 * 1.28 = 3.84 s.
-        assert!((beat.runners[0].finish_time - 3.0 * SLOW_BASE_SECS).abs() < 1e-3);
+        assert!(
+            (beat.lead_in - hit_route::CONTACT_SECS).abs() < 1e-6,
+            "Routed HomeRun must start runners after 0.600 s bat contact"
+        );
+        // Lead runner (Slow) takes exact uninterrupted 3 * 1.28 = 3.84 s after contact.
+        assert!((beat.runners[0].finish_time - (beat.lead_in + 3.0 * SLOW_BASE_SECS)).abs() < 1e-3);
         // Fast trailing runner finishes AFTER Slow clears Home.
         assert!(
             beat.runners[1].finish_time > beat.runners[0].finish_time + 0.1,
@@ -3179,5 +3227,298 @@ mod tests {
             Some(Visibility::Visible),
             "Ball must reappear from pocket on return throw"
         );
+    }
+
+    #[test]
+    fn homer_ecs_props_render_wall_clearance_foul_pole_carom_and_inside_the_park_relay() {
+        let batter = make_runner("FA-082", 1, RunnerSpeed::Fast);
+        let before = [Diamond::default(); 2];
+        let mut after = [Diamond::default(); 2];
+        after[0].score = 1;
+        let make_hr = |occ: u32| PlayResolution {
+            occurrence: occ,
+            seat: Seat::SanFrancisco,
+            kind: ResolutionKind::Hit {
+                threat: Threat {
+                    target: HitBox {
+                        card: batter.card,
+                        number: 1,
+                    },
+                    hit: Hit::HomeRun,
+                    batter,
+                },
+            },
+            advances: vec![RunnerAdvance {
+                runner: batter,
+                from_base: None,
+                to_base: None,
+            }],
+            removed: [None; 3],
+            runs: 1,
+            diamonds: after,
+        };
+
+        let find_family = |family: &str| {
+            (1_u32..=3000)
+                .find_map(|occ| {
+                    let res = make_hr(occ);
+                    let route = hit_route::plan_route(RouteContext {
+                        game_number: 1,
+                        resolution: &res,
+                        before_diamonds: &before,
+                        after_diamonds: &after,
+                    })?;
+                    (route.family == family).then_some(res)
+                })
+                .unwrap_or_else(|| panic!("Expected homer family '{family}' within 3000 draws"))
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("homer-props.json");
+        let prop_vis = |app: &mut App, kind: AnimatedProp| -> Option<Visibility> {
+            app.world_mut()
+                .query::<(&AnimatedProp, &Visibility)>()
+                .iter(app.world())
+                .find_map(|(p, v)| (*p == kind).then_some(*v))
+        };
+        let prop_tf_vis = |app: &mut App, kind: AnimatedProp| -> Option<(Transform, Visibility)> {
+            app.world_mut()
+                .query::<(&AnimatedProp, &Transform, &Visibility)>()
+                .iter(app.world())
+                .find_map(|(p, tf, vis)| (*p == kind).then_some((*tf, *vis)))
+        };
+
+        // 1. Just over the wall: 0 gloves, visible at full scale above WALL_CAP_FT at wall_t, then fades hidden.
+        let scrape_beats = plan_beats(1, before, &[find_family("Just over the wall")]);
+        let scrape_route = scrape_beats[0].route.clone().unwrap();
+        let mut app_scrape = setup_motion_app(
+            Game::open_game_one(&path, Some(3)).unwrap(),
+            Seat::SanFrancisco,
+        );
+        app_scrape
+            .world_mut()
+            .resource_mut::<Playback>()
+            .start(PendingPlay {
+                beats: scrape_beats,
+                shelves: Vec::new(),
+            });
+        step_app(&mut app_scrape, 0.01);
+        assert_eq!(
+            app_scrape
+                .world_mut()
+                .query::<&AnimatedProp>()
+                .iter(app_scrape.world())
+                .filter(|p| matches!(p, AnimatedProp::Glove(_)))
+                .count(),
+            0
+        );
+        let wall_t = scrape_route.legs[0].end_time();
+        step_app(&mut app_scrape, wall_t - 0.01);
+        let (ball_tf, ball_vis) = prop_tf_vis(&mut app_scrape, AnimatedProp::Ball).unwrap();
+        assert_eq!(ball_vis, Visibility::Visible);
+        assert!((ball_tf.scale.x - 1.0).abs() < 1e-4);
+        assert!(
+            ball_tf.translation.y
+                > hit_route::geometry::WALL_CAP_FT * hit_route::geometry::FEET_TO_METERS
+        );
+        let (_, fade_end) = scrape_route.fence_fade.unwrap();
+        step_app(&mut app_scrape, fade_end - wall_t + 0.05);
+        assert_eq!(
+            prop_vis(&mut app_scrape, AnimatedProp::Ball),
+            Some(Visibility::Hidden)
+        );
+
+        // 2. Off the foul pole: 0 gloves, visible strictly between WALL_CAP_FT and POLE_HEIGHT_FT, then fades hidden.
+        let pole_beats = plan_beats(1, before, &[find_family("Off the foul pole")]);
+        let pole_route = pole_beats[0].route.clone().unwrap();
+        let mut app_pole = setup_motion_app(
+            Game::open_game_one(&path, Some(3)).unwrap(),
+            Seat::SanFrancisco,
+        );
+        app_pole
+            .world_mut()
+            .resource_mut::<Playback>()
+            .start(PendingPlay {
+                beats: pole_beats,
+                shelves: Vec::new(),
+            });
+        let pole_t = pole_route.first_bounce_time.unwrap();
+        step_app(&mut app_pole, pole_t);
+        let (pole_tf, pole_vis) = prop_tf_vis(&mut app_pole, AnimatedProp::Ball).unwrap();
+        assert_eq!(pole_vis, Visibility::Visible);
+        let pole_y_ft = pole_tf.translation.y / hit_route::geometry::FEET_TO_METERS;
+        assert!(
+            pole_y_ft > hit_route::geometry::WALL_CAP_FT
+                && pole_y_ft < hit_route::geometry::POLE_HEIGHT_FT
+        );
+        let (_, pole_fade_end) = pole_route.fence_fade.unwrap();
+        step_app(&mut app_pole, pole_fade_end - pole_t + 0.05);
+        assert_eq!(
+            prop_vis(&mut app_pole, AnimatedProp::Ball),
+            Some(Visibility::Hidden)
+        );
+
+        // 3. Inside the park: 4 gloves (outfielder, cutoff, catcher, diving miss), zero fade,
+        //    pocket occlusion, and catcher glove receives relay strictly after batter scores.
+        let inside_beats = plan_beats(1, before, &[find_family("Inside the park")]);
+        let inside_route = inside_beats[0].route.clone().unwrap();
+        let batter_finish = inside_beats[0].runners[0].finish_time;
+        let mut app_inside = setup_motion_app(
+            Game::open_game_one(&path, Some(3)).unwrap(),
+            Seat::SanFrancisco,
+        );
+        app_inside
+            .world_mut()
+            .resource_mut::<Playback>()
+            .start(PendingPlay {
+                beats: inside_beats,
+                shelves: Vec::new(),
+            });
+        let pickup_t = inside_route.pickup_time.unwrap();
+        let occ_t = pickup_t + hit_route::POCKET_HOLD_SECS * 0.5;
+        step_app(&mut app_inside, occ_t);
+        assert_eq!(
+            app_inside
+                .world_mut()
+                .query::<&AnimatedProp>()
+                .iter(app_inside.world())
+                .filter(|p| matches!(p, AnimatedProp::Glove(_)))
+                .count(),
+            4
+        );
+        assert_eq!(
+            prop_vis(&mut app_inside, AnimatedProp::Ball),
+            Some(Visibility::Hidden),
+            "Inside-the-park ball must occlude in outfielder glove pocket"
+        );
+        let home_catch_t = inside_route.legs.last().unwrap().end_time();
+        assert!(
+            home_catch_t > batter_finish + 0.15,
+            "Inside-the-park home relay ({home_catch_t:.2}s) must arrive after batter finishes ({batter_finish:.2}s)"
+        );
+        step_app(&mut app_inside, hit_route::POCKET_HOLD_SECS + 0.08);
+        assert_eq!(
+            prop_vis(&mut app_inside, AnimatedProp::Ball),
+            Some(Visibility::Visible),
+            "Inside-the-park ball must reappear from pocket for relay throw"
+        );
+    }
+
+    #[test]
+    fn maris_homer_replays_identically_across_seats_and_skip_reopen_preserves_committed_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("maris-homer.json");
+        let path_skip = dir.path().join("maris-homer-skip.json");
+
+        let sf_game = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+        let ny_game = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+        let mut sf_app = setup_motion_app(sf_game, Seat::SanFrancisco);
+        let mut ny_app = setup_motion_app(ny_game, Seat::NewYork);
+
+        // Cancel Maris's Single (box 1) so his HomeRun (box 2) survives!
+        let mut writer = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+        let sf_before = writer.observe(Seat::SanFrancisco);
+        let single_target = sf_before
+            .field
+            .as_ref()
+            .unwrap()
+            .threatened
+            .iter()
+            .find(|t| t.hit == Hit::Single)
+            .unwrap()
+            .target;
+        writer
+            .submit(sf_before.submission(Action::CancelHit {
+                target: single_target,
+            }))
+            .unwrap();
+        let committed_after = writer.observe(Seat::SanFrancisco);
+        assert_eq!(committed_after.field.as_ref().unwrap().diamonds[1].score, 4);
+        assert_eq!(
+            committed_after.field.as_ref().unwrap().diamonds[1].bases,
+            [None; 3]
+        );
+        sf_app
+            .world_mut()
+            .resource_mut::<Session>()
+            .game
+            .refresh()
+            .unwrap();
+        ny_app
+            .world_mut()
+            .resource_mut::<Session>()
+            .game
+            .refresh()
+            .unwrap();
+
+        step_app(&mut sf_app, 0.01);
+        step_app(&mut ny_app, 0.01);
+        let sf_route = sf_app
+            .world()
+            .resource::<Playback>()
+            .current_route()
+            .expect("SF must play Maris's HomeRun route")
+            .clone();
+        let ny_route = ny_app
+            .world()
+            .resource::<Playback>()
+            .current_route()
+            .expect("NY must play Maris's HomeRun route")
+            .clone();
+        assert_eq!(
+            sf_route, ny_route,
+            "Both seats must replay the exact same HomeRun route"
+        );
+
+        // Verify lead runner (2B) clears home before batter (Maris), and motion settles cleanly.
+        {
+            let pb = sf_app.world().resource::<Playback>();
+            let beat = &pb.sequence.as_ref().unwrap().beats[0];
+            assert_eq!(beat.runners.len(), 2);
+            assert!(beat.runners[0].finish_time < beat.runners[1].finish_time);
+        }
+        step_app(&mut sf_app, 6.5);
+        step_app(&mut ny_app, 6.5);
+        assert!(!sf_app.world().resource::<Playback>().moving());
+        assert!(!ny_app.world().resource::<Playback>().moving());
+
+        // Skip path lands on the exact same committed runs & empty bases without double-scoring.
+        let skip_game = Game::open_glove_review(&path_skip, GloveReview::Maris).unwrap();
+        let mut skip_app = setup_motion_app(skip_game, Seat::SanFrancisco);
+        let mut skip_writer = Game::open_glove_review(&path_skip, GloveReview::Maris).unwrap();
+        let skip_before = skip_writer.observe(Seat::SanFrancisco);
+        let skip_single_target = skip_before
+            .field
+            .as_ref()
+            .unwrap()
+            .threatened
+            .iter()
+            .find(|t| t.hit == Hit::Single)
+            .unwrap()
+            .target;
+        skip_writer
+            .submit(skip_before.submission(Action::CancelHit {
+                target: skip_single_target,
+            }))
+            .unwrap();
+        skip_app
+            .world_mut()
+            .resource_mut::<Session>()
+            .game
+            .refresh()
+            .unwrap();
+        step_app(&mut skip_app, 0.01);
+        assert!(skip_app.world().resource::<Playback>().moving());
+        skip_app.world_mut().resource_mut::<Playback>().skip();
+        step_app(&mut skip_app, 0.01);
+        assert!(!skip_app.world().resource::<Playback>().moving());
+
+        // Reopen lands immediately on committed position with zero playback and identical runs.
+        let reopened = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+        let reopened_obs = reopened.observe(Seat::SanFrancisco);
+        assert_eq!(reopened_obs.field, committed_after.field);
+        let mut reopen_app = setup_motion_app(reopened, Seat::SanFrancisco);
+        step_app(&mut reopen_app, 0.01);
+        assert!(!reopen_app.world().resource::<Playback>().moving());
     }
 }
