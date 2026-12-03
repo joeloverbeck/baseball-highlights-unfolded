@@ -136,18 +136,24 @@ pub(super) fn reading(view: &Observation, target: Option<Target>) -> Option<Valu
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn present_ticket(
     mut commands: Commands,
     session: Res<Session>,
     ui: Res<Interface>,
     interaction: Res<Interaction>,
+    play_motion: Option<Res<super::play_motion::Playback>>,
     board: Query<&field::Layout>,
     pins: Query<(Entity, &RunnerPin)>,
     tickets: Query<(Entity, &ScorekeeperTicket)>,
 ) {
     let layout = board.single().ok().copied();
-    let shows_stadium =
-        session.game.has_field() && layout.is_some_and(|layout| layout.shows_stadium(&ui));
+    let runners_moving = play_motion
+        .as_deref()
+        .is_some_and(super::play_motion::Playback::moving);
+    let shows_stadium = !runners_moving
+        && session.game.has_field()
+        && layout.is_some_and(|layout| layout.shows_stadium(&ui));
     let desired = shows_stadium
         .then(|| interaction.visible())
         .flatten()

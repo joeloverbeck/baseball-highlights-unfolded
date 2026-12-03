@@ -5,6 +5,7 @@ use super::{
     field,
     harbor::Park,
     pins::{self, PinScenes, Pins},
+    play_motion,
     shelves::{self, ShelfAssets, Shelves},
     shuffle,
 };
@@ -275,13 +276,15 @@ fn field_scene(
     view: &Observation,
     field: &FieldView,
     viewer: Seat,
+    runners_moving: bool,
 ) {
-    if let Some(pin_scenes) = pin_scenes {
+    if !runners_moving && let Some(pin_scenes) = pin_scenes {
         pins::spawn_runners(commands, pin_scenes, view, field, viewer, Scene);
     }
     shelves::spawn_shelves(commands, assets, view, field);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     mut commands: Commands,
     session: Res<Session>,
@@ -289,11 +292,15 @@ pub fn draw(
     pins: Option<Res<Pins>>,
     shelves: Option<Res<Shelves>>,
     shuffle: Option<Res<shuffle::Playback>>,
+    play_motion: Option<Res<play_motion::Playback>>,
     board: Query<&field::Layout>,
     existing: Query<Entity, With<Scene>>,
-    mut shown: Local<Option<(u64, Seat, bool, bool)>>,
+    mut shown: Local<Option<(u64, Seat, bool, bool, bool)>>,
 ) {
     let draw = shuffle.as_deref().and_then(shuffle::Playback::pending_draw);
+    let runners_moving = play_motion
+        .as_deref()
+        .is_some_and(play_motion::Playback::moving);
     let shows_stadium = board
         .single()
         .map_or(true, |layout| layout.shows_stadium(&interface));
@@ -302,6 +309,7 @@ pub fn draw(
         session.seat,
         draw.is_some(),
         shows_stadium,
+        runners_moving,
     );
     if *shown == Some(key) {
         return;
@@ -330,6 +338,7 @@ pub fn draw(
             &view,
             field,
             session.seat,
+            runners_moving,
         );
     }
 }

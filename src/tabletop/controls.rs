@@ -1,6 +1,6 @@
 use super::{
-    Prints, Session, between_games, card_focus, field, market, market_transfer, pins, revenue,
-    shelves, stage,
+    Prints, Session, between_games, card_focus, field, market, market_transfer, pins, play_motion,
+    revenue, shelves, stage,
 };
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
@@ -511,6 +511,7 @@ pub fn refresh(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     mut commands: Commands,
     session: Res<Session>,
@@ -519,11 +520,15 @@ pub fn draw(
     existing: Query<Entity, With<Board>>,
     window: Single<&Window, With<PrimaryWindow>>,
     shuffle: Option<Res<super::shuffle::Playback>>,
+    play_motion: Option<Res<play_motion::Playback>>,
     mut last_layout: Local<(Vec2, Option<&'static str>)>,
 ) {
     let size = Vec2::new(window.width(), window.height());
     let shuffle = shuffle.as_deref();
-    let title = shuffle.and_then(super::shuffle::Playback::title);
+    let play_motion = play_motion.as_deref();
+    let title = shuffle
+        .and_then(super::shuffle::Playback::title)
+        .or_else(|| play_motion.and_then(play_motion::Playback::title));
     let layout = (size, title);
     if !session.is_changed() && !ui.is_changed() && *last_layout == layout {
         return;
@@ -542,6 +547,7 @@ pub fn draw(
             &prints,
             &ui,
             shuffle,
+            play_motion,
         );
         return;
     }
@@ -666,6 +672,9 @@ impl seat::Game for AgentTable {
         let runner_inspection = pins::reading(&view, interaction.visible());
         let focus = interaction.focus();
         let cards_in_motion = world.resource::<market_transfer::Playback>().moving();
+        let runners_in_motion = world
+            .get_resource::<play_motion::Playback>()
+            .is_some_and(play_motion::Playback::moving);
         let observation = serde_json::to_value(&view).expect("public observation serializes");
         let stadium = view.field.as_ref().zip(viewport).and_then(|(game, size)| {
             let layout = field::Layout::for_view(size, &view, ui);
@@ -713,6 +722,7 @@ impl seat::Game for AgentTable {
                 "controls": controls, "focus": focused,
                 "supported_keys": card_focus::KEYS.iter().map(|key| key.name).collect::<Vec<_>>(),
                 "market_inspection": market_inspection, "cards_in_motion": cards_in_motion,
+                "runners_in_motion": runners_in_motion,
                 "stadium": stadium, "hand_inspection": hand_inspection,
                 "glove_inspection": glove_inspection,
                 "threat_inspection": threat_inspection,
@@ -783,6 +793,12 @@ impl seat::Game for AgentTable {
         if world.resource::<market_transfer::Playback>().moving() {
             return vec!["Card transfer".into()];
         }
+        if world
+            .get_resource::<play_motion::Playback>()
+            .is_some_and(play_motion::Playback::moving)
+        {
+            return vec!["Base running".into()];
+        }
         Vec::new()
     }
 
@@ -808,12 +824,21 @@ impl seat::Game for AgentTable {
         &card_focus::KEYS
     }
 
-    fn interrupts(&self, _world: &mut World, input: seat::Interrupt<'_>) -> bool {
-        matches!(
+    fn interrupts(&self, world: &mut World, input: seat::Interrupt<'_>) -> bool {
+        if matches!(
             input,
             seat::Interrupt::Key("Tab" | "Shift+Tab" | "Escape" | "Space")
                 | seat::Interrupt::Activate(SeatName::Component(_))
-        )
+        ) {
+            return true;
+        }
+        // Legal manager decisions are never blocked by base-running animation.
+        matches!(input, seat::Interrupt::Activate(SeatName::Choice(_)))
+            && world
+                .get_resource::<play_motion::Playback>()
+                .is_some_and(play_motion::Playback::moving)
+            && !world.resource::<market_transfer::Playback>().moving()
+            && !world.resource::<card_focus::Interaction>().waiting()
     }
 
     fn admission(&self, world: &World) -> Admission {

@@ -108,9 +108,11 @@ pub fn faces_visible(image: &RgbImage) -> bool {
 }
 
 pub fn no_choices(image: &RgbImage) -> bool {
-    [1140.0, 1532.0]
-        .into_iter()
-        .all(|x| study_pixel(image, x, 366.0) != Some(CONTROL_PAPER))
+    [1140.0, 1532.0].into_iter().all(|x| {
+        [357.0, 366.0]
+            .into_iter()
+            .all(|y| study_pixel(image, x, y) != Some(CONTROL_PAPER))
+    })
 }
 
 /// Both outcome cards on paper, box `selected` (or neither) stroked and its action
@@ -805,23 +807,33 @@ impl Branch<'_> {
         );
         sf.click(commit, 3)?;
         ensure!(saved()? == pending, "Secondary click committed Glove");
-        // Resolved is judged against the frame before the primary click.
-        let resolved = after(&sf, "sf-resolved.png", RESOLVED[target.index()], &|| {
-            sf.click(commit, 1)?;
-            wait_for("the primary Use Glove action", TIMEOUT, || {
-                Ok((saved()? != pending).then_some(()))
-            })?;
-            ensure!(
-                saved()? == committed,
-                "Manager-seat and native commits differ"
-            );
-            sf.click(commit, 1)?;
-            ensure!(
-                saved()? == committed,
-                "A repeated native click changed the save"
-            );
-            Ok(())
+        // Resolved is judged against the frame before the primary click, once
+        // base-running motion in the stadium has settled.
+        let resolved_path = evidence.join("sf-resolved.png");
+        let before_commit = sf.frame(size)?;
+        before_commit.save(crate::wait::before_path(&resolved_path))?;
+        sf.click(commit, 1)?;
+        wait_for("the primary Use Glove action", TIMEOUT, || {
+            Ok((saved()? != pending).then_some(()))
         })?;
+        ensure!(
+            saved()? == committed,
+            "Manager-seat and native commits differ"
+        );
+        sf.click(commit, 1)?;
+        ensure!(
+            saved()? == committed,
+            "A repeated native click changed the save"
+        );
+        let stadium = stadium::geometry(size).park;
+        let resolved = crate::wait::capture_settled_within(
+            &resolved_path,
+            stadium,
+            RESOLVED[target.index()],
+            Some(&before_commit),
+            TIMEOUT,
+            || sf.frame(size),
+        )?;
         ensure!(
             same_within(&opening, &resolved, study(size, PARK)),
             "The native stadium moved while resolving the Glove"
@@ -830,7 +842,6 @@ impl Branch<'_> {
 
         let ny = self.window(evidence, &save, "ny", size, "resolved")?;
         let observer = capture(&ny, "ny-resolved.png", RESOLVED[target.index()])?;
-        let stadium = stadium::geometry(size).park;
         // Canceling box 2 leaves NY's runner on first, wearing the seat-relative
         // opponent rim only from SF's seat (#81); canceling box 1 leaves empty bases.
         let expected_same = if target == HitBox(1) {
