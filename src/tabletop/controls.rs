@@ -1,6 +1,6 @@
 use super::{
     Prints, Session, between_games, card_focus, equipment, field, market, market_transfer, pins,
-    play_motion, revenue, shelves, stage,
+    play_motion, revenue, shelves,
 };
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
@@ -615,33 +615,8 @@ fn control_target(
     if let Some(target) = seat::ui_target(world, entity, viewport) {
         return Some(target);
     }
-    if let Some((position, on_screen)) = shelves::disc_target(world, entity, viewport) {
-        return Some(seat::UiTarget {
-            position,
-            on_screen,
-        });
-    }
-    world.get::<pins::RunnerPin>(entity)?;
-    let shows_stadium = {
-        let has_field = world.resource::<Session>().game.has_field();
-        let layout = world.query::<&field::Layout>().iter(world).next().copied();
-        let ui = world.resource::<Interface>();
-        has_field && layout.is_some_and(|layout| layout.shows_stadium(ui))
-    };
-    if !shows_stadium {
-        return None;
-    }
-    let translation = world.get::<Transform>(entity)?.translation;
-    let (camera, camera_tf) = world
-        .query_filtered::<(&Camera, &GlobalTransform), With<stage::StageCamera>>()
-        .iter(world)
-        .next()?;
-    let position = camera
-        .world_to_viewport(camera_tf, translation + Vec3::Y * pins::PICK_AIM_HEIGHT)
-        .ok()?;
-    let on_screen = camera
-        .logical_viewport_rect()
-        .is_some_and(|rect| rect.contains(position));
+    let (position, on_screen) = shelves::disc_target(world, entity, viewport)
+        .or_else(|| pins::pin_target(world, entity))?;
     Some(seat::UiTarget {
         position,
         on_screen,

@@ -36,18 +36,6 @@ fn bounce_out_award_eligible(ctx: RouteContext<'_>) -> bool {
     })
 }
 
-fn clamp_pickup_bearing_in_segment(bearing_deg: f32, delta_deg: f32) -> f32 {
-    let a = bearing_deg.clamp(-45.0, 45.0);
-    for pair in geometry::FENCE_STATIONS.windows(2) {
-        let lo = pair[0].0;
-        let hi = pair[1].0;
-        if a <= hi {
-            return (a + delta_deg).clamp(lo, hi);
-        }
-    }
-    a
-}
-
 fn sample_cutoff_pocket(rng: &mut PresentationRng, pickup_pocket: Vec3) -> Vec3 {
     let cutoff_bearing = rng.range(-18.0, 18.0);
     let cutoff_ft = rng.range(100.0, 155.0);
@@ -62,7 +50,6 @@ fn sample_cutoff_pocket(rng: &mut PresentationRng, pickup_pocket: Vec3) -> Vec3 
 }
 
 fn build_live_fielding_gloves(
-    bearing_deg: f32,
     pickup_bearing: f32,
     pickup_pocket: Vec3,
     cutoff_pocket: Vec3,
@@ -71,11 +58,29 @@ fn build_live_fielding_gloves(
     t_cutoff: f32,
     end_time: f32,
 ) -> Vec<GloveAppearance> {
-    let out_dir = geometry::bearing_dir(pickup_bearing.clamp(-45.0, 45.0));
+    let fair_pick_bearing = pickup_bearing.clamp(-44.0, 44.0);
+    let out_dir = geometry::bearing_dir(fair_pick_bearing);
     let side_dir = Vec3::new(-out_dir.z, 0.0, out_dir.x);
-    let lateral = if bearing_deg < 0.0 { -7.5 } else { 7.5 };
-    let fielder_start = pickup_pocket + out_dir * 7.5 + side_dir * lateral;
-    let cutoff_start = cutoff_pocket + Vec3::new(0.0, 0.0, -3.5);
+    let pickup_ft = pickup_pocket.x.hypot(pickup_pocket.z) / geometry::FEET_TO_METERS;
+    let wall_ft = geometry::wall_distance_ft(fair_pick_bearing);
+    let radial = if pickup_ft > wall_ft - 32.0 {
+        -7.5
+    } else {
+        5.5
+    };
+    let lateral = if fair_pick_bearing < 0.0 { 7.5 } else { -7.5 };
+    let fielder_start = geometry::clamp_fair_point(
+        pickup_pocket + out_dir * radial + side_dir * lateral,
+        20.0,
+        8.0,
+        GLOVE_POCKET_Y_M,
+    );
+    let cutoff_start = geometry::clamp_fair_point(
+        cutoff_pocket + Vec3::new(0.0, 0.0, -3.5),
+        85.0,
+        20.0,
+        cutoff_pocket.y,
+    );
 
     vec![
         GloveAppearance {
@@ -113,7 +118,8 @@ fn plan_drop_double(rng: &mut PresentationRng, spec: DropSpec) -> HitRoute {
     let bearing_deg = rng.range(-45.0, 45.0);
     let wall_ft = geometry::wall_distance_ft(bearing_deg);
     let first_ft = wall_ft * rng.range(spec.land.0, spec.land.1);
-    let pickup_bearing = clamp_pickup_bearing_in_segment(bearing_deg, rng.range(-5.0, 5.0));
+    let pickup_bearing =
+        geometry::clamp_to_fence_section(bearing_deg, bearing_deg + rng.range(-5.0, 5.0));
     let pickup_wall_ft = geometry::wall_distance_ft(pickup_bearing);
     let depth = (first_ft / wall_ft + 0.014)
         .max(rng.range(spec.field.0, spec.field.1))
@@ -188,7 +194,6 @@ fn plan_drop_double(rng: &mut PresentationRng, spec: DropSpec) -> HitRoute {
     });
 
     let gloves = build_live_fielding_gloves(
-        bearing_deg,
         pickup_bearing,
         pickup_pocket,
         cutoff_pocket,
@@ -262,7 +267,8 @@ fn plan_off_the_wall(rng: &mut PresentationRng) -> HitRoute {
     let wall_ft = geometry::wall_distance_ft(bearing_deg);
     // Keep both the ball center (within [1.0, 10.1] ft) and its visual top below WALL_CAP_FT (10.6 ft).
     let wall_z_ft = rng.range(3.0, 7.6);
-    let pickup_bearing = clamp_pickup_bearing_in_segment(bearing_deg, rng.range(-5.0, 5.0));
+    let pickup_bearing =
+        geometry::clamp_to_fence_section(bearing_deg, bearing_deg + rng.range(-5.0, 5.0));
     let pickup_wall_ft = geometry::wall_distance_ft(pickup_bearing);
     let depth = rng.range(0.75, 0.96);
     let pickup_ft = (pickup_wall_ft * depth).min(wall_ft - 8.0);
@@ -338,7 +344,6 @@ fn plan_off_the_wall(rng: &mut PresentationRng) -> HitRoute {
     });
 
     let gloves = build_live_fielding_gloves(
-        bearing_deg,
         pickup_bearing,
         pickup_pocket,
         cutoff_pocket,
@@ -449,7 +454,8 @@ fn plan_grounder_down_the_line(rng: &mut PresentationRng) -> HitRoute {
         let line_wall_ft = geometry::wall_distance_ft(45.0 * sign);
         (foul_bearing, line_wall_ft * depth.min(0.94))
     } else {
-        let angle2 = clamp_pickup_bearing_in_segment(bearing_deg, rng.range(-5.0, 5.0));
+        let angle2 =
+            geometry::clamp_to_fence_section(bearing_deg, bearing_deg + rng.range(-5.0, 5.0));
         (angle2, geometry::wall_distance_ft(angle2) * depth)
     };
 
@@ -546,7 +552,6 @@ fn plan_grounder_down_the_line(rng: &mut PresentationRng) -> HitRoute {
     });
 
     let gloves = build_live_fielding_gloves(
-        bearing_deg,
         pickup_bearing,
         pickup_pocket,
         cutoff_pocket,
@@ -636,7 +641,7 @@ mod tests {
         }
     }
 
-    fn empty_bases_double(occurrence: u32) -> (PlayResolution, [Diamond; 2], [Diamond; 2]) {
+    fn empty_bases_double(occurrence: u32) -> (PlayResolution, [Diamond; 2]) {
         let batter = runner("FA-065", 1, RunnerSpeed::Slow);
         let before = [Diamond::default(); 2];
         let mut after = [Diamond::default(); 2];
@@ -652,19 +657,18 @@ mod tests {
             }],
             after,
         );
-        (res, before, after)
+        (res, before)
     }
 
     #[test]
     fn gap_drive_double_bounces_fair_before_pickup_occludes_and_returns_from_pocket() {
         let route = (1_u32..=100)
             .find_map(|occ| {
-                let (res, before, after) = empty_bases_double(occ);
+                let (res, before) = empty_bases_double(occ);
                 let route = plan_route(RouteContext {
                     game_number: 1,
                     resolution: &res,
                     before_diamonds: &before,
-                    after_diamonds: &after,
                 })
                 .expect("Double must plan a full HitRoute");
                 (route.family == "Drive through a gap").then_some(route)
@@ -728,12 +732,11 @@ mod tests {
     fn off_the_wall_double_hits_directional_fence_below_cap_caroms_inward_and_returns() {
         let mut found = 0;
         for occ in 1_u32..=200 {
-            let (res, before, after) = empty_bases_double(occ);
+            let (res, before) = empty_bases_double(occ);
             let route = plan_route(RouteContext {
                 game_number: 1,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .expect("Double must plan a route");
             if route.family != "Off the wall" {
@@ -848,7 +851,6 @@ mod tests {
                 game_number: 1,
                 resolution: &res,
                 before_diamonds: &before_r1_r2,
-                after_diamonds: &after_r1_r2,
             })
             .expect("Double plans a route");
             if route.family != "Bounce into the seats" {
@@ -957,7 +959,6 @@ mod tests {
                 game_number: 1,
                 resolution: &res,
                 before_diamonds: &before_fast,
-                after_diamonds: &after_fast,
             })
             .expect("Ineligible double must fall back to an ordinary compatible live double");
             assert_ne!(
@@ -996,7 +997,6 @@ mod tests {
                 game_number: 1,
                 resolution: &res,
                 before_diamonds: &before_stopped,
-                after_diamonds: &after_stopped,
             })
             .expect("Fallback live double");
             assert_ne!(
@@ -1013,12 +1013,11 @@ mod tests {
         let mut foul_lf = 0;
         let mut foul_rf = 0;
         for occ in 1_u32..=1200 {
-            let (res, before, after) = empty_bases_double(occ);
+            let (res, before) = empty_bases_double(occ);
             let route = plan_route(RouteContext {
                 game_number: 1,
                 resolution: &res,
                 before_diamonds: &before,
-                after_diamonds: &after,
             })
             .expect("Double plans a route");
             if route.family != "Grounder down the line" {
@@ -1094,12 +1093,11 @@ mod tests {
     fn ten_thousand_seed_sweep_covers_all_six_families_nine_sectors_depth_bands_and_invariants() {
         use std::collections::BTreeMap;
 
-        let (res, before, after) = empty_bases_double(1);
+        let (res, before) = empty_bases_double(1);
         let ctx = RouteContext {
             game_number: 1,
             resolution: &res,
             before_diamonds: &before,
-            after_diamonds: &after,
         };
 
         let mut family_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -1147,6 +1145,46 @@ mod tests {
                 assert!(t_pickup > t_bounce);
                 assert!(route.fence_fade.is_none());
                 assert_eq!(route.gloves.len(), 2);
+                for (g_idx, glove) in route.gloves.iter().enumerate() {
+                    let start_bearing = glove
+                        .approach_from
+                        .x
+                        .atan2(-glove.approach_from.z)
+                        .to_degrees();
+                    let start_ft = glove.approach_from.x.hypot(glove.approach_from.z)
+                        / geometry::FEET_TO_METERS;
+                    assert!(
+                        (-45.0..=45.0).contains(&start_bearing),
+                        "{} glove {g_idx} spawned in foul territory at {start_bearing:.2} deg (seed={seed})",
+                        route.family
+                    );
+                    let start_wall_ft = geometry::wall_distance_ft(start_bearing);
+                    assert!(
+                        start_ft < start_wall_ft,
+                        "{} glove {g_idx} spawned outside wall ({start_ft:.1} ft >= {start_wall_ft:.1} ft at {start_bearing:.1} deg, seed={seed})",
+                        route.family
+                    );
+
+                    let pocket_bearing = glove.pocket_pos.x.atan2(-glove.pocket_pos.z).to_degrees();
+                    let pocket_ft =
+                        glove.pocket_pos.x.hypot(glove.pocket_pos.z) / geometry::FEET_TO_METERS;
+                    let foul_roll_pickup = g_idx == 0
+                        && route.family == "Grounder down the line"
+                        && pocket_bearing.abs() > 45.0
+                        && pocket_bearing.abs() <= 46.05;
+                    assert!(
+                        (-45.05..=45.05).contains(&pocket_bearing) || foul_roll_pickup,
+                        "{} glove {g_idx} pickup out of fair ground at {pocket_bearing:.2} deg (seed={seed})",
+                        route.family
+                    );
+                    let pocket_wall_ft =
+                        geometry::wall_distance_ft(pocket_bearing.clamp(-45.0, 45.0));
+                    assert!(
+                        pocket_ft < pocket_wall_ft,
+                        "{} glove {g_idx} pickup behind wall ({pocket_ft:.1} ft >= {pocket_wall_ft:.1} ft, seed={seed})",
+                        route.family
+                    );
+                }
                 assert!(!route.sample_ball(t_pickup + POCKET_HOLD_SECS * 0.5).visible);
                 let throw_leg = route
                     .legs
@@ -1222,20 +1260,18 @@ mod tests {
 
     #[test]
     fn double_routes_replay_identically_across_seats_and_vary_across_occurrences() {
-        let (res_a, before, after) = empty_bases_double(7);
-        let (res_b, _, _) = empty_bases_double(8);
+        let (res_a, before) = empty_bases_double(7);
+        let (res_b, _) = empty_bases_double(8);
         let route_sf = plan_route(RouteContext {
             game_number: 2,
             resolution: &res_a,
             before_diamonds: &before,
-            after_diamonds: &after,
         })
         .unwrap();
         let route_ny = plan_route(RouteContext {
             game_number: 2,
             resolution: &res_a,
             before_diamonds: &before,
-            after_diamonds: &after,
         })
         .unwrap();
         assert_eq!(route_sf, route_ny);
@@ -1244,7 +1280,6 @@ mod tests {
             game_number: 2,
             resolution: &res_b,
             before_diamonds: &before,
-            after_diamonds: &after,
         })
         .unwrap();
         assert_ne!(route_sf.bearing_deg, route_next.bearing_deg);

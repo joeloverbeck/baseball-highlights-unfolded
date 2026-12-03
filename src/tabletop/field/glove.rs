@@ -839,36 +839,6 @@ pub(in crate::tabletop) fn preview_accessible_label(
     )
 }
 
-fn score_disc(
-    parent: &mut ChildSpawnerCommands,
-    hit: Hit,
-    diameter: f32,
-    font_size: f32,
-    fallback_color: Color,
-) {
-    let Some((glyph, fill)) = crate::tabletop::shelves::hit_glyph(hit) else {
-        text(parent, hit.label(), font_size, fallback_color);
-        return;
-    };
-    parent
-        .spawn((
-            Node {
-                width: px(diameter),
-                height: px(diameter),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                border: UiRect::all(px((diameter * 0.065).max(1.5))),
-                border_radius: BorderRadius::all(px(diameter * 0.5)),
-                flex_shrink: 0.,
-                ..default()
-            },
-            BackgroundColor(fill),
-            BorderColor::all(Color::srgb_u8(213, 200, 158)),
-            Pickable::IGNORE,
-        ))
-        .with_children(|disc| text(disc, glyph, font_size, Color::srgb_u8(255, 247, 226)));
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_outcomes(
     root: &mut ChildSpawnerCommands,
@@ -1011,7 +981,7 @@ pub(super) fn draw_outcomes(
                         Pickable::IGNORE,
                     ))
                     .with_children(|row| {
-                        score_disc(row, preview.cancelled, cancel_disc * s, 18. * s, INK);
+                        super::hit_disc(row, preview.cancelled, cancel_disc * s, 18. * s, INK);
                         if repeated {
                             text(row, format!("#{}", hit_box.number), 21. * s, INK);
                         }
@@ -1043,7 +1013,7 @@ pub(super) fn draw_outcomes(
                             text(row, "None", 19. * s, INK);
                         } else {
                             for threat in &preview.surviving {
-                                score_disc(row, threat.hit, survives_disc * s, 15. * s, INK);
+                                super::hit_disc(row, threat.hit, survives_disc * s, 15. * s, INK);
                             }
                         }
                     });
