@@ -17,6 +17,8 @@ This command is _informed_ by the project's domain model and built on a shared d
 
 ### 1. Explore
 
+When probing a candidate in a modified Rust scratch checkout, [isolate Cargo’s output](../../../docs/agents/scratch-cargo.md).
+
 **Scope before you scan: YAGNI.** Deepening a module pays off by making future changes to it easier, so put extra weight on the parts of the codebase that have recently changed. Decide *where* to look before you look:
 
 - If the user named a direction (a module, a subsystem, a pain point), take it, and skip the inference below.
