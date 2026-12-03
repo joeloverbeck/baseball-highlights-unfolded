@@ -13,17 +13,12 @@ use unfolded_tabletop::seat::Name;
 
 const WIDTH: f32 = 222.;
 const HEIGHT: f32 = 309.;
+const ROW_STRIDE: f32 = 375.;
 const OUTLINE: f32 = 6.;
 const CLEARANCE: f32 = 14.;
 const PLAY_HEIGHT: f32 = 32.;
 const FRAME: Color = Color::srgb_u8(81, 107, 101);
 const FOCUS: Color = Color::srgb_u8(255, 242, 205);
-
-fn face_rect(layout: Layout, index: u8) -> Rect {
-    let x = 1130. + f32::from(index % 3) * 252.;
-    let y = 258. + f32::from(index / 3) * 375.;
-    layout.rect(x, y, WIDTH, HEIGHT)
-}
 
 fn player(target: Target, view: &Observation) -> Option<(u8, Player)> {
     let Source::Hand(index, card) = target.source else {
@@ -55,25 +50,39 @@ pub(in crate::tabletop) fn reading(view: &Observation, target: Option<Target>) -
 
 pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
-    layout: Layout,
+    scale: f32,
     view: &Observation,
     hand: &[Player],
     prints: &Prints,
 ) {
-    for (index, &player) in hand.iter().enumerate() {
-        let index = index as u8;
-        draw_face(
-            root,
-            layout.scale,
-            face_rect(layout, index),
-            player,
-            prints,
-            Target::new(view, Source::Hand(index, player.card)),
-            Name::Component(format!("inspect-{}", player.card.identity)),
-            format!("Inspect {}, position {}", player.name, index + 1),
-            false,
-        );
-    }
+    let rows_below_first = hand.len().saturating_sub(1) / 3;
+    root.spawn((
+        Node {
+            height: px((HEIGHT + rows_below_first as f32 * ROW_STRIDE) * scale),
+            ..default()
+        },
+        Pickable::IGNORE,
+    ))
+    .with_children(|grid| {
+        for (index, &player) in hand.iter().enumerate() {
+            let top_left = Vec2::new((index % 3) as f32 * 252., (index / 3) as f32 * ROW_STRIDE);
+            let face = Rect::from_corners(
+                top_left * scale,
+                (top_left + Vec2::new(WIDTH, HEIGHT)) * scale,
+            );
+            draw_face(
+                grid,
+                scale,
+                face,
+                player,
+                prints,
+                Target::new(view, Source::Hand(index as u8, player.card)),
+                Name::Component(format!("inspect-{}", player.card.identity)),
+                format!("Inspect {}, position {}", player.name, index + 1),
+                false,
+            );
+        }
+    });
 }
 
 pub(super) fn draw_face(
@@ -149,12 +158,11 @@ fn disclose(
     layout: Layout,
     view: &Observation,
     target: Target,
-    index: u8,
+    face: Rect,
     player: Player,
     prints: &Prints,
 ) {
     let s = layout.scale;
-    let face = face_rect(layout, index);
     let can_pinch_hit = super::pinch_hit::options(view, target).is_some();
     let gap = (OUTLINE + CLEARANCE) * s;
     let play_top = face.max.y + gap;
@@ -273,10 +281,10 @@ pub(in crate::tabletop) fn present(
     session: Res<Session>,
     ui: Res<controls::Interface>,
     prints: Res<Prints>,
-    mut existing: Query<(&Region, &mut Outline)>,
+    mut existing: Query<(&Region, &ComputedNode, &UiGlobalTransform, &mut Outline)>,
     mut play_buttons: Query<(&Region, &mut BorderColor), With<PlayButton>>,
     disclosures: Query<Entity, With<Disclosure>>,
-    mut shown: Local<Option<(Entity, Target)>>,
+    mut shown: Local<Option<(Entity, Target, Option<Rect>)>>,
 ) {
     let board = layout.single().ok();
     let opening = board.is_some_and(|(_, layout)| layout.opening);
@@ -286,26 +294,37 @@ pub(in crate::tabletop) fn present(
         Source::Offer(..) => opening && ui.selection == Some(controls::Selection::BuyRow),
         _ => false,
     });
-    let next = board
-        .zip(visible)
-        .map(|((entity, _), target)| (entity, target));
+    let next = board.zip(visible).and_then(|((entity, layout), target)| {
+        let face = if !layout.opening && !layout.extra && matches!(target.source, Source::Hand(..))
+        {
+            let (_, node, transform, _) = existing.iter().find(|(region, node, _, _)| {
+                region.target == target && region.part == Part::Face && !node.is_empty()
+            })?;
+            let scale = node.inverse_scale_factor;
+            Some(Rect::from_center_size(
+                transform.translation * scale,
+                node.size() * scale,
+            ))
+        } else {
+            None
+        };
+        Some((entity, target, face))
+    });
     if *shown != next {
         *shown = next;
         for entity in &disclosures {
             commands.entity(entity).despawn();
         }
-        if let Some((root, target)) = next
+        if let Some((root, target, face)) = next
             && let Ok((_, layout)) = layout.get(root)
         {
             let view = session.game.observe(session.seat);
             let focused = match target.source {
-                Source::Offer(slot, _) => target.offer(&view).map(|offer| (slot - 1, offer.player)),
-                Source::RailFace(..) => {
-                    super::pinch_hit::face(&view, &ui, target).map(|player| (0, player))
-                }
-                _ => player(target, &view),
+                Source::Offer(..) => target.offer(&view).map(|offer| offer.player),
+                Source::RailFace(..) => super::pinch_hit::face(&view, &ui, target),
+                _ => player(target, &view).map(|(_, player)| player),
             };
-            if let Some((index, player)) = focused {
+            if let Some(player) = focused {
                 commands.entity(root).with_children(|root| {
                     root.spawn((
                         Disclosure,
@@ -325,15 +344,15 @@ pub(in crate::tabletop) fn present(
                             opening::disclose(layer, *layout, target, player, &prints);
                         } else if view.extra_commitments.is_some() {
                             super::extra::disclose(layer, *layout, player, &prints);
-                        } else {
-                            disclose(layer, *layout, &view, target, index, player, &prints);
+                        } else if let Some(face) = face {
+                            disclose(layer, *layout, &view, target, face, player, &prints);
                         }
                     });
                 });
             }
         }
     }
-    for (region, outline) in &mut existing {
+    for (region, _, _, outline) in &mut existing {
         if matches!(
             region.target.source,
             Source::Hand(..) | Source::FieldControl(_) | Source::RailFace(..)
