@@ -46,3 +46,23 @@ blender --background --factory-startup art/stadium/threat-shelves.blend \
 ```
 
 Run `cargo test --locked --bin baseball-highlights-unfolded shelves::tests` to verify the embedded GLB scene table and missing-scene diagnostic.
+
+## Hit equipment (bat, glove, baseball and ground shadow)
+
+[Editable Blender scene](hit-equipment.blend) · [Game GLB](../../assets/stadium/hit-equipment.glb)
+
+`hit-equipment.blend` holds four scenes in Harbor Arcade meters matching the approved merged equipment reference:
+
+- `Ball`: proportionate ivory baseball (`0.85 m` radius, centered at origin) with paired medium red seams and chevron stitches.
+- `Bat`: matte graphite knob and grip (`BatGripPivot` at origin), single narrow brushed-brass collar at the grip end of the taper, and continuous pale honey-maple barrel along `+X` (`BatStrikeCenter` at `X = 8.40 m`, barrel tip at `X = 11.20 m`).
+- `Glove`: warm saddle-leather exterior, recessed dark pocket (`GlovePocketAnchor` at origin so pickup and return share one exact point), two open H-web windows, sparse tan laces, and graphite heel binding; open palm faces `-Y` in Blender (`+Z` in Bevy, toward home plate).
+- `Shadow`: soft two-ring translucent ground shadow disc sitting at `Z = 0` (`Y = 0` in Bevy).
+
+Export all four scenes together with `use_active_scene=False`:
+
+```sh
+blender --background --factory-startup art/stadium/hit-equipment.blend \
+  --python-expr 'import bpy, pathlib; bpy.ops.export_scene.gltf(filepath=str(pathlib.Path("assets/stadium/hit-equipment.glb").resolve()), export_format="GLB", export_yup=True, export_extras=True, use_active_scene=False)'
+```
+
+Run `cargo test --locked --bin baseball-highlights-unfolded equipment::tests` to verify the embedded GLB scene table and missing-scene diagnostic.
