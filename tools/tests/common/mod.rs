@@ -138,6 +138,7 @@ pub const FRAME: image::Rgb<u8> = image::Rgb([81, 107, 101]);
 pub const DUGOUT_PAPER: image::Rgb<u8> = image::Rgb([247, 232, 204]);
 /// Game one's desk colours: a disabled control, its gold and the help paper.
 pub const DISABLED: image::Rgb<u8> = image::Rgb([38, 58, 61]);
+pub const GLOVE_DISABLED: image::Rgb<u8> = image::Rgb([54, 78, 82]);
 pub const DESK_GOLD: image::Rgb<u8> = image::Rgb([255, 197, 125]);
 pub const HELP_PAPER: image::Rgb<u8> = image::Rgb([248, 238, 217]);
 
@@ -166,16 +167,16 @@ pub fn desk() -> image::RgbImage {
     image
 }
 
-/// [`desk`] with both Glove targets on paper at (641, 257) and (862, 257), stroked
-/// at (737, 252) and (957, 252), and their actions on the panel at client row
-/// `action`: 470 for Python's `action_y=736`, 508 for `action_y=803`.
+/// [`desk`] with both Glove outcome tickets on paper at (709, 259) and (894, 259),
+/// stroked at (786, 252) and (971, 252), and the single unarmed Use Glove action at
+/// (889, `action`), row 463 for `action_y=723`.
 pub fn targets(action: u32) -> image::RgbImage {
     let mut image = desk();
-    for (x, stroke) in [(641, 737), (862, 957)] {
-        image.put_pixel(x, 257, PAPER);
+    for (x, stroke) in [(709, 786), (894, 971)] {
+        image.put_pixel(x, 259, PAPER);
         image.put_pixel(stroke, 252, PAPER);
-        image.put_pixel(x, action, PANEL);
     }
+    image.put_pixel(889, action, GLOVE_DISABLED);
     image
 }
 

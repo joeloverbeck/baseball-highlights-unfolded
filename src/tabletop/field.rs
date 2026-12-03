@@ -1163,12 +1163,15 @@ fn unused_on_deck(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn adjacent(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
     view: &Observation,
     game: &FieldView,
     prints: &Prints,
+    images: Option<&mut Assets<Image>>,
+    glove_textures: &mut glove::Textures,
     ui: &Interface,
     draw: Option<&shuffle::PendingDraw>,
 ) {
@@ -1272,7 +1275,16 @@ fn adjacent(
             }
         }
         Some(Decision::Glove { targets }) => {
-            glove::draw_outcomes(root, layout, view, game, targets, ui.glove_target);
+            glove::draw_outcomes(
+                root,
+                layout,
+                view,
+                game,
+                targets,
+                ui.glove_target,
+                images,
+                glove_textures,
+            );
         }
         Some(Decision::VisitorSave { sources }) => {
             pinch_hit::draw_save(root, layout, view, prints, *sources);
@@ -1289,13 +1301,7 @@ fn adjacent(
         && !recent.is_empty()
     {
         let top = if matches!(view.decision, Some(Decision::Glove { .. })) {
-            if game.extra_pair.is_some() {
-                849.
-            } else if view.game_one_end == Some(GameOneEnd::VisitorSave) {
-                765.
-            } else {
-                738.
-            }
+            glove::RECENT_TOP
         } else if view.game_one_end == Some(GameOneEnd::VisitorSave) {
             350.
         } else if game.glove_pending {
@@ -1349,6 +1355,8 @@ pub fn draw(
     view: &Observation,
     field: &FieldView,
     prints: &Prints,
+    images: Option<&mut Assets<Image>>,
+    glove_textures: &mut glove::Textures,
     ui: &Interface,
     playback: Option<&shuffle::Playback>,
     runners: Option<&play_motion::Playback>,
@@ -1386,7 +1394,17 @@ pub fn draw(
                 game_header(root, header, view, visible_field, prints);
                 ballpark(root, layout);
                 glove::draw_faces(root, layout, view, field, prints, draw);
-                adjacent(root, layout, view, field, prints, ui, draw);
+                adjacent(
+                    root,
+                    layout,
+                    view,
+                    field,
+                    prints,
+                    images,
+                    glove_textures,
+                    ui,
+                    draw,
+                );
             }
             if let Some(title) = playback.and_then(shuffle::Playback::title) {
                 shuffle_status(root, layout, title);
@@ -1762,21 +1780,47 @@ mod threat_copy_tests {
             Some("New York's Mickey Maris threatens a single and a home run.")
         );
 
-        let texts = board_texts(game, Seat::SanFrancisco);
+        let (texts, a11y_labels) = {
+            let view = game.observe(Seat::SanFrancisco);
+            let faces = view
+                .rosters
+                .iter()
+                .flat_map(|r| r.in_play.iter().map(|p| p.card.identity))
+                .collect::<Vec<_>>();
+            let (mut app, _) = test_support::tabletop(game, Seat::SanFrancisco, faces);
+            app.add_systems(Update, controls::draw);
+            app.update();
+            let world = app.world_mut();
+            let texts: Vec<_> = world
+                .query::<&Text>()
+                .iter(world)
+                .map(|t| t.0.clone())
+                .collect();
+            let labels: Vec<_> = world
+                .query::<&AccessibilityNode>()
+                .iter(world)
+                .filter_map(|node| node.label().map(str::to_owned))
+                .collect();
+            (texts, labels)
+        };
         assert!(
             !texts
                 .iter()
                 .any(|t| t.contains("threatens a single and a home run")),
             "Visible heading must not duplicate live threats shown on the shelves: {texts:?}"
         );
-        // Score disc glyphs reused inside Glove choices alongside causal verbs,
-        // while base destinations keep words ("First", "Second").
+        // Score disc glyphs reused inside Glove choices alongside shared headings,
+        // while accessible base destinations keep base words ("First", "first") distinct from 1B hit chips.
         assert!(texts.iter().any(|t| t == "Cancel"));
+        assert!(texts.iter().any(|t| t == "Survives"));
+        assert!(texts.iter().any(|t| t == "Bases"));
         assert!(texts.iter().any(|t| t == "1B"));
         assert!(texts.iter().any(|t| t == "HR"));
         assert!(
-            texts.iter().any(|t| t.starts_with("First / Mickey Maris")),
-            "Base destinations must keep base words distinct from 1B hit chips"
+            a11y_labels
+                .iter()
+                .any(|l| l.contains("First / Mickey Maris") && l.contains("reaches first.")),
+            "Accessible base destinations must keep base words distinct from 1B hit chips"
         );
     }
 

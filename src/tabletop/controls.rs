@@ -517,6 +517,8 @@ pub fn draw(
     session: Res<Session>,
     ui: Res<Interface>,
     prints: Res<Prints>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    mut glove_textures: Local<field::glove::Textures>,
     existing: Query<Entity, With<Board>>,
     window: Single<&Window, With<PrimaryWindow>>,
     shuffle: Option<Res<super::shuffle::Playback>>,
@@ -545,6 +547,8 @@ pub fn draw(
             &view,
             position,
             &prints,
+            images.as_deref_mut(),
+            &mut glove_textures,
             &ui,
             shuffle,
             play_motion,
@@ -610,6 +614,12 @@ fn control_target(
 ) -> Option<seat::UiTarget> {
     if let Some(target) = seat::ui_target(world, entity, viewport) {
         return Some(target);
+    }
+    if let Some((position, on_screen)) = shelves::disc_target(world, entity, viewport) {
+        return Some(seat::UiTarget {
+            position,
+            on_screen,
+        });
     }
     world.get::<pins::RunnerPin>(entity)?;
     let shows_stadium = {
@@ -707,15 +717,18 @@ impl seat::Game for AgentTable {
                 }
             }
         }
-        let controls: Vec<_> = all_controls.into_iter().filter_map(|(entity, control)| {
-            let target = control_target(world, entity, viewport)?;
-            let (component, choice) = match control.name {
-                SeatName::Component(name) => (Some(name), None),
-                SeatName::Choice(name) => (None, Some(name)),
-            };
-            Some(json!({"component": component, "choice": choice, "label": control.label,
-                "position": [target.position.x, target.position.y], "on_screen": target.on_screen }))
-        }).collect();
+        let controls: Vec<_> = all_controls
+            .into_iter()
+            .filter_map(|(entity, control)| {
+                let target = control_target(world, entity, viewport)?;
+                let (component, choice) = match control.name {
+                    SeatName::Component(name) => (Some(name), None),
+                    SeatName::Choice(name) => (None, Some(name)),
+                };
+                Some(json!({"component": component, "choice": choice, "label": control.label,
+                    "position": [target.position.x, target.position.y], "on_screen": target.on_screen }))
+            })
+            .collect();
         Observed {
             observation,
             table: json!({
