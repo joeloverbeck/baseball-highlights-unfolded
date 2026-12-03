@@ -4,9 +4,10 @@ use super::{
     controls::Interface,
     field,
     harbor::{self, Park},
+    shelves::{self, ShelfAssets, Shelves},
     shuffle,
 };
-use baseball_highlights_unfolded::{FieldView, RunnerSpeed};
+use baseball_highlights_unfolded::{FieldView, Observation, RunnerSpeed};
 use bevy::{
     camera::{ScalingMode, Viewport},
     ecs::system::SystemParam,
@@ -294,41 +295,47 @@ fn pawn(commands: &mut Commands, stock: &Stock, at: Vec3, speed: RunnerSpeed) {
         });
 }
 
-fn field_scene(commands: &mut Commands, stock: &Stock, view: &FieldView) {
-    for (base, at) in harbor::BASES.into_iter().enumerate() {
-        let [sf, ny] = view.diamonds.map(|diamond| diamond.bases[base]);
-        let separation = if sf.is_some() && ny.is_some() {
-            1.68
-        } else {
-            0.
-        };
-        for (runner, offset) in [(sf, -separation), (ny, separation)] {
-            if let Some(runner) = runner {
-                pawn(commands, stock, at + offset * Vec3::X, runner.speed);
+fn field_scene(
+    commands: &mut Commands,
+    stock: Option<&Stock>,
+    assets: Option<&ShelfAssets>,
+    view: &Observation,
+    field: &FieldView,
+) {
+    if let Some(stock) = stock {
+        for (base, at) in harbor::BASES.into_iter().enumerate() {
+            let [sf, ny] = field.diamonds.map(|diamond| diamond.bases[base]);
+            let separation = if sf.is_some() && ny.is_some() {
+                1.68
+            } else {
+                0.
+            };
+            for (runner, offset) in [(sf, -separation), (ny, separation)] {
+                if let Some(runner) = runner {
+                    pawn(commands, stock, at + offset * Vec3::X, runner.speed);
+                }
             }
         }
     }
-    for (index, threat) in view.threatened.iter().enumerate() {
-        let offset = (index as f32 - (view.threatened.len() - 1) as f32 / 2.) * 3.57;
-        pawn(
-            commands,
-            stock,
-            Vec3::new(offset, 0., 3.2),
-            threat.batter.speed,
-        );
-    }
+    shelves::spawn_shelves(commands, assets, view, field);
 }
 
 pub fn draw(
     mut commands: Commands,
     session: Res<Session>,
-    stock: Res<Stock>,
+    interface: Res<Interface>,
+    stock: Option<Res<Stock>>,
+    shelves: Option<Res<Shelves>>,
     shuffle: Option<Res<shuffle::Playback>>,
+    board: Query<&field::Layout>,
     existing: Query<Entity, With<Scene>>,
-    mut shown: Local<Option<(u64, bool)>>,
+    mut shown: Local<Option<(u64, bool, bool)>>,
 ) {
     let draw = shuffle.as_deref().and_then(shuffle::Playback::pending_draw);
-    let key = (session.game.revision(), draw.is_some());
+    let shows_stadium = board
+        .single()
+        .map_or(true, |layout| layout.shows_stadium(&interface));
+    let key = (session.game.revision(), draw.is_some(), shows_stadium);
     if *shown == Some(key) {
         return;
     }
@@ -337,7 +344,14 @@ pub fn draw(
         commands.entity(entity).despawn();
     }
     *shown = Some(key);
+    if !shows_stadium {
+        return;
+    }
+    let assets = match shelves.as_deref() {
+        Some(Shelves::Ready(assets)) => Some(assets.as_ref()),
+        _ => None,
+    };
     if let Some(field) = draw.map(|draw| &draw.field).or(view.field.as_ref()) {
-        field_scene(&mut commands, &stock, field);
+        field_scene(&mut commands, stock.as_deref(), assets, &view, field);
     }
 }

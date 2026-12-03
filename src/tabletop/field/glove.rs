@@ -412,26 +412,6 @@ pub(super) fn draw_faces(
             } else {
                 line("No player yet".into(), 22., FIELD_LABEL);
             }
-            if joint_reveal && let Some(player) = player {
-                let settled = view.game_one_end.is_some();
-                let threats = if settled {
-                    super::hits(player.threatened_hits.iter().copied())
-                } else {
-                    super::hits(
-                        game.threatened
-                            .iter()
-                            .filter(|threat| threat.target.card == player.card)
-                            .map(|threat| threat.hit.label()),
-                    )
-                };
-                let caption = match (settled, threats.is_empty()) {
-                    (true, true) => "No threats at reveal".into(),
-                    (true, false) => format!("At reveal / {threats}"),
-                    (false, true) => "No surviving threats".into(),
-                    (false, false) => format!("Threats / {threats}"),
-                };
-                line(caption, 22., GOLD);
-            }
             for base in bases {
                 line(base, 16., FIELD_LABEL);
             }
@@ -539,8 +519,41 @@ pub(super) fn draw_outcomes(
                 Outline::new(px(4. * s), px(2. * s), Color::NONE),
             ))
             .with_children(|choice| {
-                text(choice, caption.as_str(), 27. * s, INK);
-                text(choice, remains, 22. * s, INK);
+                choice
+                    .spawn((
+                        Node {
+                            align_items: AlignItems::Center,
+                            column_gap: px(7. * s),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|header| {
+                        text(header, "Cancel", 25. * s, INK);
+                        super::hit_chip(header, preview.cancelled, 24. * s, INK);
+                        if repeated {
+                            text(header, format!("Box {}", hit_box.number), 23. * s, INK);
+                        }
+                    });
+                choice
+                    .spawn((
+                        Node {
+                            align_items: AlignItems::Center,
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: px(6. * s),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|survives| {
+                        text(survives, "Survives:", 21. * s, INK);
+                        for (i, threat) in preview.surviving.iter().enumerate() {
+                            if i > 0 {
+                                text(survives, "then", 19. * s, INK);
+                            }
+                            super::hit_chip(survives, threat.hit, 20. * s, INK);
+                        }
+                    });
                 for change in movements {
                     text(choice, change, 20. * s, INK);
                 }

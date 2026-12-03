@@ -7,6 +7,7 @@ mod harbor;
 mod market;
 mod market_transfer;
 mod revenue;
+mod shelves;
 mod shuffle;
 mod stage;
 #[cfg(test)]
@@ -20,6 +21,7 @@ use bevy::{input_focus::InputFocusSystems, prelude::*, time::TimeUpdateStrategy}
 use std::{collections::HashMap, time::Duration};
 use unfolded_tabletop::{
     capture,
+    label_anchor::LabelAnchorPlugin,
     seat::start::{self, Start},
 };
 
@@ -106,8 +108,13 @@ impl Prints {
     }
 }
 
+fn assets_ready(park: Res<harbor::Park>, shelves: Option<Res<shelves::Shelves>>) -> bool {
+    harbor::ready(park) && shelves::ready(shelves)
+}
+
 fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
     harbor::load(app);
+    shelves::load(app);
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
     let mut texture =
         |image: image::DynamicImage| images.add(Image::from_dynamic(image, true, default()));
@@ -124,7 +131,8 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
             .map(|(id, image)| (id, texture(image)))
             .collect(),
     };
-    app.insert_resource(prints)
+    app.add_plugins(LabelAnchorPlugin)
+        .insert_resource(prints)
         .insert_resource(Session { game, seat })
         .init_resource::<controls::Interface>()
         .init_resource::<card_focus::Interaction>()
@@ -135,6 +143,8 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
             Update,
             (
                 controls::draw,
+                stage::draw,
+                shelves::sync_hover,
                 card_focus::interact,
                 revenue::present,
                 market::present,
@@ -142,11 +152,11 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
                 market_transfer::animate,
                 field::hand::present,
                 field::glove::present,
-                stage::draw,
+                shelves::present,
                 controls::hover,
             )
                 .chain()
-                .run_if(harbor::ready),
+                .run_if(assets_ready),
         )
         .add_systems(
             PostUpdate,
@@ -190,20 +200,20 @@ pub fn run(game: Game, seat: Seat, art: Art) -> Result<(), String> {
     app.insert_resource(shuffle::Playback::new(&game, seat));
     install(&mut app, game, seat, art);
     app.add_systems(Startup, shuffle::setup);
-    app.add_systems(Last, harbor::report_failure);
+    app.add_systems(Last, (harbor::report_failure, shelves::report_failure));
     app.add_systems(
         Update,
         (
             (controls::refresh, shuffle::advance)
                 .chain()
-                .run_if(harbor::ready)
+                .run_if(assets_ready)
                 .before(controls::draw),
             (shuffle::draw, shuffle::animate, shuffle::status)
                 .chain()
-                .run_if(harbor::ready)
+                .run_if(assets_ready)
                 .after(controls::draw),
             controls::accessibility
-                .after(controls::draw)
+                .after(stage::draw)
                 .before(card_focus::interact),
         ),
     );
