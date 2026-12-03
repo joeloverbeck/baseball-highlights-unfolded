@@ -166,7 +166,11 @@ Run `scripts/native-stadium --camera` for close zoom, centering, clearance at bo
 
 Run `scripts/native-glove` with the same prerequisites to exercise both Glove commitments from the game-two and practice positions at both client sizes. It checks preview switching, the NY observer and reopening and recovering the pending SF choice. Its `source.txt` names the commit it built, or the executable passed with `--executable PATH`, and `scripts/frame-check` grades its desk captures with the `glove.*` checks.
 
-For a position no route reaches, run `scripts/native-capture --seed N` or `--save FILE` with `--size` for each client size. It captures the settled window in a printed evidence directory, on a scratch copy of the save. Add `--click X,Y` in client pixels with a single `--size`, and `--crop header` for header strips without card faces. A click that changes the save fails the capture unless you add `--allow-change`. Add `--seat ny` to open NY's window instead of SF's, `--assets DIRECTORY` for another audited collection, and `--executable PATH` to reuse a tested build.
+### One-off native replay
+
+For a capture or click replay, run `scripts/native-capture --seed N` or `--save FILE` with `--size` for each client size. It writes captures to the printed evidence directory and opens a scratch copy of any supplied save. Add `--click X,Y` in client pixels with a single `--size`, and `--crop header` for header strips without card faces. A click that changes the save fails the capture unless you add `--allow-change`. Add `--seat ny` to open NY's window instead of SF's, `--assets DIRECTORY` for another audited collection, and `--executable PATH` to reuse a tested build.
+
+For timed keyboard input, start with the closest named route's launcher and use the Cargo-built harness. Pass the route's window title pattern without anchors to `Launch::new`. On the isolated display, the launcher anchors the pattern and finds the window for the process it started. [Game-one launcher](tools/src/game_one.rs) · [Desktop launcher](tools/src/desktop.rs)
 
 ## Project documents
 
