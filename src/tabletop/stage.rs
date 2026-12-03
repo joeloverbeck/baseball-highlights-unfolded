@@ -3,15 +3,16 @@ use super::{
     FIELD, HEADER, Prints, Session,
     controls::Interface,
     field,
-    harbor::{self, Park},
+    harbor::Park,
+    pins::{self, Pins},
     shuffle,
 };
-use baseball_highlights_unfolded::{FieldView, RunnerSpeed};
+use baseball_highlights_unfolded::{FieldView, Observation, RunnerSpeed, Seat};
 use bevy::{
     camera::{ScalingMode, Viewport},
     ecs::system::SystemParam,
     input::mouse::AccumulatedMouseScroll,
-    picking::{hover::HoverMap, pointer::PointerId},
+    picking::{hover::HoverMap, pointer::PointerId, prelude::Pickable},
     prelude::*,
     render::view::NoIndirectDrawing,
     window::PrimaryWindow,
@@ -39,7 +40,19 @@ pub struct Stock {
     speed_ink: [Handle<StandardMaterial>; 2],
 }
 
-#[derive(Component)]
+#[cfg(test)]
+impl Stock {
+    pub(super) fn dummy() -> Self {
+        Self {
+            pawn: Handle::default(),
+            pawn_colors: std::array::from_fn(|_| Handle::default()),
+            speed_mark: Handle::default(),
+            speed_ink: std::array::from_fn(|_| Handle::default()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Component)]
 pub struct Scene;
 
 fn printed(
@@ -77,6 +90,7 @@ pub fn setup(
         commands.spawn((
             Backdrop::Harbor,
             WorldAssetRoot(scene.clone()),
+            Pickable::IGNORE,
             Visibility::Hidden,
         ));
     }
@@ -85,6 +99,7 @@ pub fn setup(
         Mesh3d(meshes.add(Rectangle::from_size(Vec2::new(28., 8.)))),
         MeshMaterial3d(printed(&mut materials, prints.buy_park.clone())),
         Transform::from_xyz(0., -1.2, 0.).with_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
+        Pickable::IGNORE,
         Visibility::Hidden,
     ));
     commands.spawn((
@@ -267,6 +282,24 @@ pub(super) fn viewport(
     camera.clear_color = ClearColorConfig::Custom(clear);
 }
 
+pub(super) fn ignore_backdrop_picking(
+    mut commands: Commands,
+    added: Query<Entity, Added<Mesh3d>>,
+    parents: Query<&ChildOf>,
+    backdrops: Query<(), With<Backdrop>>,
+) {
+    for entity in &added {
+        let mut cursor = Some(entity);
+        while let Some(node) = cursor {
+            if backdrops.contains(node) {
+                commands.entity(entity).insert(Pickable::IGNORE);
+                break;
+            }
+            cursor = parents.get(node).ok().map(ChildOf::parent);
+        }
+    }
+}
+
 fn pawn(commands: &mut Commands, stock: &Stock, at: Vec3, speed: RunnerSpeed) {
     const SCALE: f32 = 7.;
     let bars = match speed {
@@ -281,6 +314,7 @@ fn pawn(commands: &mut Commands, stock: &Stock, at: Vec3, speed: RunnerSpeed) {
             MeshMaterial3d(stock.pawn_colors[bars - 1].clone()),
             Transform::from_translation(at + 0.12 * Vec3::Y + 0.07 * SCALE * Vec3::Y)
                 .with_scale(Vec3::splat(SCALE)),
+            Pickable::IGNORE,
         ))
         .with_children(|marker| {
             for bar in 0..bars {
@@ -289,25 +323,21 @@ fn pawn(commands: &mut Commands, stock: &Stock, at: Vec3, speed: RunnerSpeed) {
                     Mesh3d(stock.speed_mark.clone()),
                     MeshMaterial3d(stock.speed_ink[usize::from(bars > 1)].clone()),
                     Transform::from_xyz(x, 0.075, 0.),
+                    Pickable::IGNORE,
                 ));
             }
         });
 }
 
-fn field_scene(commands: &mut Commands, stock: &Stock, view: &FieldView) {
-    for (base, at) in harbor::BASES.into_iter().enumerate() {
-        let [sf, ny] = view.diamonds.map(|diamond| diamond.bases[base]);
-        let separation = if sf.is_some() && ny.is_some() {
-            1.68
-        } else {
-            0.
-        };
-        for (runner, offset) in [(sf, -separation), (ny, separation)] {
-            if let Some(runner) = runner {
-                pawn(commands, stock, at + offset * Vec3::X, runner.speed);
-            }
-        }
-    }
+fn field_scene(
+    commands: &mut Commands,
+    stock: &Stock,
+    pin_scenes: &pins::PinScenes,
+    observation: &Observation,
+    view: &FieldView,
+    viewer: Seat,
+) {
+    pins::spawn_runners(commands, pin_scenes, observation, view, viewer, Scene);
     for (index, threat) in view.threatened.iter().enumerate() {
         let offset = (index as f32 - (view.threatened.len() - 1) as f32 / 2.) * 3.57;
         pawn(
@@ -323,12 +353,16 @@ pub fn draw(
     mut commands: Commands,
     session: Res<Session>,
     stock: Res<Stock>,
+    pins: Res<Pins>,
     shuffle: Option<Res<shuffle::Playback>>,
     existing: Query<Entity, With<Scene>>,
-    mut shown: Local<Option<(u64, bool)>>,
+    mut shown: Local<Option<(u64, Seat, bool)>>,
 ) {
+    let Pins::Ready(pin_scenes) = &*pins else {
+        return;
+    };
     let draw = shuffle.as_deref().and_then(shuffle::Playback::pending_draw);
-    let key = (session.game.revision(), draw.is_some());
+    let key = (session.game.revision(), session.seat, draw.is_some());
     if *shown == Some(key) {
         return;
     }
@@ -338,6 +372,13 @@ pub fn draw(
     }
     *shown = Some(key);
     if let Some(field) = draw.map(|draw| &draw.field).or(view.field.as_ref()) {
-        field_scene(&mut commands, &stock, field);
+        field_scene(
+            &mut commands,
+            &stock,
+            pin_scenes,
+            &view,
+            field,
+            session.seat,
+        );
     }
 }
