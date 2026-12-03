@@ -8,6 +8,7 @@ mod market;
 mod market_transfer;
 mod pins;
 mod revenue;
+mod shelves;
 mod shuffle;
 mod stage;
 #[cfg(test)]
@@ -108,9 +109,18 @@ impl Prints {
     }
 }
 
+fn assets_ready(
+    park: Res<harbor::Park>,
+    pins: Option<Res<pins::Pins>>,
+    shelves: Option<Res<shelves::Shelves>>,
+) -> bool {
+    harbor::ready(park) && pins::ready(pins) && shelves::ready(shelves)
+}
+
 fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
     harbor::load(app);
     pins::load(app);
+    shelves::load(app);
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
     let mut texture =
         |image: image::DynamicImage| images.add(Image::from_dynamic(image, true, default()));
@@ -140,6 +150,8 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
             (
                 stage::ignore_backdrop_picking,
                 controls::draw,
+                stage::draw,
+                shelves::sync_hover,
                 card_focus::interact,
                 revenue::present,
                 market::present,
@@ -147,13 +159,12 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
                 market_transfer::animate,
                 field::hand::present,
                 field::glove::present,
-                stage::draw,
                 pins::present_ticket,
+                shelves::present,
                 controls::hover,
             )
                 .chain()
-                .run_if(harbor::ready)
-                .run_if(pins::ready),
+                .run_if(assets_ready),
         )
         .add_systems(
             PostUpdate,
@@ -203,22 +214,27 @@ pub fn run(game: Game, seat: Seat, art: Art) -> Result<(), String> {
     app.insert_resource(shuffle::Playback::new(&game, seat));
     install(&mut app, game, seat, art);
     app.add_systems(Startup, shuffle::setup);
-    app.add_systems(Last, (harbor::report_failure, pins::report_failure));
+    app.add_systems(
+        Last,
+        (
+            harbor::report_failure,
+            pins::report_failure,
+            shelves::report_failure,
+        ),
+    );
     app.add_systems(
         Update,
         (
             (controls::refresh, shuffle::advance)
                 .chain()
-                .run_if(harbor::ready)
-                .run_if(pins::ready)
+                .run_if(assets_ready)
                 .before(controls::draw),
             (shuffle::draw, shuffle::animate, shuffle::status)
                 .chain()
-                .run_if(harbor::ready)
-                .run_if(pins::ready)
+                .run_if(assets_ready)
                 .after(controls::draw),
             controls::accessibility
-                .after(controls::draw)
+                .after(stage::draw)
                 .before(card_focus::interact),
         ),
     );

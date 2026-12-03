@@ -4,10 +4,11 @@ use super::{
     controls::Interface,
     field,
     harbor::Park,
-    pins::{self, Pins},
+    pins::{self, PinScenes, Pins},
+    shelves::{self, ShelfAssets, Shelves},
     shuffle,
 };
-use baseball_highlights_unfolded::{FieldView, Observation, RunnerSpeed, Seat};
+use baseball_highlights_unfolded::{FieldView, Observation, Seat};
 use bevy::{
     camera::{ScalingMode, Viewport},
     ecs::system::SystemParam,
@@ -30,26 +31,6 @@ pub(super) struct StageCamera;
 pub(super) enum Backdrop {
     Harbor,
     BuyRound,
-}
-
-#[derive(Resource)]
-pub struct Stock {
-    pawn: Handle<Mesh>,
-    pawn_colors: [Handle<StandardMaterial>; 3],
-    speed_mark: Handle<Mesh>,
-    speed_ink: [Handle<StandardMaterial>; 2],
-}
-
-#[cfg(test)]
-impl Stock {
-    pub(super) fn dummy() -> Self {
-        Self {
-            pawn: Handle::default(),
-            pawn_colors: std::array::from_fn(|_| Handle::default()),
-            speed_mark: Handle::default(),
-            speed_ink: std::array::from_fn(|_| Handle::default()),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Component)]
@@ -109,19 +90,6 @@ pub fn setup(
         },
         Transform::from_xyz(1., 4., 3.).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    commands.insert_resource(Stock {
-        pawn: meshes.add(Cylinder::new(0.23, 0.14)),
-        pawn_colors: [
-            materials.add(Color::srgb(0.96, 0.92, 0.82)),
-            materials.add(Color::srgb(0.15, 0.43, 0.72)),
-            materials.add(Color::srgb(0.75, 0.19, 0.14)),
-        ],
-        speed_mark: meshes.add(Cuboid::new(0.033, 0.02, 0.16)),
-        speed_ink: [
-            materials.add(Color::srgb(0.11, 0.19, 0.19)),
-            materials.add(Color::srgb(0.97, 0.91, 0.78)),
-        ],
-    });
 }
 
 fn field_projection() -> Projection {
@@ -300,69 +268,41 @@ pub(super) fn ignore_backdrop_picking(
     }
 }
 
-fn pawn(commands: &mut Commands, stock: &Stock, at: Vec3, speed: RunnerSpeed) {
-    const SCALE: f32 = 7.;
-    let bars = match speed {
-        RunnerSpeed::Slow => 1,
-        RunnerSpeed::Average => 2,
-        RunnerSpeed::Fast => 3,
-    };
-    commands
-        .spawn((
-            Scene,
-            Mesh3d(stock.pawn.clone()),
-            MeshMaterial3d(stock.pawn_colors[bars - 1].clone()),
-            Transform::from_translation(at + 0.12 * Vec3::Y + 0.07 * SCALE * Vec3::Y)
-                .with_scale(Vec3::splat(SCALE)),
-            Pickable::IGNORE,
-        ))
-        .with_children(|marker| {
-            for bar in 0..bars {
-                let x = (bar as f32 - (bars - 1) as f32 / 2.) * 0.08;
-                marker.spawn((
-                    Mesh3d(stock.speed_mark.clone()),
-                    MeshMaterial3d(stock.speed_ink[usize::from(bars > 1)].clone()),
-                    Transform::from_xyz(x, 0.075, 0.),
-                    Pickable::IGNORE,
-                ));
-            }
-        });
-}
-
 fn field_scene(
     commands: &mut Commands,
-    stock: &Stock,
-    pin_scenes: &pins::PinScenes,
-    observation: &Observation,
-    view: &FieldView,
+    pin_scenes: Option<&PinScenes>,
+    assets: Option<&ShelfAssets>,
+    view: &Observation,
+    field: &FieldView,
     viewer: Seat,
 ) {
-    pins::spawn_runners(commands, pin_scenes, observation, view, viewer, Scene);
-    for (index, threat) in view.threatened.iter().enumerate() {
-        let offset = (index as f32 - (view.threatened.len() - 1) as f32 / 2.) * 3.57;
-        pawn(
-            commands,
-            stock,
-            Vec3::new(offset, 0., 3.2),
-            threat.batter.speed,
-        );
+    if let Some(pin_scenes) = pin_scenes {
+        pins::spawn_runners(commands, pin_scenes, view, field, viewer, Scene);
     }
+    shelves::spawn_shelves(commands, assets, view, field);
 }
 
 pub fn draw(
     mut commands: Commands,
     session: Res<Session>,
-    stock: Res<Stock>,
-    pins: Res<Pins>,
+    interface: Res<Interface>,
+    pins: Option<Res<Pins>>,
+    shelves: Option<Res<Shelves>>,
     shuffle: Option<Res<shuffle::Playback>>,
+    board: Query<&field::Layout>,
     existing: Query<Entity, With<Scene>>,
-    mut shown: Local<Option<(u64, Seat, bool)>>,
+    mut shown: Local<Option<(u64, Seat, bool, bool)>>,
 ) {
-    let Pins::Ready(pin_scenes) = &*pins else {
-        return;
-    };
     let draw = shuffle.as_deref().and_then(shuffle::Playback::pending_draw);
-    let key = (session.game.revision(), session.seat, draw.is_some());
+    let shows_stadium = board
+        .single()
+        .map_or(true, |layout| layout.shows_stadium(&interface));
+    let key = (
+        session.game.revision(),
+        session.seat,
+        draw.is_some(),
+        shows_stadium,
+    );
     if *shown == Some(key) {
         return;
     }
@@ -371,11 +311,22 @@ pub fn draw(
         commands.entity(entity).despawn();
     }
     *shown = Some(key);
+    if !shows_stadium {
+        return;
+    }
+    let pin_scenes = match pins.as_deref() {
+        Some(Pins::Ready(scenes)) => Some(scenes),
+        _ => None,
+    };
+    let assets = match shelves.as_deref() {
+        Some(Shelves::Ready(assets)) => Some(assets.as_ref()),
+        _ => None,
+    };
     if let Some(field) = draw.map(|draw| &draw.field).or(view.field.as_ref()) {
         field_scene(
             &mut commands,
-            &stock,
             pin_scenes,
+            assets,
             &view,
             field,
             session.seat,

@@ -424,8 +424,8 @@ fn check(mut pins: ResMut<Pins>, server: Res<AssetServer>, scenes: Res<Assets<Wo
     }
 }
 
-pub(super) fn ready(pins: Res<Pins>) -> bool {
-    matches!(*pins, Pins::Ready(_))
+pub(super) fn ready(pins: Option<Res<Pins>>) -> bool {
+    matches!(pins.as_deref(), Some(Pins::Ready(_)))
 }
 
 pub(super) fn report_failure(pins: Res<Pins>, mut exit: MessageWriter<AppExit>) {
@@ -797,7 +797,6 @@ mod tests {
             .collect::<Vec<_>>();
         let (mut app, window) = tabletop(game, Seat::NewYork, faces);
         app.insert_resource(Pins::Ready(dummy_scenes()));
-        app.insert_resource(stage::Stock::dummy());
         app.add_systems(
             Update,
             (
@@ -954,7 +953,6 @@ mod tests {
             .collect::<Vec<_>>();
         let (mut app, window) = tabletop(game, Seat::SanFrancisco, faces);
         app.insert_resource(Pins::Ready(dummy_scenes()));
-        app.insert_resource(stage::Stock::dummy());
         app.init_resource::<HoverMap>();
         app.add_systems(
             Update,
@@ -1281,7 +1279,6 @@ mod tests {
             .collect::<Vec<_>>();
         let (mut app, window) = tabletop(game, Seat::SanFrancisco, faces);
         app.insert_resource(Pins::Ready(dummy_scenes()));
-        app.insert_resource(stage::Stock::dummy());
         app.add_systems(
             Update,
             (

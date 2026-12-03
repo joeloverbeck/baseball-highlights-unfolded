@@ -48,6 +48,7 @@ pub(super) enum Source {
     Hand(u8, Card),
     InPlay(u8, Card),
     GloveFace(u8, Card),
+    ThreatDisc(Seat, HitBox),
     RailFace(RailFace, Card),
     GloveBox(HitBox),
     UseGlove,
@@ -85,8 +86,15 @@ impl Target {
             }
             Source::RailFace(face, _) => (0, face as u8),
             Source::Offer(slot, _) | Source::GloveFace(slot, _) => (1, slot),
+            Source::ThreatDisc(seat, hit_box) => {
+                let side = match seat {
+                    Seat::SanFrancisco => 0,
+                    Seat::NewYork => 1,
+                };
+                (1, 10 + side * 4 + hit_box.number)
+            }
             Source::RunnerPin(seat, base, _) => {
-                (1, 10 + base * 2 + u8::from(seat == Seat::NewYork))
+                (1, 30 + base * 2 + u8::from(seat == Seat::NewYork))
             }
             Source::GloveBox(hit_box) => (2, hit_box.number),
             Source::Finish | Source::UseGlove => (3, 0),
