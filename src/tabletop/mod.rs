@@ -2,8 +2,10 @@ mod between_games;
 mod card_focus;
 mod card_help;
 mod controls;
+mod equipment;
 mod field;
 mod harbor;
+mod hit_route;
 mod market;
 mod market_transfer;
 mod pins;
@@ -114,14 +116,19 @@ fn assets_ready(
     park: Res<harbor::Park>,
     pins: Option<Res<pins::Pins>>,
     shelves: Option<Res<shelves::Shelves>>,
+    equipment: Option<Res<equipment::Equipment>>,
 ) -> bool {
-    harbor::ready(park) && pins::ready(pins) && shelves::ready(shelves)
+    harbor::ready(park)
+        && pins::ready(pins)
+        && shelves::ready(shelves)
+        && equipment::ready(equipment)
 }
 
 fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
     harbor::load(app);
     pins::load(app);
     shelves::load(app);
+    equipment::load(app);
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
     let mut texture =
         |image: image::DynamicImage| images.add(Image::from_dynamic(image, true, default()));
@@ -233,6 +240,7 @@ pub fn run(game: Game, seat: Seat, art: Art) -> Result<(), String> {
             harbor::report_failure,
             pins::report_failure,
             shelves::report_failure,
+            equipment::report_failure,
         ),
     );
     app.add_systems(

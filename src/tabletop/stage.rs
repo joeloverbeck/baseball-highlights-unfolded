@@ -278,10 +278,12 @@ fn field_scene(
     viewer: Seat,
     runners_moving: bool,
 ) {
-    if !runners_moving && let Some(pin_scenes) = pin_scenes {
-        pins::spawn_runners(commands, pin_scenes, view, field, viewer, Scene);
+    if !runners_moving {
+        if let Some(pin_scenes) = pin_scenes {
+            pins::spawn_runners(commands, pin_scenes, view, field, viewer, Scene);
+        }
+        shelves::spawn_shelves(commands, assets, view, field);
     }
-    shelves::spawn_shelves(commands, assets, view, field);
 }
 
 #[allow(clippy::too_many_arguments)]

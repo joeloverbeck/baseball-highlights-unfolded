@@ -1,22 +1,27 @@
-//! Rigid-body base-running choreography driven strictly from committed per-box
-//! `PlayResolution` records.
+//! Rigid-body base-running, hit-equipment and shelf-clearing choreography
+//! driven strictly from committed per-box `PlayResolution` records.
 //!
-//! Each committed box becomes a `BoxBeat` with an optional `lead_in` (0 s here;
-//! #85 adds pitch, bat contact and ball-flight beats onto the same per-box
-//! sequence). Both seats observe the same public resolutions and replay the
-//! same movement; Skip, reopen and mid-motion commits always land cleanly on
-//! the exact committed board.
+//! Each committed box becomes a `BoxBeat` with an optional `HitRoute` (pitch,
+//! `0.600 s` bat contact, ball flight, bounce, glove pocket occlusion and
+//! return) synchronized with surviving shelf-disc clearing and base running.
+//! Both seats observe the same public resolutions and replay the same play;
+//! Skip, reopen and mid-motion commits always land cleanly on the exact
+//! committed board.
 
 use super::{
     Session,
     controls::Interface,
+    equipment::{Equipment, EquipmentAssets},
     field, harbor,
+    hit_route::{self, HitRoute, RouteContext},
     pins::{self, OpponentRim, PIN_HEIGHT, PinScenes, Pins},
+    shelves::{self, DiscSlot, ShelfAssets, Shelves},
     shuffle,
 };
 use accesskit::Action as AccessibleAction;
 use baseball_highlights_unfolded::{
-    Diamond, Game, PlayResolution, Player, ResolutionKind, Runner, RunnerAdvance, RunnerSpeed, Seat,
+    Diamond, FieldView, Game, HitBox, PlayResolution, Player, ResolutionKind, Runner,
+    RunnerAdvance, RunnerSpeed, Seat,
 };
 use bevy::{
     a11y::ActionRequest,
@@ -305,13 +310,12 @@ pub(super) struct RemovalTrack {
 }
 
 /// One sequential beat for a single committed `PlayResolution`.
-/// Designed so #85 can set `lead_in` (e.g. `0.600` s bat-contact tick) and
-/// attach pitch/bat/ball-flight tracks to the exact same `BoxBeat`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoxBeat {
     pub(super) resolution: PlayResolution,
     pub(super) before_diamonds: [Diamond; 2],
     pub(super) lead_in: f32,
+    pub(super) route: Option<HitRoute>,
     /// Ordered lead runner first (descending `start_station`).
     pub(super) runners: Vec<RunnerTrack>,
     pub(super) stationary: Vec<StationaryTrack>,
@@ -330,6 +334,10 @@ pub(super) struct SampledRunner {
 }
 
 impl BoxBeat {
+    pub(super) fn contact_time(&self) -> f32 {
+        self.lead_in
+    }
+
     pub(super) fn total_duration(&self) -> f32 {
         self.duration + self.trailing_hold
     }
@@ -382,8 +390,8 @@ impl BoxBeat {
     pub(super) fn sample_runner(&self, index: usize, t: f32) -> SampledRunner {
         let track = &self.runners[index];
         let station = self.runner_station(index, t);
-        // Batters appear at home plate once their lead-in / start time arrives.
-        if track.start_station == 0 && t < track.start_time {
+        // Batters appear at home plate at contact (`lead_in`), right as their shelf disc clears.
+        if track.start_station == 0 && t < self.lead_in {
             let (pos, forward) = diamond_path_sample(
                 track.seat,
                 track.start_station,
@@ -481,6 +489,7 @@ fn shared_base(diamonds: &[Diamond; 2], base: usize) -> bool {
 /// Build the ordered `BoxBeat` sequence from `before_diamonds` across a batch of
 /// newly committed `PlayResolution`s.
 pub(super) fn plan_beats(
+    game_number: u8,
     before_diamonds: [Diamond; 2],
     resolutions: &[PlayResolution],
 ) -> Vec<BoxBeat> {
@@ -514,6 +523,7 @@ pub(super) fn plan_beats(
                     resolution: resolution.clone(),
                     before_diamonds: current,
                     lead_in: 0.0,
+                    route: None,
                     runners: Vec::new(),
                     stationary,
                     removals,
@@ -526,12 +536,19 @@ pub(super) fn plan_beats(
                     current = after;
                     continue;
                 }
+                let route = hit_route::plan_route(RouteContext {
+                    game_number,
+                    resolution,
+                    before_diamonds: &current,
+                    after_diamonds: &after,
+                });
+                let lead_in = route.as_ref().map_or(0.0, |r| r.contact_time);
+
                 // Sort lead runner first (3B, 2B, 1B, then batter at Home = 0).
                 let mut ordered = resolution.advances.clone();
                 ordered.sort_by_key(|a| std::cmp::Reverse(a.from_base.unwrap_or(0)));
 
                 let mut runners = Vec::with_capacity(ordered.len());
-                let lead_in = 0.0;
                 for (idx, advance) in ordered.into_iter().enumerate() {
                     let start_station = advance.from_base.unwrap_or(0);
                     let end_station = advance.to_base.unwrap_or(4);
@@ -565,6 +582,7 @@ pub(super) fn plan_beats(
                     resolution: resolution.clone(),
                     before_diamonds: current,
                     lead_in,
+                    route,
                     runners,
                     stationary,
                     removals: Vec::new(),
@@ -652,15 +670,82 @@ fn resolve_finish_times(beat: &mut BoxBeat) {
             beat.runners[i].finish_time = hi;
         }
     }
-    beat.duration = beat
+    let runner_end = beat
         .runners
         .iter()
         .map(|track| track.finish_time)
         .fold(0.0, f32::max);
+    let route_end = beat.route.as_ref().map_or(0.0, |r| r.end_time);
+    beat.duration = runner_end.max(route_end);
+}
+
+#[derive(Clone, Debug)]
+struct PlaybackDisc {
+    slot: DiscSlot,
+    /// Beat index whose contact clears this surviving disc, or `None` when the
+    /// disc remains pending after this playback batch (e.g. other club at joint reveal).
+    cleared_by_beat: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+struct PlaybackShelf {
+    seat: Seat,
+    left_x: f32,
+    slot_count: usize,
+    pennant_pos: Vec3,
+    discs: Vec<PlaybackDisc>,
+}
+
+fn build_playback_shelves(
+    before_field: Option<&FieldView>,
+    after_field: &FieldView,
+    beats: &[BoxBeat],
+) -> Vec<PlaybackShelf> {
+    let Some(before) = before_field else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for shelf in shelves::queues(before) {
+        let mut retained = Vec::new();
+        for disc in &shelf.discs {
+            let cleared_by_beat = beats.iter().position(|beat| {
+                matches!(
+                    beat.resolution.kind,
+                    ResolutionKind::Hit { threat } if threat.target == disc.threat.target
+                )
+            });
+            let still_pending = after_field
+                .threatened
+                .iter()
+                .any(|threat| threat.target == disc.threat.target);
+            if cleared_by_beat.is_some() || still_pending {
+                retained.push(PlaybackDisc {
+                    slot: *disc,
+                    cleared_by_beat,
+                });
+            }
+        }
+        if !retained.is_empty() {
+            out.push(PlaybackShelf {
+                seat: shelf.seat,
+                left_x: shelf.left_x,
+                slot_count: shelf.discs.len(),
+                pennant_pos: shelf.pennant_pos,
+                discs: retained,
+            });
+        }
+    }
+    out
+}
+
+struct PendingPlay {
+    beats: Vec<BoxBeat>,
+    shelves: Vec<PlaybackShelf>,
 }
 
 struct PlaySequence {
     beats: Vec<BoxBeat>,
+    shelves: Vec<PlaybackShelf>,
     index: usize,
     elapsed: f32,
     generation: u64,
@@ -670,6 +755,24 @@ impl PlaySequence {
     fn current(&self) -> Option<(&BoxBeat, f32)> {
         self.beats.get(self.index).map(|beat| (beat, self.elapsed))
     }
+
+    fn disc_visible(&self, disc: &PlaybackDisc) -> bool {
+        match disc.cleared_by_beat {
+            None => true,
+            Some(beat_idx) => {
+                self.index < beat_idx
+                    || (self.index == beat_idx
+                        && self
+                            .beats
+                            .get(beat_idx)
+                            .is_some_and(|beat| self.elapsed < beat.contact_time()))
+            }
+        }
+    }
+
+    fn shelf_visible(&self, shelf: &PlaybackShelf) -> bool {
+        shelf.discs.iter().any(|disc| self.disc_visible(disc))
+    }
 }
 
 #[derive(Resource)]
@@ -677,9 +780,10 @@ pub(super) struct Playback {
     revision: u64,
     seen_resolutions: usize,
     committed_diamonds: [Diamond; 2],
+    committed_field: Option<FieldView>,
     next_generation: u64,
     sequence: Option<PlaySequence>,
-    deferred: Option<Vec<BoxBeat>>,
+    deferred: Option<PendingPlay>,
 }
 
 impl Playback {
@@ -697,6 +801,7 @@ impl Playback {
             revision: view.revision,
             seen_resolutions,
             committed_diamonds,
+            committed_field: view.field,
             next_generation: 1,
             sequence: None,
             deferred: None,
@@ -717,20 +822,29 @@ impl Playback {
             .and_then(|seq| seq.current().map(|(beat, _)| beat.label()))
     }
 
+    #[cfg(test)]
+    pub(super) fn current_route(&self) -> Option<&HitRoute> {
+        self.sequence
+            .as_ref()
+            .and_then(PlaySequence::current)
+            .and_then(|(beat, _)| beat.route.as_ref())
+    }
+
     pub(super) fn skip(&mut self) {
         self.sequence = None;
         self.deferred = None;
     }
 
-    fn start(&mut self, beats: Vec<BoxBeat>) {
-        if beats.is_empty() {
+    fn start(&mut self, pending: PendingPlay) {
+        if pending.beats.is_empty() {
             self.sequence = None;
             return;
         }
         let generation = self.next_generation;
         self.next_generation += 1;
         self.sequence = Some(PlaySequence {
-            beats,
+            beats: pending.beats,
+            shelves: pending.shelves,
             index: 0,
             elapsed: 0.0,
             generation,
@@ -749,6 +863,27 @@ pub(super) enum AnimatedPin {
     Runner(usize),
     Stationary(usize),
     Removal(usize),
+}
+
+#[derive(Clone, Copy, Component, Debug, PartialEq, Eq)]
+pub(super) enum AnimatedProp {
+    Ball,
+    Shadow,
+    Bat,
+    Glove(usize),
+}
+
+#[derive(Clone, Copy, Component)]
+pub(super) struct AnimatedShelf {
+    pub(super) shelf_index: usize,
+}
+
+#[derive(Clone, Copy, Component)]
+pub(super) struct AnimatedDisc {
+    pub(super) shelf_index: usize,
+    pub(super) disc_index: usize,
+    #[allow(dead_code)] // Inspected in tests to verify exact surviving vs cancelled box identity.
+    pub(super) hit_box: HitBox,
 }
 
 pub(super) fn click_skip(event: On<PointerClick>, mut playback: ResMut<Playback>) {
@@ -789,28 +924,34 @@ pub(super) fn advance(
         let prev_revision = playback.revision;
         let prev_seen = playback.seen_resolutions;
         let prev_diamonds = playback.committed_diamonds;
+        let prev_field = playback.committed_field.clone();
 
-        // Immediately settle any prior motion so a second play never duplicates pins.
+        // Immediately settle any prior motion so a second play never duplicates pins or props.
         playback.skip();
 
         if let Some(field) = view.field.as_ref() {
             let sequential = prev_revision.checked_add(1) == Some(revision);
             if sequential && field.resolutions.len() > prev_seen {
                 let new_steps = &field.resolutions[prev_seen..];
-                let beats = plan_beats(prev_diamonds, new_steps);
+                let game_number = view.standing.map_or(0, |s| s.game);
+                let beats = plan_beats(game_number, prev_diamonds, new_steps);
                 if !beats.is_empty() {
+                    let shelves = build_playback_shelves(prev_field.as_ref(), field, &beats);
+                    let pending = PendingPlay { beats, shelves };
                     if shuffle_holding {
-                        playback.deferred = Some(beats);
+                        playback.deferred = Some(pending);
                     } else {
-                        playback.start(beats);
+                        playback.start(pending);
                     }
                 }
             }
             playback.seen_resolutions = field.resolutions.len();
             playback.committed_diamonds = field.diamonds;
+            playback.committed_field = Some(field.clone());
         } else {
             playback.seen_resolutions = 0;
             playback.committed_diamonds = [Diamond::default(); 2];
+            playback.committed_field = None;
         }
         playback.revision = revision;
         return;
@@ -823,9 +964,9 @@ pub(super) fn advance(
 
     if !shuffle_holding
         && playback.sequence.is_none()
-        && let Some(beats) = playback.deferred.take()
+        && let Some(pending) = playback.deferred.take()
     {
-        playback.start(beats);
+        playback.start(pending);
     }
 
     let Some(sequence) = &mut playback.sequence else {
@@ -846,14 +987,20 @@ pub(super) fn advance(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     mut commands: Commands,
     session: Res<Session>,
     interface: Res<Interface>,
     playback: Res<Playback>,
     pins: Option<Res<Pins>>,
+    shelves_res: Option<Res<Shelves>>,
+    equipment_res: Option<Res<Equipment>>,
     board: Query<&field::Layout>,
-    existing: Query<Entity, With<AnimatedPin>>,
+    existing_pins: Query<Entity, With<AnimatedPin>>,
+    existing_props: Query<Entity, With<AnimatedProp>>,
+    existing_shelves: Query<Entity, With<AnimatedShelf>>,
+    existing_discs: Query<Entity, With<AnimatedDisc>>,
     mut shown: Local<Option<(u64, Seat, bool)>>,
 ) {
     let shows_stadium = session.game.has_field()
@@ -868,21 +1015,36 @@ pub(super) fn draw(
     if *shown == key {
         return;
     }
-    for entity in &existing {
+    for entity in &existing_pins {
+        commands.entity(entity).despawn();
+    }
+    for entity in &existing_props {
+        commands.entity(entity).despawn();
+    }
+    for entity in &existing_shelves {
+        commands.entity(entity).despawn();
+    }
+    for entity in &existing_discs {
         commands.entity(entity).despawn();
     }
     *shown = key;
 
-    let Some((beat, elapsed)) = playback
-        .sequence
-        .as_ref()
-        .filter(|_| shows_stadium)
-        .and_then(PlaySequence::current)
-    else {
+    let Some(sequence) = playback.sequence.as_ref().filter(|_| shows_stadium) else {
+        return;
+    };
+    let Some((beat, elapsed)) = sequence.current() else {
         return;
     };
     let pin_scenes = match pins.as_deref() {
         Some(Pins::Ready(scenes)) => Some(scenes),
+        _ => None,
+    };
+    let shelf_assets = match shelves_res.as_deref() {
+        Some(Shelves::Ready(assets)) => Some(assets.as_ref()),
+        _ => None,
+    };
+    let equipment_assets = match equipment_res.as_deref() {
+        Some(Equipment::Ready(assets)) => Some(assets),
         _ => None,
     };
 
@@ -909,11 +1071,7 @@ pub(super) fn draw(
             session.seat,
             AnimatedPin::Runner(index),
             sampled.transform,
-            if sampled.visible {
-                Visibility::Visible
-            } else {
-                Visibility::Hidden
-            },
+            visibility_of(sampled.visible),
         );
     }
     for (index, track) in beat.removals.iter().enumerate() {
@@ -926,12 +1084,131 @@ pub(super) fn draw(
             session.seat,
             AnimatedPin::Removal(index),
             transform,
-            if visible {
-                Visibility::Visible
-            } else {
-                Visibility::Hidden
-            },
+            visibility_of(visible),
         );
+    }
+
+    if let Some(route) = &beat.route {
+        spawn_route_props(&mut commands, equipment_assets, route, elapsed);
+    }
+    spawn_playback_shelves(&mut commands, shelf_assets, sequence);
+}
+
+fn visibility_of(visible: bool) -> Visibility {
+    if visible {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    }
+}
+
+fn spawn_route_props(
+    commands: &mut Commands,
+    assets: Option<&EquipmentAssets>,
+    route: &HitRoute,
+    elapsed: f32,
+) {
+    let ball = route.sample_ball(elapsed);
+    let mut ball_e = commands.spawn((
+        AnimatedProp::Ball,
+        ball.transform,
+        visibility_of(ball.visible),
+        Pickable::IGNORE,
+    ));
+    if let Some(assets) = assets {
+        ball_e.insert(WorldAssetRoot(assets.ball.clone()));
+    }
+
+    let mut shadow_e = commands.spawn((
+        AnimatedProp::Shadow,
+        ball.shadow_transform,
+        visibility_of(ball.shadow_visible),
+        Pickable::IGNORE,
+    ));
+    if let Some(assets) = assets {
+        shadow_e.insert(WorldAssetRoot(assets.shadow.clone()));
+    }
+
+    let bat = route.sample_bat(elapsed);
+    let mut bat_e = commands.spawn((
+        AnimatedProp::Bat,
+        bat.transform,
+        visibility_of(bat.visible),
+        Pickable::IGNORE,
+    ));
+    if let Some(assets) = assets {
+        bat_e.insert(WorldAssetRoot(assets.bat.clone()));
+    }
+
+    for glove_idx in 0..route.gloves.len() {
+        let glove = route.sample_glove(glove_idx, elapsed);
+        let mut glove_e = commands.spawn((
+            AnimatedProp::Glove(glove_idx),
+            glove.transform,
+            visibility_of(glove.visible),
+            Pickable::IGNORE,
+        ));
+        if let Some(assets) = assets {
+            glove_e.insert(WorldAssetRoot(assets.glove.clone()));
+        }
+    }
+}
+
+fn spawn_playback_shelves(
+    commands: &mut Commands,
+    assets: Option<&ShelfAssets>,
+    sequence: &PlaySequence,
+) {
+    for (shelf_index, shelf) in sequence.shelves.iter().enumerate() {
+        let shelf_vis = visibility_of(sequence.shelf_visible(shelf));
+        let mut tray = commands.spawn((
+            AnimatedShelf { shelf_index },
+            Transform::from_xyz(shelf.left_x, 0.0, shelves::SHELF_Z),
+            shelf_vis,
+            Pickable::IGNORE,
+        ));
+        if let Some(assets) = assets {
+            tray.insert(WorldAssetRoot(assets.shelf(shelf.slot_count)));
+        }
+
+        let mut pennant = commands.spawn((
+            AnimatedShelf { shelf_index },
+            Transform::from_translation(shelf.pennant_pos),
+            shelf_vis,
+            Pickable::IGNORE,
+        ));
+        if let Some(assets) = assets {
+            pennant.insert(WorldAssetRoot(assets.pennant(shelf.seat)));
+        }
+
+        for (disc_index, disc) in shelf.discs.iter().enumerate() {
+            let disc_vis = visibility_of(sequence.disc_visible(disc));
+            let mut entity = commands.spawn((
+                AnimatedDisc {
+                    shelf_index,
+                    disc_index,
+                    hit_box: disc.slot.threat.target,
+                },
+                Transform::from_translation(disc.slot.world_pos),
+                disc_vis,
+                Pickable::IGNORE,
+            ));
+            if let Some(assets) = assets {
+                entity.insert(WorldAssetRoot(assets.disc(disc.slot.threat.hit)));
+                if disc.slot.repeated
+                    && let Some(ordinal) = assets.ordinal(disc.slot.threat.target.number)
+                {
+                    entity.with_children(|parent| {
+                        parent.spawn((
+                            Transform::from_translation(shelves::ORDINAL_OFFSET),
+                            Visibility::Inherited,
+                            WorldAssetRoot(ordinal),
+                            Pickable::IGNORE,
+                        ));
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -959,11 +1236,46 @@ fn spawn_animated_pin(
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub(super) fn animate(
     playback: Res<Playback>,
-    mut pins: Query<(&AnimatedPin, &mut Transform, &mut Visibility)>,
+    mut pins: Query<
+        (&AnimatedPin, &mut Transform, &mut Visibility),
+        (
+            Without<AnimatedProp>,
+            Without<AnimatedShelf>,
+            Without<AnimatedDisc>,
+        ),
+    >,
+    mut props: Query<
+        (&AnimatedProp, &mut Transform, &mut Visibility),
+        (
+            Without<AnimatedPin>,
+            Without<AnimatedShelf>,
+            Without<AnimatedDisc>,
+        ),
+    >,
+    mut shelves_q: Query<
+        (&AnimatedShelf, &mut Visibility),
+        (
+            Without<AnimatedPin>,
+            Without<AnimatedProp>,
+            Without<AnimatedDisc>,
+        ),
+    >,
+    mut discs_q: Query<
+        (&AnimatedDisc, &mut Visibility),
+        (
+            Without<AnimatedPin>,
+            Without<AnimatedProp>,
+            Without<AnimatedShelf>,
+        ),
+    >,
 ) {
-    let Some((beat, elapsed)) = playback.sequence.as_ref().and_then(PlaySequence::current) else {
+    let Some(sequence) = playback.sequence.as_ref() else {
+        return;
+    };
+    let Some((beat, elapsed)) = sequence.current() else {
         return;
     };
     for (pin, mut transform, mut visibility) in &mut pins {
@@ -974,22 +1286,53 @@ pub(super) fn animate(
             AnimatedPin::Runner(index) if index < beat.runners.len() => {
                 let sampled = beat.sample_runner(index, elapsed);
                 transform.set_if_neq(sampled.transform);
-                visibility.set_if_neq(if sampled.visible {
-                    Visibility::Visible
-                } else {
-                    Visibility::Hidden
-                });
+                visibility.set_if_neq(visibility_of(sampled.visible));
             }
             AnimatedPin::Removal(index) if index < beat.removals.len() => {
                 let (next_tf, visible) = beat.sample_removal(index, elapsed);
                 transform.set_if_neq(next_tf);
-                visibility.set_if_neq(if visible {
-                    Visibility::Visible
-                } else {
-                    Visibility::Hidden
-                });
+                visibility.set_if_neq(visibility_of(visible));
             }
             _ => {}
+        }
+    }
+    if let Some(route) = &beat.route {
+        let ball = route.sample_ball(elapsed);
+        let bat = route.sample_bat(elapsed);
+        for (prop, mut transform, mut visibility) in &mut props {
+            match *prop {
+                AnimatedProp::Ball => {
+                    transform.set_if_neq(ball.transform);
+                    visibility.set_if_neq(visibility_of(ball.visible));
+                }
+                AnimatedProp::Shadow => {
+                    transform.set_if_neq(ball.shadow_transform);
+                    visibility.set_if_neq(visibility_of(ball.shadow_visible));
+                }
+                AnimatedProp::Bat => {
+                    transform.set_if_neq(bat.transform);
+                    visibility.set_if_neq(visibility_of(bat.visible));
+                }
+                AnimatedProp::Glove(index) => {
+                    let glove = route.sample_glove(index, elapsed);
+                    transform.set_if_neq(glove.transform);
+                    visibility.set_if_neq(visibility_of(glove.visible));
+                }
+            }
+        }
+    }
+    for (shelf, mut visibility) in &mut shelves_q {
+        if let Some(data) = sequence.shelves.get(shelf.shelf_index) {
+            visibility.set_if_neq(visibility_of(sequence.shelf_visible(data)));
+        }
+    }
+    for (disc, mut visibility) in &mut discs_q {
+        if let Some(data) = sequence
+            .shelves
+            .get(disc.shelf_index)
+            .and_then(|shelf| shelf.discs.get(disc.disc_index))
+        {
+            visibility.set_if_neq(visibility_of(sequence.disc_visible(data)));
         }
     }
 }
@@ -1188,7 +1531,7 @@ mod tests {
             runs: 2,
             diamonds: after,
         };
-        let beats = plan_beats(before, &[res]);
+        let beats = plan_beats(1, before, &[res]);
         assert_eq!(beats.len(), 1);
         let beat = &beats[0];
         // Lead runner (Slow) takes exact uninterrupted 3 * 1.28 = 3.84 s.
@@ -1271,7 +1614,7 @@ mod tests {
             runs: 0,
             diamonds: after,
         };
-        let beats = plan_beats(before, &[res]);
+        let beats = plan_beats(1, before, &[res]);
         assert_eq!(beats.len(), 1);
         let beat = &beats[0];
         // Lead runner (1B -> 2B) scheduled FIRST, batter (Home -> 1B) SECOND.
@@ -1281,7 +1624,9 @@ mod tests {
         assert_eq!(beat.runners[1].start_station, 0);
         assert_eq!(beat.runners[1].end_station, 1);
         assert!(beat.runners[0].start_time < beat.runners[1].start_time);
-        // Unforced 3B runner remains stationary!
+        // Unforced 3B runner remains stationary, and a Walk has no bat contact or ball flight!
+        assert_eq!(beat.lead_in, 0.0);
+        assert!(beat.route.is_none());
         assert_eq!(beat.stationary.len(), 1);
         assert_eq!(beat.stationary[0].base, 2);
         assert_eq!(beat.stationary[0].runner, r3);
@@ -1425,11 +1770,19 @@ mod tests {
                 2
             );
 
-            // Run uninterrupted to completion (~2.1 s total).
-            for _ in 0..30 {
+            // Run uninterrupted to completion (~2.7 s with 0.600 s pitch/contact lead-in).
+            for _ in 0..35 {
                 step_app(&mut app, 0.1);
             }
             assert!(!app.world().resource::<Playback>().moving());
+            assert_eq!(
+                app.world_mut()
+                    .query::<&AnimatedProp>()
+                    .iter(app.world())
+                    .count(),
+                0,
+                "Settled board must have zero leftover equipment props"
+            );
             let uninterrupted_pins = settled_pins(&mut app);
             let uninterrupted_obs = app.world().resource::<Session>().game.observe(seat);
             assert_eq!(uninterrupted_pins.len(), 1);
@@ -1674,8 +2027,8 @@ mod tests {
             1
         );
 
-        // Advance past Box 1 (1.28 s) + INTER_BOX_GAP (0.24 s) into Beat 1 (Box 3).
-        for _ in 0..16 {
+        // Advance past Box 1 (~2.55 s single route + 0.24 s INTER_BOX_GAP) into Beat 1 (Box 3).
+        for _ in 0..30 {
             step_app(&mut app, 0.1);
         }
         assert!(app.world().resource::<Playback>().moving());
@@ -1689,7 +2042,7 @@ mod tests {
         );
 
         // Finish Beat 1 and verify exact settled pins on 1B and 2B with opponent rims for SF viewer.
-        for _ in 0..20 {
+        for _ in 0..35 {
             step_app(&mut app, 0.1);
         }
         assert!(!app.world().resource::<Playback>().moving());
@@ -1707,5 +2060,334 @@ mod tests {
             2,
             "Settled opponent pins must restore exact OpponentRim children"
         );
+    }
+
+    #[test]
+    fn single_keeps_surviving_disc_until_contact_clears_at_0_600s_reveals_batter_and_plays_props_through_return()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("single-beats.json");
+        let game = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+        let mut app = setup_motion_app(game, Seat::SanFrancisco);
+
+        // Cancel Maris's HomeRun (box 2) so his Single (box 1) survives.
+        let (box1, box2) = {
+            let mut writer = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+            let sf = writer.observe(Seat::SanFrancisco);
+            let Some(Decision::Glove { targets }) = sf.decision.clone() else {
+                panic!("expected Glove");
+            };
+            writer
+                .submit(sf.submission(Action::CancelHit {
+                    target: targets[1].target,
+                }))
+                .unwrap();
+            (targets[0].target, targets[1].target)
+        };
+        app.world_mut()
+            .resource_mut::<Session>()
+            .game
+            .refresh()
+            .unwrap();
+
+        // Advance to t = 0.25 s (mid-pitch, before 0.600 s contact).
+        // First step detects the revision jump (elapsed = 0.0); second steps Time by 0.25 s.
+        step_app(&mut app, 0.016);
+        step_app(&mut app, 0.25);
+        assert!(app.world().resource::<Playback>().moving());
+
+        let route = app
+            .world()
+            .resource::<Playback>()
+            .current_route()
+            .expect("Surviving Single must attach a HitRoute")
+            .clone();
+
+        // Cancelled box 2 is already gone; surviving box 1 stays visible on NY's shelf before contact!
+        let discs_before: Vec<(HitBox, Visibility)> = app
+            .world_mut()
+            .query::<(&AnimatedDisc, &Visibility)>()
+            .iter(app.world())
+            .map(|(d, v)| (d.hit_box, *v))
+            .collect();
+        assert_eq!(discs_before.len(), 1);
+        assert_eq!(discs_before[0], (box1, Visibility::Visible));
+        assert!(!discs_before.iter().any(|(b, _)| *b == box2));
+
+        // Batter Turned pin (Runner(1), start_station = 0) stays hidden before 0.600 s contact.
+        let batter_vis_before = app
+            .world_mut()
+            .query::<(&AnimatedPin, &Visibility)>()
+            .iter(app.world())
+            .find_map(|(pin, vis)| matches!(pin, AnimatedPin::Runner(1)).then_some(*vis))
+            .expect("batter pin spawned");
+        assert_eq!(batter_vis_before, Visibility::Hidden);
+
+        // Bat, pitched Ball and ground Shadow are all visible before contact.
+        let prop_vis = |app: &mut App, kind: AnimatedProp| -> Visibility {
+            app.world_mut()
+                .query::<(&AnimatedProp, &Visibility)>()
+                .iter(app.world())
+                .find_map(|(p, v)| (*p == kind).then_some(*v))
+                .expect("prop spawned")
+        };
+        assert_eq!(prop_vis(&mut app, AnimatedProp::Bat), Visibility::Visible);
+        assert_eq!(prop_vis(&mut app, AnimatedProp::Ball), Visibility::Visible);
+        assert_eq!(
+            prop_vis(&mut app, AnimatedProp::Shadow),
+            Visibility::Visible
+        );
+
+        // Step past 0.600 s contact (to t = 0.63 s): surviving disc clears & batter reveals!
+        step_app(&mut app, 0.38);
+        let disc_after_contact = app
+            .world_mut()
+            .query::<(&AnimatedDisc, &Visibility)>()
+            .iter(app.world())
+            .find_map(|(d, v)| (d.hit_box == box1).then_some(*v))
+            .expect("surviving disc entity");
+        assert_eq!(
+            disc_after_contact,
+            Visibility::Hidden,
+            "Surviving disc must clear at 0.600 s contact"
+        );
+        let batter_vis_after = app
+            .world_mut()
+            .query::<(&AnimatedPin, &Visibility)>()
+            .iter(app.world())
+            .find_map(|(pin, vis)| matches!(pin, AnimatedPin::Runner(1)).then_some(*vis))
+            .expect("batter pin spawned");
+        assert_eq!(
+            batter_vis_after,
+            Visibility::Visible,
+            "Batter Turned pin must reveal at contact"
+        );
+
+        // Advance into glove pocket occlusion window (~pickup_time + 0.05 s):
+        // fielding glove is visible and ball is briefly occluded inside its pocket!
+        let pickup_t = route.pickup_time.expect("single has pickup");
+        let target_occ = pickup_t + hit_route::POCKET_HOLD_SECS * 0.5;
+        step_app(&mut app, target_occ - 0.63);
+        assert_eq!(
+            prop_vis(&mut app, AnimatedProp::Glove(0)),
+            Visibility::Visible
+        );
+        assert_eq!(
+            prop_vis(&mut app, AnimatedProp::Ball),
+            Visibility::Hidden,
+            "Ball must be occluded inside recessed glove pocket"
+        );
+
+        // Advance into the return throw (past occlusion), then press Space (Skip) mid-return!
+        step_app(&mut app, hit_route::POCKET_HOLD_SECS + 0.12);
+        assert_eq!(
+            prop_vis(&mut app, AnimatedProp::Ball),
+            Visibility::Visible,
+            "Ball must reappear for the return throw from the pickup pocket"
+        );
+        assert_eq!(
+            prop_vis(&mut app, AnimatedProp::Shadow),
+            Visibility::Visible
+        );
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Space);
+        step_app(&mut app, 0.016);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::Space);
+
+        assert!(!app.world().resource::<Playback>().moving());
+        assert_eq!(
+            app.world_mut()
+                .query::<&AnimatedProp>()
+                .iter(app.world())
+                .count(),
+            0,
+            "Skip mid-return must despawn every equipment prop and shadow"
+        );
+        assert_eq!(
+            app.world_mut()
+                .query::<&AnimatedDisc>()
+                .iter(app.world())
+                .count(),
+            0
+        );
+        assert_eq!(settled_pins(&mut app).len(), 1);
+    }
+
+    #[test]
+    fn both_seats_replay_identical_single_route_without_touching_card_rng() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("seat-parity.json");
+        let sf_game = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+        let ny_game = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+        let mut sf_app = setup_motion_app(sf_game, Seat::SanFrancisco);
+        let mut ny_app = setup_motion_app(ny_game, Seat::NewYork);
+
+        {
+            let mut writer = Game::open_glove_review(&path, GloveReview::Maris).unwrap();
+            let sf = writer.observe(Seat::SanFrancisco);
+            let Some(Decision::Glove { targets }) = sf.decision.clone() else {
+                panic!("expected Glove");
+            };
+            writer
+                .submit(sf.submission(Action::CancelHit {
+                    target: targets[1].target,
+                }))
+                .unwrap();
+        }
+        let save_after_commit = std::fs::read(&path).unwrap();
+
+        for app in [&mut sf_app, &mut ny_app] {
+            app.world_mut()
+                .resource_mut::<Session>()
+                .game
+                .refresh()
+                .unwrap();
+            step_app(app, 0.016);
+            step_app(app, 0.25);
+        }
+
+        let sf_route = sf_app
+            .world()
+            .resource::<Playback>()
+            .current_route()
+            .cloned()
+            .expect("SF single route");
+        let ny_route = ny_app
+            .world()
+            .resource::<Playback>()
+            .current_route()
+            .cloned()
+            .expect("NY single route");
+        assert_eq!(
+            sf_route, ny_route,
+            "Both seats must replay the exact same single route for the same public occurrence"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            save_after_commit,
+            "Presentation-only route RNG must never touch authoritative save or card RNG"
+        );
+    }
+
+    #[test]
+    fn cancelled_lone_threat_plays_no_pitch_bat_ball_or_runner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lone-cancel.json");
+        // Find a legal opening pair where SF threatens one Single and NY cancels it cleanly.
+        let mut chosen = None;
+        'seeds: for seed in 1_u64..40 {
+            let probe_path = dir.path().join(format!("probe-{seed}.json"));
+            let mut g = Game::open_game_one(&probe_path, Some(seed)).unwrap();
+            for seat in [Seat::SanFrancisco, Seat::NewYork] {
+                g.submit(g.observe(seat).submission(Action::KeepSix))
+                    .unwrap();
+            }
+            let sf_view = g.observe(Seat::SanFrancisco);
+            let Some(Decision::PlayCard { hand: sf_hand, .. }) = sf_view.decision.clone() else {
+                continue;
+            };
+            let Some(sf_card) = sf_hand
+                .iter()
+                .find(|p| p.threatened_hits == ["Single"])
+                .map(|p| p.card)
+            else {
+                continue;
+            };
+            g.submit(sf_view.submission(Action::PlayCard { card: sf_card }))
+                .unwrap();
+            let ny_view = g.observe(Seat::NewYork);
+            let Some(Decision::PlayCard { hand: ny_hand, .. }) = ny_view.decision.clone() else {
+                continue;
+            };
+            for cand in ny_hand {
+                let test_path = dir
+                    .path()
+                    .join(format!("try-{seed}-{}.json", cand.card.instance));
+                std::fs::copy(&probe_path, &test_path).unwrap();
+                let mut check_g = Game::open_game_one(&test_path, Some(seed)).unwrap();
+                let before_res = check_g
+                    .observe(Seat::SanFrancisco)
+                    .field
+                    .unwrap()
+                    .resolutions
+                    .len();
+                let before_ev = check_g.observe(Seat::SanFrancisco).events.len();
+                if check_g
+                    .submit(
+                        check_g
+                            .observe(Seat::NewYork)
+                            .submission(Action::PlayCard { card: cand.card }),
+                    )
+                    .is_ok()
+                {
+                    let after = check_g.observe(Seat::SanFrancisco);
+                    let after_res = after.field.as_ref().unwrap().resolutions.len();
+                    let cancelled = after.events[before_ev..].iter().any(|ev| {
+                        matches!(
+                            ev,
+                            baseball_highlights_unfolded::Event::GloveCancelled { .. }
+                                | baseball_highlights_unfolded::Event::FastballCancelled { .. }
+                        )
+                    });
+                    if cancelled && after_res == before_res {
+                        chosen = Some((seed, sf_card, cand.card));
+                        break 'seeds;
+                    }
+                }
+            }
+        }
+        let (seed, sf_card, ny_card) =
+            chosen.expect("expected a legal opening pair that cancels a lone Single");
+
+        let mut writer = Game::open_game_one(&path, Some(seed)).unwrap();
+        for seat in [Seat::SanFrancisco, Seat::NewYork] {
+            writer
+                .submit(writer.observe(seat).submission(Action::KeepSix))
+                .unwrap();
+        }
+        let sf_v = writer.observe(Seat::SanFrancisco);
+        writer
+            .submit(sf_v.submission(Action::PlayCard { card: sf_card }))
+            .unwrap();
+
+        let observer_game = Game::open_game_one(&path, Some(seed)).unwrap();
+        let mut app = setup_motion_app(observer_game, Seat::SanFrancisco);
+
+        // NY cancels SF's lone threatened single with zero surviving hits!
+        let ny_v = writer.observe(Seat::NewYork);
+        writer
+            .submit(ny_v.submission(Action::PlayCard { card: ny_card }))
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<Session>()
+            .game
+            .refresh()
+            .unwrap();
+        step_app(&mut app, 0.016);
+        step_app(&mut app, 0.25);
+
+        assert!(
+            !app.world().resource::<Playback>().moving(),
+            "Cancelled lone hit must not animate pitch, bat swing, ball flight, or batter"
+        );
+        assert_eq!(
+            app.world_mut()
+                .query::<&AnimatedProp>()
+                .iter(app.world())
+                .count(),
+            0
+        );
+        assert_eq!(
+            app.world_mut()
+                .query::<&AnimatedPin>()
+                .iter(app.world())
+                .count(),
+            0
+        );
+        assert_eq!(settled_pins(&mut app).len(), 0);
     }
 }

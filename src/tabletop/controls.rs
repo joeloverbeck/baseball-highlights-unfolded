@@ -1,6 +1,6 @@
 use super::{
-    Prints, Session, between_games, card_focus, field, market, market_transfer, pins, play_motion,
-    revenue, shelves, stage,
+    Prints, Session, between_games, card_focus, equipment, field, market, market_transfer, pins,
+    play_motion, revenue, shelves, stage,
 };
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
@@ -866,15 +866,22 @@ impl seat::Game for AgentTable {
         if let Some(shelves::Shelves::Failed(error)) = world.get_resource::<shelves::Shelves>() {
             return Admission::Refused(error.clone());
         }
+        if let Some(equipment::Equipment::Failed(error)) =
+            world.get_resource::<equipment::Equipment>()
+        {
+            return Admission::Refused(error.clone());
+        }
         match (
             world.get_resource::<super::harbor::Park>(),
             world.get_resource::<pins::Pins>(),
             world.get_resource::<shelves::Shelves>(),
+            world.get_resource::<equipment::Equipment>(),
         ) {
             (
                 Some(super::harbor::Park::Ready(_)),
                 Some(pins::Pins::Ready(_)),
                 Some(shelves::Shelves::Ready(_)),
+                Some(equipment::Equipment::Ready(_)),
             ) => Admission::Admitted,
             _ => Admission::Checking,
         }
