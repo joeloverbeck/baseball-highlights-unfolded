@@ -18,7 +18,10 @@ clap = { version = "4", features = ["derive"] }
 csv = "1"
 glob = "0.3"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
+proc-macro2 = "1"
+quote = "1"
 serde_json = "1"
+syn = { version = "2", features = ["full"] }
 tempfile = "3"
 unfolded-dev-tools = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "828d0f887ef894f8136c1c254725954bdb5519e7" }
 unfolded-seat-client = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "828d0f887ef894f8136c1c254725954bdb5519e7" }
