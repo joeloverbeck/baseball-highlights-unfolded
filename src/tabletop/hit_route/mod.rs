@@ -11,8 +11,11 @@ pub(in crate::tabletop) mod homers;
 pub(in crate::tabletop) mod singles;
 pub(in crate::tabletop) mod triples;
 
-use crate::tabletop::equipment::{BALL_RADIUS_M, BAT_STRIKE_OFFSET_M};
-use baseball_highlights_unfolded::{Diamond, Hit, PlayResolution, ResolutionKind, Runner, Seat};
+use crate::tabletop::{
+    equipment::{BALL_RADIUS_M, BAT_STRIKE_OFFSET_M},
+    play_motion::{BatterFinish, batter_finish, solve_runner_timing},
+};
+use baseball_highlights_unfolded::{Diamond, Hit, PlayResolution, ResolutionKind, Seat};
 use bevy::prelude::*;
 use std::f32::consts::PI;
 
@@ -149,12 +152,11 @@ impl RouteContext<'_> {
         }
     }
 
-    pub(in crate::tabletop) fn batter(&self) -> Option<Runner> {
-        self.resolution
-            .advances
-            .iter()
-            .find(|a| a.from_base.is_none())
-            .map(|a| a.runner)
+    pub(in crate::tabletop) fn runner_lead_in(&self) -> f32 {
+        match self.hit() {
+            Some(Hit::Single | Hit::Double | Hit::Triple | Hit::HomeRun) => CONTACT_SECS,
+            Some(Hit::Walk) | None => 0.0,
+        }
     }
 }
 
@@ -494,29 +496,49 @@ impl PreviousRoute {
     }
 }
 
-fn plan_for_hit(hit: Hit, ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<HitRoute> {
+fn plan_for_hit(
+    hit: Hit,
+    ctx: RouteContext<'_>,
+    batter: Option<BatterFinish>,
+    rng: &mut PresentationRng,
+) -> Option<HitRoute> {
     match hit {
         Hit::Single => singles::plan(ctx, rng),
         Hit::Double => doubles::plan(ctx, rng),
-        Hit::Triple => triples::plan(ctx, rng),
-        Hit::HomeRun => homers::plan(ctx, rng),
+        Hit::Triple => triples::plan(batter, rng),
+        Hit::HomeRun => homers::plan(ctx, batter, rng),
         Hit::Walk => None,
     }
 }
 
-/// Plan the presentation `HitRoute` for one committed `PlayResolution`,
-/// applying mild repeat avoidance against `previous` when present.
-/// Walks and runner removals return `None` (no pitch, bat swing or ball flight).
+/// Reconstruct a route from public history without placing any runner pins.
 pub(in crate::tabletop) fn plan_route_with_previous(
     ctx: RouteContext<'_>,
     previous: Option<PreviousRoute>,
 ) -> Option<HitRoute> {
+    let batter = match ctx.hit() {
+        Some(Hit::Triple | Hit::HomeRun) => batter_finish(&solve_runner_timing(
+            &ctx.resolution.advances,
+            ctx.runner_lead_in(),
+        )),
+        _ => None,
+    };
+    plan_route_with_timing(ctx, previous, batter)
+}
+
+/// Plan a hit with the same batter finish used by playback, including on a redraw.
+/// Walks and runner removals have no route.
+pub(in crate::tabletop) fn plan_route_with_timing(
+    ctx: RouteContext<'_>,
+    previous: Option<PreviousRoute>,
+    batter: Option<BatterFinish>,
+) -> Option<HitRoute> {
     let hit = ctx.hit()?;
     let mut rng = PresentationRng::from_occurrence(ctx.game_number, ctx.resolution);
-    let first = plan_for_hit(hit, ctx, &mut rng)?;
+    let first = plan_for_hit(hit, ctx, batter, &mut rng)?;
     if let Some(prev) = previous
         && prev.repeats(&first)
-        && let Some(resampled) = plan_for_hit(hit, ctx, &mut rng)
+        && let Some(resampled) = plan_for_hit(hit, ctx, batter, &mut rng)
     {
         return Some(resampled);
     }
@@ -616,7 +638,7 @@ impl HitRoute {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use baseball_highlights_unfolded::{Card, HitBox, RunnerAdvance, RunnerSpeed, Threat};
+    use baseball_highlights_unfolded::{Card, HitBox, Runner, RunnerAdvance, RunnerSpeed, Threat};
 
     fn single_resolution(occurrence: u32, seat: Seat, box_num: u8) -> PlayResolution {
         let batter = Runner {

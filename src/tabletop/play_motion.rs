@@ -254,21 +254,22 @@ pub(super) fn diamond_path_sample(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct RunnerTrack {
-    pub(super) seat: Seat,
+pub(super) struct RunnerTiming {
     pub(super) advance: RunnerAdvance,
     pub(super) start_station: usize,
     pub(super) end_station: usize,
-    pub(super) start_shared: bool,
-    pub(super) end_shared: bool,
     pub(super) start_time: f32,
     pub(super) natural_duration: f32,
     pub(super) finish_time: f32,
 }
 
-impl RunnerTrack {
+impl RunnerTiming {
     pub(super) fn scores(&self) -> bool {
         self.advance.to_base.is_none()
+    }
+
+    fn runner_speed(&self) -> RunnerSpeed {
+        self.advance.runner.speed
     }
 
     fn natural_station(&self, t: f32) -> f32 {
@@ -309,7 +310,7 @@ pub(super) struct BoxBeat {
     pub(super) lead_in: f32,
     pub(super) route: Option<HitRoute>,
     /// Ordered lead runner first (descending `start_station`).
-    pub(super) runners: Vec<RunnerTrack>,
+    pub(super) runners: Vec<RunnerTiming>,
     pub(super) stationary: Vec<StationaryTrack>,
     pub(super) removals: Vec<RemovalTrack>,
     /// Active motion duration before any inter-box hold.
@@ -325,7 +326,7 @@ pub(super) struct SampledRunner {
     pub(super) visible: bool,
 }
 
-fn runner_station_in(runners: &[RunnerTrack], index: usize, t: f32) -> f32 {
+fn runner_station_in(runners: &[RunnerTiming], index: usize, t: f32) -> f32 {
     let track = &runners[index];
     let mut station = track.natural_station(t);
     if index > 0 {
@@ -337,7 +338,7 @@ fn runner_station_in(runners: &[RunnerTrack], index: usize, t: f32) -> f32 {
     station
 }
 
-fn blocker_station_in(runners: &[RunnerTrack], index: usize, t: f32) -> f32 {
+fn blocker_station_in(runners: &[RunnerTiming], index: usize, t: f32) -> f32 {
     let track = &runners[index];
     let station = runner_station_in(runners, index, t);
     if track.scores() && t > track.finish_time {
@@ -349,7 +350,7 @@ fn blocker_station_in(runners: &[RunnerTrack], index: usize, t: f32) -> f32 {
     }
 }
 
-fn solve_runner_finish_times(runners: &mut [RunnerTrack]) {
+fn solve_runner_finish_times(runners: &mut [RunnerTiming]) {
     for i in 0..runners.len() {
         let nat_end = runners[i].start_time + runners[i].natural_duration;
         let target = runners[i].end_station as f32;
@@ -376,13 +377,8 @@ fn solve_runner_finish_times(runners: &mut [RunnerTrack]) {
     }
 }
 
-/// Compute `(actual_finish, unblocked_finish)` for the batter (`from_base.is_none()`)
-/// using the exact `BoxBeat` runner-separation solver so hit routes (e.g. inside-the-park
-/// homers) stay synchronized with runner arrival at home plate.
-pub(super) fn batter_finish_secs(advances: &[RunnerAdvance], lead_in: f32) -> Option<(f32, f32)> {
-    if advances.is_empty() {
-        return None;
-    }
+/// Prepare the advances in lead-runner order, then solve for clearance.
+pub(super) fn solve_runner_timing(advances: &[RunnerAdvance], lead_in: f32) -> Vec<RunnerTiming> {
     let mut ordered = advances.to_vec();
     ordered.sort_by_key(|a| std::cmp::Reverse(a.from_base.unwrap_or(0)));
 
@@ -393,13 +389,10 @@ pub(super) fn batter_finish_secs(advances: &[RunnerAdvance], lead_in: f32) -> Op
         let bases = (end_station - start_station) as f32;
         let start_time = lead_in + idx as f32 * LEAD_STAGGER_SECS;
         let natural_duration = bases * base_duration(advance.runner.speed);
-        runners.push(RunnerTrack {
-            seat: Seat::SanFrancisco,
+        runners.push(RunnerTiming {
             advance,
             start_station,
             end_station,
-            start_shared: false,
-            end_shared: false,
             start_time,
             natural_duration,
             finish_time: start_time + natural_duration,
@@ -407,9 +400,22 @@ pub(super) fn batter_finish_secs(advances: &[RunnerAdvance], lead_in: f32) -> Op
     }
     solve_runner_finish_times(&mut runners);
     runners
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BatterFinish {
+    pub(super) actual: f32,
+    pub(super) unblocked: f32,
+}
+
+pub(super) fn batter_finish(runners: &[RunnerTiming]) -> Option<BatterFinish> {
+    runners
         .iter()
         .find(|track| track.start_station == 0)
-        .map(|track| (track.finish_time, track.start_time + track.natural_duration))
+        .map(|track| BatterFinish {
+            actual: track.finish_time,
+            unblocked: track.start_time + track.natural_duration,
+        })
 }
 
 impl BoxBeat {
@@ -448,27 +454,6 @@ impl BoxBeat {
     /// Sample one moving runner's rigid-body transform and visibility at beat time `t`.
     pub(super) fn sample_runner(&self, index: usize, t: f32) -> SampledRunner {
         let track = &self.runners[index];
-        let station = self.runner_station(index, t);
-        // Batters appear at home plate at contact (`lead_in`), right as their shelf disc clears.
-        if track.start_station == 0 && t < self.lead_in {
-            let (pos, forward) = diamond_path_sample(
-                track.seat,
-                track.start_station,
-                track.end_station,
-                track.start_shared,
-                track.end_shared,
-                0.0,
-            );
-            return SampledRunner {
-                transform: compose_pin_transform(
-                    pos,
-                    forward,
-                    gait_sample(track.runner_speed(), 0.0, 1.0),
-                ),
-                station: 0.0,
-                visible: false,
-            };
-        }
         // Scoring runners clear cleanly the moment they cross home plate.
         if track.scores() && t >= track.finish_time {
             return SampledRunner {
@@ -477,14 +462,31 @@ impl BoxBeat {
                 visible: false,
             };
         }
+        let station = self.runner_station(index, t);
+        let start_shared =
+            track.start_station > 0 && shared_base(&self.before_diamonds, track.start_station - 1);
+        let end_shared =
+            track.end_station < 4 && shared_base(&self.resolution.diamonds, track.end_station - 1);
         let (pos, forward) = diamond_path_sample(
-            track.seat,
+            self.resolution.seat,
             track.start_station,
             track.end_station,
-            track.start_shared,
-            track.end_shared,
+            start_shared,
+            end_shared,
             station,
         );
+        // Batters appear at home plate at contact, as their shelf disc clears.
+        if track.start_station == 0 && t < self.lead_in {
+            return SampledRunner {
+                transform: compose_pin_transform(
+                    pos,
+                    forward,
+                    gait_sample(track.runner_speed(), 0.0, 1.0),
+                ),
+                station,
+                visible: false,
+            };
+        }
         let progress = station - track.start_station as f32;
         let total = (track.end_station - track.start_station) as f32;
         let gait = if t < track.start_time || t >= track.finish_time {
@@ -528,12 +530,6 @@ impl BoxBeat {
             scale: Vec3::splat((1.0 - 0.55 * ease).max(0.01)),
         };
         (transform, true)
-    }
-}
-
-impl RunnerTrack {
-    fn runner_speed(&self) -> RunnerSpeed {
-        self.advance.runner.speed
     }
 }
 
@@ -635,45 +631,23 @@ pub(super) fn plan_beats_with_previous(
                     current = after;
                     continue;
                 }
-                let route = hit_route::plan_route_with_previous(
-                    RouteContext {
-                        game_number,
-                        resolution,
-                        before_diamonds: &current,
-                    },
-                    previous,
-                );
+                let context = RouteContext {
+                    game_number,
+                    resolution,
+                    before_diamonds: &current,
+                };
+                let lead_in = context.runner_lead_in();
+                let runners = solve_runner_timing(&resolution.advances, lead_in);
+                let route =
+                    hit_route::plan_route_with_timing(context, previous, batter_finish(&runners));
                 if let Some(ref routed) = route {
                     previous = Some(PreviousRoute::from_route(routed));
                 }
-                let lead_in = route.as_ref().map_or(0.0, |r| r.contact_time);
-
-                // Sort lead runner first (3B, 2B, 1B, then batter at Home = 0).
-                let mut ordered = resolution.advances.clone();
-                ordered.sort_by_key(|a| std::cmp::Reverse(a.from_base.unwrap_or(0)));
-
-                let mut runners = Vec::with_capacity(ordered.len());
-                for (idx, advance) in ordered.into_iter().enumerate() {
-                    let start_station = advance.from_base.unwrap_or(0);
-                    let end_station = advance.to_base.unwrap_or(4);
-                    let bases = (end_station - start_station) as f32;
-                    let start_time = lead_in + idx as f32 * LEAD_STAGGER_SECS;
-                    let natural_duration = bases * base_duration(advance.runner.speed);
-                    let start_shared =
-                        start_station > 0 && shared_base(&current, start_station - 1);
-                    let end_shared = end_station < 4 && shared_base(&after, end_station - 1);
-                    runners.push(RunnerTrack {
-                        seat: resolution.seat,
-                        advance,
-                        start_station,
-                        end_station,
-                        start_shared,
-                        end_shared,
-                        start_time,
-                        natural_duration,
-                        finish_time: start_time + natural_duration,
-                    });
-                }
+                let runner_end = runners
+                    .iter()
+                    .map(|track| track.finish_time)
+                    .fold(0.0, f32::max);
+                let route_end = route.as_ref().map_or(0.0, |route| route.end_time);
 
                 let stationary = collect_stationary(
                     &current,
@@ -682,7 +656,7 @@ pub(super) fn plan_beats_with_previous(
                     &resolution.advances,
                     &[None; 3],
                 );
-                let mut beat = BoxBeat {
+                BoxBeat {
                     resolution: resolution.clone(),
                     before_diamonds: current,
                     lead_in,
@@ -690,11 +664,9 @@ pub(super) fn plan_beats_with_previous(
                     runners,
                     stationary,
                     removals: Vec::new(),
-                    duration: 0.0,
+                    duration: runner_end.max(route_end),
                     trailing_hold: 0.0,
-                };
-                resolve_finish_times(&mut beat);
-                beat
+                }
             }
         };
 
@@ -747,17 +719,6 @@ fn collect_stationary(
         }
     }
     stationary
-}
-
-fn resolve_finish_times(beat: &mut BoxBeat) {
-    solve_runner_finish_times(&mut beat.runners);
-    let runner_end = beat
-        .runners
-        .iter()
-        .map(|track| track.finish_time)
-        .fold(0.0, f32::max);
-    let route_end = beat.route.as_ref().map_or(0.0, |r| r.end_time);
-    beat.duration = runner_end.max(route_end);
 }
 
 #[derive(Clone, Debug)]
@@ -1151,7 +1112,7 @@ pub(super) fn draw(
         spawn_animated_pin(
             &mut commands,
             pin_scenes,
-            track.seat,
+            beat.resolution.seat,
             track.advance.runner,
             session.seat,
             AnimatedPin::Runner(index),
@@ -1719,6 +1680,11 @@ mod tests {
         assert_eq!(beat.stationary.len(), 1);
         assert_eq!(beat.stationary[0].base, 2);
         assert_eq!(beat.stationary[0].runner, r3);
+        // Timing measured before the runner and route planners shared their result.
+        assert_eq!(beat.runners[0].start_time, 0.0);
+        assert!((beat.runners[0].finish_time - 1.28).abs() < 1e-4);
+        assert!((beat.runners[1].start_time - 0.14).abs() < 1e-4);
+        assert!((beat.runners[1].finish_time - 1.18).abs() < 1e-4);
     }
 
     fn setup_motion_app(game: Game, seat: Seat) -> App {
@@ -2692,102 +2658,10 @@ mod tests {
     #[test]
     fn triple_replays_live_chase_and_cutoff_relay_identically_across_seats_skip_and_reopen() {
         let dir = tempfile::tempdir().unwrap();
-        // Find a legal opening deal where NY threatens a Triple (ST-060 Veteran Robot)
-        // and SF plays a card that lets the Triple resolve cleanly.
-        let mut chosen = None;
-        'seeds: for seed in 1_u64..80 {
-            let probe_path = dir.path().join(format!("triple-probe-{seed}.json"));
-            let mut g = Game::open_game_one(&probe_path, Some(seed)).unwrap();
-            for seat in [Seat::SanFrancisco, Seat::NewYork] {
-                g.submit(g.observe(seat).submission(Action::KeepSix))
-                    .unwrap();
-            }
-            let sf_view = g.observe(Seat::SanFrancisco);
-            let Some(Decision::PlayCard { hand: sf_hand, .. }) = sf_view.decision.clone() else {
-                continue;
-            };
-            // SF opens with any non-Walk card.
-            let Some(sf_open) = sf_hand.first().map(|p| p.card) else {
-                continue;
-            };
-            g.submit(sf_view.submission(Action::PlayCard { card: sf_open }))
-                .unwrap();
-
-            let ny_view = g.observe(Seat::NewYork);
-            let Some(Decision::PlayCard { hand: ny_hand, .. }) = ny_view.decision.clone() else {
-                continue;
-            };
-            let Some(ny_triple) = ny_hand
-                .iter()
-                .find(|p| p.threatened_hits == ["Triple"])
-                .map(|p| p.card)
-            else {
-                continue;
-            };
-            g.submit(ny_view.submission(Action::PlayCard { card: ny_triple }))
-                .unwrap();
-
-            // Check if SF now has a legal reply that resolves NY's Triple without cancelling it.
-            let sf_reply_view = g.observe(Seat::SanFrancisco);
-            let Some(Decision::PlayCard {
-                hand: sf_reply_hand,
-                ..
-            }) = sf_reply_view.decision.clone()
-            else {
-                continue;
-            };
-            for cand in sf_reply_hand {
-                let try_path = dir
-                    .path()
-                    .join(format!("triple-try-{seed}-{}.json", cand.card.instance));
-                std::fs::copy(&probe_path, &try_path).unwrap();
-                let mut check_g = Game::open_game_one(&try_path, Some(seed)).unwrap();
-                let before_len = check_g
-                    .observe(Seat::SanFrancisco)
-                    .field
-                    .unwrap()
-                    .resolutions
-                    .len();
-                if check_g
-                    .submit(
-                        check_g
-                            .observe(Seat::SanFrancisco)
-                            .submission(Action::PlayCard { card: cand.card }),
-                    )
-                    .is_ok()
-                {
-                    let after = check_g.observe(Seat::SanFrancisco);
-                    let new_res = &after.field.as_ref().unwrap().resolutions[before_len..];
-                    if new_res.iter().any(|r| {
-                        matches!(
-                            r.kind,
-                            ResolutionKind::Hit { threat } if threat.hit == baseball_highlights_unfolded::Hit::Triple
-                        )
-                    }) {
-                        chosen = Some((seed, sf_open, ny_triple, cand.card));
-                        break 'seeds;
-                    }
-                }
-            }
-        }
-        let (seed, sf_open, ny_triple, sf_reply) =
-            chosen.expect("expected a legal Game One deal where Veteran Robot resolves a Triple");
-
+        let seed = 3;
         let path = dir.path().join("triple-live.json");
-        let mut writer = Game::open_game_one(&path, Some(seed)).unwrap();
-        for seat in [Seat::SanFrancisco, Seat::NewYork] {
-            writer
-                .submit(writer.observe(seat).submission(Action::KeepSix))
-                .unwrap();
-        }
-        let sf_v = writer.observe(Seat::SanFrancisco);
-        writer
-            .submit(sf_v.submission(Action::PlayCard { card: sf_open }))
-            .unwrap();
-        let ny_v = writer.observe(Seat::NewYork);
-        writer
-            .submit(ny_v.submission(Action::PlayCard { card: ny_triple }))
-            .unwrap();
+        let mut writer = seed_3_after_visitor_opener(&path);
+        play_serial(&mut writer, Seat::NewYork, 60);
 
         let sf_game = Game::open_game_one(&path, Some(seed)).unwrap();
         let ny_game = Game::open_game_one(&path, Some(seed)).unwrap();
@@ -2795,10 +2669,7 @@ mod tests {
         let mut ny_app = setup_motion_app(ny_game, Seat::NewYork);
 
         // SF commits the reply that resolves NY's Triple!
-        let sf_v2 = writer.observe(Seat::SanFrancisco);
-        writer
-            .submit(sf_v2.submission(Action::PlayCard { card: sf_reply }))
-            .unwrap();
+        play_serial(&mut writer, Seat::SanFrancisco, 11);
         let save_after_commit = std::fs::read(&path).unwrap();
 
         for app in [&mut sf_app, &mut ny_app] {
@@ -2808,6 +2679,13 @@ mod tests {
                 .refresh()
                 .unwrap();
             step_app(app, 0.016);
+            // The Clutch Double plays before the Triple in this seed.
+            let first_beat_remaining = {
+                let playback = app.world().resource::<Playback>();
+                let (beat, elapsed) = playback.sequence.as_ref().unwrap().current().unwrap();
+                beat.total_duration() - elapsed
+            };
+            step_app(app, first_beat_remaining + 0.001);
         }
 
         let sf_route = sf_app
@@ -2871,6 +2749,20 @@ mod tests {
             .filter(|l| l.kind == hit_route::LegKind::Throw)
             .collect();
         assert_eq!(throws.len(), 2);
+        let (beat, _) = sf_app
+            .world()
+            .resource::<Playback>()
+            .sequence
+            .as_ref()
+            .unwrap()
+            .current()
+            .unwrap();
+        let batter = beat.runners.iter().find(|r| r.start_station == 0).unwrap();
+        assert_eq!(batter.advance.runner.card.identity.serial(), 60);
+        assert_eq!(batter.advance.runner.card.instance, 45);
+        assert_eq!(sf_route.family, "Corner carom");
+        assert!((batter.finish_time - 3.7200).abs() < 1e-4);
+        assert!((throws[1].end_time() - 4.0659).abs() < 1e-4);
         let occ1_t = throws[0].end_time() + hit_route::POCKET_HOLD_SECS * 0.5;
         step_app(&mut sf_app, occ1_t - occ0_t);
         assert_eq!(
@@ -3462,6 +3354,8 @@ mod tests {
             "Inside-the-park ball must occlude in outfielder glove pocket"
         );
         let home_catch_t = inside_route.legs.last().unwrap().end_time();
+        assert!((batter_finish - 3.9600).abs() < 1e-4);
+        assert!((home_catch_t - 4.2968).abs() < 1e-4);
         assert!(
             home_catch_t > batter_finish + 0.15,
             "Inside-the-park home relay ({home_catch_t:.2}s) must arrive after batter finishes ({batter_finish:.2}s)"
