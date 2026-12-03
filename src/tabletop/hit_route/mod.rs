@@ -101,12 +101,10 @@ impl PresentationRng {
         lo + (hi - lo) * self.unit()
     }
 
-    #[allow(dead_code)] // Consumed by Wave 4 (#86–#89) family samplers.
     pub(in crate::tabletop) fn chance(&mut self, p: f32) -> bool {
         self.unit() < p
     }
 
-    #[allow(dead_code)] // Consumed by Wave 4 (#86–#89) weighted family selection.
     pub(in crate::tabletop) fn weighted_index(&mut self, weights: &[f32]) -> usize {
         let total: f32 = weights.iter().copied().sum();
         if total <= 0.0 {
@@ -477,18 +475,69 @@ fn ball_with_shadow(pos: Vec3, rotation: Quat, scale: f32) -> BallSample {
     }
 }
 
-/// Plan the presentation `HitRoute` for one committed `PlayResolution`.
-/// Walks and runner removals return `None` (no pitch, bat swing or ball flight).
-pub(in crate::tabletop) fn plan_route(ctx: RouteContext<'_>) -> Option<HitRoute> {
-    let hit = ctx.hit()?;
-    let mut rng = PresentationRng::from_occurrence(ctx.game_number, ctx.resolution);
+/// Summary of the immediately preceding routed hit in public game history,
+/// used for deterministic mild repeat avoidance across consecutive batted balls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::tabletop) struct PreviousRoute {
+    pub(in crate::tabletop) family: &'static str,
+    pub(in crate::tabletop) bearing_deg: f32,
+}
+
+impl PreviousRoute {
+    pub(in crate::tabletop) fn from_route(route: &HitRoute) -> Self {
+        Self {
+            family: route.family,
+            bearing_deg: route.bearing_deg,
+        }
+    }
+
+    /// Ten-degree bearing sector index `0..=8` covering `[-45, -35) .. [+35, +45]`.
+    pub(in crate::tabletop) fn bearing_sector(bearing_deg: f32) -> usize {
+        (((bearing_deg.clamp(-45.0, 45.0) + 45.0) / 10.0).floor() as usize).min(8)
+    }
+
+    /// True when `candidate` repeats both the same family and the same
+    /// ten-degree bearing sector as the prior routed hit.
+    pub(in crate::tabletop) fn repeats(self, candidate: &HitRoute) -> bool {
+        self.family == candidate.family
+            && Self::bearing_sector(self.bearing_deg) == Self::bearing_sector(candidate.bearing_deg)
+    }
+}
+
+fn plan_for_hit(hit: Hit, ctx: RouteContext<'_>, rng: &mut PresentationRng) -> Option<HitRoute> {
     match hit {
-        Hit::Single => singles::plan(ctx, &mut rng),
-        Hit::Double => doubles::plan(ctx, &mut rng),
-        Hit::Triple => triples::plan(ctx, &mut rng),
-        Hit::HomeRun => homers::plan(ctx, &mut rng),
+        Hit::Single => singles::plan(ctx, rng),
+        Hit::Double => doubles::plan(ctx, rng),
+        Hit::Triple => triples::plan(ctx, rng),
+        Hit::HomeRun => homers::plan(ctx, rng),
         Hit::Walk => None,
     }
+}
+
+/// Plan the presentation `HitRoute` for one committed `PlayResolution`,
+/// applying mild repeat avoidance against `previous` when present.
+/// Walks and runner removals return `None` (no pitch, bat swing or ball flight).
+pub(in crate::tabletop) fn plan_route_with_previous(
+    ctx: RouteContext<'_>,
+    previous: Option<PreviousRoute>,
+) -> Option<HitRoute> {
+    let hit = ctx.hit()?;
+    let mut rng = PresentationRng::from_occurrence(ctx.game_number, ctx.resolution);
+    let first = plan_for_hit(hit, ctx, &mut rng)?;
+    if let Some(prev) = previous
+        && prev.repeats(&first)
+        && let Some(resampled) = plan_for_hit(hit, ctx, &mut rng)
+    {
+        return Some(resampled);
+    }
+    Some(first)
+}
+
+/// Plan the presentation `HitRoute` for one committed `PlayResolution` without
+/// prior-hit context.
+#[cfg(test)]
+pub(in crate::tabletop) fn plan_route(ctx: RouteContext<'_>) -> Option<HitRoute> {
+    plan_route_with_previous(ctx, None)
 }
 
 #[cfg(test)]
@@ -738,6 +787,90 @@ mod tests {
             })
             .is_none(),
             "Walk must not plan bat contact or ball flight"
+        );
+    }
+
+    #[test]
+    fn mild_repeat_avoidance_resamples_only_same_family_and_sector_deterministically() {
+        let before = [Diamond::default(); 2];
+        let after = [Diamond::default(); 2];
+        let res = single_resolution(7, Seat::NewYork, 1);
+        let ctx = RouteContext {
+            game_number: 2,
+            resolution: &res,
+            before_diamonds: &before,
+            after_diamonds: &after,
+        };
+
+        let baseline = plan_route_with_previous(ctx, None).expect("single route");
+        let base_sector = PreviousRoute::bearing_sector(baseline.bearing_deg);
+
+        // Same family + different bearing sector keeps the baseline draw untouched (mild).
+        let other_sector_bearing = if base_sector < 4 { 30.0 } else { -30.0 };
+        let same_family_other_sector = PreviousRoute {
+            family: baseline.family,
+            bearing_deg: other_sector_bearing,
+        };
+        assert_eq!(
+            plan_route_with_previous(ctx, Some(same_family_other_sector)).unwrap(),
+            baseline,
+            "Same family in a different sector must not trigger resampling"
+        );
+
+        // Different family + same bearing sector also keeps the baseline draw untouched.
+        let other_family = if baseline.family == "Soft flare" {
+            "Clean outfield liner"
+        } else {
+            "Soft flare"
+        };
+        let other_family_same_sector = PreviousRoute {
+            family: other_family,
+            bearing_deg: baseline.bearing_deg,
+        };
+        assert_eq!(
+            plan_route_with_previous(ctx, Some(other_family_same_sector)).unwrap(),
+            baseline,
+            "Different family in the same sector must not trigger resampling"
+        );
+
+        // Exact same family + same 10-degree bearing sector resamples once deterministically.
+        let matching_prev = PreviousRoute::from_route(&baseline);
+        let avoided_a = plan_route_with_previous(ctx, Some(matching_prev)).unwrap();
+        let avoided_b = plan_route_with_previous(ctx, Some(matching_prev)).unwrap();
+        assert_eq!(
+            avoided_a, avoided_b,
+            "Mild repeat avoidance must remain byte-for-byte deterministic"
+        );
+        assert_ne!(
+            avoided_a, baseline,
+            "Matching prior (family, sector) must resample once from the occurrence stream"
+        );
+
+        // Across 1,000 consecutive singles, consecutive (family, sector) repeats stay very rare.
+        let mut prev: Option<PreviousRoute> = None;
+        let mut repeats = 0_usize;
+        for occ in 1_u32..=1_000 {
+            let step = single_resolution(occ, Seat::SanFrancisco, ((occ - 1) % 3) as u8 + 1);
+            let route = plan_route_with_previous(
+                RouteContext {
+                    game_number: 1,
+                    resolution: &step,
+                    before_diamonds: &before,
+                    after_diamonds: &after,
+                },
+                prev,
+            )
+            .unwrap();
+            if let Some(p) = prev
+                && p.repeats(&route)
+            {
+                repeats += 1;
+            }
+            prev = Some(PreviousRoute::from_route(&route));
+        }
+        assert!(
+            repeats < 12,
+            "Mild repeat avoidance should suppress consecutive (family, sector) repeats, got {repeats}/1000"
         );
     }
 }
