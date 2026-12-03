@@ -78,7 +78,6 @@ impl DeliveryFingerprint {
 /// affect builds), so hashing every tracked file prevents stale evidence reuse whenever
 /// any consumed input changes.
 fn compute_suite_inputs_hash(repo_root: &Path) -> Result<String> {
-    let mut payload = Vec::new();
     let ls = Command::new("git")
         .arg("-C")
         .arg(repo_root)
@@ -91,9 +90,6 @@ fn compute_suite_inputs_hash(repo_root: &Path) -> Result<String> {
             String::from_utf8_lossy(&ls.stderr).trim()
         );
     }
-    payload.extend_from_slice(&ls.stdout);
-    payload.extend_from_slice(b"\n---DIFF---\n");
-
     let diff = Command::new("git")
         .arg("-C")
         .arg(repo_root)
@@ -106,8 +102,31 @@ fn compute_suite_inputs_hash(repo_root: &Path) -> Result<String> {
             String::from_utf8_lossy(&diff.stderr).trim()
         );
     }
-    payload.extend_from_slice(&diff.stdout);
+    hash_suite_inputs(repo_root, &ls.stdout, &diff.stdout)
+}
 
+/// Reconstruct the existing fingerprint directly from a clean commit's tree.
+pub(super) fn clean_commit_suite_hash(repo_root: &Path, commit: &str) -> Result<String> {
+    let tree = Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        // Match `git ls-files -s` stage-zero rows.
+        .args([
+            "ls-tree",
+            "-r",
+            "--full-tree",
+            "--format=%(objectmode) %(objectname) 0%x09%(path)",
+            commit,
+        ])
+        .output()
+        .context("running git ls-tree for prior suite inputs fingerprint")?;
+    if !tree.status.success() {
+        bail!("git ls-tree failed for prior suite inputs");
+    }
+    hash_suite_inputs(repo_root, &tree.stdout, &[])
+}
+
+fn hash_suite_inputs(repo_root: &Path, tracked: &[u8], diff: &[u8]) -> Result<String> {
     let mut hash_child = Command::new("git")
         .arg("-C")
         .arg(repo_root)
@@ -118,7 +137,9 @@ fn compute_suite_inputs_hash(repo_root: &Path) -> Result<String> {
         .spawn()
         .context("running git hash-object")?;
     if let Some(mut stdin) = hash_child.stdin.take() {
-        stdin.write_all(&payload)?;
+        stdin.write_all(tracked)?;
+        stdin.write_all(b"\n---DIFF---\n")?;
+        stdin.write_all(diff)?;
     }
     let hashed = hash_child.wait_with_output()?;
     if !hashed.status.success() {
@@ -240,6 +261,7 @@ pub fn build_delivery_plan(request: DeliveryPlanRequest<'_>) -> DeliveryPlan {
         &due_checks,
         evidence_candidates,
         fresh_full,
+        matches!(&classification.base, BaseResolution::Resolved { .. }).then_some(repo_root),
     );
 
     let plan_with_reuse = |check: DeliveryCheck| -> PlannedCheck {

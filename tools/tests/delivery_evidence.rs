@@ -1793,6 +1793,114 @@ fn cli_changed_renderer_assets_dirty_tree_and_stale_inputs_reject_reuse_end_to_e
 }
 
 #[test]
+fn cli_reuses_native_checks_across_a_documentation_only_rebase() {
+    let _guard = common::scripts();
+    let fx = EvidenceCliFixture::new();
+    let evidence = fx._scratch.path().join("prior.json");
+    let documents = ["README.md", ".claude/skills/implement/SKILL.md"];
+    for path in documents {
+        write_repo_file(&fx.root, path, "# Earlier guidance\n");
+    }
+    git(&fx.root, &["add", "--", documents[0], documents[1]]);
+    git(&fx.root, &["commit", "-q", "-m", "record earlier guidance"]);
+
+    let delivery = [
+        "--delivery",
+        "--base",
+        &fx.base_sha,
+        "--assets",
+        fx.assets_dir.to_str().unwrap(),
+    ];
+    let (code, stdout, stderr, _) = fx.run_with_env(
+        &[
+            delivery.as_slice(),
+            &["--record-evidence", evidence.to_str().unwrap()],
+        ]
+        .concat(),
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("10 executed passed"), "{stdout}");
+
+    for path in documents {
+        write_repo_file(&fx.root, path, "# Revised guidance\n");
+    }
+    git(&fx.root, &["add", "--", documents[0], documents[1]]);
+    git(&fx.root, &["commit", "-q", "-m", "revise guidance"]);
+
+    let reuse = [
+        delivery.as_slice(),
+        &["--reuse-evidence", evidence.to_str().unwrap()],
+    ]
+    .concat();
+    let (code, stdout, stderr, log) = fx.run_with_env(&reuse, &[]);
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("7 executed passed, 3 reused"), "{stdout}");
+    assert!(stdout.contains("documentation-only rebase"), "{stdout}");
+    assert!(log.contains("script:no-python"), "{log}");
+    assert!(!log.contains("script:native-"), "{log}");
+
+    let route = "scripts/native-buy-round";
+    write_exec(&fx.root.join(route), "#!/bin/sh\nexit 1\n");
+    git(&fx.root, &["add", "--", route]);
+    git(&fx.root, &["commit", "-q", "-m", "change native launcher"]);
+    let (code, stdout, stderr, _) = fx.run_with_env(&[reuse.as_slice(), &["--list"]].concat(), &[]);
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("Checks to execute now (10)"), "{stdout}");
+    assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
+}
+
+#[test]
+fn cli_rejects_reuse_across_a_rebase_that_edits_an_embedded_readme() {
+    let _guard = common::scripts();
+    let fx = EvidenceCliFixture::new();
+    let evidence = fx._scratch.path().join("prior.json");
+    write_repo_file(&fx.root, "README.md", "# Earlier guidance\n");
+    write_repo_file(
+        &fx.root,
+        "src/lib.rs",
+        "pub const GUIDE: &str = include_str!(\"../README.md\");\n",
+    );
+    git(&fx.root, &["add", "--", "README.md", "src/lib.rs"]);
+    git(
+        &fx.root,
+        &["commit", "-q", "-m", "embed README in the game"],
+    );
+    let delivery = [
+        "--delivery",
+        "--base",
+        &fx.base_sha,
+        "--assets",
+        fx.assets_dir.to_str().unwrap(),
+    ];
+    let (code, stdout, stderr, _) = fx.run_with_env(
+        &[
+            delivery.as_slice(),
+            &["--record-evidence", evidence.to_str().unwrap()],
+        ]
+        .concat(),
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("10 executed passed"), "{stdout}");
+
+    write_repo_file(&fx.root, "README.md", "# Revised embedded guidance\n");
+    git(&fx.root, &["add", "--", "README.md"]);
+    git(&fx.root, &["commit", "-q", "-m", "edit embedded README"]);
+    let (code, stdout, stderr, _) = fx.run_with_env(
+        &[
+            delivery.as_slice(),
+            &["--reuse-evidence", evidence.to_str().unwrap(), "--list"],
+        ]
+        .concat(),
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("Checks to execute now (10)"), "{stdout}");
+    assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
+}
+
+#[test]
 fn cli_focused_recorded_evidence_never_satisfies_delivery_obligations_end_to_end() {
     let _guard = common::scripts();
     let fx = EvidenceCliFixture::new();
