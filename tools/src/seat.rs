@@ -1,8 +1,8 @@
 //! A manager seat: the game run windowless with `--agent-seat`, one long session over
 //! its standard input and output. It prints `ready`, then answers one line for each
 //! request line, and ends with `quit` → `bye` and a zero exit status. Requests and
-//! statuses are spelled with `unfolded-seat-protocol`; the shared seat client is
-//! socket-only and serves one call per connection, so the pipe client is local (#116).
+//! statuses are spelled with `unfolded-seat-protocol`, and the live child session over
+//! standard input and output is owned by `unfolded_seat_client::stdio::Session` (#213).
 //!
 //! Every exchange goes to the transcript with its seat, before its status is checked,
 //! formatted as Python's `json.dumps` wrote it so the transcripts of both harnesses
@@ -14,15 +14,17 @@ use std::{
     cell::RefCell,
     fmt::Write as _,
     fs::File,
-    io::{self, BufRead, BufReader, PipeWriter, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     process::Command,
     rc::Rc,
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
-    thread,
     time::{Duration, Instant},
 };
-use unfolded_dev_tools::process::{Completion, OwnedChild, check_interrupt};
+use unfolded_dev_tools::process::check_interrupt;
+use unfolded_seat_client::{
+    RequestError,
+    stdio::{OpenError, Reply, Session, WaitError},
+};
 use unfolded_seat_protocol::{Request, Status};
 
 /// How long a seat may take to answer before it counts as stopped.
@@ -221,91 +223,55 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// One manager-seat process and its session. Not the rules library's `Seat`, the
-/// team a manager plays.
-pub struct ManagerSeat {
+struct SeatInfo {
     name: String,
     log: PathBuf,
     transcript: Transcript,
-    input: PipeWriter,
-    answers: Receiver<io::Result<String>>,
-    process: OwnedChild,
+    timeout: Duration,
 }
 
-impl ManagerSeat {
-    /// Start `command` as seat `name`, its standard error in `log`, and wait for `ready`.
-    pub fn open(
-        mut command: Command,
-        name: &str,
-        log: &Path,
-        transcript: &Transcript,
-    ) -> Result<Self> {
-        let (input_reader, input) = io::pipe()?;
-        let (output, output_writer) = io::pipe()?;
-        command
-            .stdin(input_reader)
-            .stdout(output_writer)
-            .stderr(File::create(log).with_context(|| format!("Cannot write {}", log.display()))?);
-        let process = OwnedChild::spawn(&mut command)
-            .with_context(|| format!("Cannot start the {name} manager seat"))?;
-        // The command holds the child's ends of both pipes until it is dropped.
-        drop(command);
-        let (send, answers) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(output).lines() {
-                if send.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut seat = Self {
-            name: name.to_owned(),
-            log: log.to_owned(),
-            transcript: transcript.clone(),
-            input,
-            answers,
-            process,
-        };
-        timed(
-            &format!("{name} manager seat readiness. See {}", log.display()),
-            || seat.receive(None, Status::Ready),
-        )?;
-        Ok(seat)
-    }
-
-    fn stopped(&self) -> anyhow::Error {
-        anyhow!(
-            "{} manager seat stopped responding. See {}",
+impl SeatInfo {
+    fn message(&self, detail: impl std::fmt::Display) -> String {
+        format!(
+            "{} manager seat {detail}. See {}",
             self.name,
             self.log.display()
         )
     }
 
-    fn receive(&mut self, request: Option<&str>, status: Status) -> Result<Value> {
-        let deadline = Instant::now() + ANSWER;
-        let line = loop {
+    fn stopped(&self) -> anyhow::Error {
+        anyhow!(self.message("stopped responding"))
+    }
+
+    fn not_json(&self, line: &str, error: serde_json::Error) -> anyhow::Error {
+        anyhow::Error::new(error).context(self.message(format_args!("wrote {line:?}")))
+    }
+
+    fn deadline<'a>(
+        &'a self,
+        timeout: Duration,
+        on_timeout: impl Fn(&Self) -> anyhow::Error + 'a,
+    ) -> impl FnMut() -> Result<()> + 'a {
+        let limit = Instant::now() + timeout;
+        move || {
             check_interrupt()?;
-            match self.answers.recv_timeout(Duration::from_millis(50)) {
-                Ok(line) => break line.map_err(|_| self.stopped())?,
-                Err(RecvTimeoutError::Disconnected) => return Err(self.stopped()),
-                Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
-                    return Err(self.stopped());
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-        };
-        let reply: Value = serde_json::from_str(&line).with_context(|| {
-            format!(
-                "{} manager seat wrote {line:?}. See {}",
-                self.name,
-                self.log.display()
-            )
-        })?;
-        self.transcript.record(&self.name, request, &line)?;
+            ensure!(Instant::now() < limit, on_timeout(self));
+            Ok(())
+        }
+    }
+
+    fn record_and_check(
+        &self,
+        request: Option<&str>,
+        line: &str,
+        reply: &Value,
+        expected: Status,
+    ) -> Result<()> {
+        self.transcript.record(&self.name, request, line)?;
         let received = reply["status"].as_str().unwrap_or("nothing");
-        if reply["ok"] != true || received != status.name() {
+        if reply["ok"] != true || received != expected.name() {
             return Err(Refusal(format!(
-                "{} manager seat expected {status}, received {received}. {} See {} and {}",
+                "{} manager seat expected {expected}, received {received}. {} See {} and {}",
                 self.name,
                 reply["error"].as_str().unwrap_or(""),
                 self.log.display(),
@@ -313,32 +279,104 @@ impl ManagerSeat {
             ))
             .into());
         }
-        Ok(reply)
+        Ok(())
+    }
+
+    fn unrecognised(&self, request: Option<&str>, line: &str, expected: Status) -> anyhow::Error {
+        match serde_json::from_str(line) {
+            Ok(reply) => self
+                .record_and_check(request, line, &reply, expected)
+                .expect_err("unrecognised reply cannot match expected status"),
+            Err(error) => self.not_json(line, error),
+        }
+    }
+}
+
+/// One manager-seat process and its session. Not the rules library's `Seat`, the
+/// team a manager plays.
+pub struct ManagerSeat {
+    info: SeatInfo,
+    session: Session,
+}
+
+impl ManagerSeat {
+    /// Start `command` as seat `name`, its standard error in `log`, and wait for `ready`.
+    pub fn open(command: Command, name: &str, log: &Path, transcript: &Transcript) -> Result<Self> {
+        Self::open_with_timeout(command, name, log, transcript, ANSWER)
+    }
+
+    /// Like [`open`](Self::open), setting the per-reply timeout for deterministic timeout
+    /// testing while `open` uses the 120s default.
+    pub fn open_with_timeout(
+        command: Command,
+        name: &str,
+        log: &Path,
+        transcript: &Transcript,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let info = SeatInfo {
+            name: name.to_owned(),
+            log: log.to_owned(),
+            transcript: transcript.clone(),
+            timeout,
+        };
+        let stderr =
+            File::create(log).with_context(|| format!("Cannot write {}", log.display()))?;
+        let session = timed(&info.message("readiness"), || {
+            match Session::open(command, stderr, info.deadline(timeout, SeatInfo::stopped)) {
+                Ok(session) => {
+                    let ready = session.ready();
+                    info.record_and_check(None, &ready.line, &ready.response, Status::Ready)?;
+                    Ok(session)
+                }
+                Err(OpenError::Spawn(error)) => {
+                    Err(error).with_context(|| format!("Cannot start the {name} manager seat"))
+                }
+                Err(OpenError::Stopped(error)) => Err(error),
+                Err(OpenError::Unreadable(_) | OpenError::Exited(_)) => Err(info.stopped()),
+                Err(OpenError::NotJson { line, error }) => Err(info.not_json(&line, error)),
+                Err(OpenError::Unrecognised { line }) => {
+                    Err(info.unrecognised(None, &line, Status::Ready))
+                }
+                Err(OpenError::Refused(answer) | OpenError::Unexpected(answer)) => Err(info
+                    .record_and_check(None, &answer.line, &answer.response, Status::Ready)
+                    .expect_err("refused or unexpected start line cannot match ready")),
+                Err(error) => Err(error.into()),
+            }
+        })?;
+        Ok(Self { info, session })
     }
 
     /// Send `request` and require a reply with `status`.
     pub fn request(&mut self, request: &Request, status: Status) -> Result<Value> {
         let line = request.to_string();
-        writeln!(self.input, "{line}")
-            .and_then(|()| self.input.flush())
-            .map_err(|_| self.stopped())?;
-        self.receive(Some(&line), status)
+        let check = self.info.deadline(self.info.timeout, SeatInfo::stopped);
+        match self.session.request_line(&line, check) {
+            Ok(Reply::Answer(answer)) => {
+                self.info
+                    .record_and_check(Some(&line), &answer.line, &answer.response, status)?;
+                Ok(answer.response)
+            }
+            Ok(Reply::Ended(_)) | Err(RequestError::Unreadable(_)) => Err(self.info.stopped()),
+            Err(RequestError::Stopped(error)) => Err(error),
+            Err(RequestError::NotJson { line, error }) => Err(self.info.not_json(&line, error)),
+            Err(RequestError::Unrecognised { line: reply, .. }) => {
+                Err(self.info.unrecognised(Some(&line), &reply, status))
+            }
+        }
     }
 
     /// End the session: `quit` → `bye`, then a zero exit status within five seconds.
     pub fn quit(mut self) -> Result<()> {
         self.request(&Request::Quit {}, Status::Bye)?;
-        let failed = || {
-            anyhow!(
-                "{} manager seat failed at exit. See {}",
-                self.name,
-                self.log.display()
-            )
-        };
-        match self.process.wait(Duration::from_secs(5))? {
-            Completion::Exited(status) if status.success() => Ok(()),
-            Completion::Interrupted => check_interrupt(),
-            _ => Err(failed()),
+        let failed = |info: &SeatInfo| anyhow!(info.message("failed at exit"));
+        match self
+            .session
+            .wait_exit(self.info.deadline(Duration::from_secs(5), failed))
+        {
+            Ok(status) if status.success() => Ok(()),
+            Err(WaitError::Stopped(error)) => Err(error),
+            Ok(_) | Err(_) => Err(failed(&self.info)),
         }
     }
 
@@ -359,7 +397,7 @@ impl ManagerSeat {
         let Some(control) = control.filter(|control| truthy(&control["on_screen"])) else {
             bail!(
                 "{} cannot reach {} {}",
-                self.name,
+                self.info.name,
                 target.member(),
                 target.name()
             );
@@ -402,19 +440,15 @@ impl ManagerSeat {
     pub fn refusal(&mut self, revision: u64, choice: &str) -> Result<String> {
         match self.press(revision, Target::Choice(choice)) {
             Ok(_) => bail!("The manager incorrectly activated {choice}."),
-            Err(error) => match error.downcast::<Refusal>() {
-                Ok(Refusal(text)) => Ok(text),
-                Err(error) => Err(error),
-            },
+            Err(error) => error.downcast::<Refusal>().map(|Refusal(text)| text),
         }
     }
 
     /// Rest the seat's pointer on `component` at `revision`: Python's `point` request.
     pub fn point(&mut self, revision: u64, component: &str) -> Result<Value> {
-        let component = Some(component.to_owned());
         let request = Request::Point {
             revision,
-            component,
+            component: Some(component.to_owned()),
             choice: None,
         };
         self.request(&request, Status::Pointed)
