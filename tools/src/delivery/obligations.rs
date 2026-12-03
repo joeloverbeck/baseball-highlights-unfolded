@@ -114,6 +114,7 @@ pub struct RendererEnvironment {
     pub vk_driver_files: Option<String>,
     pub vk_icd_filenames: Option<String>,
     pub detected_vulkan: String,
+    pub observed_adapter: Option<String>,
 }
 
 /// Injectable environment probe for hardware and host prerequisites.
@@ -706,6 +707,7 @@ impl EnvironmentProbe for HostEnvironmentProbe {
             vk_driver_files: env::var("VK_DRIVER_FILES").ok(),
             vk_icd_filenames: env::var("VK_ICD_FILENAMES").ok(),
             detected_vulkan,
+            observed_adapter: None,
         }
     }
 }

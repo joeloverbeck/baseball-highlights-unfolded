@@ -1,6 +1,9 @@
 //! Pre-execution delivery plan, fresh full-run override, and `#216`-ready delivery
 //! input fingerprint (#215).
 use super::classify::{BaseResolution, DeliveryImpact, ImpactClassification};
+use super::evidence::{
+    CandidateLoad, EvidenceEvaluation, ReusedObligation, evaluate_evidence_reuse,
+};
 use super::obligations::{
     AssetsStatus, DeliveryCheck, EnvironmentProbe, ObligationCatalog, OptionalRoute,
     RendererEnvironment,
@@ -77,6 +80,7 @@ impl DeliveryFingerprint {
                 "vk_driver_files": self.renderer_env.vk_driver_files,
                 "vk_icd_filenames": self.renderer_env.vk_icd_filenames,
                 "detected_vulkan": self.renderer_env.detected_vulkan,
+                "observed_adapter": self.renderer_env.observed_adapter,
             },
         })
     }
@@ -141,6 +145,7 @@ fn compute_suite_inputs_hash(repo_root: &Path) -> Result<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlannedCheckStatus {
     WillRun,
+    ReusedEarlierEvidence { evidence: Box<ReusedObligation> },
     SkippedUnrelated { reason: String },
     BlockedMissingPrerequisites { missing: Vec<String> },
 }
@@ -158,6 +163,7 @@ pub struct DeliveryPlan {
     pub fresh_full: bool,
     pub classification: ImpactClassification,
     pub fingerprint: Option<DeliveryFingerprint>,
+    pub evidence: EvidenceEvaluation,
     pub hosted: Vec<PlannedCheck>,
     pub native: Vec<PlannedCheck>,
     pub optional_catalog: Vec<OptionalRoute>,
@@ -182,6 +188,7 @@ fn plan_due_check(
 /// Builds the pre-execution delivery plan from an independent [`ObligationCatalog`],
 /// impact classification, host prerequisite probe, fresh full-run override, and any
 /// explicitly requested optional native routes.
+#[allow(clippy::too_many_arguments)]
 pub fn build_delivery_plan(
     classification: ImpactClassification,
     catalog: &ObligationCatalog,
@@ -192,17 +199,33 @@ pub fn build_delivery_plan(
     extra_routes: &[String],
     fingerprint: Option<DeliveryFingerprint>,
 ) -> Result<DeliveryPlan> {
-    let mut hosted = Vec::new();
-    for check in catalog.hosted_cpu.iter().chain(&catalog.hosted_xvfb) {
-        hosted.push(plan_due_check(
-            check.clone(),
-            probe,
-            repo_root,
-            assets_override,
-        ));
-    }
+    build_delivery_plan_with_evidence(
+        classification,
+        catalog,
+        probe,
+        repo_root,
+        assets_override,
+        fresh_full,
+        extra_routes,
+        fingerprint,
+        &[],
+    )
+}
 
-    let mut native = Vec::new();
+/// Builds the pre-execution delivery plan including evaluation of candidate prior
+/// verification evidence (#216).
+#[allow(clippy::too_many_arguments)]
+pub fn build_delivery_plan_with_evidence(
+    classification: ImpactClassification,
+    catalog: &ObligationCatalog,
+    probe: &dyn EnvironmentProbe,
+    repo_root: &Path,
+    assets_override: Option<&Path>,
+    fresh_full: bool,
+    extra_routes: &[String],
+    fingerprint: Option<DeliveryFingerprint>,
+    evidence_candidates: &[CandidateLoad],
+) -> Result<DeliveryPlan> {
     let native_required = fresh_full || classification.requires_native();
     let skip_reason = if classification.changed_paths.is_empty() {
         "no changes relative to comparison base; game executable, native harness, runtime assets, \
@@ -214,39 +237,82 @@ pub fn build_delivery_plan(
             .to_string()
     };
 
-    let mut included_native_ids = BTreeSet::new();
-    for check in &catalog.required_native {
-        included_native_ids.insert(check.id.clone());
-        if native_required {
-            native.push(plan_due_check(
-                check.clone(),
-                probe,
-                repo_root,
-                assets_override,
-            ));
-        } else {
-            native.push(PlannedCheck {
-                check: check.clone(),
-                status: PlannedCheckStatus::SkippedUnrelated {
-                    reason: skip_reason.clone(),
-                },
-            });
-        }
-    }
+    let hosted_checks: Vec<DeliveryCheck> = catalog
+        .hosted_cpu
+        .iter()
+        .chain(&catalog.hosted_xvfb)
+        .cloned()
+        .collect();
 
+    let mut native_entries: Vec<(DeliveryCheck, bool)> = catalog
+        .required_native
+        .iter()
+        .cloned()
+        .map(|c| (c, native_required))
+        .collect();
+    let mut included_native_ids: BTreeSet<String> = catalog
+        .required_native
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
     let mut requested_optional = BTreeSet::new();
     for route_name in extra_routes {
         let resolved = catalog.resolve_native_route(route_name)?;
         requested_optional.insert(route_name.clone());
         if included_native_ids.insert(resolved.id.clone()) {
-            native.push(plan_due_check(resolved, probe, repo_root, assets_override));
-        } else if !native_required {
-            // Caller explicitly asked for one of the required native routes during an unrelated diff.
-            if let Some(slot) = native.iter_mut().find(|p| p.check.id == resolved.id) {
-                *slot = plan_due_check(resolved, probe, repo_root, assets_override);
-            }
+            native_entries.push((resolved, true));
+        } else if !native_required
+            && let Some(slot) = native_entries.iter_mut().find(|(c, _)| c.id == resolved.id)
+        {
+            slot.1 = true;
         }
     }
+
+    let due_checks: Vec<&DeliveryCheck> = hosted_checks
+        .iter()
+        .chain(
+            native_entries
+                .iter()
+                .filter_map(|(c, due)| due.then_some(c)),
+        )
+        .collect();
+
+    let evidence = evaluate_evidence_reuse(
+        fingerprint.as_ref(),
+        &due_checks,
+        evidence_candidates,
+        fresh_full,
+    );
+
+    let plan_with_reuse = |check: DeliveryCheck| -> PlannedCheck {
+        if let Some(reused) = evidence.reused.get(&check.id) {
+            PlannedCheck {
+                check,
+                status: PlannedCheckStatus::ReusedEarlierEvidence {
+                    evidence: Box::new(reused.clone()),
+                },
+            }
+        } else {
+            plan_due_check(check, probe, repo_root, assets_override)
+        }
+    };
+
+    let hosted: Vec<PlannedCheck> = hosted_checks.into_iter().map(plan_with_reuse).collect();
+    let native: Vec<PlannedCheck> = native_entries
+        .into_iter()
+        .map(|(check, due)| {
+            if due {
+                plan_with_reuse(check)
+            } else {
+                PlannedCheck {
+                    check,
+                    status: PlannedCheckStatus::SkippedUnrelated {
+                        reason: skip_reason.clone(),
+                    },
+                }
+            }
+        })
+        .collect();
 
     let optional_catalog = catalog
         .optional_catalog
@@ -259,6 +325,7 @@ pub fn build_delivery_plan(
         fresh_full,
         classification,
         fingerprint,
+        evidence,
         hosted,
         native,
         optional_catalog,
@@ -311,11 +378,51 @@ pub fn render_delivery_plan(plan: &DeliveryPlan) -> String {
             .as_deref()
             .map(|h| &h[..h.len().min(12)])
             .unwrap_or("unavailable");
+        let backend = fp
+            .renderer_env
+            .wgpu_backend
+            .as_deref()
+            .unwrap_or("<default>");
+        let adapter = fp
+            .renderer_env
+            .observed_adapter
+            .as_deref()
+            .or(fp.renderer_env.wgpu_adapter_name.as_deref())
+            .unwrap_or("<default>");
         out.push_str(&format!(
             "Delivery fingerprint: commit={short} dirty={} suite_inputs={inputs_short} \
-             assets_manifest={assets} vulkan={}\n",
+             assets_manifest={assets} backend={backend} adapter={adapter} vulkan={}\n",
             fp.working_tree_dirty, fp.renderer_env.detected_vulkan
         ));
+    }
+
+    if !plan.evidence.override_notes.is_empty()
+        || !plan.evidence.focused_notes.is_empty()
+        || !plan.evidence.rejections.is_empty()
+        || !plan.evidence.reused.is_empty()
+    {
+        out.push_str("\nPrior verification evidence evaluation:\n");
+        for note in &plan.evidence.override_notes {
+            out.push_str(&format!("  [OVERRIDE] {note}\n"));
+        }
+        for note in &plan.evidence.focused_notes {
+            out.push_str(&format!("  [FOCUSED]  {note}\n"));
+        }
+        for rej in &plan.evidence.rejections {
+            out.push_str(&format!(
+                "  [REJECTED] {} (affected: {}): {}\n",
+                rej.source,
+                rej.affected_obligations.join(", "),
+                rej.reasons.join("; ")
+            ));
+        }
+        if !plan.evidence.reused.is_empty() {
+            out.push_str(&format!(
+                "  [QUALIFIED] {} obligation(s) satisfied by earlier evidence (explained below \
+                 before execution).\n",
+                plan.evidence.reused.len()
+            ));
+        }
     }
 
     if !plan.classification.native_reasons.is_empty() {
@@ -348,6 +455,97 @@ pub fn render_delivery_plan(plan: &DeliveryPlan) -> String {
 
     out.push_str("\nEquipped-machine native obligations:\n");
     render_check_list(&plan.native, &mut out);
+
+    // Pre-execution 4-category accounting summary so reuse, unrelated skips, and blocked work
+    // are explicitly separated before any remaining check executes (#216).
+    let all_checks: Vec<&PlannedCheck> = plan.hosted.iter().chain(&plan.native).collect();
+    let will_run: Vec<&PlannedCheck> = all_checks
+        .iter()
+        .copied()
+        .filter(|c| matches!(c.status, PlannedCheckStatus::WillRun))
+        .collect();
+    let reused: Vec<&PlannedCheck> = all_checks
+        .iter()
+        .copied()
+        .filter(|c| matches!(c.status, PlannedCheckStatus::ReusedEarlierEvidence { .. }))
+        .collect();
+    let skipped: Vec<&PlannedCheck> = all_checks
+        .iter()
+        .copied()
+        .filter(|c| matches!(c.status, PlannedCheckStatus::SkippedUnrelated { .. }))
+        .collect();
+    let blocked: Vec<&PlannedCheck> = all_checks
+        .iter()
+        .copied()
+        .filter(|c| {
+            matches!(
+                c.status,
+                PlannedCheckStatus::BlockedMissingPrerequisites { .. }
+            )
+        })
+        .collect();
+
+    out.push_str("\nPre-execution obligation accounting (4 categories):\n");
+    out.push_str(&format!("  Checks to execute now ({}):\n", will_run.len()));
+    if will_run.is_empty() {
+        out.push_str("    (none)\n");
+    } else {
+        for c in &will_run {
+            out.push_str(&format!(
+                "    - {:<22} {}\n",
+                c.check.id, c.check.command_summary
+            ));
+        }
+    }
+
+    out.push_str(&format!("  Earlier evidence used ({}):\n", reused.len()));
+    if reused.is_empty() {
+        out.push_str("    (none)\n");
+    } else {
+        for c in &reused {
+            if let PlannedCheckStatus::ReusedEarlierEvidence { evidence } = &c.status {
+                out.push_str(&format!(
+                    "    - {:<22} from {} [scope: {}] ({})\n",
+                    c.check.id,
+                    evidence.display_source(),
+                    evidence.scope_summary,
+                    evidence.verified.summary()
+                ));
+            }
+        }
+    }
+
+    out.push_str(&format!(
+        "  Explained unrelated skips ({}):\n",
+        skipped.len()
+    ));
+    if skipped.is_empty() {
+        out.push_str("    (none)\n");
+    } else {
+        for c in &skipped {
+            if let PlannedCheckStatus::SkippedUnrelated { reason } = &c.status {
+                out.push_str(&format!("    - {:<22} {reason}\n", c.check.id));
+            }
+        }
+    }
+
+    out.push_str(&format!(
+        "  Incomplete, outstanding, or blocked work ({}):\n",
+        blocked.len()
+    ));
+    if blocked.is_empty() {
+        out.push_str("    (none)\n");
+    } else {
+        for c in &blocked {
+            if let PlannedCheckStatus::BlockedMissingPrerequisites { missing } = &c.status {
+                out.push_str(&format!(
+                    "    - {:<22} missing prerequisites: {}\n",
+                    c.check.id,
+                    missing.join("; ")
+                ));
+            }
+        }
+    }
 
     if matches!(
         plan.classification.impact,
@@ -382,6 +580,15 @@ fn render_check_list(checks: &[PlannedCheck], out: &mut String) {
                 out.push_str(&format!(
                     "  [RUN]         {:<22} {}\n",
                     planned.check.id, planned.check.command_summary
+                ));
+            }
+            PlannedCheckStatus::ReusedEarlierEvidence { evidence } => {
+                out.push_str(&format!(
+                    "  [REUSE]       {:<22} {}  (from {}; {})\n",
+                    planned.check.id,
+                    planned.check.command_summary,
+                    evidence.display_source(),
+                    evidence.verified.summary()
                 ));
             }
             PlannedCheckStatus::SkippedUnrelated { reason } => {

@@ -2,8 +2,9 @@
 # Run the display-independent CI checks and name the commit they checked.
 # Pass `--changed-since REV [--list]` or `--select SELECTOR... [--exact] [--list]`
 # for focused test selection and exact pass accounting (see tools/src/select.rs), or
-# `--delivery [--base REV] [--full] [--list]` for delivery-mode verification and
-# hardware prerequisite accounting (see tools/src/delivery.rs).
+# `--delivery [--base REV] [--full] [--reuse-evidence PATH]... [--record-evidence PATH] [--list]`
+# for delivery-mode verification, hardware prerequisite accounting, and evidence reuse
+# (see tools/src/delivery.rs and tools/src/delivery/evidence.rs).
 set -eu
 
 repo=$(dirname -- "$0")/..

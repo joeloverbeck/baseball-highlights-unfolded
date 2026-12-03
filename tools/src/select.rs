@@ -20,7 +20,10 @@ pub use analyse::{
 pub use git::{GitSources, changed_paths_since, repo_root, resolve_commit, working_tree_dirty};
 pub use plan::{FOCUSED_SCOPE_DISCLOSURE, PlanMode, render_plan, select_by_filters};
 
-use crate::delivery::{self, DeliveryArgs};
+use crate::delivery::{
+    self, DeliveryArgs, DeliveryFingerprint, EVIDENCE_SCHEMA_VERSION, EvidenceRecord,
+    EvidenceScope, HostEnvironmentProbe, JobStatus, write_evidence_record,
+};
 use anyhow::{Result, bail};
 use clap::{ArgAction, Args as ClapArgs};
 use std::path::PathBuf;
@@ -81,6 +84,24 @@ pub struct Args {
     )]
     pub native_routes: Vec<String>,
 
+    /// Write a structured verification evidence record to this JSON file or directory.
+    #[arg(
+        long = "record-evidence",
+        visible_alias = "write-evidence",
+        value_name = "PATH",
+        conflicts_with = "list"
+    )]
+    pub record_evidence: Option<PathBuf>,
+
+    /// Candidate prior verification evidence JSON file or directory (repeatable; requires `--delivery`).
+    #[arg(
+        long = "reuse-evidence",
+        value_name = "PATH",
+        action = ArgAction::Append,
+        requires = "delivery"
+    )]
+    pub reuse_evidence: Vec<PathBuf>,
+
     /// Print the pre-execution plan without running checks or tests.
     #[arg(long = "list")]
     pub list: bool,
@@ -99,6 +120,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
             list: args.list,
             assets: args.assets,
             native_routes: args.native_routes,
+            record_evidence: args.record_evidence,
+            reuse_evidence: args.reuse_evidence,
             root: args.root,
         });
     }
@@ -156,6 +179,52 @@ pub fn run(args: Args) -> Result<ExitCode> {
     };
     let accounting = execute_plan(&report.run, &runner)?;
     print!("{}", render_accounting(&accounting));
+
+    if let Some(dest) = &args.record_evidence {
+        let probe = HostEnvironmentProbe;
+        let fingerprint = DeliveryFingerprint::compute(&root, &probe, None)?;
+        let selectors = match &mode {
+            PlanMode::ChangedSince { base, .. } => vec![format!("--changed-since {base}")],
+            PlanMode::Selectors { selectors, .. } => selectors.clone(),
+        };
+        let covered_tests: Vec<String> = accounting
+            .tests
+            .iter()
+            .filter(|t| t.outcome == AccountedOutcome::Ok)
+            .map(|t| t.name.clone())
+            .collect();
+        let passed = accounting.passed();
+        let record = EvidenceRecord {
+            schema_version: EVIDENCE_SCHEMA_VERSION,
+            run_id: EvidenceRecord::generate_run_id("focused", &fingerprint.commit),
+            source_path: None,
+            scope: EvidenceScope::Focused {
+                selectors,
+                covered_tests: covered_tests.clone(),
+            },
+            fingerprint,
+            job_status: if passed {
+                JobStatus::Finished
+            } else {
+                JobStatus::Failed
+            },
+            exit_code: Some(if passed { 0 } else { 1 }),
+            detached: false,
+            shard: None,
+            verdict: Some(if passed { "passed" } else { "failed" }.into()),
+            checks: Vec::new(),
+            covered_checks: Vec::new(),
+            covered_tests,
+            notes: vec![FOCUSED_SCOPE_DISCLOSURE.to_string()],
+        };
+        let written = write_evidence_record(dest, &record)?;
+        println!(
+            "Recorded focused evidence ({}): {}",
+            record.run_id,
+            written.display()
+        );
+    }
+
     if accounting.passed() {
         Ok(ExitCode::SUCCESS)
     } else {

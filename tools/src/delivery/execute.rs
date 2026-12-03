@@ -1,9 +1,14 @@
-//! Delivery check execution and post-execution accounting (#215).
+//! Delivery check execution, evidence recording, and 4-category post-execution
+//! accounting (#215 / #216).
 use super::classify::DeliveryImpact;
+use super::evidence::{
+    EVIDENCE_SCHEMA_VERSION, EvidenceRecord, EvidenceRejection, EvidenceScope, JobStatus,
+    RecordedCheck, ReusedObligation, tier_to_str,
+};
 use super::obligations::{CheckKind, DeliveryCheck, ObligationTier, OptionalRoute};
 use super::plan::{DeliveryFingerprint, DeliveryPlan, PlannedCheckStatus};
 use crate::select::{TestOutcome, parse_libtest_output};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -98,6 +103,7 @@ impl DeliveryRunner for RealDeliveryRunner {
 pub enum AccountedCheckOutcome {
     Passed { detail: String },
     Failed { detail: String },
+    ReusedEarlierEvidence { evidence: Box<ReusedObligation> },
     SkippedUnrelated { reason: String },
     OutstandingMissingPrerequisites { missing: Vec<String> },
 }
@@ -128,16 +134,36 @@ impl DeliveryVerdict {
             DeliveryVerdict::Failed => "failed",
         }
     }
+
+    pub fn job_status(self) -> JobStatus {
+        match self {
+            DeliveryVerdict::Passed => JobStatus::Finished,
+            DeliveryVerdict::Incomplete => JobStatus::Incomplete,
+            DeliveryVerdict::Failed => JobStatus::Failed,
+        }
+    }
+
+    pub fn exit_code(self) -> i32 {
+        match self {
+            DeliveryVerdict::Passed => 0,
+            DeliveryVerdict::Incomplete => 3,
+            DeliveryVerdict::Failed => 1,
+        }
+    }
 }
 
 /// Complete post-execution accounting report, structured for `#216` evidence reuse.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryAccounting {
+    pub run_id: String,
     pub verdict: DeliveryVerdict,
     pub fresh_full: bool,
     pub impact: DeliveryImpact,
     pub fingerprint: Option<DeliveryFingerprint>,
     pub checks: Vec<AccountedDeliveryCheck>,
+    pub evidence_rejections: Vec<EvidenceRejection>,
+    pub evidence_override_notes: Vec<String>,
+    pub focused_evidence_notes: Vec<String>,
     pub optional_catalog: Vec<OptionalRoute>,
 }
 
@@ -146,36 +172,107 @@ impl DeliveryAccounting {
         self.verdict == DeliveryVerdict::Passed
     }
 
+    /// Converts this accounting report into a structured [`EvidenceRecord`] ready to write
+    /// to disk for subsequent `--reuse-evidence` runs (#216).
+    pub fn to_evidence_record(&self) -> Result<EvidenceRecord> {
+        let Some(fingerprint) = self.fingerprint.clone() else {
+            bail!("cannot build evidence record without a delivery fingerprint");
+        };
+        let mut checks = Vec::new();
+        let mut covered_checks = Vec::new();
+        for c in &self.checks {
+            let (status, detail) = match &c.outcome {
+                AccountedCheckOutcome::Passed { detail } => {
+                    covered_checks.push(c.id.clone());
+                    ("passed".to_string(), detail.clone())
+                }
+                AccountedCheckOutcome::ReusedEarlierEvidence { evidence } => {
+                    covered_checks.push(c.id.clone());
+                    ("reused".to_string(), evidence.detail.clone())
+                }
+                AccountedCheckOutcome::Failed { detail } => ("failed".to_string(), detail.clone()),
+                AccountedCheckOutcome::SkippedUnrelated { reason } => {
+                    ("skipped_unrelated".to_string(), reason.clone())
+                }
+                AccountedCheckOutcome::OutstandingMissingPrerequisites { missing } => (
+                    "outstanding_missing_prerequisites".to_string(),
+                    missing.join("; "),
+                ),
+            };
+            checks.push(RecordedCheck {
+                id: c.id.clone(),
+                tier: c.tier,
+                command_summary: c.command_summary.clone(),
+                status,
+                detail,
+                passed_tests: Vec::new(),
+            });
+        }
+        Ok(EvidenceRecord {
+            schema_version: EVIDENCE_SCHEMA_VERSION,
+            run_id: self.run_id.clone(),
+            source_path: None,
+            scope: EvidenceScope::Full,
+            fingerprint,
+            job_status: self.verdict.job_status(),
+            exit_code: Some(self.verdict.exit_code()),
+            detached: false,
+            shard: None,
+            verdict: Some(self.verdict.as_str().to_string()),
+            checks,
+            covered_checks,
+            covered_tests: Vec::new(),
+            notes: self.evidence_override_notes.clone(),
+        })
+    }
+
     /// Serializes the accounting report into a versioned JSON record for `#216` evidence reuse.
     pub fn to_json(&self) -> Value {
+        let mut covered_checks = Vec::new();
+        let mut reused_evidence = Vec::new();
         let checks: Vec<Value> = self
             .checks
             .iter()
             .map(|c| {
-                let (status, detail, missing) = match &c.outcome {
-                    AccountedCheckOutcome::Passed { detail } => ("passed", detail.clone(), None),
-                    AccountedCheckOutcome::Failed { detail } => ("failed", detail.clone(), None),
+                let (status, detail, missing, reused) = match &c.outcome {
+                    AccountedCheckOutcome::Passed { detail } => {
+                        covered_checks.push(c.id.clone());
+                        ("passed", detail.clone(), None, None)
+                    }
+                    AccountedCheckOutcome::Failed { detail } => {
+                        ("failed", detail.clone(), None, None)
+                    }
+                    AccountedCheckOutcome::ReusedEarlierEvidence { evidence } => {
+                        covered_checks.push(c.id.clone());
+                        reused_evidence.push(json!({
+                            "check_id": c.id,
+                            "evidence": evidence.to_json(),
+                        }));
+                        (
+                            "reused",
+                            evidence.detail.clone(),
+                            None,
+                            Some(evidence.to_json()),
+                        )
+                    }
                     AccountedCheckOutcome::SkippedUnrelated { reason } => {
-                        ("skipped_unrelated", reason.clone(), None)
+                        ("skipped_unrelated", reason.clone(), None, None)
                     }
                     AccountedCheckOutcome::OutstandingMissingPrerequisites { missing } => (
                         "outstanding_missing_prerequisites",
                         missing.join("; "),
                         Some(missing.clone()),
+                        None,
                     ),
-                };
-                let tier = match c.tier {
-                    ObligationTier::HostedCpu => "hosted_cpu",
-                    ObligationTier::HostedXvfb => "hosted_xvfb",
-                    ObligationTier::EquippedNative => "equipped_native",
                 };
                 json!({
                     "id": c.id,
-                    "tier": tier,
+                    "tier": tier_to_str(c.tier),
                     "command": c.command_summary,
                     "status": status,
                     "detail": detail,
                     "missing_prerequisites": missing,
+                    "reused_evidence": reused,
                     "preserves": c.preserves,
                 })
             })
@@ -190,13 +287,28 @@ impl DeliveryAccounting {
             .iter()
             .map(|r| r.name.as_str())
             .collect();
+        let rejected: Vec<Value> = self
+            .evidence_rejections
+            .iter()
+            .map(EvidenceRejection::to_json)
+            .collect();
         json!({
-            "schema_version": 1,
+            "schema_version": EVIDENCE_SCHEMA_VERSION,
+            "run_id": self.run_id,
+            "scope": "full",
             "verdict": self.verdict.as_str(),
+            "job_status": self.verdict.job_status().as_str(),
+            "exit_code": self.verdict.exit_code(),
+            "detached": false,
+            "shard": Value::Null,
             "fresh_full": self.fresh_full,
             "impact": impact,
             "fingerprint": self.fingerprint.as_ref().map(DeliveryFingerprint::to_json),
             "checks": checks,
+            "covered_checks": covered_checks,
+            "reused_evidence": reused_evidence,
+            "rejected_evidence": rejected,
+            "override_notes": self.evidence_override_notes,
             "optional_catalog": optional,
         })
     }
@@ -291,21 +403,46 @@ fn evaluate_run_output(check: &DeliveryCheck, output: &CheckRunOutput) -> Accoun
     }
 }
 
+fn extract_observed_adapter(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Vulkan adapter (")
+            && let Some((_, adapter)) = rest.split_once(") ")
+        {
+            let name = adapter.trim();
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Executes all runnable checks in `plan` via `runner` and accounts for every check's
-/// exact outcome, explained skip, or missing-prerequisite outstanding status.
+/// exact outcome, reused earlier evidence, explained skip, or missing-prerequisite
+/// outstanding status.
 pub fn execute_delivery(
     plan: &DeliveryPlan,
     runner: &dyn DeliveryRunner,
 ) -> Result<DeliveryAccounting> {
     let mut checks = Vec::new();
     let mut executed_passed = 0usize;
+    let mut reused_count = 0usize;
     let mut failed_count = 0usize;
     let mut outstanding_count = 0usize;
+    let mut fingerprint = plan.fingerprint.clone();
 
     for planned in plan.hosted.iter().chain(&plan.native) {
         let outcome = match &planned.status {
             PlannedCheckStatus::WillRun => {
                 let output = runner.run_check(&planned.check)?;
+                if matches!(planned.check.kind, CheckKind::NativeRoute { .. })
+                    && let Some(fp) = fingerprint.as_mut()
+                    && fp.renderer_env.observed_adapter.is_none()
+                    && let Some(adapter) = extract_observed_adapter(&output.stdout)
+                {
+                    fp.renderer_env.observed_adapter = Some(adapter);
+                }
                 let evaluated = evaluate_run_output(&planned.check, &output);
                 match &evaluated {
                     AccountedCheckOutcome::Passed { .. } => executed_passed += 1,
@@ -313,6 +450,12 @@ pub fn execute_delivery(
                     _ => {}
                 }
                 evaluated
+            }
+            PlannedCheckStatus::ReusedEarlierEvidence { evidence } => {
+                reused_count += 1;
+                AccountedCheckOutcome::ReusedEarlierEvidence {
+                    evidence: evidence.clone(),
+                }
             }
             PlannedCheckStatus::SkippedUnrelated { reason } => {
                 AccountedCheckOutcome::SkippedUnrelated {
@@ -336,7 +479,8 @@ pub fn execute_delivery(
         });
     }
 
-    let verdict = if failed_count > 0 || (executed_passed == 0 && outstanding_count == 0) {
+    let satisfied_count = executed_passed + reused_count;
+    let verdict = if failed_count > 0 || (satisfied_count == 0 && outstanding_count == 0) {
         DeliveryVerdict::Failed
     } else if outstanding_count > 0 {
         DeliveryVerdict::Incomplete
@@ -344,17 +488,31 @@ pub fn execute_delivery(
         DeliveryVerdict::Passed
     };
 
+    let commit_hint = fingerprint
+        .as_ref()
+        .map(|fp| fp.commit.as_str())
+        .unwrap_or("unknown");
+    let run_id = EvidenceRecord::generate_run_id("delivery", commit_hint);
+
     Ok(DeliveryAccounting {
+        run_id,
         verdict,
         fresh_full: plan.fresh_full,
         impact: plan.classification.impact,
-        fingerprint: plan.fingerprint.clone(),
+        fingerprint,
         checks,
+        evidence_rejections: plan.evidence.rejections.clone(),
+        evidence_override_notes: plan.evidence.override_notes.clone(),
+        focused_evidence_notes: plan.evidence.focused_notes.clone(),
         optional_catalog: plan.optional_catalog.clone(),
     })
 }
 
-/// Renders the post-execution accounting report.
+/// Renders the post-execution accounting report across all 4 required categories:
+/// 1. Checks executed now
+/// 2. Earlier evidence used
+/// 3. Explained unrelated skips
+/// 4. Incomplete, outstanding, or failed work (including rejected prior-evidence reasons).
 pub fn render_delivery_accounting(accounting: &DeliveryAccounting) -> String {
     let mut out = String::new();
     out.push_str("\nDelivery verification accounting:\n");
@@ -366,6 +524,16 @@ pub fn render_delivery_accounting(accounting: &DeliveryAccounting) -> String {
             matches!(
                 c.outcome,
                 AccountedCheckOutcome::Passed { .. } | AccountedCheckOutcome::Failed { .. }
+            )
+        })
+        .collect();
+    let reused: Vec<&AccountedDeliveryCheck> = accounting
+        .checks
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.outcome,
+                AccountedCheckOutcome::ReusedEarlierEvidence { .. }
             )
         })
         .collect();
@@ -390,6 +558,7 @@ pub fn render_delivery_accounting(accounting: &DeliveryAccounting) -> String {
         .filter(|c| matches!(c.outcome, AccountedCheckOutcome::Failed { .. }))
         .collect();
 
+    // 1. Checks executed now
     out.push_str(&format!("Checks executed now ({}):\n", executed.len()));
     if executed.is_empty() {
         out.push_str("  (none)\n");
@@ -407,8 +576,29 @@ pub fn render_delivery_accounting(accounting: &DeliveryAccounting) -> String {
         }
     }
 
-    if !skipped.is_empty() {
-        out.push_str(&format!("Explained unrelated skips ({}):\n", skipped.len()));
+    // 2. Earlier evidence used
+    out.push_str(&format!("Earlier evidence used ({}):\n", reused.len()));
+    if reused.is_empty() {
+        out.push_str("  (none)\n");
+    } else {
+        for c in &reused {
+            if let AccountedCheckOutcome::ReusedEarlierEvidence { evidence } = &c.outcome {
+                out.push_str(&format!(
+                    "  {:<22} reused  (run: {}; scope: {}; verified: {})\n",
+                    c.id,
+                    evidence.display_source(),
+                    evidence.scope_summary,
+                    evidence.verified.summary()
+                ));
+            }
+        }
+    }
+
+    // 3. Explained unrelated change / skips
+    out.push_str(&format!("Explained unrelated skips ({}):\n", skipped.len()));
+    if skipped.is_empty() {
+        out.push_str("  (none)\n");
+    } else {
         for c in &skipped {
             if let AccountedCheckOutcome::SkippedUnrelated { reason } = &c.outcome {
                 out.push_str(&format!("  {:<22} skipped ({reason})\n", c.id));
@@ -416,12 +606,16 @@ pub fn render_delivery_accounting(accounting: &DeliveryAccounting) -> String {
         }
     }
 
+    // 4. Incomplete, outstanding, or failed work (including rejected prior evidence)
+    let incomplete_or_failed = outstanding.len() + failed.len();
+    out.push_str(&format!(
+        "Incomplete, outstanding, or failed work ({incomplete_or_failed}):\n"
+    ));
+    if incomplete_or_failed == 0 {
+        out.push_str("  (none)\n");
+    }
     if !outstanding.is_empty() {
         let mut all_missing = BTreeSet::new();
-        out.push_str(&format!(
-            "Outstanding / incomplete checks ({} — NOT passed):\n",
-            outstanding.len()
-        ));
         for c in &outstanding {
             if let AccountedCheckOutcome::OutstandingMissingPrerequisites { missing } = &c.outcome {
                 for m in missing {
@@ -440,18 +634,36 @@ pub fn render_delivery_accounting(accounting: &DeliveryAccounting) -> String {
                 }
             }
         }
-        out.push_str("Missing prerequisites blocking completion:\n");
+        out.push_str("  Missing prerequisites blocking completion:\n");
         for m in all_missing {
-            out.push_str(&format!("  - {m}\n"));
+            out.push_str(&format!("    - {m}\n"));
         }
     }
-
     if !failed.is_empty() {
-        out.push_str(&format!("Failed checks ({}):\n", failed.len()));
         for c in &failed {
             if let AccountedCheckOutcome::Failed { detail } = &c.outcome {
-                out.push_str(&format!("  {:<22} {detail}\n", c.id));
+                out.push_str(&format!("  {:<22} FAILED  ({detail})\n", c.id));
             }
+        }
+    }
+    if !accounting.evidence_override_notes.is_empty()
+        || !accounting.focused_evidence_notes.is_empty()
+        || !accounting.evidence_rejections.is_empty()
+    {
+        out.push_str("  Prior evidence notes & rejections:\n");
+        for note in &accounting.evidence_override_notes {
+            out.push_str(&format!("    - [override] {note}\n"));
+        }
+        for note in &accounting.focused_evidence_notes {
+            out.push_str(&format!("    - [focused] {note}\n"));
+        }
+        for rej in &accounting.evidence_rejections {
+            out.push_str(&format!(
+                "    - [rejected] {} (affected: {}): {}\n",
+                rej.source,
+                rej.affected_obligations.join(", "),
+                rej.reasons.join("; ")
+            ));
         }
     }
 
@@ -466,15 +678,16 @@ pub fn render_delivery_accounting(accounting: &DeliveryAccounting) -> String {
             .join(", ")
     ));
 
-    let passed_count = executed.len().saturating_sub(failed.len());
+    let executed_passed_count = executed.len().saturating_sub(failed.len());
     let verdict_label = match accounting.verdict {
         DeliveryVerdict::Passed => "PASSED",
         DeliveryVerdict::Incomplete => "INCOMPLETE (missing hardware/environment prerequisites)",
         DeliveryVerdict::Failed => "FAILED",
     };
     out.push_str(&format!(
-        "Delivery verdict ({verdict_label}): {passed_count} passed, {} failed, {} skipped \
-         (unrelated), {} outstanding.\n",
+        "Delivery verdict ({verdict_label}): {executed_passed_count} executed passed, {} reused \
+         from earlier evidence, {} failed, {} skipped (unrelated), {} outstanding.\n",
+        reused.len(),
         failed.len(),
         skipped.len(),
         outstanding.len()

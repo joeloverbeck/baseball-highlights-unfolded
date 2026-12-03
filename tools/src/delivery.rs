@@ -1,12 +1,20 @@
 //! Delivery-mode verification: independent obligations registry, impact classification,
-//! prerequisite probing, pre-execution plan, fresh full-run override, and post-execution
-//! accounting for `scripts/check --delivery` (#215).
+//! prerequisite probing, pre-execution plan, prior verification evidence recording and
+//! reuse, fresh full-run override, and post-execution accounting for
+//! `scripts/check --delivery` (#215 / #216).
 pub mod classify;
+pub mod evidence;
 pub mod execute;
 pub mod obligations;
 pub mod plan;
 
 pub use classify::{BaseResolution, DeliveryImpact, ImpactClassification, classify_delivery};
+pub use evidence::{
+    CandidateLoad, EVIDENCE_SCHEMA_VERSION, EvidenceEvaluation, EvidenceRecord, EvidenceRejection,
+    EvidenceScope, JobStatus, RecordedCheck, ReusedObligation, ShardInfo, VerifiedConditions,
+    evaluate_evidence_reuse, load_evidence_candidates, renderer_env_mismatches,
+    write_evidence_record,
+};
 pub use execute::{
     AccountedCheckOutcome, AccountedDeliveryCheck, CheckRunOutput, DeliveryAccounting,
     DeliveryRunner, DeliveryVerdict, RealDeliveryRunner, execute_delivery,
@@ -14,12 +22,12 @@ pub use execute::{
 };
 pub use obligations::{
     AssetsStatus, CheckKind, DeliveryCheck, EnvironmentProbe, HostEnvironmentProbe,
-    ObligationCatalog, ObligationTier, OptionalRoute, Prerequisite, RendererEnvironment,
-    VulkanStatus,
+    ObligationCatalog, ObligationTier, OptionalRoute, Prerequisite, RESIZE_REGRESSION_TEST,
+    RendererEnvironment, VulkanStatus,
 };
 pub use plan::{
     DeliveryFingerprint, DeliveryPlan, PlannedCheck, PlannedCheckStatus, build_delivery_plan,
-    render_delivery_plan,
+    build_delivery_plan_with_evidence, render_delivery_plan,
 };
 
 use crate::select::{
@@ -36,6 +44,8 @@ pub struct DeliveryArgs {
     pub list: bool,
     pub assets: Option<PathBuf>,
     pub native_routes: Vec<String>,
+    pub record_evidence: Option<PathBuf>,
+    pub reuse_evidence: Vec<PathBuf>,
     pub root: Option<PathBuf>,
 }
 
@@ -97,7 +107,8 @@ pub fn run(args: DeliveryArgs) -> Result<ExitCode> {
     let catalog = ObligationCatalog::baseball();
     let probe = HostEnvironmentProbe;
     let fingerprint = DeliveryFingerprint::compute(&root, &probe, args.assets.as_deref())?;
-    let plan = build_delivery_plan(
+    let candidates = load_evidence_candidates(&args.reuse_evidence);
+    let plan = build_delivery_plan_with_evidence(
         classification,
         &catalog,
         &probe,
@@ -106,6 +117,7 @@ pub fn run(args: DeliveryArgs) -> Result<ExitCode> {
         args.full,
         &args.native_routes,
         Some(fingerprint),
+        &candidates,
     )?;
 
     print!("{}", render_delivery_plan(&plan));
@@ -119,6 +131,16 @@ pub fn run(args: DeliveryArgs) -> Result<ExitCode> {
     };
     let accounting = execute_delivery(&plan, &runner)?;
     print!("{}", render_delivery_accounting(&accounting));
+
+    if let Some(dest) = &args.record_evidence {
+        let record = accounting.to_evidence_record()?;
+        let written = write_evidence_record(dest, &record)?;
+        println!(
+            "Recorded delivery evidence ({}): {}",
+            record.run_id,
+            written.display()
+        );
+    }
 
     Ok(match accounting.verdict {
         DeliveryVerdict::Passed => ExitCode::SUCCESS,

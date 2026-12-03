@@ -1,0 +1,1982 @@
+//! Evidence recording, qualification, rejection, shard/detached handling, focused-scope
+//! isolation, and 4-category accounting tests for `scripts/check --delivery` (#216).
+mod common;
+
+use baseball_tools::delivery::{
+    AccountedCheckOutcome, AssetsStatus, BaseResolution, CheckKind, CheckRunOutput, DeliveryCheck,
+    DeliveryFingerprint, DeliveryRunner, DeliveryVerdict, EnvironmentProbe, EvidenceRecord,
+    EvidenceScope, JobStatus, ObligationCatalog, PlannedCheckStatus, RESIZE_REGRESSION_TEST,
+    RecordedCheck, RendererEnvironment, ShardInfo, VulkanStatus, build_delivery_plan_with_evidence,
+    classify_delivery, execute_delivery, load_evidence_candidates, render_delivery_accounting,
+    render_delivery_plan, write_evidence_record,
+};
+use baseball_tools::select::{Sources, Target, TargetSpec, WorkspaceLayout};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct StubProbe {
+    commands: BTreeSet<String>,
+    assets: AssetsStatus,
+    vulkan: VulkanStatus,
+    renderer: RendererEnvironment,
+}
+
+impl StubProbe {
+    fn equipped() -> Self {
+        let vulkan = VulkanStatus::Available {
+            detail: "nvidia_icd.json".into(),
+        };
+        Self {
+            commands: ["xvfb-run", "Xvfb", "xauth", "xdotool"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            assets: AssetsStatus::Available {
+                dir: PathBuf::from("/cards/assets"),
+                manifest: PathBuf::from("/cards/assets/SHA256SUMS"),
+            },
+            vulkan,
+            renderer: RendererEnvironment {
+                wgpu_backend: Some("vulkan".into()),
+                vk_driver_files: Some("/etc/vulkan/nvidia_icd.json".into()),
+                vk_icd_filenames: None,
+                wgpu_adapter_name: Some("RTX 2080 Ti".into()),
+                detected_vulkan: "nvidia_icd.json".into(),
+                observed_adapter: Some("NVIDIA GeForce RTX 2080 Ti".into()),
+            },
+        }
+    }
+}
+
+impl EnvironmentProbe for StubProbe {
+    fn command_available(&self, command: &str) -> bool {
+        self.commands.contains(command)
+    }
+
+    fn card_assets(&self, _repo_root: &Path, _override_dir: Option<&Path>) -> AssetsStatus {
+        self.assets.clone()
+    }
+
+    fn full_market_audit(&self, _repo_root: &Path) -> Result<PathBuf, String> {
+        Ok(PathBuf::from("/cards"))
+    }
+
+    fn vulkan(&self) -> VulkanStatus {
+        self.vulkan.clone()
+    }
+
+    fn renderer_env(&self) -> RendererEnvironment {
+        self.renderer.clone()
+    }
+}
+
+#[derive(Default)]
+struct MemorySources {
+    current: HashMap<String, String>,
+    base: HashMap<String, String>,
+}
+
+impl MemorySources {
+    fn both(mut self, path: &str, text: &str) -> Self {
+        self.current.insert(path.into(), text.into());
+        self.base.insert(path.into(), text.into());
+        self
+    }
+
+    fn now(mut self, path: &str, text: &str) -> Self {
+        self.current.insert(path.into(), text.into());
+        self
+    }
+}
+
+impl Sources for MemorySources {
+    fn current(&self, path: &str) -> anyhow::Result<Option<String>> {
+        Ok(self.current.get(path).cloned())
+    }
+
+    fn base(&self, path: &str) -> anyhow::Result<Option<String>> {
+        Ok(self.base.get(path).cloned())
+    }
+
+    fn present(&self, path: &str) -> anyhow::Result<bool> {
+        Ok(self.current.contains_key(path))
+    }
+
+    fn differs(&self, path: &str) -> anyhow::Result<bool> {
+        Ok(self.current.get(path) != self.base.get(path))
+    }
+}
+
+// Synthetic workspace layout for evidence reuse tests (#216).
+fn synthetic_layout() -> WorkspaceLayout {
+    WorkspaceLayout {
+        root_package: "baseball-highlights-unfolded".into(),
+        tools_package: "baseball-tools".into(),
+        targets: vec![
+            TargetSpec {
+                target: Target::Lib,
+                root_file: "src/lib.rs".into(),
+                whole_crate_is_tests: false,
+            },
+            TargetSpec {
+                target: Target::Bin("baseball-highlights-unfolded".into()),
+                root_file: "src/main.rs".into(),
+                whole_crate_is_tests: false,
+            },
+            TargetSpec {
+                target: Target::ToolsLib,
+                root_file: "tools/src/lib.rs".into(),
+                whole_crate_is_tests: false,
+            },
+        ],
+    }
+}
+
+// Synthetic sources for evidence reuse tests (#216).
+fn native_impacting_sources() -> MemorySources {
+    MemorySources::default()
+        .both("src/lib.rs", "pub fn runs(n: u8) -> u8 { n }\n")
+        .now("src/lib.rs", "pub fn runs(n: u8) -> u8 { n + 1 }\n")
+        .both("src/main.rs", "fn main() {}\n")
+        .both("tools/src/lib.rs", "pub fn ok() -> bool { true }\n")
+        .both("docs/foundation/product.md", "# Product\n")
+}
+
+fn resolved_base() -> BaseResolution {
+    BaseResolution::Resolved {
+        label: "origin/main".into(),
+        commit: "1111111111111111111111111111111111111111".into(),
+    }
+}
+
+fn clean_fingerprint(probe: &StubProbe) -> DeliveryFingerprint {
+    DeliveryFingerprint {
+        commit: "2222222222222222222222222222222222222222".into(),
+        working_tree_dirty: false,
+        suite_inputs_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        assets_manifest_hash: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+        renderer_env: probe.renderer_env(),
+    }
+}
+
+fn full_passing_record(
+    run_id: &str,
+    fp: &DeliveryFingerprint,
+    catalog: &ObligationCatalog,
+) -> EvidenceRecord {
+    let checks: Vec<RecordedCheck> = catalog
+        .hosted_cpu
+        .iter()
+        .chain(&catalog.hosted_xvfb)
+        .chain(&catalog.required_native)
+        .map(|c| RecordedCheck {
+            id: c.id.clone(),
+            tier: c.tier,
+            command_summary: c.command_summary.clone(),
+            status: "passed".into(),
+            detail: "ok".into(),
+            passed_tests: Vec::new(),
+        })
+        .collect();
+    let covered_checks = checks.iter().map(|c| c.id.clone()).collect();
+    EvidenceRecord {
+        schema_version: 1,
+        run_id: run_id.into(),
+        source_path: None,
+        scope: EvidenceScope::Full,
+        fingerprint: fp.clone(),
+        job_status: JobStatus::Finished,
+        exit_code: Some(0),
+        detached: false,
+        shard: None,
+        verdict: Some("passed".into()),
+        checks,
+        covered_checks,
+        covered_tests: Vec::new(),
+        notes: Vec::new(),
+    }
+}
+
+struct StubDeliveryRunner {
+    ran: RefCell<Vec<String>>,
+}
+
+impl StubDeliveryRunner {
+    fn new() -> Self {
+        Self {
+            ran: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn executed_ids(&self) -> Vec<String> {
+        self.ran.borrow().clone()
+    }
+}
+
+impl DeliveryRunner for StubDeliveryRunner {
+    fn run_check(&self, check: &DeliveryCheck) -> anyhow::Result<CheckRunOutput> {
+        self.ran.borrow_mut().push(check.id.clone());
+        let stdout = match &check.kind {
+            CheckKind::Cargo {
+                expect_libtest: true,
+                ..
+            } => "running 1 test\ntest ok_case ... ok\n\ntest result: ok. 1 passed; 0 failed;\n"
+                .into(),
+            CheckKind::XvfbExactTest { test_name, .. } => format!(
+                "running 1 test\ntest {test_name} ... ok\n\ntest result: ok. 1 passed; 0 failed;\n"
+            ),
+            _ => "ok\n".into(),
+        };
+        Ok(CheckRunOutput {
+            exit_code: Some(0),
+            stdout,
+            stderr: String::new(),
+        })
+    }
+}
+
+#[test]
+fn qualifying_complete_prior_run_satisfies_all_obligations_with_zero_reexecutions() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = StubProbe::equipped();
+    let catalog = ObligationCatalog::baseball();
+    let fp = clean_fingerprint(&probe);
+
+    let record = full_passing_record("prior-run-001", &fp, &catalog);
+    let written_path = write_evidence_record(dir.path(), &record).unwrap();
+    assert!(written_path.is_file());
+
+    let candidates = load_evidence_candidates(&[dir.path().to_path_buf()]);
+    let classification = classify_delivery(
+        &native_impacting_sources(),
+        &synthetic_layout(),
+        resolved_base(),
+        false,
+        &["src/lib.rs".into()],
+    )
+    .unwrap();
+
+    let plan = build_delivery_plan_with_evidence(
+        classification,
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(fp),
+        &candidates,
+    )
+    .unwrap();
+
+    // Every required obligation is satisfied by the prior run BEFORE execution.
+    assert_eq!(plan.hosted.len(), 7);
+    assert_eq!(plan.native.len(), 3);
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::ReusedEarlierEvidence { .. }))
+    );
+
+    let plan_text = render_delivery_plan(&plan);
+    assert!(plan_text.contains("prior-run-001"), "{plan_text}");
+    assert!(plan_text.contains("aaaaaaaaaaaa"), "{plan_text}");
+    assert!(plan_text.contains("bbbbbbbbbbbb"), "{plan_text}");
+    assert!(
+        plan_text.contains("NVIDIA GeForce RTX 2080 Ti"),
+        "{plan_text}"
+    );
+    assert!(
+        plan_text.contains("Earlier evidence used (10)"),
+        "{plan_text}"
+    );
+
+    let runner = StubDeliveryRunner::new();
+    let accounting = execute_delivery(&plan, &runner).unwrap();
+    assert_eq!(accounting.verdict, DeliveryVerdict::Passed);
+    assert!(runner.executed_ids().is_empty(), "0 re-executions expected");
+
+    let rendered = render_delivery_accounting(&accounting);
+    assert!(rendered.contains("Checks executed now (0)"), "{rendered}");
+    assert!(
+        rendered.contains("Earlier evidence used (10)"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("prior-run-001"), "{rendered}");
+    assert!(rendered.contains("Delivery verdict (PASSED)"), "{rendered}");
+}
+
+#[test]
+fn absent_stale_dirty_and_changed_assets_or_renderer_reject_reuse_with_reasons() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = StubProbe::equipped();
+    let catalog = ObligationCatalog::baseball();
+    let current_fp = clean_fingerprint(&probe);
+
+    let classification_base = || {
+        classify_delivery(
+            &native_impacting_sources(),
+            &synthetic_layout(),
+            resolved_base(),
+            false,
+            &["src/lib.rs".into()],
+        )
+        .unwrap()
+    };
+
+    // 1. Missing evidence path -> rejected, all 10 checks run.
+    let missing_candidates = load_evidence_candidates(&[dir.path().join("does-not-exist.json")]);
+    let plan = build_delivery_plan_with_evidence(
+        classification_base(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(current_fp.clone()),
+        &missing_candidates,
+    )
+    .unwrap();
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun))
+    );
+    let plan_text = render_delivery_plan(&plan);
+    assert!(plan_text.contains("does-not-exist.json"), "{plan_text}");
+
+    // 2. Stale suite_inputs_hash -> rejected, all 10 checks run.
+    let mut stale_fp = current_fp.clone();
+    stale_fp.suite_inputs_hash = "cccccccccccccccccccccccccccccccccccccccc".into();
+    let stale_file = dir.path().join("stale.json");
+    write_evidence_record(
+        &stale_file,
+        &full_passing_record("stale-run", &stale_fp, &catalog),
+    )
+    .unwrap();
+    let plan = build_delivery_plan_with_evidence(
+        classification_base(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(current_fp.clone()),
+        &load_evidence_candidates(&[stale_file]),
+    )
+    .unwrap();
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun))
+    );
+    let plan_text = render_delivery_plan(&plan);
+    assert!(plan_text.contains("suite_inputs_hash"), "{plan_text}");
+
+    // 3. Dirty candidate working tree -> NEVER qualifies!
+    let matching_file = dir.path().join("clean-prior.json");
+    write_evidence_record(
+        &matching_file,
+        &full_passing_record("clean-prior", &current_fp, &catalog),
+    )
+    .unwrap();
+    let mut dirty_current = current_fp.clone();
+    dirty_current.working_tree_dirty = true;
+    let plan = build_delivery_plan_with_evidence(
+        classify_delivery(
+            &native_impacting_sources(),
+            &synthetic_layout(),
+            resolved_base(),
+            true,
+            &["src/lib.rs".into()],
+        )
+        .unwrap(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(dirty_current),
+        &load_evidence_candidates(std::slice::from_ref(&matching_file)),
+    )
+    .unwrap();
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun))
+    );
+    let plan_text = render_delivery_plan(&plan);
+    assert!(plan_text.contains("dirty"), "{plan_text}");
+
+    // 3b. Prior evidence recorded on a dirty working tree -> NEVER qualifies even when current tree is clean!
+    let mut dirty_prior_fp = current_fp.clone();
+    dirty_prior_fp.working_tree_dirty = true;
+    let dirty_prior_file = dir.path().join("dirty-prior.json");
+    write_evidence_record(
+        &dirty_prior_file,
+        &full_passing_record("dirty-prior-run", &dirty_prior_fp, &catalog),
+    )
+    .unwrap();
+    let plan = build_delivery_plan_with_evidence(
+        classification_base(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(current_fp.clone()),
+        &load_evidence_candidates(&[dirty_prior_file]),
+    )
+    .unwrap();
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun))
+    );
+    let plan_text = render_delivery_plan(&plan);
+    assert!(plan_text.contains("dirty-prior-run"), "{plan_text}");
+    assert!(plan_text.contains("dirty"), "{plan_text}");
+
+    // 4. Changed assets_manifest_hash -> rejects native obligations and explains why.
+    let mut changed_assets = current_fp.clone();
+    changed_assets.assets_manifest_hash = Some("dddddddddddddddddddddddddddddddddddddddd".into());
+    let plan = build_delivery_plan_with_evidence(
+        classification_base(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(changed_assets),
+        &load_evidence_candidates(std::slice::from_ref(&matching_file)),
+    )
+    .unwrap();
+    assert!(
+        plan.native
+            .iter()
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun)),
+        "changed asset manifest MUST disqualify native reuse"
+    );
+    let plan_text = render_delivery_plan(&plan);
+    assert!(plan_text.contains("assets_manifest_hash"), "{plan_text}");
+
+    // 5. Changed renderer / environment -> rejects hardware obligations for each env var + observed adapter.
+    let env_mutations: Vec<(&str, Box<dyn Fn(&mut RendererEnvironment)>)> = vec![
+        (
+            "WGPU_BACKEND",
+            Box::new(|r| r.wgpu_backend = Some("gl".into())),
+        ),
+        (
+            "VK_DRIVER_FILES",
+            Box::new(|r| r.vk_driver_files = Some("/etc/vulkan/lvp_icd.json".into())),
+        ),
+        (
+            "VK_ICD_FILENAMES",
+            Box::new(|r| r.vk_icd_filenames = Some("/etc/vulkan/other_icd.json".into())),
+        ),
+        (
+            "WGPU_ADAPTER_NAME",
+            Box::new(|r| r.wgpu_adapter_name = Some("llvmpipe".into())),
+        ),
+        (
+            "observed_adapter",
+            Box::new(|r| r.observed_adapter = Some("llvmpipe (LLVM 19.1.1)".into())),
+        ),
+    ];
+    for (label, mutate) in env_mutations {
+        let mut mutated_fp = current_fp.clone();
+        mutate(&mut mutated_fp.renderer_env);
+        let plan = build_delivery_plan_with_evidence(
+            classification_base(),
+            &catalog,
+            &probe,
+            Path::new("/repo"),
+            None,
+            false,
+            &[],
+            Some(mutated_fp),
+            &load_evidence_candidates(std::slice::from_ref(&matching_file)),
+        )
+        .unwrap();
+        assert!(
+            plan.native
+                .iter()
+                .all(|c| matches!(c.status, PlannedCheckStatus::WillRun)),
+            "mutating {label} MUST reject native reuse"
+        );
+        let plan_text = render_delivery_plan(&plan);
+        assert!(
+            plan_text.contains(label),
+            "rejection must name {label}:\n{plan_text}"
+        );
+    }
+}
+
+fn shard_record(
+    run_id: &str,
+    fp: &DeliveryFingerprint,
+    checks: &[&DeliveryCheck],
+    index: u32,
+    total: u32,
+    group: Option<&str>,
+    job_status: JobStatus,
+    exit_code: Option<i32>,
+) -> EvidenceRecord {
+    let verdict = match (job_status, exit_code) {
+        (JobStatus::Finished, Some(0)) => Some("passed".into()),
+        (JobStatus::Failed, _) => Some("failed".into()),
+        (JobStatus::Finished, Some(_)) => Some("failed".into()),
+        _ => Some("incomplete".into()),
+    };
+    let check_status = if verdict.as_deref() == Some("passed") {
+        "passed"
+    } else {
+        "failed"
+    };
+    let recorded: Vec<RecordedCheck> = checks
+        .iter()
+        .map(|c| RecordedCheck {
+            id: c.id.clone(),
+            tier: c.tier,
+            command_summary: c.command_summary.clone(),
+            status: check_status.into(),
+            detail: check_status.into(),
+            passed_tests: Vec::new(),
+        })
+        .collect();
+    let covered_checks = if check_status == "passed" {
+        recorded.iter().map(|c| c.id.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    EvidenceRecord {
+        schema_version: 1,
+        run_id: run_id.into(),
+        source_path: None,
+        scope: EvidenceScope::Full,
+        fingerprint: fp.clone(),
+        job_status,
+        exit_code,
+        detached: true,
+        shard: Some(ShardInfo {
+            index,
+            total,
+            group: group.map(String::from),
+        }),
+        verdict,
+        checks: recorded,
+        covered_checks,
+        covered_tests: Vec::new(),
+        notes: Vec::new(),
+    }
+}
+
+#[test]
+fn complete_passing_shard_set_qualifies_atomically_and_reports_all_shards() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = StubProbe::equipped();
+    let catalog = ObligationCatalog::baseball();
+    let fp = clean_fingerprint(&probe);
+
+    let all: Vec<&DeliveryCheck> = catalog
+        .hosted_cpu
+        .iter()
+        .chain(&catalog.hosted_xvfb)
+        .chain(&catalog.required_native)
+        .collect();
+    // Split 10 required checks across 3 shards (1/3, 2/3, 3/3) (#216).
+    let s1 = shard_record(
+        "shard-run-1",
+        &fp,
+        &all[0..4],
+        1,
+        3,
+        Some("delivery-shards-42"),
+        JobStatus::Finished,
+        Some(0),
+    );
+    let s2 = shard_record(
+        "shard-run-2",
+        &fp,
+        &all[4..7],
+        2,
+        3,
+        Some("delivery-shards-42"),
+        JobStatus::Finished,
+        Some(0),
+    );
+    let s3 = shard_record(
+        "shard-run-3",
+        &fp,
+        &all[7..10],
+        3,
+        3,
+        Some("delivery-shards-42"),
+        JobStatus::Finished,
+        Some(0),
+    );
+    write_evidence_record(&dir.path().join("shard-1.json"), &s1).unwrap();
+    write_evidence_record(&dir.path().join("shard-2.json"), &s2).unwrap();
+    write_evidence_record(&dir.path().join("shard-3.json"), &s3).unwrap();
+
+    let candidates = load_evidence_candidates(&[dir.path().to_path_buf()]);
+    let classification = classify_delivery(
+        &native_impacting_sources(),
+        &synthetic_layout(),
+        resolved_base(),
+        false,
+        &["src/lib.rs".into()],
+    )
+    .unwrap();
+
+    let plan = build_delivery_plan_with_evidence(
+        classification,
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(fp),
+        &candidates,
+    )
+    .unwrap();
+
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::ReusedEarlierEvidence { .. }))
+    );
+
+    let plan_text = render_delivery_plan(&plan);
+    assert!(plan_text.contains("delivery-shards-42"), "{plan_text}");
+    assert!(plan_text.contains("1/3..3/3"), "{plan_text}");
+
+    let runner = StubDeliveryRunner::new();
+    let accounting = execute_delivery(&plan, &runner).unwrap();
+    assert_eq!(accounting.verdict, DeliveryVerdict::Passed);
+    assert!(runner.executed_ids().is_empty());
+}
+
+#[test]
+fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
+    let probe = StubProbe::equipped();
+    let catalog = ObligationCatalog::baseball();
+    let fp = clean_fingerprint(&probe);
+    let all: Vec<&DeliveryCheck> = catalog
+        .hosted_cpu
+        .iter()
+        .chain(&catalog.hosted_xvfb)
+        .chain(&catalog.required_native)
+        .collect();
+
+    let make_classification = || {
+        classify_delivery(
+            &native_impacting_sources(),
+            &synthetic_layout(),
+            resolved_base(),
+            false,
+            &["src/lib.rs".into()],
+        )
+        .unwrap()
+    };
+
+    // Case 1: Only shards 1/3 and 2/3 present (missing 3/3) -> 0 reused!
+    let dir1 = tempfile::tempdir().unwrap();
+    write_evidence_record(
+        &dir1.path().join("shard-1.json"),
+        &shard_record(
+            "s1",
+            &fp,
+            &all[0..4],
+            1,
+            3,
+            Some("grp-partial"),
+            JobStatus::Finished,
+            Some(0),
+        ),
+    )
+    .unwrap();
+    write_evidence_record(
+        &dir1.path().join("shard-2.json"),
+        &shard_record(
+            "s2",
+            &fp,
+            &all[4..7],
+            2,
+            3,
+            Some("grp-partial"),
+            JobStatus::Finished,
+            Some(0),
+        ),
+    )
+    .unwrap();
+    let plan = build_delivery_plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(fp.clone()),
+        &load_evidence_candidates(&[dir1.path().to_path_buf()]),
+    )
+    .unwrap();
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun)),
+        "partial shard set MUST NOT reuse ANY obligation"
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(text.contains("3/3"), "{text}");
+
+    // Case 2: All 3 shards present, shard 2/3 failed -> 0 reused!
+    let dir2 = tempfile::tempdir().unwrap();
+    write_evidence_record(
+        &dir2.path().join("shard-1.json"),
+        &shard_record(
+            "s1",
+            &fp,
+            &all[0..4],
+            1,
+            3,
+            Some("grp-failed"),
+            JobStatus::Finished,
+            Some(0),
+        ),
+    )
+    .unwrap();
+    write_evidence_record(
+        &dir2.path().join("shard-2.json"),
+        &shard_record(
+            "s2",
+            &fp,
+            &all[4..7],
+            2,
+            3,
+            Some("grp-failed"),
+            JobStatus::Failed,
+            Some(1),
+        ),
+    )
+    .unwrap();
+    write_evidence_record(
+        &dir2.path().join("shard-3.json"),
+        &shard_record(
+            "s3",
+            &fp,
+            &all[7..10],
+            3,
+            3,
+            Some("grp-failed"),
+            JobStatus::Finished,
+            Some(0),
+        ),
+    )
+    .unwrap();
+    let plan = build_delivery_plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(fp.clone()),
+        &load_evidence_candidates(&[dir2.path().to_path_buf()]),
+    )
+    .unwrap();
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun)),
+        "failed shard MUST reject entire shard set"
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(text.contains("shard 2/3"), "{text}");
+
+    // Case 3: Shards disagree on suite_inputs_hash -> 0 reused!
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut bad_inputs = fp.clone();
+    bad_inputs.suite_inputs_hash = "9999999999999999999999999999999999999999".into();
+    write_evidence_record(
+        &dir3.path().join("shard-1.json"),
+        &shard_record(
+            "s1",
+            &fp,
+            &all[0..4],
+            1,
+            3,
+            Some("grp-hash"),
+            JobStatus::Finished,
+            Some(0),
+        ),
+    )
+    .unwrap();
+    write_evidence_record(
+        &dir3.path().join("shard-2.json"),
+        &shard_record(
+            "s2",
+            &fp,
+            &all[4..7],
+            2,
+            3,
+            Some("grp-hash"),
+            JobStatus::Finished,
+            Some(0),
+        ),
+    )
+    .unwrap();
+    write_evidence_record(
+        &dir3.path().join("shard-3.json"),
+        &shard_record(
+            "s3",
+            &bad_inputs,
+            &all[7..10],
+            3,
+            3,
+            Some("grp-hash"),
+            JobStatus::Finished,
+            Some(0),
+        ),
+    )
+    .unwrap();
+    let plan = build_delivery_plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(fp.clone()),
+        &load_evidence_candidates(&[dir3.path().to_path_buf()]),
+    )
+    .unwrap();
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun))
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(text.contains("suite_inputs_hash"), "{text}");
+
+    // Case 4: Shards disagree on renderer -> 0 reused!
+    let dir4 = tempfile::tempdir().unwrap();
+    let mut bad_renderer = fp.clone();
+    bad_renderer.renderer_env.wgpu_backend = Some("gl".into());
+    write_evidence_record(
+        &dir4.path().join("shard-1.json"),
+        &shard_record(
+            "s1",
+            &fp,
+            &all[0..4],
+            1,
+            3,
+            Some("grp-rend"),
+            JobStatus::Finished,
+            Some(0),
+        ),
+    )
+    .unwrap();
+    write_evidence_record(
+        &dir4.path().join("shard-2.json"),
+        &shard_record(
+            "s2",
+            &fp,
+            &all[4..7],
+            2,
+            3,
+            Some("grp-rend"),
+            JobStatus::Finished,
+            Some(0),
+        ),
+    )
+    .unwrap();
+    write_evidence_record(
+        &dir4.path().join("shard-3.json"),
+        &shard_record(
+            "s3",
+            &bad_renderer,
+            &all[7..10],
+            3,
+            3,
+            Some("grp-rend"),
+            JobStatus::Finished,
+            Some(0),
+        ),
+    )
+    .unwrap();
+    let plan = build_delivery_plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(fp),
+        &load_evidence_candidates(&[dir4.path().to_path_buf()]),
+    )
+    .unwrap();
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun))
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(text.contains("renderer"), "{text}");
+}
+
+#[test]
+fn detached_jobs_qualify_only_on_finished_exit_zero_terminal_outcome() {
+    let probe = StubProbe::equipped();
+    let catalog = ObligationCatalog::baseball();
+    let fp = clean_fingerprint(&probe);
+    let make_classification = || {
+        classify_delivery(
+            &native_impacting_sources(),
+            &synthetic_layout(),
+            resolved_base(),
+            false,
+            &["src/lib.rs".into()],
+        )
+        .unwrap()
+    };
+
+    // Unfinished / interrupted / failed detached records MUST NOT qualify.
+    for (name, status, exit_code) in [
+        ("detached-running", JobStatus::Running, None),
+        ("detached-interrupted", JobStatus::Interrupted, Some(143)),
+        ("detached-incomplete", JobStatus::Incomplete, None),
+        ("detached-missing-exit", JobStatus::Finished, None),
+        ("detached-failed-exit1", JobStatus::Finished, Some(1)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rec = full_passing_record(name, &fp, &catalog);
+        rec.detached = true;
+        rec.job_status = status;
+        rec.exit_code = exit_code;
+        let path = dir.path().join("evidence.json");
+        write_evidence_record(&path, &rec).unwrap();
+
+        let plan = build_delivery_plan_with_evidence(
+            make_classification(),
+            &catalog,
+            &probe,
+            Path::new("/repo"),
+            None,
+            false,
+            &[],
+            Some(fp.clone()),
+            &load_evidence_candidates(&[path]),
+        )
+        .unwrap();
+        assert!(
+            plan.hosted
+                .iter()
+                .chain(&plan.native)
+                .all(|c| matches!(c.status, PlannedCheckStatus::WillRun)),
+            "detached record {name} ({status:?}, {exit_code:?}) MUST NOT qualify"
+        );
+        let text = render_delivery_plan(&plan);
+        assert!(text.contains("detached"), "{name}:\n{text}");
+    }
+
+    // Detached job directory with `start` + `run.log` and no `exit` file or JSON -> rejected!
+    let raw_detached_dir = tempfile::tempdir().unwrap();
+    fs::write(
+        raw_detached_dir.path().join("start"),
+        "revision: 22222222\n",
+    )
+    .unwrap();
+    fs::write(raw_detached_dir.path().join("run.log"), "running...\n").unwrap();
+    let plan = build_delivery_plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(fp.clone()),
+        &load_evidence_candidates(&[raw_detached_dir.path().to_path_buf()]),
+    )
+    .unwrap();
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun))
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(text.contains("unfinished"), "{text}");
+
+    // Finished detached job with sibling `exit` file = 0 -> QUALIFIES!
+    let dir_ok = tempfile::tempdir().unwrap();
+    let mut rec_ok = full_passing_record("detached-finished-0", &fp, &catalog);
+    rec_ok.detached = true;
+    rec_ok.job_status = JobStatus::Finished;
+    rec_ok.exit_code = None;
+    write_evidence_record(&dir_ok.path().join("evidence.json"), &rec_ok).unwrap();
+    fs::write(dir_ok.path().join("exit"), "0\n").unwrap();
+
+    let plan = build_delivery_plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(fp),
+        &load_evidence_candidates(&[dir_ok.path().to_path_buf()]),
+    )
+    .unwrap();
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::ReusedEarlierEvidence { .. }))
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(text.contains("detached-finished-0"), "{text}");
+    assert!(text.contains("detached=true"), "{text}");
+}
+
+#[test]
+fn focused_prior_pass_accounts_only_for_exact_exercised_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = StubProbe::equipped();
+    let catalog = ObligationCatalog::baseball();
+    let fp = clean_fingerprint(&probe);
+    let make_classification = || {
+        classify_delivery(
+            &native_impacting_sources(),
+            &synthetic_layout(),
+            resolved_base(),
+            false,
+            &["src/lib.rs".into()],
+        )
+        .unwrap()
+    };
+
+    // 1. Focused `--select` pass exercising only a unit test -> satisfies ZERO delivery obligations!
+    let focused_unit = EvidenceRecord {
+        schema_version: 1,
+        run_id: "focused-unit-1".into(),
+        source_path: None,
+        scope: EvidenceScope::Focused {
+            selectors: vec!["rules::score_runs".into()],
+            covered_tests: vec!["rules::score_runs".into()],
+        },
+        fingerprint: fp.clone(),
+        job_status: JobStatus::Finished,
+        exit_code: Some(0),
+        detached: false,
+        shard: None,
+        verdict: Some("passed".into()),
+        checks: Vec::new(),
+        covered_checks: Vec::new(),
+        covered_tests: vec!["rules::score_runs".into()],
+        notes: Vec::new(),
+    };
+    let p1 = dir.path().join("focused-unit.json");
+    write_evidence_record(&p1, &focused_unit).unwrap();
+
+    let plan = build_delivery_plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(fp.clone()),
+        &load_evidence_candidates(&[p1]),
+    )
+    .unwrap();
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun)),
+        "focused unit test run MUST NOT satisfy any full delivery obligation"
+    );
+    let text = render_delivery_plan(&plan);
+    assert!(text.contains("focused"), "{text}");
+    assert!(text.contains("rules::score_runs"), "{text}");
+
+    // 2. Focused single-check pass covering ONLY `native:glove` + exact Xvfb resize test ->
+    //    accounts ONLY for those 2 exact checks, leaving all remaining 8 delivery obligations due!
+    let focused_exact = EvidenceRecord {
+        schema_version: 1,
+        run_id: "focused-glove-and-resize".into(),
+        source_path: None,
+        scope: EvidenceScope::Focused {
+            selectors: vec!["native:glove".into(), RESIZE_REGRESSION_TEST.into()],
+            covered_tests: vec![RESIZE_REGRESSION_TEST.into()],
+        },
+        fingerprint: fp.clone(),
+        job_status: JobStatus::Finished,
+        exit_code: Some(0),
+        detached: false,
+        shard: None,
+        verdict: Some("passed".into()),
+        checks: Vec::new(),
+        covered_checks: vec!["native:glove".into()],
+        covered_tests: vec![RESIZE_REGRESSION_TEST.into()],
+        notes: Vec::new(),
+    };
+    let p2 = dir.path().join("focused-exact.json");
+    write_evidence_record(&p2, &focused_exact).unwrap();
+
+    let plan = build_delivery_plan_with_evidence(
+        make_classification(),
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &[],
+        Some(fp),
+        &load_evidence_candidates(&[p2]),
+    )
+    .unwrap();
+
+    let reused_ids: BTreeSet<&str> = plan
+        .hosted
+        .iter()
+        .chain(&plan.native)
+        .filter_map(|c| {
+            matches!(c.status, PlannedCheckStatus::ReusedEarlierEvidence { .. })
+                .then_some(c.check.id.as_str())
+        })
+        .collect();
+    assert_eq!(
+        reused_ids,
+        BTreeSet::from(["hosted:xvfb-resize", "native:glove"])
+    );
+    let will_run_ids: BTreeSet<&str> = plan
+        .hosted
+        .iter()
+        .chain(&plan.native)
+        .filter_map(|c| {
+            matches!(c.status, PlannedCheckStatus::WillRun).then_some(c.check.id.as_str())
+        })
+        .collect();
+    assert_eq!(will_run_ids.len(), 8);
+    assert!(will_run_ids.contains("hosted:core-tests"));
+    assert!(will_run_ids.contains("native:buy-round"));
+    assert!(will_run_ids.contains("native:stadium"));
+}
+
+#[test]
+fn full_override_ignores_qualifying_prior_evidence_and_runs_all_checks_fresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = StubProbe::equipped();
+    let catalog = ObligationCatalog::baseball();
+    let fp = clean_fingerprint(&probe);
+
+    let prior_file = dir.path().join("qualifying.json");
+    write_evidence_record(
+        &prior_file,
+        &full_passing_record("qualifying-full-run", &fp, &catalog),
+    )
+    .unwrap();
+
+    let classification = classify_delivery(
+        &native_impacting_sources(),
+        &synthetic_layout(),
+        resolved_base(),
+        false,
+        &["src/lib.rs".into()],
+    )
+    .unwrap();
+
+    let plan = build_delivery_plan_with_evidence(
+        classification,
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        true,
+        &[],
+        Some(fp),
+        &load_evidence_candidates(&[prior_file]),
+    )
+    .unwrap();
+
+    assert!(plan.fresh_full);
+    assert!(plan.evidence.reused.is_empty());
+    assert!(
+        plan.hosted
+            .iter()
+            .chain(&plan.native)
+            .all(|c| matches!(c.status, PlannedCheckStatus::WillRun))
+    );
+
+    let plan_text = render_delivery_plan(&plan);
+    assert!(plan_text.contains("[OVERRIDE]"), "{plan_text}");
+    assert!(plan_text.contains("qualifying-full-run"), "{plan_text}");
+    assert!(
+        plan_text.contains("Checks to execute now (10)"),
+        "{plan_text}"
+    );
+    assert!(
+        plan_text.contains("Earlier evidence used (0)"),
+        "{plan_text}"
+    );
+
+    let runner = StubDeliveryRunner::new();
+    let accounting = execute_delivery(&plan, &runner).unwrap();
+    assert_eq!(accounting.verdict, DeliveryVerdict::Passed);
+    assert_eq!(runner.executed_ids().len(), 10);
+
+    let rendered = render_delivery_accounting(&accounting);
+    assert!(rendered.contains("Checks executed now (10)"), "{rendered}");
+    assert!(rendered.contains("Earlier evidence used (0)"), "{rendered}");
+    assert!(rendered.contains("qualifying-full-run"), "{rendered}");
+}
+
+#[test]
+fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting() {
+    let dir = tempfile::tempdir().unwrap();
+    // Host has Xvfb/xvfb-run/xauth for hosted checks, but lacks xdotool/Vulkan/assets
+    // so an explicitly requested `--native-route camera` is OUTSTANDING (#216).
+    let probe = StubProbe {
+        commands: ["Xvfb", "xvfb-run", "xauth"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        assets: AssetsStatus::Missing {
+            expected: PathBuf::from("/repo/local/issue-43/assets"),
+            reason: "directory does not exist".into(),
+        },
+        vulkan: VulkanStatus::Missing {
+            reason: "no Vulkan ICD".into(),
+        },
+        renderer: RendererEnvironment {
+            detected_vulkan: "missing (no Vulkan ICD)".into(),
+            ..RendererEnvironment::default()
+        },
+    };
+    let catalog = ObligationCatalog::baseball();
+    let fp = DeliveryFingerprint {
+        commit: "3333333333333333333333333333333333333333".into(),
+        working_tree_dirty: false,
+        suite_inputs_hash: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee".into(),
+        assets_manifest_hash: None,
+        renderer_env: probe.renderer_env(),
+    };
+
+    // Unrelated doc edit in docs/foundation/product.md (#216):
+    // required native routes (buy-round, glove, stadium) -> Category 3 (Explained unrelated skips).
+    let sources = MemorySources::default()
+        .both("src/lib.rs", "pub fn runs(n: u8) -> u8 { n }\n")
+        .both("src/main.rs", "fn main() {}\n")
+        .both("tools/src/lib.rs", "pub fn ok() -> bool { true }\n")
+        .both("docs/foundation/product.md", "# Product\n")
+        .now("docs/foundation/product.md", "# Product\nClarified.\n");
+    let classification = classify_delivery(
+        &sources,
+        &synthetic_layout(),
+        resolved_base(),
+        false,
+        &["docs/foundation/product.md".into()],
+    )
+    .unwrap();
+
+    // Prior run satisfies 3 hosted checks -> Category 2 (Earlier evidence used).
+    let prior_checks: Vec<RecordedCheck> = catalog.hosted_cpu[0..3]
+        .iter()
+        .map(|c| RecordedCheck {
+            id: c.id.clone(),
+            tier: c.tier,
+            command_summary: c.command_summary.clone(),
+            status: "passed".into(),
+            detail: "ok".into(),
+            passed_tests: Vec::new(),
+        })
+        .collect();
+    let partial_hosted = EvidenceRecord {
+        schema_version: 1,
+        run_id: "prior-hosted-subset".into(),
+        source_path: None,
+        scope: EvidenceScope::Full,
+        fingerprint: fp.clone(),
+        job_status: JobStatus::Finished,
+        exit_code: Some(0),
+        detached: false,
+        shard: None,
+        verdict: Some("passed".into()),
+        covered_checks: prior_checks.iter().map(|c| c.id.clone()).collect(),
+        checks: prior_checks,
+        covered_tests: Vec::new(),
+        notes: Vec::new(),
+    };
+    let prior_path = dir.path().join("prior-hosted.json");
+    write_evidence_record(&prior_path, &partial_hosted).unwrap();
+
+    // Also pass an absent path so rejected-evidence reporting is exercised alongside all 4 categories.
+    let missing_path = dir.path().join("missing-prior.json");
+    let candidates = load_evidence_candidates(&[prior_path, missing_path]);
+
+    let plan = build_delivery_plan_with_evidence(
+        classification,
+        &catalog,
+        &probe,
+        Path::new("/repo"),
+        None,
+        false,
+        &["camera".into()],
+        Some(fp),
+        &candidates,
+    )
+    .unwrap();
+
+    // Pre-execution plan distinctly accounts for all 11 obligations across all 4 categories:
+    // 4 WillRun (clippy, app-tests, tools-tests, xvfb-resize)
+    // 3 ReusedEarlierEvidence (no-python, fmt, core-tests)
+    // 3 SkippedUnrelated (buy-round, glove, stadium)
+    // 1 BlockedMissingPrerequisites (camera)
+    let plan_text = render_delivery_plan(&plan);
+    assert!(
+        plan_text.contains("Checks to execute now (4)"),
+        "{plan_text}"
+    );
+    assert!(
+        plan_text.contains("Earlier evidence used (3)"),
+        "{plan_text}"
+    );
+    assert!(
+        plan_text.contains("Explained unrelated skips (3)"),
+        "{plan_text}"
+    );
+    assert!(
+        plan_text.contains("Incomplete, outstanding, or blocked work (1)"),
+        "{plan_text}"
+    );
+    assert!(plan_text.contains("prior-hosted-subset"), "{plan_text}");
+    assert!(plan_text.contains("missing-prior.json"), "{plan_text}");
+
+    let runner = StubDeliveryRunner::new();
+    let accounting = execute_delivery(&plan, &runner).unwrap();
+    assert_eq!(accounting.verdict, DeliveryVerdict::Incomplete);
+    assert_eq!(runner.executed_ids().len(), 4);
+    assert_eq!(accounting.checks.len(), 11);
+
+    let reused_count = accounting
+        .checks
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.outcome,
+                AccountedCheckOutcome::ReusedEarlierEvidence { .. }
+            )
+        })
+        .count();
+    let passed_count = accounting
+        .checks
+        .iter()
+        .filter(|c| matches!(c.outcome, AccountedCheckOutcome::Passed { .. }))
+        .count();
+    let skipped_count = accounting
+        .checks
+        .iter()
+        .filter(|c| matches!(c.outcome, AccountedCheckOutcome::SkippedUnrelated { .. }))
+        .count();
+    let outstanding_count = accounting
+        .checks
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.outcome,
+                AccountedCheckOutcome::OutstandingMissingPrerequisites { .. }
+            )
+        })
+        .count();
+    assert_eq!(
+        (passed_count, reused_count, skipped_count, outstanding_count),
+        (4, 3, 3, 1)
+    );
+
+    let rendered = render_delivery_accounting(&accounting);
+    assert!(rendered.contains("Checks executed now (4)"), "{rendered}");
+    assert!(rendered.contains("Earlier evidence used (3)"), "{rendered}");
+    assert!(
+        rendered.contains("Explained unrelated skips (3)"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("Incomplete, outstanding, or failed work (1)"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("native:camera"), "{rendered}");
+    assert!(rendered.contains("missing-prior.json"), "{rendered}");
+    assert!(rendered.contains("INCOMPLETE"), "{rendered}");
+}
+
+// ---------- End-to-end real-Git CLI tests (#216) ----------
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "-c",
+            "user.name=Delivery",
+            "-c",
+            "user.email=delivery@example.invalid",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgSign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn write_repo_file(root: &Path, rel: &str, content: &str) {
+    let full = root.join(rel);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(full, content).unwrap();
+}
+
+fn write_exec(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+    let mut perms = fs::metadata(path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms).unwrap();
+}
+
+struct EvidenceCliFixture {
+    _scratch: tempfile::TempDir,
+    root: PathBuf,
+    base_sha: String,
+    fake_bin: PathBuf,
+    vulkan_icd: PathBuf,
+    assets_dir: PathBuf,
+    exec_log: PathBuf,
+}
+
+impl EvidenceCliFixture {
+    // Creates a miniature real Git repository with fake cargo/xvfb/native shims (#216).
+    fn new() -> Self {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+
+        write_repo_file(
+            &root,
+            "Cargo.toml",
+            "[package]\nname = \"baseball-highlights-unfolded\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        write_repo_file(
+            &root,
+            "Cargo.lock",
+            "version = 4\n\n[[package]]\nname = \"baseball-highlights-unfolded\"\nversion = \"0.1.0\"\n",
+        );
+        write_repo_file(
+            &root,
+            "src/lib.rs",
+            "pub fn runs(n: u8) -> u8 { n }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn sample_ok() { assert_eq!(super::runs(1), 1); }\n}\n",
+        );
+        write_repo_file(&root, "src/main.rs", "fn main() {}\n");
+        write_repo_file(&root, "docs/foundation/product.md", "# Product\n");
+
+        write_exec(
+            &root.join("scripts/no-python"),
+            "#!/bin/sh\nprintf 'script:no-python\\n' >> \"$DELIVERY_LOG\"\nexit 0\n",
+        );
+        for route in ["buy-round", "glove", "stadium"] {
+            write_exec(
+                &root.join(format!("scripts/native-{route}")),
+                &format!(
+                    "#!/bin/sh\nprintf 'Vulkan adapter (sf) NVIDIA GeForce RTX 2080 Ti\\n'\nprintf 'script:native-{route} %s\\n' \"$*\" >> \"$DELIVERY_LOG\"\nexit 0\n"
+                ),
+            );
+        }
+
+        git(&root, &["init", "-q"]);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "base"]);
+        let base_sha = git(&root, &["rev-parse", "HEAD"]).trim().to_string();
+
+        // Commit a native-impacting change so full delivery suite is required.
+        write_repo_file(
+            &root,
+            "src/lib.rs",
+            "pub fn runs(n: u8) -> u8 { n + 1 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn sample_ok() { assert_eq!(super::runs(1), 2); }\n}\n",
+        );
+        git(&root, &["add", "src/lib.rs"]);
+        git(&root, &["commit", "-q", "-m", "change runs"]);
+
+        let fake_bin = scratch.path().join("fake-bin");
+        fs::create_dir_all(&fake_bin).unwrap();
+        let exec_log = scratch.path().join("exec.log");
+
+        write_exec(
+            &fake_bin.join("cargo"),
+            r#"#!/bin/sh
+printf 'cargo:%s\n' "$*" >> "$DELIVERY_LOG"
+case " $* " in
+*" desktop::resize_tests::resize_waits_for_the_client_to_paint_the_bottom_strip "*)
+    printf 'running 1 test\ntest desktop::resize_tests::resize_waits_for_the_client_to_paint_the_bottom_strip ... ok\n\ntest result: ok. 1 passed; 0 failed;\n'
+    ;;
+*" tests::sample_ok "*)
+    printf 'running 1 test\ntest tests::sample_ok ... ok\n\ntest result: ok. 1 passed; 0 failed;\n'
+    ;;
+*" test "*)
+    printf 'running 1 test\ntest tests::sample_ok ... ok\n\ntest result: ok. 1 passed; 0 failed;\n'
+    ;;
+esac
+exit 0
+"#,
+        );
+        write_exec(
+            &fake_bin.join("xvfb-run"),
+            "#!/bin/sh\nprintf 'xvfb-run:%s\\n' \"$*\" >> \"$DELIVERY_LOG\"\nshift\nexec \"$@\"\n",
+        );
+        for tool in ["Xvfb", "xauth", "xdotool"] {
+            write_exec(&fake_bin.join(tool), "#!/bin/sh\nexit 0\n");
+        }
+
+        let vulkan_icd = scratch.path().join("mock_icd.json");
+        fs::write(&vulkan_icd, "{}\n").unwrap();
+
+        let assets_dir = scratch.path().join("audited-assets");
+        fs::create_dir_all(&assets_dir).unwrap();
+        fs::write(assets_dir.join("SHA256SUMS"), "0000  ST-001.png\n").unwrap();
+
+        Self {
+            _scratch: scratch,
+            root,
+            base_sha,
+            fake_bin,
+            vulkan_icd,
+            assets_dir,
+            exec_log,
+        }
+    }
+
+    fn run_with_env(
+        &self,
+        args: &[&str],
+        extra_env: &[(&str, &str)],
+    ) -> (i32, String, String, String) {
+        let _ = fs::remove_file(&self.exec_log);
+        let path_env = format!(
+            "{}:{}",
+            self.fake_bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_baseball-tools"));
+        cmd.args(["check", "--root"])
+            .arg(&self.root)
+            .args(args)
+            .env("PATH", path_env)
+            .env("VK_DRIVER_FILES", &self.vulkan_icd)
+            .env("WGPU_BACKEND", "vulkan")
+            .env_remove("VK_ICD_FILENAMES")
+            .env_remove("WGPU_ADAPTER_NAME")
+            .env("DELIVERY_LOG", &self.exec_log);
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let output = cmd.output().unwrap();
+        let log = fs::read_to_string(&self.exec_log).unwrap_or_default();
+        (
+            output.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            log,
+        )
+    }
+}
+
+#[test]
+fn cli_record_and_reuse_qualifying_delivery_evidence_and_full_override_end_to_end() {
+    let _guard = common::scripts();
+    let fx = EvidenceCliFixture::new();
+    let evidence_dir = fx._scratch.path().join("evidence");
+
+    // 1. Record complete passing delivery evidence on clean commit.
+    let (code, stdout, stderr, log) = fx.run_with_env(
+        &[
+            "--delivery",
+            "--base",
+            &fx.base_sha,
+            "--assets",
+            fx.assets_dir.to_str().unwrap(),
+            "--record-evidence",
+            evidence_dir.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("Recorded delivery evidence"), "{stdout}");
+    assert!(stdout.contains("Delivery verdict (PASSED)"), "{stdout}");
+    assert!(log.contains("script:native-buy-round"), "{log}");
+
+    // Verify recorded JSON carries observed adapter + qualifying conditions.
+    let recorded_files: Vec<PathBuf> = fs::read_dir(&evidence_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(recorded_files.len(), 1);
+    let recorded_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&recorded_files[0]).unwrap()).unwrap();
+    assert_eq!(
+        recorded_json["fingerprint"]["renderer_env"]["observed_adapter"],
+        "NVIDIA GeForce RTX 2080 Ti"
+    );
+    assert_eq!(recorded_json["job_status"], "finished");
+    assert_eq!(recorded_json["exit_code"], 0);
+    assert_eq!(recorded_json["scope"], "full");
+
+    // 2. Reuse qualifying prior evidence -> 0 checks executed, reuse explained before execution!
+    let (code, stdout, stderr, log) = fx.run_with_env(
+        &[
+            "--delivery",
+            "--base",
+            &fx.base_sha,
+            "--assets",
+            fx.assets_dir.to_str().unwrap(),
+            "--reuse-evidence",
+            evidence_dir.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(log.is_empty(), "expected ZERO re-executions, got:\n{log}");
+    assert!(stdout.contains("Checks to execute now (0)"), "{stdout}");
+    assert!(stdout.contains("Checks executed now (0)"), "{stdout}");
+    assert!(stdout.contains("Earlier evidence used (10)"), "{stdout}");
+    assert!(stdout.contains("NVIDIA GeForce RTX 2080 Ti"), "{stdout}");
+    assert!(stdout.contains("Delivery verdict (PASSED)"), "{stdout}");
+
+    // 3. `--full` override with qualifying prior evidence -> ignores evidence and runs all 10 fresh!
+    let (code, stdout, stderr, log) = fx.run_with_env(
+        &[
+            "--delivery",
+            "--base",
+            &fx.base_sha,
+            "--assets",
+            fx.assets_dir.to_str().unwrap(),
+            "--reuse-evidence",
+            evidence_dir.to_str().unwrap(),
+            "--full",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("[OVERRIDE]"), "{stdout}");
+    assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
+    assert!(stdout.contains("Checks executed now (10)"), "{stdout}");
+    assert!(log.contains("script:no-python"), "{log}");
+    assert!(log.contains("script:native-buy-round"), "{log}");
+    assert!(log.contains("script:native-glove"), "{log}");
+    assert!(log.contains("script:native-stadium"), "{log}");
+}
+
+#[test]
+fn cli_changed_renderer_assets_dirty_tree_and_stale_inputs_reject_reuse_end_to_end() {
+    let _guard = common::scripts();
+    let fx = EvidenceCliFixture::new();
+    let evidence_file = fx._scratch.path().join("prior.json");
+
+    // Record passing evidence.
+    let (code, stdout, stderr, _) = fx.run_with_env(
+        &[
+            "--delivery",
+            "--base",
+            &fx.base_sha,
+            "--assets",
+            fx.assets_dir.to_str().unwrap(),
+            "--write-evidence",
+            evidence_file.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+
+    // 1. Changed WGPU_BACKEND -> rejects native obligations and executes them fresh.
+    let (code, stdout, stderr, log) = fx.run_with_env(
+        &[
+            "--delivery",
+            "--base",
+            &fx.base_sha,
+            "--assets",
+            fx.assets_dir.to_str().unwrap(),
+            "--reuse-evidence",
+            evidence_file.to_str().unwrap(),
+        ],
+        &[("WGPU_BACKEND", "gl")],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("WGPU_BACKEND"), "{stdout}");
+    assert!(stdout.contains("Checks executed now (3)"), "{stdout}");
+    assert!(stdout.contains("Earlier evidence used (7)"), "{stdout}");
+    assert!(log.contains("script:native-buy-round"), "{log}");
+    assert!(log.contains("script:native-glove"), "{log}");
+    assert!(log.contains("script:native-stadium"), "{log}");
+
+    // 2. Changed assets manifest -> rejects native obligations and executes them fresh.
+    fs::write(fx.assets_dir.join("SHA256SUMS"), "1111  ST-001.png\n").unwrap();
+    let (code, stdout, stderr, log) = fx.run_with_env(
+        &[
+            "--delivery",
+            "--base",
+            &fx.base_sha,
+            "--assets",
+            fx.assets_dir.to_str().unwrap(),
+            "--reuse-evidence",
+            evidence_file.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("assets_manifest_hash"), "{stdout}");
+    assert!(log.contains("script:native-buy-round"), "{log}");
+
+    // Restore assets manifest for next checks.
+    fs::write(fx.assets_dir.join("SHA256SUMS"), "0000  ST-001.png\n").unwrap();
+
+    // 3. Dirty working tree -> rejects ALL prior evidence!
+    write_repo_file(&fx.root, "docs/foundation/product.md", "# Dirty edit\n");
+    let (code, stdout, stderr, log) = fx.run_with_env(
+        &[
+            "--delivery",
+            "--base",
+            &fx.base_sha,
+            "--assets",
+            fx.assets_dir.to_str().unwrap(),
+            "--reuse-evidence",
+            evidence_file.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("dirty"), "{stdout}");
+    assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
+    assert!(stdout.contains("Checks executed now (10)"), "{stdout}");
+    assert!(log.contains("script:no-python"), "{log}");
+    assert!(log.contains("script:native-buy-round"), "{log}");
+
+    // 4. Commit a change to src/lib.rs (clean tree, stale suite_inputs_hash) -> rejects ALL!
+    git(&fx.root, &["checkout", "--", "docs/foundation/product.md"]);
+    write_repo_file(
+        &fx.root,
+        "src/lib.rs",
+        "pub fn runs(n: u8) -> u8 { n + 2 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn sample_ok() { assert_eq!(super::runs(1), 3); }\n}\n",
+    );
+    git(&fx.root, &["add", "src/lib.rs"]);
+    git(&fx.root, &["commit", "-q", "-m", "bump runs"]);
+
+    let (code, stdout, stderr, log) = fx.run_with_env(
+        &[
+            "--delivery",
+            "--base",
+            &fx.base_sha,
+            "--assets",
+            fx.assets_dir.to_str().unwrap(),
+            "--reuse-evidence",
+            evidence_file.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("suite_inputs_hash"), "{stdout}");
+    assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
+    assert!(stdout.contains("Checks executed now (10)"), "{stdout}");
+    assert!(log.contains("script:no-python"), "{log}");
+    assert!(log.contains("script:native-buy-round"), "{log}");
+}
+
+#[test]
+fn cli_focused_recorded_evidence_never_satisfies_delivery_obligations_end_to_end() {
+    let _guard = common::scripts();
+    let fx = EvidenceCliFixture::new();
+    let focused_file = fx._scratch.path().join("focused.json");
+
+    // 1. Run focused `--select sample_ok --record-evidence`.
+    let (code, stdout, stderr, _log) = fx.run_with_env(
+        &[
+            "--select",
+            "sample_ok",
+            "--record-evidence",
+            focused_file.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("Recorded focused evidence"), "{stdout}");
+
+    // 2. Pass focused evidence to `--delivery --reuse-evidence` -> 0 obligations reused!
+    let (code, stdout, stderr, log) = fx.run_with_env(
+        &[
+            "--delivery",
+            "--base",
+            &fx.base_sha,
+            "--assets",
+            fx.assets_dir.to_str().unwrap(),
+            "--reuse-evidence",
+            focused_file.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("[FOCUSED]"), "{stdout}");
+    assert!(stdout.contains("tests::sample_ok"), "{stdout}");
+    assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
+    assert!(stdout.contains("Checks executed now (10)"), "{stdout}");
+    assert!(log.contains("script:no-python"), "{log}");
+    assert!(log.contains("script:native-buy-round"), "{log}");
+}
+
+#[test]
+fn cli_partial_shard_and_unfinished_detached_job_leave_obligations_outstanding_and_exit_nonzero() {
+    let _guard = common::scripts();
+    let fx = EvidenceCliFixture::new();
+    let prior_dir = fx._scratch.path().join("mixed-prior");
+    fs::create_dir_all(&prior_dir).unwrap();
+
+    // First record a real passing file to grab the real repo's exact suite_inputs_hash & commit.
+    let template_file = fx._scratch.path().join("template.json");
+    let (code, stdout, stderr, _) = fx.run_with_env(
+        &[
+            "--delivery",
+            "--base",
+            &fx.base_sha,
+            "--assets",
+            fx.assets_dir.to_str().unwrap(),
+            "--write-evidence",
+            template_file.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    let template: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&template_file).unwrap()).unwrap();
+
+    // Write partial shard 1/3 (missing 2/3 and 3/3) + an unfinished detached job (`running`, `exit_code: null`).
+    let mut shard1 = template.clone();
+    shard1["run_id"] = serde_json::json!("detached-shard-1");
+    shard1["detached"] = serde_json::json!(true);
+    shard1["shard"] = serde_json::json!({
+        "shard_index": 1,
+        "shard_total": 3,
+        "group": "shards-99"
+    });
+    fs::write(
+        prior_dir.join("shard-1.json"),
+        serde_json::to_vec_pretty(&shard1).unwrap(),
+    )
+    .unwrap();
+
+    let mut running_detached = template;
+    running_detached["run_id"] = serde_json::json!("detached-still-running");
+    running_detached["detached"] = serde_json::json!(true);
+    running_detached["job_status"] = serde_json::json!("running");
+    running_detached["exit_code"] = serde_json::Value::Null;
+    fs::write(
+        prior_dir.join("detached-running.json"),
+        serde_json::to_vec_pretty(&running_detached).unwrap(),
+    )
+    .unwrap();
+
+    // Run on a bare host missing xdotool/Vulkan/assets -> MUST exit non-zero (3) and leave native checks OUTSTANDING!
+    let bare_bin = fx._scratch.path().join("bare-bin");
+    fs::create_dir_all(&bare_bin).unwrap();
+    fs::copy(fx.fake_bin.join("cargo"), bare_bin.join("cargo")).unwrap();
+    for needed in ["git", "sh"] {
+        let which = Command::new("which").arg(needed).output().unwrap();
+        let real = PathBuf::from(String::from_utf8(which.stdout).unwrap().trim());
+        std::os::unix::fs::symlink(real, bare_bin.join(needed)).unwrap();
+    }
+    let missing_assets = fx._scratch.path().join("no-assets");
+    let missing_icd = fx._scratch.path().join("no-icd.json");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        .args(["check", "--root"])
+        .arg(&fx.root)
+        .args(["--delivery", "--base", &fx.base_sha, "--assets"])
+        .arg(&missing_assets)
+        .args(["--reuse-evidence"])
+        .arg(&prior_dir)
+        .env("PATH", &bare_bin)
+        .env("VK_DRIVER_FILES", &missing_icd)
+        .env("DELIVERY_LOG", &fx.exec_log)
+        .output()
+        .unwrap();
+
+    let exit_code = output.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(
+        exit_code, 0,
+        "expected non-zero exit!\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("INCOMPLETE"), "{stdout}");
+    assert!(stdout.contains("2/3, 3/3"), "{stdout}");
+    assert!(stdout.contains("detached-still-running"), "{stdout}");
+    assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
+    assert!(stdout.contains("native:buy-round"), "{stdout}");
+    assert!(stdout.contains("native:glove"), "{stdout}");
+    assert!(stdout.contains("native:stadium"), "{stdout}");
+
+    // Also verify invalid evidence flag combinations are refused with clap exit 2.
+    for bad in [
+        vec!["--reuse-evidence", "/tmp/some.json"],
+        vec!["--delivery", "--list", "--record-evidence", "/tmp/out.json"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+            .args(["check", "--root"])
+            .arg(&fx.root)
+            .args(&bad)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected clap exit 2 for {bad:?}, stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
