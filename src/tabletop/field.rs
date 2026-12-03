@@ -11,11 +11,11 @@ use super::{
         Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Interface, PAPER, Selection, col, picture, row,
         text,
     },
-    revenue, shuffle,
+    revenue, shelves, shuffle,
 };
 use baseball_highlights_unfolded::{
-    Action, Card, Decision, Diamond, Event, FieldView, GameOneEnd, Observation, OnDeckDestination,
-    Player, ResponseSource, Seat,
+    Action, Card, Decision, Diamond, Event, FieldView, GameOneEnd, Hit, Observation,
+    OnDeckDestination, Player, ResponseSource, Seat,
 };
 use bevy::{a11y::AccessibilityNode, picking::prelude::Pickable, prelude::*};
 
@@ -541,6 +541,202 @@ pub(super) fn recent_plays(view: &Observation) -> Vec<String> {
     recent_plays_before(view, view.events.len())
 }
 
+const CHIP_RIM: Color = Color::srgb_u8(213, 200, 158);
+const CHIP_INK: Color = Color::srgb_u8(255, 247, 226);
+
+/// Compact Score disc badge (`1B`/`2B`/`3B`/`HR`) matching the 3D shelf discs.
+/// Non-hit outcomes such as `Hit::Walk` keep their word instead of a hit disc.
+pub(super) fn hit_chip(
+    parent: &mut ChildSpawnerCommands,
+    hit: Hit,
+    font_size: f32,
+    text_color: Color,
+) {
+    let Some((glyph, fill)) = shelves::hit_glyph(hit) else {
+        text(parent, hit.label(), font_size, text_color);
+        return;
+    };
+    parent
+        .spawn((
+            Node {
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                padding: UiRect::axes(px(font_size * 0.36), px(font_size * 0.08)),
+                border: UiRect::all(px((font_size * 0.09).max(1.))),
+                border_radius: BorderRadius::all(px(font_size * 0.7)),
+                ..default()
+            },
+            BackgroundColor(fill),
+            BorderColor::all(CHIP_RIM),
+            Pickable::IGNORE,
+        ))
+        .with_children(|chip| text(chip, glyph, font_size * 0.82, CHIP_INK));
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PlayEntry {
+    Plain(String),
+    WithHit {
+        before: String,
+        hit: Hit,
+        after: String,
+    },
+}
+
+fn resolved_hit_entry(name: &str, hit: Hit, runs: u16) -> PlayEntry {
+    if hit == Hit::Walk {
+        return PlayEntry::Plain(resolved_hit(name, hit.label(), runs));
+    }
+    let after = match runs {
+        0 => ".".into(),
+        1 => ", scoring one run.".into(),
+        _ => format!(", scoring {runs} runs."),
+    };
+    PlayEntry::WithHit {
+        before: format!("{name} hit"),
+        hit,
+        after,
+    }
+}
+
+/// Live-UI play entries: omits duplicated current-state `ThreatsPlaced` narration
+/// for cards currently shown on the home-gate shelves while retaining causal events
+/// (cancellations, scoring plays, removals) and past history.
+fn visible_recent_plays_before(
+    view: &Observation,
+    game: &FieldView,
+    limit: usize,
+) -> Vec<PlayEntry> {
+    let is_live_shelf_card = |card: Card| {
+        game.threatened
+            .iter()
+            .any(|threat| threat.target.card == card)
+    };
+    let mut recent = Vec::new();
+    let mut previous = None;
+    let events = &view.events[..limit];
+    let start = events
+        .iter()
+        .rposition(|event| matches!(event, Event::GameStarted { .. }))
+        .map_or(0, |index| index + 1);
+    for &event in &events[start..] {
+        match event {
+            Event::ThreatsPlaced { seat, card, count } if count > 0 => {
+                if !is_live_shelf_card(card)
+                    && let Some(player) = Player::describe(card)
+                {
+                    let threats = hits(player.threatened_hits.iter().copied());
+                    if previous == Some(Event::CardPlayed { seat, card })
+                        && let Some(PlayEntry::Plain(last)) = recent.last_mut()
+                        && let Some(play) = play_text(seat, card)
+                    {
+                        *last = format!("{play}, threatening {threats}.");
+                    } else {
+                        recent.push(PlayEntry::Plain(format!(
+                            "{} threatened {threats}.",
+                            player.name
+                        )));
+                    }
+                }
+            }
+            Event::GloveCancelled {
+                seat,
+                threat,
+                chosen: false,
+            } => {
+                if let Some(Event::CardPlayed { seat: actor, card }) = previous
+                    && actor == seat
+                    && recent.last().is_some()
+                    && let Some(play) = play_text(seat, card)
+                    && let Some(batter) = Player::describe(threat.target.card)
+                {
+                    *recent.last_mut().unwrap() = PlayEntry::WithHit {
+                        before: format!("{play} and canceled {}'s", batter.name),
+                        hit: threat.hit,
+                        after: "with Glove.".into(),
+                    };
+                } else if let Some(batter) = Player::describe(threat.target.card) {
+                    recent.push(PlayEntry::WithHit {
+                        before: format!(
+                            "{} used Glove to cancel {}'s",
+                            club_name(seat),
+                            batter.name
+                        ),
+                        hit: threat.hit,
+                        after: format!("(box {}).", threat.target.number),
+                    });
+                }
+            }
+            Event::GloveCancelled {
+                seat,
+                threat,
+                chosen: true,
+            } => {
+                if let Some(batter) = Player::describe(threat.target.card) {
+                    recent.push(PlayEntry::WithHit {
+                        before: format!(
+                            "{} used Glove to cancel {}'s",
+                            club_name(seat),
+                            batter.name
+                        ),
+                        hit: threat.hit,
+                        after: format!("(box {}).", threat.target.number),
+                    });
+                }
+            }
+            Event::ImmediateHit {
+                card, hit, runs, ..
+            } => {
+                if let Some(player) = Player::describe(card) {
+                    recent.push(resolved_hit_entry(player.name, hit, runs));
+                }
+            }
+            Event::HitResolved { threat, runs, .. } => {
+                if let Some(player) = Player::describe(threat.target.card) {
+                    recent.push(resolved_hit_entry(player.name, threat.hit, runs));
+                }
+            }
+            _ => {
+                if let Some(line) = field_event(event) {
+                    recent.push(PlayEntry::Plain(line));
+                }
+            }
+        }
+        previous = Some(event);
+    }
+    let start = recent.len().saturating_sub(4);
+    recent.into_iter().skip(start).collect()
+}
+
+fn draw_play_entry(
+    parent: &mut ChildSpawnerCommands,
+    entry: &PlayEntry,
+    font_size: f32,
+    color: Color,
+) {
+    match entry {
+        PlayEntry::Plain(line) => text(parent, line.as_str(), font_size, color),
+        PlayEntry::WithHit { before, hit, after } => {
+            parent
+                .spawn((
+                    Node {
+                        align_items: AlignItems::Center,
+                        flex_wrap: FlexWrap::Wrap,
+                        column_gap: px(font_size * 0.25),
+                        row_gap: px(font_size * 0.15),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|line| {
+                    text(line, before.as_str(), font_size, color);
+                    hit_chip(line, *hit, font_size, color);
+                    text(line, after.as_str(), font_size, color);
+                });
+        }
+    }
+}
+
 fn recent_plays_before(view: &Observation, limit: usize) -> Vec<String> {
     let displayed_threat = view
         .field
@@ -981,9 +1177,10 @@ fn adjacent(
         extra::draw(root, layout, view, game, prints, ui);
         return;
     }
+    let visible_field = draw.map_or(game, |draw| &draw.field);
     let recent = match draw {
-        Some(draw) => recent_plays_before(view, draw.history_len),
-        None => recent_plays(view),
+        Some(draw) => visible_recent_plays_before(view, visible_field, draw.history_len),
+        None => visible_recent_plays_before(view, visible_field, view.events.len()),
     };
     root.spawn((
         Node {
@@ -1040,27 +1237,24 @@ fn adjacent(
             34. * s,
             CREAM,
         );
-        if ui.pinch_card.is_some()
-            || game.glove_pending
-            || game.runner_choice.is_some()
-            || view.game_one_end == Some(GameOneEnd::VisitorSave)
+        if draw.is_none()
+            && view.game_one_end == Some(GameOneEnd::VisitorSave)
+            && game.threatened.is_empty()
         {
-            if draw.is_none()
-                && let Some(threat) = threat_summary(game)
-            {
-                text(heading, threat, 22. * s, FIELD_LABEL);
-            } else if draw.is_none() && view.game_one_end == Some(GameOneEnd::VisitorSave) {
-                text(
-                    heading,
-                    "Home has no threatened hits.",
-                    22. * s,
-                    FIELD_LABEL,
-                );
-            }
-        } else if matches!(view.decision, Some(Decision::PlayCard { .. }))
+            text(
+                heading,
+                "Home has no threatened hits.",
+                22. * s,
+                FIELD_LABEL,
+            );
+        } else if ui.pinch_card.is_none()
+            && !game.glove_pending
+            && game.runner_choice.is_none()
+            && view.game_one_end != Some(GameOneEnd::VisitorSave)
+            && matches!(view.decision, Some(Decision::PlayCard { .. }))
             && let Some(line) = recent.last()
         {
-            text(heading, line.as_str(), 19. * s, FIELD_LABEL);
+            draw_play_entry(heading, line, 19. * s, FIELD_LABEL);
         }
     });
     if let Some(effect) = game.runner_choice {
@@ -1138,7 +1332,7 @@ fn adjacent(
                 FIELD_LABEL,
             );
             for entry in recent {
-                text(history, entry, 21. * s, CREAM);
+                draw_play_entry(history, entry, 21. * s, CREAM);
             }
         });
     }
@@ -1455,6 +1649,207 @@ mod opening_desk_tests {
             279.41,
             561.71,
             777.75,
+        );
+    }
+}
+
+#[cfg(test)]
+mod threat_copy_tests {
+    use super::*;
+    use crate::tabletop::{controls, test_support};
+    use baseball_highlights_unfolded::{Game, GloveReview, PinchHitSource};
+
+    fn board_texts(game: Game, seat: Seat) -> Vec<String> {
+        let view = game.observe(seat);
+        let faces = view
+            .rosters
+            .iter()
+            .flat_map(|r| {
+                r.in_play
+                    .iter()
+                    .map(|p| p.card.identity)
+                    .chain(r.hand.iter().flatten().map(|c| c.identity))
+                    .chain(r.on_deck.iter().map(|c| c.identity))
+            })
+            .collect::<Vec<_>>();
+        let (mut app, _) = test_support::tabletop(game, seat, faces);
+        app.add_systems(Update, controls::draw);
+        app.update();
+        let world = app.world_mut();
+        world
+            .query::<&Text>()
+            .iter(world)
+            .map(|t| t.0.clone())
+            .collect()
+    }
+
+    #[test]
+    fn glove_heading_removes_live_threat_summary_while_keeping_agent_observation_and_chips() {
+        let dir = tempfile::tempdir().unwrap();
+        let game =
+            Game::open_glove_review(dir.path().join("maris.json"), GloveReview::Maris).unwrap();
+        let obs = game.observe(Seat::SanFrancisco);
+        let field = obs.field.as_ref().unwrap();
+        // AgentTable's threat_summary stays intact for diagnostics & agent observations.
+        assert_eq!(
+            threat_summary(field).as_deref(),
+            Some("New York's Mickey Maris threatens a single and a home run.")
+        );
+
+        let texts = board_texts(game, Seat::SanFrancisco);
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.contains("threatens a single and a home run")),
+            "Visible heading must not duplicate live threats shown on the shelves: {texts:?}"
+        );
+        // Score disc glyphs reused inside Glove choices alongside causal verbs,
+        // while base destinations keep words ("First", "Second").
+        assert!(texts.iter().any(|t| t == "Cancel"));
+        assert!(texts.iter().any(|t| t == "1B"));
+        assert!(texts.iter().any(|t| t == "HR"));
+        assert!(
+            texts.iter().any(|t| t.starts_with("First / Mickey Maris")),
+            "Base destinations must keep base words distinct from 1B hit chips"
+        );
+    }
+
+    #[test]
+    fn live_recent_plays_filter_current_shelf_threats_while_preserving_causal_verbs_and_agent_json()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let mut game =
+            Game::open_glove_review(dir.path().join("maris.json"), GloveReview::Maris).unwrap();
+        let view = game.observe(Seat::SanFrancisco);
+        let Some(Decision::Glove { targets }) = &view.decision else {
+            panic!("expected Glove decision");
+        };
+        game.submit(view.submission(Action::CancelHit {
+            target: targets[0].target,
+        }))
+        .unwrap();
+
+        let after = game.observe(Seat::SanFrancisco);
+        let field = after.field.as_ref().unwrap();
+
+        // AgentTable recent_plays preserves the full narration including "now threatens".
+        let agent_lines = recent_plays(&after);
+        assert!(
+            agent_lines
+                .iter()
+                .any(|l| l.contains("used Glove to cancel Mickey Maris's"))
+        );
+        assert!(
+            agent_lines
+                .iter()
+                .any(|l| l.starts_with("Mickey Maris hit"))
+        );
+        assert!(agent_lines.iter().any(|l| l.contains("now threatens")));
+
+        // Visible recent plays filter the live shelf threat ("Rookie Natural now threatens")
+        // while keeping causal cancellation and scoring hit entries with Score disc chips.
+        let visible = visible_recent_plays_before(&after, field, after.events.len());
+        assert!(visible.iter().any(|e| matches!(
+            e,
+            PlayEntry::WithHit { before, hit: Hit::Single, .. }
+            if before.contains("used Glove to cancel Mickey Maris's")
+        )));
+        assert!(visible.iter().any(|e| matches!(
+            e,
+            PlayEntry::WithHit { before, hit: Hit::HomeRun, after }
+            if before == "Mickey Maris hit" && after == ", scoring 2 runs."
+        )));
+        assert!(
+            !visible
+                .iter()
+                .any(|e| matches!(e, PlayEntry::Plain(s) if s.contains("threatens"))),
+            "Live threats shown on the shelf must not be narrated again in Recent plays: {visible:?}"
+        );
+    }
+
+    #[test]
+    fn zero_threat_visitor_save_keeps_explanation_and_joint_reveal_drops_threat_face_captions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut game = Game::open_game_one(dir.path().join("extras.json"), Some(61)).unwrap();
+        let held = |game: &Game, seat: Seat, serial: u8| -> Card {
+            game.observe(seat).rosters[index(seat)]
+                .hand
+                .as_ref()
+                .unwrap()
+                .iter()
+                .copied()
+                .find(|c| c.identity.serial() == serial)
+                .unwrap()
+        };
+        let sf_reserve = held(&game, Seat::SanFrancisco, 11);
+        game.submit(
+            game.observe(Seat::SanFrancisco)
+                .submission(Action::SetOnDeck { card: sf_reserve }),
+        )
+        .unwrap();
+        let ny_reserve = held(&game, Seat::NewYork, 50);
+        game.submit(
+            game.observe(Seat::NewYork)
+                .submission(Action::SetOnDeck { card: ny_reserve }),
+        )
+        .unwrap();
+        for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 51)] {
+            for (seat, serial) in [(Seat::SanFrancisco, sf), (Seat::NewYork, ny)] {
+                let card = held(&game, seat, serial);
+                game.submit(game.observe(seat).submission(Action::PlayCard { card }))
+                    .unwrap();
+                let view = game.observe(seat);
+                let action = match &view.decision {
+                    Some(Decision::Glove { targets }) => Action::CancelHit {
+                        target: targets[0].target,
+                    },
+                    Some(Decision::RemoveRunners { .. }) => {
+                        Action::RemoveRunners { bases: [false; 3] }
+                    }
+                    _ => continue,
+                };
+                game.submit(view.submission(action)).unwrap();
+            }
+        }
+
+        // Zero-threat Visitor Save keeps contextual explanation.
+        let save_texts = board_texts(
+            Game::open_game_one(dir.path().join("extras.json"), None).unwrap(),
+            Seat::SanFrancisco,
+        );
+        assert!(
+            save_texts
+                .iter()
+                .any(|t| t == "Home has no threatened hits."),
+            "Contextual zero-threat Save explanation must be kept"
+        );
+
+        // Advance to joint reveal.
+        game.submit(
+            game.observe(Seat::SanFrancisco)
+                .submission(Action::DeclineVisitorSave),
+        )
+        .unwrap();
+        let ny_card = held(&game, Seat::NewYork, 59);
+        game.submit(game.observe(Seat::NewYork).submission(Action::PinchHit {
+            card: ny_card,
+            source: PinchHitSource::OnDeck,
+        }))
+        .unwrap();
+        let sf_card = held(&game, Seat::SanFrancisco, 9);
+        game.submit(
+            game.observe(Seat::SanFrancisco)
+                .submission(Action::PlayCard { card: sf_card }),
+        )
+        .unwrap();
+
+        let reveal_texts = board_texts(game, Seat::NewYork);
+        assert!(
+            !reveal_texts.iter().any(|t| t.starts_with("Threats /")
+                || t == "No surviving threats"
+                || t.starts_with("At reveal /")
+                || t == "No threats at reveal"),
+            "Joint reveal faces must not repeat live threat captions once shelves show them: {reveal_texts:?}"
         );
     }
 }

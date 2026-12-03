@@ -22,3 +22,16 @@ Card-symbol help uses the approved beside-card placement. Escape closes the popu
 Run `cargo test --locked --bin baseball-highlights-unfolded harbor::tests` to load the actual GLB and exercise the missing-scene diagnostic. Run `scripts/native-stadium` for the two-seat opener and the desktop framing and hand checks. The native view is cropped to the field pane of the 1080 × 720 Expert match capture. The full private match frames stay in the smoke output directory.
 
 For camera changes, use the [focused close-zoom replay](../../README.md#repository-checks).
+
+## Threat shelves and Score discs
+
+[Editable Blender scene](threat-shelves.blend) · [Game GLB](../../assets/stadium/threat-shelves.glb)
+
+The Blender file holds modular scenes for the paired home-gate shelves (`Shelf1`–`Shelf3`), swallowtail club pennants (`PennantSF`, `PennantNY`), beveled Score discs (`Disc1B`, `Disc2B`, `Disc3B`, `DiscHR`, `DiscWalk`), focus ring (`DiscHighlight`), and repeated-box ordinal medallions (`Ordinal1`–`Ordinal3`). Export all scenes together with `use_active_scene=False`:
+
+```sh
+blender --background --factory-startup art/stadium/threat-shelves.blend \
+  --python-expr 'import bpy, pathlib; bpy.ops.export_scene.gltf(filepath=str(pathlib.Path("assets/stadium/threat-shelves.glb").resolve()), export_format="GLB", export_yup=True, export_extras=True, use_active_scene=False)'
+```
+
+Run `cargo test --locked --bin baseball-highlights-unfolded shelves::tests` to verify the embedded GLB scene table and missing-scene diagnostic.

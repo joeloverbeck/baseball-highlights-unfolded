@@ -1,4 +1,6 @@
-use super::{Prints, Session, between_games, card_focus, field, market, market_transfer, revenue};
+use super::{
+    Prints, Session, between_games, card_focus, field, market, market_transfer, revenue, shelves,
+};
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
     Decision, Event, Observation, Player, Refusal, Seat, Submission,
@@ -103,12 +105,23 @@ pub(super) struct Control {
     color: Color,
 }
 
+impl Control {
+    pub(super) fn disc(name: SeatName, label: String, input: Input) -> Self {
+        Self {
+            name,
+            label,
+            input,
+            color: Color::NONE,
+        }
+    }
+}
+
 #[derive(Component, Clone)]
 pub struct Board {
     pub(super) revision: u64,
 }
 
-fn click(
+pub(super) fn click(
     event: On<PointerClick>,
     controls: Query<(&Control, Option<&card_focus::Region>)>,
     mut session: ResMut<Session>,
@@ -583,6 +596,7 @@ impl seat::Game for AgentTable {
         let market_inspection = market::reading(&view, interaction.visible());
         let hand_inspection = field::hand::reading(&view, interaction.visible());
         let glove_inspection = field::glove::reading(&view, interaction.visible());
+        let threat_inspection = shelves::reading(&view, interaction.visible());
         let rail_inspection = field::pinch_hit::reading(&view, ui, interaction.visible());
         let (pinch_hit_inspection, visitor_save_inspection, cleanup_inspection) =
             match view.decision {
@@ -609,15 +623,29 @@ impl seat::Game for AgentTable {
             }))
         });
         let mut focused = None;
-        let controls: Vec<_> = controls(world).into_iter().filter_map(|(entity, control)| {
+        let all_controls = controls(world);
+        if let Some(active_focus) = focus {
+            for &(entity, ref control) in &all_controls {
+                if world.get::<card_focus::Region>(entity).copied() == Some(active_focus) {
+                    let (component, choice) = match &control.name {
+                        SeatName::Component(name) => (Some(name.clone()), None),
+                        SeatName::Choice(name) => (None, Some(name.clone())),
+                    };
+                    focused = Some(json!({
+                        "component": component,
+                        "choice": choice,
+                        "label": control.label,
+                    }));
+                    break;
+                }
+            }
+        }
+        let controls: Vec<_> = all_controls.into_iter().filter_map(|(entity, control)| {
             let target = seat::ui_target(world, entity, viewport)?;
             let (component, choice) = match control.name {
                 SeatName::Component(name) => (Some(name), None),
                 SeatName::Choice(name) => (None, Some(name)),
             };
-            if focus.is_some() && world.get::<card_focus::Region>(entity).copied() == focus {
-                focused = Some(json!({ "component": component, "choice": choice, "label": control.label }));
-            }
             Some(json!({"component": component, "choice": choice, "label": control.label,
                 "position": [target.position.x, target.position.y], "on_screen": target.on_screen }))
         }).collect();
@@ -629,6 +657,7 @@ impl seat::Game for AgentTable {
                 "market_inspection": market_inspection, "cards_in_motion": cards_in_motion,
                 "stadium": stadium, "hand_inspection": hand_inspection,
                 "glove_inspection": glove_inspection,
+                "threat_inspection": threat_inspection,
                 "pinch_hit_inspection": pinch_hit_inspection,
                 "visitor_save_inspection": visitor_save_inspection,
                 "cleanup_inspection": cleanup_inspection,
@@ -729,9 +758,21 @@ impl seat::Game for AgentTable {
     }
 
     fn admission(&self, world: &World) -> Admission {
-        match world.get_resource::<super::harbor::Park>() {
-            Some(super::harbor::Park::Ready(_)) => Admission::Admitted,
-            Some(super::harbor::Park::Failed(error)) => Admission::Refused(error.clone()),
+        if let Some(super::harbor::Park::Failed(error)) =
+            world.get_resource::<super::harbor::Park>()
+        {
+            return Admission::Refused(error.clone());
+        }
+        if let Some(shelves::Shelves::Failed(error)) = world.get_resource::<shelves::Shelves>() {
+            return Admission::Refused(error.clone());
+        }
+        match (
+            world.get_resource::<super::harbor::Park>(),
+            world.get_resource::<shelves::Shelves>(),
+        ) {
+            (Some(super::harbor::Park::Ready(_)), Some(shelves::Shelves::Ready(_))) => {
+                Admission::Admitted
+            }
             _ => Admission::Checking,
         }
     }
