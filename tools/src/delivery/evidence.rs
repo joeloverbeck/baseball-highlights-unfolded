@@ -1,14 +1,17 @@
 //! Structured delivery verification evidence recording, discovery, qualification, and
 //! rejection rules for `scripts/check --delivery` (#216).
+use super::classify::documentation_outside_native_inputs;
 use super::obligations::{
     CheckKind, DeliveryCheck, ObligationTier, Prerequisite, RendererEnvironment,
 };
-use super::plan::DeliveryFingerprint;
+use super::plan::{DeliveryFingerprint, clean_commit_suite_hash};
+use crate::select::{GitSources, WorkspaceLayout};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Current schema version for structured delivery evidence JSON records.
@@ -794,6 +797,7 @@ pub fn evaluate_evidence_reuse(
     due_checks: &[&DeliveryCheck],
     candidates: &[CandidateLoad],
     fresh_full: bool,
+    rebase_root: Option<&Path>,
 ) -> EvidenceEvaluation {
     let mut eval = EvidenceEvaluation::default();
     if candidates.is_empty() {
@@ -885,7 +889,7 @@ pub fn evaluate_evidence_reuse(
 
     // 1. Evaluate complete unsharded full-scope records first.
     for record in unsharded_full {
-        evaluate_full_record(record, current, due_checks, &mut eval);
+        evaluate_full_record(record, current, due_checks, rebase_root, &mut eval);
     }
 
     // 2. Evaluate sharded sets atomically (1/N .. N/N).
@@ -905,6 +909,14 @@ fn check_global_record_conditions(
     record: &EvidenceRecord,
     current: &DeliveryFingerprint,
 ) -> Vec<String> {
+    let mut reasons = check_run_conditions(record);
+    if !suite_inputs_match(&record.fingerprint, current) {
+        reasons.push(stale_suite_inputs(&record.fingerprint, current));
+    }
+    reasons
+}
+
+fn check_run_conditions(record: &EvidenceRecord) -> Vec<String> {
     let mut reasons = Vec::new();
     if record.fingerprint.working_tree_dirty {
         reasons.push("prior evidence was recorded on a dirty working tree".into());
@@ -950,17 +962,76 @@ fn check_global_record_conditions(
             "prior run verdict is '{verdict}' (expected 'passed')"
         ));
     }
-    if record.fingerprint.suite_inputs_hash.is_empty()
-        || current.suite_inputs_hash.is_empty()
-        || record.fingerprint.suite_inputs_hash != current.suite_inputs_hash
-    {
-        reasons.push(format!(
-            "stale suite_inputs_hash (prior={}, current={})",
-            short_hash(&record.fingerprint.suite_inputs_hash),
-            short_hash(&current.suite_inputs_hash)
-        ));
-    }
     reasons
+}
+
+fn suite_inputs_match(prior: &DeliveryFingerprint, current: &DeliveryFingerprint) -> bool {
+    !prior.suite_inputs_hash.is_empty() && prior.suite_inputs_hash == current.suite_inputs_hash
+}
+
+fn stale_suite_inputs(prior: &DeliveryFingerprint, current: &DeliveryFingerprint) -> String {
+    format!(
+        "stale suite_inputs_hash (prior={}, current={})",
+        short_hash(&prior.suite_inputs_hash),
+        short_hash(&current.suite_inputs_hash)
+    )
+}
+
+/// Verify the narrow documentation-only case observed in #235. Both input trees
+/// must be available and match their recorded fingerprints.
+fn verified_documentation_rebase(
+    root: &Path,
+    prior: &DeliveryFingerprint,
+    current: &DeliveryFingerprint,
+) -> Option<Vec<String>> {
+    for commit in [&prior.commit, &current.commit] {
+        if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return None;
+        }
+    }
+    let diff = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "diff",
+            "--raw",
+            "--no-renames",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            "-z",
+            &prior.commit,
+            &current.commit,
+            "--",
+        ])
+        .output()
+        .ok()?;
+    if !diff.status.success() {
+        return None;
+    }
+
+    let mut entries = diff.stdout.strip_suffix(b"\0")?.split(|&byte| byte == 0);
+    let mut paths = Vec::new();
+    while let Some(header) = entries.next() {
+        let path = std::str::from_utf8(entries.next()?).ok()?;
+        if !header.starts_with(b":100644 100644 ")
+            || !header.ends_with(b" M")
+            || !matches!(path, "README.md" | ".claude/skills/implement/SKILL.md")
+        {
+            return None;
+        }
+        paths.push(path.to_owned());
+    }
+    if clean_commit_suite_hash(root, &prior.commit).ok()? != prior.suite_inputs_hash
+        || clean_commit_suite_hash(root, &current.commit).ok()? != current.suite_inputs_hash
+    {
+        return None;
+    }
+    let layout = WorkspaceLayout::discover(root).ok()?;
+    let sources = GitSources::new(root, &prior.commit);
+    documentation_outside_native_inputs(&sources, &layout, &paths)
+        .ok()?
+        .then_some(paths)
 }
 
 fn is_passing_check_status(status: &str) -> bool {
@@ -1116,9 +1187,26 @@ fn evaluate_full_record(
     record: &EvidenceRecord,
     current: &DeliveryFingerprint,
     due_checks: &[&DeliveryCheck],
+    rebase_root: Option<&Path>,
     eval: &mut EvidenceEvaluation,
 ) {
-    let global_reasons = check_global_record_conditions(record, current);
+    let mut global_reasons = check_run_conditions(record);
+    let same_suite = suite_inputs_match(&record.fingerprint, current);
+    let rebase = if !same_suite
+        && global_reasons.is_empty()
+        && record.verdict.as_deref() == Some("passed")
+        && due_checks
+            .iter()
+            .any(|check| check.tier == ObligationTier::EquippedNative)
+    {
+        rebase_root
+            .and_then(|root| verified_documentation_rebase(root, &record.fingerprint, current))
+    } else {
+        None
+    };
+    if !same_suite && rebase.is_none() {
+        global_reasons.push(stale_suite_inputs(&record.fingerprint, current));
+    }
     if !global_reasons.is_empty() {
         eval.rejections.push(EvidenceRejection {
             source: record_label(record),
@@ -1143,7 +1231,36 @@ fn evaluate_full_record(
     let mut hw_rejected_checks = Vec::new();
     let mut hw_rejection_reasons: BTreeSet<String> = BTreeSet::new();
 
+    let scope = if record.detached {
+        "full (finished detached run)"
+    } else {
+        "full"
+    };
+    let scope_summary = if let Some(paths) = &rebase {
+        let hosted: Vec<_> = due_checks
+            .iter()
+            .filter(|check| check.tier != ObligationTier::EquippedNative)
+            .map(|check| check.id.clone())
+            .collect();
+        if !hosted.is_empty() {
+            eval.rejections.push(EvidenceRejection {
+                source: record_label(record),
+                affected_obligations: hosted,
+                reasons: vec![stale_suite_inputs(&record.fingerprint, current)],
+            });
+        }
+        format!(
+            "{scope} across documentation-only rebase ({})",
+            paths.join(", ")
+        )
+    } else {
+        scope.into()
+    };
+
     for check in due_checks {
+        if rebase.is_some() && check.tier != ObligationTier::EquippedNative {
+            continue;
+        }
         if let Some(bad_status) = non_passing_recorded_status(record, &check.id) {
             if covered.contains(check.id.as_str()) || bad_status != "skipped_unrelated" {
                 check_rejected_ids.push(check.id.clone());
@@ -1155,6 +1272,21 @@ fn evaluate_full_record(
             continue;
         }
         if !covered.contains(check.id.as_str()) {
+            continue;
+        }
+        if rebase.is_some()
+            && !record.checks.iter().any(|recorded| {
+                recorded.id == check.id
+                    && recorded.tier == check.tier
+                    && recorded.command_summary == check.command_summary
+                    && recorded.status == "passed"
+            })
+        {
+            check_rejected_ids.push(check.id.clone());
+            check_rejection_reasons.insert(format!(
+                "documentation-only rebase requires a fresh recorded pass of '{}' with its current command",
+                check.id
+            ));
             continue;
         }
         let hw_reasons = check_hardware_conditions(check, &record.fingerprint, current);
@@ -1172,14 +1304,18 @@ fn evaluate_full_record(
             ReusedObligation {
                 run_id: record.run_id.clone(),
                 source_paths: record.source_path.iter().cloned().collect(),
-                scope_summary: if record.detached {
-                    "full (finished detached run)".into()
-                } else {
-                    "full".into()
-                },
+                scope_summary: scope_summary.clone(),
                 shard_summary: None,
                 verified,
-                detail: format!("reused from prior run {} (finished, exit 0)", record.run_id),
+                detail: if let Some(paths) = &rebase {
+                    format!(
+                        "reused from prior run {} (finished, exit 0) across documentation-only rebase ({})",
+                        record.run_id,
+                        paths.join(", ")
+                    )
+                } else {
+                    format!("reused from prior run {} (finished, exit 0)", record.run_id)
+                },
                 passed_tests: recorded_passed_tests(record, &check.id),
             },
         );
