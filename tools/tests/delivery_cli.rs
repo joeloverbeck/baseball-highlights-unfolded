@@ -6,6 +6,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -53,7 +55,7 @@ fn write_exec(path: &Path, content: &str) {
 }
 
 struct DeliveryFixture {
-    _scratch: tempfile::TempDir,
+    scratch: tempfile::TempDir,
     root: PathBuf,
     base_sha: String,
     fake_bin: PathBuf,
@@ -157,7 +159,7 @@ exit 0
         fs::write(assets_dir.join("SHA256SUMS"), "0000  ST-001.png\n").unwrap();
 
         Self {
-            _scratch: scratch,
+            scratch,
             root,
             base_sha,
             fake_bin,
@@ -167,14 +169,14 @@ exit 0
         }
     }
 
-    fn run_equipped(&self, args: &[&str]) -> (i32, String, String, String) {
-        let _ = fs::remove_file(&self.exec_log);
+    fn equipped_command(&self, args: &[&str]) -> Command {
         let path_env = format!(
             "{}:{}",
             self.fake_bin.display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_baseball-tools"));
+        command
             .args(["check", "--root"])
             .arg(&self.root)
             .args(args)
@@ -182,9 +184,13 @@ exit 0
             .arg(&self.assets_dir)
             .env("PATH", path_env)
             .env("VK_DRIVER_FILES", &self.vulkan_icd)
-            .env("DELIVERY_LOG", &self.exec_log)
-            .output()
-            .unwrap();
+            .env("DELIVERY_LOG", &self.exec_log);
+        command
+    }
+
+    fn run_equipped(&self, args: &[&str]) -> (i32, String, String, String) {
+        let _ = fs::remove_file(&self.exec_log);
+        let output = self.equipped_command(args).output().unwrap();
         let log = fs::read_to_string(&self.exec_log).unwrap_or_default();
         (
             output.status.code().unwrap_or(-1),
@@ -344,7 +350,7 @@ fn cli_missing_hardware_prerequisites_exits_nonzero_and_names_missing_prereqs_an
 
     // Build an isolated PATH with `cargo` + standard `/usr/bin`/`/bin`? Even cleaner:
     // put only `cargo` + `git` symlink in a minimal bin dir so `Xvfb`, `xvfb-run`, `xauth`, `xdotool` are absent!
-    let bare_bin = fx._scratch.path().join("bare-bin");
+    let bare_bin = fx.scratch.path().join("bare-bin");
     fs::create_dir_all(&bare_bin).unwrap();
     fs::copy(fx.fake_bin.join("cargo"), bare_bin.join("cargo")).unwrap();
     // Locate real `git` and `sh` so git & scripts/no-python work, while Xvfb/xvfb-run/xdotool are missing.
@@ -355,8 +361,8 @@ fn cli_missing_hardware_prerequisites_exits_nonzero_and_names_missing_prereqs_an
         std::os::unix::fs::symlink(real, bare_bin.join(needed)).unwrap();
     }
 
-    let missing_assets = fx._scratch.path().join("nonexistent-assets");
-    let missing_icd = fx._scratch.path().join("no-such-icd.json");
+    let missing_assets = fx.scratch.path().join("nonexistent-assets");
+    let missing_icd = fx.scratch.path().join("no-such-icd.json");
     let _ = fs::remove_file(&fx.exec_log);
 
     let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
@@ -450,4 +456,79 @@ fn cli_refuses_invalid_delivery_flag_combinations_and_removed_native_route_flag(
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[test]
+fn cli_streams_both_outputs_before_a_native_check_exits_and_keeps_its_accounting() {
+    let _guard = common::scripts();
+    let fx = DeliveryFixture::new();
+    let scratch = fx.scratch.path();
+    let release = scratch.join("release");
+    let stdout = scratch.join("stdout");
+    let stderr = scratch.join("stderr");
+    let evidence = scratch.join("evidence.json");
+    write_exec(
+        &fx.root.join("scripts/native-glove"),
+        r#"#!/bin/sh
+printf 'glove progress on stdout\n'
+printf 'glove progress on stderr\n' >&2
+attempt=0
+while [ ! -e "$DELIVERY_RELEASE" ]; do
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt 400 ] || exit 99
+    sleep 0.02
+done
+printf 'Vulkan adapter (fixture) Streaming fixture\n'
+printf 'glove fixture failure\n' >&2
+exit 7
+"#,
+    );
+    let mut child = fx
+        .equipped_command(&[
+            "--delivery",
+            "--base",
+            &fx.base_sha,
+            "--record-evidence",
+            evidence.to_str().unwrap(),
+        ])
+        .env("DELIVERY_RELEASE", &release)
+        .stdout(fs::File::create(&stdout).unwrap())
+        .stderr(fs::File::create(&stderr).unwrap())
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let observed_before_exit = loop {
+        let out = fs::read_to_string(&stdout).unwrap();
+        let err = fs::read_to_string(&stderr).unwrap();
+        if out.contains("glove progress on stdout") && err.contains("glove progress on stderr") {
+            break child.try_wait().unwrap().is_none();
+        }
+        if Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+            break false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    fs::write(&release, "").unwrap();
+    let status = child.wait().unwrap();
+    let out = fs::read_to_string(stdout).unwrap();
+    let err = fs::read_to_string(stderr).unwrap();
+
+    assert!(
+        observed_before_exit,
+        "delivery output arrived after release"
+    );
+    assert_eq!(status.code(), Some(1));
+    assert_eq!(out.matches("glove progress on stdout").count(), 1);
+    assert_eq!(err.matches("glove progress on stderr").count(), 1);
+    assert!(
+        out.contains("failed with exit code 7: glove fixture failure"),
+        "{out}"
+    );
+    let evidence: serde_json::Value = serde_json::from_slice(&fs::read(evidence).unwrap()).unwrap();
+    assert_eq!(
+        evidence["fingerprint"]["renderer_env"]["observed_adapter"],
+        "Streaming fixture"
+    );
+    assert_eq!(evidence["exit_code"], 1);
 }

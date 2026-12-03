@@ -11,8 +11,10 @@ use crate::select::{TestOutcome, parse_cargo_test_output, parse_libtest_output};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::thread;
 
 /// Raw process output from running one delivery check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,25 +82,61 @@ impl DeliveryRunner for RealDeliveryRunner {
         };
         // Close stdin so xvfb-run's `stty size` and child processes never stop on
         // SIGTTIN in a backgrounded PTY (matching scripts/harness.sh).
-        let output = command
+        let mut child = command
             .current_dir(&self.repo_root)
             .stdin(Stdio::null())
-            .output()
-            .with_context(|| format!("running delivery check {}", check.id))?;
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        if !stdout.is_empty() {
-            print!("{stdout}");
-        }
-        if !output.status.success() && !stderr.is_empty() {
-            eprint!("{stderr}");
-        }
-        Ok(CheckRunOutput {
-            exit_code: output.status.code(),
-            stdout,
-            stderr,
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("starting delivery check {}", check.id))?;
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        thread::scope(|scope| -> Result<_> {
+            let stdout = scope.spawn(|| stream_output(stdout, io::stdout().lock()));
+            let stderr = scope.spawn(|| stream_output(stderr, io::stderr().lock()));
+            let status = child.wait()?;
+            let read =
+                |reader: thread::ScopedJoinHandle<'_, io::Result<String>>| -> Result<String> {
+                    reader
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("delivery output reader panicked"))?
+                        .map_err(Into::into)
+                };
+            Ok(CheckRunOutput {
+                exit_code: status.code(),
+                stdout: read(stdout)?,
+                stderr: read(stderr)?,
+            })
         })
+        .with_context(|| format!("running delivery check {}", check.id))
     }
+}
+
+/// Forward each chunk promptly and keep the original bytes for terminal accounting.
+fn stream_output(mut pipe: impl Read, terminal: impl Write) -> io::Result<String> {
+    let mut terminal = Some(terminal);
+    let mut output = Vec::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let count = match pipe.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let chunk = &buffer[..count];
+        output.extend_from_slice(chunk);
+        if let Some(writer) = &mut terminal
+            && writer
+                .write_all(chunk)
+                .and_then(|()| writer.flush())
+                .is_err()
+        {
+            // Keep draining and collecting if the parent closes the live output.
+            terminal = None;
+        }
+    }
+    Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
 /// Post-execution outcome for one delivery check.
