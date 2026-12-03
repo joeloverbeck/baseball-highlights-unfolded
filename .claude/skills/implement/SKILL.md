@@ -26,7 +26,7 @@ Run typechecking regularly, single test files regularly, and `scripts/check` on 
 
 When changing system registration or resources shared by desktop and headless seats, run the [headless tabletop tests](../../../README.md#repository-checks) before the native smoke.
 
-For a rule probe in a modified scratch checkout, set `CARGO_TARGET_DIR` to a scratch-only path and isolate any separately configured Cargo build directory. Run the normal suite from the owning checkout with its own build output.
+When testing modified Rust code in a scratch checkout, [isolate Cargo’s output](../../../docs/agents/scratch-cargo.md).
 
 For changes to seeded series setup or save replay, run `cargo test --locked --no-default-features --test game_two` before the first native smoke. It opens the current documented Expert scratch save through replay admission.
 
