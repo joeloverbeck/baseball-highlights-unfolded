@@ -5,8 +5,8 @@ mod series;
 
 pub use cards::{Card, CardId, Player};
 pub use field::{
-    Diamond, FieldPlay, FieldView, GlovePreview, GloveReview, Hit, HitBox, Runner, RunnerAdvance,
-    RunnerRemoval, RunnerSpeed, Threat,
+    Diamond, FieldPlay, FieldView, GlovePreview, GloveReview, Hit, HitBox, PlayResolution,
+    ResolutionKind, Runner, RunnerAdvance, RunnerRemoval, RunnerSpeed, Threat,
 };
 pub use series::{
     Action, BuyRoundFixture, Contribution, Decision, EXTRA_HAND_SIZE, Event, ExtraRecycleSource,

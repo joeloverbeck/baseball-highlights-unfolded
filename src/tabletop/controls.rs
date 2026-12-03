@@ -1,4 +1,7 @@
-use super::{Prints, Session, between_games, card_focus, field, market, market_transfer, revenue};
+use super::{
+    Prints, Session, between_games, card_focus, equipment, field, market, market_transfer, pins,
+    play_motion, revenue, shelves,
+};
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
     Decision, Event, Observation, Player, Refusal, Seat, Submission,
@@ -103,12 +106,44 @@ pub(super) struct Control {
     color: Color,
 }
 
+impl Control {
+    pub(super) fn new(name: SeatName, label: String, input: Input, color: Color) -> Self {
+        Self {
+            name,
+            label,
+            input,
+            color,
+        }
+    }
+
+    pub(super) fn disc(name: SeatName, label: String, input: Input) -> Self {
+        Self::new(name, label, input, Color::NONE)
+    }
+
+    #[cfg(test)]
+    pub(super) fn name(&self) -> &SeatName {
+        &self.name
+    }
+
+    #[cfg(test)]
+    pub(super) fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+pub(super) fn accessible_button(label: &str) -> AccessibilityNode {
+    let mut accessible = AccessibleNode::new(Role::Button);
+    accessible.set_label(label);
+    accessible.add_action(AccessibleAction::Click);
+    AccessibilityNode::from(accessible)
+}
+
 #[derive(Component, Clone)]
 pub struct Board {
     pub(super) revision: u64,
 }
 
-fn click(
+pub(super) fn click(
     event: On<PointerClick>,
     controls: Query<(&Control, Option<&card_focus::Region>)>,
     mut session: ResMut<Session>,
@@ -476,19 +511,26 @@ pub fn refresh(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     mut commands: Commands,
     session: Res<Session>,
     ui: Res<Interface>,
     prints: Res<Prints>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    mut glove_textures: Local<field::glove::Textures>,
     existing: Query<Entity, With<Board>>,
     window: Single<&Window, With<PrimaryWindow>>,
     shuffle: Option<Res<super::shuffle::Playback>>,
+    play_motion: Option<Res<play_motion::Playback>>,
     mut last_layout: Local<(Vec2, Option<&'static str>)>,
 ) {
     let size = Vec2::new(window.width(), window.height());
     let shuffle = shuffle.as_deref();
-    let title = shuffle.and_then(super::shuffle::Playback::title);
+    let play_motion = play_motion.as_deref();
+    let title = shuffle
+        .and_then(super::shuffle::Playback::title)
+        .or_else(|| play_motion.and_then(play_motion::Playback::title));
     let layout = (size, title);
     if !session.is_changed() && !ui.is_changed() && *last_layout == layout {
         return;
@@ -505,8 +547,11 @@ pub fn draw(
             &view,
             position,
             &prints,
+            images.as_deref_mut(),
+            &mut glove_textures,
             &ui,
             shuffle,
+            play_motion,
         );
         return;
     }
@@ -562,6 +607,22 @@ fn viewport(world: &mut World) -> Option<Vec2> {
         .map(|window| Vec2::new(window.width(), window.height()))
 }
 
+fn control_target(
+    world: &mut World,
+    entity: Entity,
+    viewport: Option<Vec2>,
+) -> Option<seat::UiTarget> {
+    if let Some(target) = seat::ui_target(world, entity, viewport) {
+        return Some(target);
+    }
+    let (position, on_screen) = shelves::disc_target(world, entity, viewport)
+        .or_else(|| pins::pin_target(world, entity))?;
+    Some(seat::UiTarget {
+        position,
+        on_screen,
+    })
+}
+
 impl seat::Game for AgentTable {
     fn observe(&self, world: &mut World) -> Observed {
         let (view, refreshed) = {
@@ -583,6 +644,7 @@ impl seat::Game for AgentTable {
         let market_inspection = market::reading(&view, interaction.visible());
         let hand_inspection = field::hand::reading(&view, interaction.visible());
         let glove_inspection = field::glove::reading(&view, interaction.visible());
+        let threat_inspection = shelves::reading(&view, interaction.visible());
         let rail_inspection = field::pinch_hit::reading(&view, ui, interaction.visible());
         let (pinch_hit_inspection, visitor_save_inspection, cleanup_inspection) =
             match view.decision {
@@ -592,8 +654,12 @@ impl seat::Game for AgentTable {
             };
         let on_deck_inspection = field::opening::on_deck_inspection(&view, selection);
         let revenue_inspection = revenue::inspection(&view, interaction.visible());
+        let runner_inspection = pins::reading(&view, interaction.visible());
         let focus = interaction.focus();
         let cards_in_motion = world.resource::<market_transfer::Playback>().moving();
+        let runners_in_motion = world
+            .get_resource::<play_motion::Playback>()
+            .is_some_and(play_motion::Playback::moving);
         let observation = serde_json::to_value(&view).expect("public observation serializes");
         let stadium = view.field.as_ref().zip(viewport).and_then(|(game, size)| {
             let layout = field::Layout::for_view(size, &view, ui);
@@ -609,30 +675,50 @@ impl seat::Game for AgentTable {
             }))
         });
         let mut focused = None;
-        let controls: Vec<_> = controls(world).into_iter().filter_map(|(entity, control)| {
-            let target = seat::ui_target(world, entity, viewport)?;
-            let (component, choice) = match control.name {
-                SeatName::Component(name) => (Some(name), None),
-                SeatName::Choice(name) => (None, Some(name)),
-            };
-            if focus.is_some() && world.get::<card_focus::Region>(entity).copied() == focus {
-                focused = Some(json!({ "component": component, "choice": choice, "label": control.label }));
+        let all_controls = controls(world);
+        if let Some(active_focus) = focus {
+            for &(entity, ref control) in &all_controls {
+                if world.get::<card_focus::Region>(entity).copied() == Some(active_focus) {
+                    let (component, choice) = match &control.name {
+                        SeatName::Component(name) => (Some(name.clone()), None),
+                        SeatName::Choice(name) => (None, Some(name.clone())),
+                    };
+                    focused = Some(json!({
+                        "component": component,
+                        "choice": choice,
+                        "label": control.label,
+                    }));
+                    break;
+                }
             }
-            Some(json!({"component": component, "choice": choice, "label": control.label,
-                "position": [target.position.x, target.position.y], "on_screen": target.on_screen }))
-        }).collect();
+        }
+        let controls: Vec<_> = all_controls
+            .into_iter()
+            .filter_map(|(entity, control)| {
+                let target = control_target(world, entity, viewport)?;
+                let (component, choice) = match control.name {
+                    SeatName::Component(name) => (Some(name), None),
+                    SeatName::Choice(name) => (None, Some(name)),
+                };
+                Some(json!({"component": component, "choice": choice, "label": control.label,
+                    "position": [target.position.x, target.position.y], "on_screen": target.on_screen }))
+            })
+            .collect();
         Observed {
             observation,
             table: json!({
                 "controls": controls, "focus": focused,
                 "supported_keys": card_focus::KEYS.iter().map(|key| key.name).collect::<Vec<_>>(),
                 "market_inspection": market_inspection, "cards_in_motion": cards_in_motion,
+                "runners_in_motion": runners_in_motion,
                 "stadium": stadium, "hand_inspection": hand_inspection,
                 "glove_inspection": glove_inspection,
+                "threat_inspection": threat_inspection,
                 "pinch_hit_inspection": pinch_hit_inspection,
                 "visitor_save_inspection": visitor_save_inspection,
                 "cleanup_inspection": cleanup_inspection,
                 "revenue_inspection": revenue_inspection,
+                "runner_inspection": runner_inspection,
                 "round_history": round_history,
                 "refresh_error": refresh_error,
                 "dugout_inspection": dugout_inspection,
@@ -653,7 +739,7 @@ impl seat::Game for AgentTable {
             .find(|(_, control)| control.name == *name)
             .ok_or("The named control is unavailable.")?
             .0;
-        let target = seat::ui_target(world, entity, viewport)
+        let target = control_target(world, entity, viewport)
             .filter(|target| target.on_screen)
             .ok_or("The control is outside the table view.")?;
         Ok(vec![target.position])
@@ -695,6 +781,12 @@ impl seat::Game for AgentTable {
         if world.resource::<market_transfer::Playback>().moving() {
             return vec!["Card transfer".into()];
         }
+        if world
+            .get_resource::<play_motion::Playback>()
+            .is_some_and(play_motion::Playback::moving)
+        {
+            return vec!["Base running".into()];
+        }
         Vec::new()
     }
 
@@ -720,18 +812,52 @@ impl seat::Game for AgentTable {
         &card_focus::KEYS
     }
 
-    fn interrupts(&self, _world: &mut World, input: seat::Interrupt<'_>) -> bool {
-        matches!(
+    fn interrupts(&self, world: &mut World, input: seat::Interrupt<'_>) -> bool {
+        if matches!(
             input,
             seat::Interrupt::Key("Tab" | "Shift+Tab" | "Escape" | "Space")
                 | seat::Interrupt::Activate(SeatName::Component(_))
-        )
+        ) {
+            return true;
+        }
+        // Legal manager decisions are never blocked by base-running animation.
+        matches!(input, seat::Interrupt::Activate(SeatName::Choice(_)))
+            && world
+                .get_resource::<play_motion::Playback>()
+                .is_some_and(play_motion::Playback::moving)
+            && !world.resource::<market_transfer::Playback>().moving()
+            && !world.resource::<card_focus::Interaction>().waiting()
     }
 
     fn admission(&self, world: &World) -> Admission {
-        match world.get_resource::<super::harbor::Park>() {
-            Some(super::harbor::Park::Ready(_)) => Admission::Admitted,
-            Some(super::harbor::Park::Failed(error)) => Admission::Refused(error.clone()),
+        if let Some(super::harbor::Park::Failed(error)) =
+            world.get_resource::<super::harbor::Park>()
+        {
+            return Admission::Refused(error.clone());
+        }
+        if let Some(pins::Pins::Failed(error)) = world.get_resource::<pins::Pins>() {
+            return Admission::Refused(error.clone());
+        }
+        if let Some(shelves::Shelves::Failed(error)) = world.get_resource::<shelves::Shelves>() {
+            return Admission::Refused(error.clone());
+        }
+        if let Some(equipment::Equipment::Failed(error)) =
+            world.get_resource::<equipment::Equipment>()
+        {
+            return Admission::Refused(error.clone());
+        }
+        match (
+            world.get_resource::<super::harbor::Park>(),
+            world.get_resource::<pins::Pins>(),
+            world.get_resource::<shelves::Shelves>(),
+            world.get_resource::<equipment::Equipment>(),
+        ) {
+            (
+                Some(super::harbor::Park::Ready(_)),
+                Some(pins::Pins::Ready(_)),
+                Some(shelves::Shelves::Ready(_)),
+                Some(equipment::Equipment::Ready(_)),
+            ) => Admission::Admitted,
             _ => Admission::Checking,
         }
     }

@@ -18,6 +18,7 @@ use image::{Rgb, RgbImage};
 const BOARD: Rgb<u8> = Rgb([21, 40, 47]);
 const PAPER: Rgb<u8> = Rgb([235, 214, 176]);
 const GOLD: Rgb<u8> = Rgb([245, 199, 122]);
+const DISABLED_ACTION: Rgb<u8> = Rgb([54, 78, 82]);
 const PANEL: Rgb<u8> = Rgb([32, 56, 62]);
 const FRAME: Rgb<u8> = Rgb([81, 107, 101]);
 const FOCUS: Rgb<u8> = Rgb([255, 242, 205]);
@@ -38,30 +39,24 @@ fn resolved() -> RgbImage {
     image
 }
 
-/// SF's pending desk: both outcome cards on paper, neither selected.
+/// SF's pending desk: both outcome tickets on paper, neither selected, Use Glove unarmed.
 fn pending() -> RgbImage {
     let mut image = resolved();
-    fill(&mut image, (630, 255), (700, 300), PAPER);
-    fill(&mut image, (850, 255), (920, 300), PAPER);
-    for x in [737, 957] {
+    fill(&mut image, (700, 255), (760, 300), PAPER);
+    fill(&mut image, (885, 255), (945, 300), PAPER);
+    for x in [786, 971] {
         image.put_pixel(x, 252, PAPER);
     }
-    for x in [641, 862] {
-        image.put_pixel(x, 421, PANEL);
-    }
+    image.put_pixel(889, 463, DISABLED_ACTION);
     image
 }
 
-/// SF's desk with box `selected` previewed.
+/// SF's desk with box `selected` previewed and the single Use Glove button armed.
 fn previewed(selected: u32) -> RgbImage {
     let mut image = pending();
-    let (stroke, action) = if selected == 1 {
-        (737, 641)
-    } else {
-        (957, 862)
-    };
+    let stroke = if selected == 1 { 786 } else { 971 };
     image.put_pixel(stroke, 252, GOLD);
-    image.put_pixel(action, 421, GOLD);
+    image.put_pixel(889, 463, GOLD);
     image
 }
 
@@ -92,7 +87,7 @@ fn a_preview_strokes_its_box_and_lights_its_action() {
     grades("glove.pending", &second, "reject", Some("ready"));
 
     let mut moved = previewed(2);
-    moved.put_pixel(957, 397, FOCUS);
+    moved.put_pixel(969, 447, FOCUS);
     let moved = save(evidence.path(), "sf-selected-with-focus-moved.png", &moved);
     grades("glove.focus_moved_2", &moved, "accept", None);
     grades("glove.focus_moved_1", &moved, "reject", Some("ready"));
@@ -102,7 +97,7 @@ fn a_preview_strokes_its_box_and_lights_its_action() {
 fn keyboard_focus_and_help_are_read_at_their_own_points() {
     let evidence = built();
     let mut focused = pending();
-    focused.put_pixel(737, 247, FOCUS);
+    focused.put_pixel(786, 249, FOCUS);
     let focused = save(evidence.path(), "sf-keyboard-box-1.png", &focused);
     grades("glove.keyboard_box_1", &focused, "accept", None);
     grades("glove.keyboard_box_2", &focused, "reject", Some("ready"));
