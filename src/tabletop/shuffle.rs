@@ -189,6 +189,35 @@ fn recycle_beats(seat: Seat, count: usize) -> [Beat; 3] {
     [collection, shuffle, take]
 }
 
+fn opening_recycles(events: &[Event]) -> Option<Sequence> {
+    let mut beats = Vec::new();
+    for &event in events {
+        let Event::OpeningLineupRecycled {
+            seat,
+            count,
+            drawn,
+            needed,
+        } = event
+        else {
+            continue;
+        };
+        for card in 0..drawn {
+            beats.push(deal(seat, drawn - card - 1, card, DEAL));
+        }
+        let mut recycle = collect_and_shuffle(seat, "Dugout", count);
+        if drawn > 0 {
+            for beat in &mut recycle {
+                beat.rest(drawn, DRAW);
+            }
+        }
+        beats.extend(recycle);
+        for card in drawn..needed {
+            beats.push(deal(seat, count - (card - drawn) - 1, card, DEAL));
+        }
+    }
+    (!beats.is_empty()).then(|| Sequence::new("Lineup recycle", beats))
+}
+
 fn extra_draws(view: &Observation, events: &[Event]) -> Option<Sequence> {
     let mut beats = Vec::new();
     if let Some(reveal) = events
@@ -344,9 +373,10 @@ pub(super) fn advance(
                 _ => None,
             })
         });
+        let opening = events.and_then(opening_recycles);
         let extra = events.and_then(|events| extra_draws(&view, events));
         let field = std::mem::replace(&mut playback.field, view.field);
-        playback.sequence = extra.or_else(|| {
+        playback.sequence = opening.or(extra).or_else(|| {
             recycle.zip(field).map(|((seat, count, card), field)| {
                 let mut sequence =
                     Sequence::new("Lineup recycle", recycle_beats(seat, count).into());

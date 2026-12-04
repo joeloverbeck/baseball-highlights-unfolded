@@ -24,7 +24,7 @@ On the final Scorebook, each manager with an unused On Deck player chooses **Put
 
 The ordinary save is `baseball-highlights-unfolded/expert-game-one.json` under `$XDG_STATE_HOME` or `~/.local/state`. Use `--save FILE` with a new path for another series. Home is random on a fresh launch. For a reproducible opening, add `--seed 0` for NY Home or `--seed 2` for SF Home. Reopen the save without specifying its seed. Add `--agent-seat sf` or `--agent-seat ny` for the same private views and choices over JSON lines.
 
-The [seed-61 owner walkthrough](docs/specs/two-expert-games.md#play-the-seed-61-finish) follows a real refill, sealed commitments, the winning pair and the earned Buy Round through reopening.
+The [seed-61 earned two-game walkthrough](docs/specs/two-expert-games.md#play-the-earned-two-game-seed-61-route) (`scripts/play-two-seats --game-one --seed 61`) continues from a short-Lineup Game 1 and earned Buy Round through **Start Game 2**, SF's face-down Dugout recycle, bought **Speedo 42** and **Sonic Bat** tactical consequences, and the second final Scorebook. The earlier [seed-61 long-extra-inning walkthrough](docs/specs/two-expert-games.md#play-the-seed-61-finish) follows the 7–7 refill, sealed commitments, and earned Buy Round through reopening.
 
 ### Play seed 53 in two windows
 

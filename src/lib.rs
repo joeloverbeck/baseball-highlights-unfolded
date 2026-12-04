@@ -3,7 +3,7 @@ mod cards;
 mod field;
 mod series;
 
-pub use cards::{Card, CardId, Player};
+pub use cards::{Card, CardId, Player, PlayerType};
 pub use field::{
     Diamond, FieldPlay, FieldView, GlovePreview, GloveReview, Hit, HitBox, PlayResolution,
     ResolutionKind, Runner, RunnerAdvance, RunnerRemoval, RunnerSpeed, Threat,
@@ -12,5 +12,6 @@ pub use series::{
     Action, BuyRoundFixture, Contribution, Decision, EXTRA_HAND_SIZE, Event, ExtraRecycleSource,
     Game, GameOneEnd, MarketPage, NextGame, Observation, Offer, OnDeckDestination, Refusal,
     ResponseSource, ResponseSources, Revenue, Roster, Seat, Standing, Submission,
+    current_game_events,
 };
 pub use series::{ResponseSource as PinchHitSource, ResponseSources as PinchHitOptions};

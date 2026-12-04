@@ -14,11 +14,14 @@ pub(super) fn recycle_stream(saved: Option<u64>, private_seed: u64) -> SeededRan
 
 impl Position {
     pub(super) fn visitor_save_pending(&self) -> bool {
-        self.phase
-            == (Phase::GameOne {
-                pending: [false; 2],
-            })
-            && self.clubs.iter().all(|club| club.hand.is_empty())
+        matches!(
+            self.phase,
+            Phase::GameOne {
+                pending: [false, false],
+            } | Phase::GameTwo {
+                pending: [false, false],
+            }
+        ) && self.clubs.iter().all(|club| club.hand.is_empty())
             && self
                 .opening
                 .as_ref()
@@ -63,7 +66,7 @@ impl Position {
         if runs[0] == runs[1] {
             self.start_extra_pair(private_seed);
         } else {
-            self.finish_game_one(runs);
+            self.finish_game(runs);
         }
     }
 
@@ -88,19 +91,18 @@ impl Position {
             field.clear_extra_pair();
             self.start_extra_pair(private_seed);
         } else {
-            self.finish_game_one(runs);
+            self.finish_game(runs);
         }
     }
 
-    fn finish_game_one(&mut self, runs: [u16; 2]) {
+    fn finish_game(&mut self, runs: [u16; 2]) {
         debug_assert_ne!(runs[0], runs[1]);
         let winner = SEATS[usize::from(runs[1] > runs[0])];
-        self.winner = Some(winner);
-        self.revenue = SEATS.map(|seat| {
+        let game_events = self.current_game_events();
+        let revenue = SEATS.map(|seat| {
             // The play history includes contributors that have since left In Play.
             let mut seen = std::collections::BTreeSet::new();
-            let contributors: Vec<_> = self
-                .events
+            let contributors: Vec<_> = game_events
                 .iter()
                 .filter_map(|event| match *event {
                     Event::CardPlayed {
@@ -114,8 +116,14 @@ impl Position {
                 .collect();
             Revenue::earned(seat, &contributors)
         });
+        self.winner = Some(winner);
+        self.revenue = revenue;
         self.events.push(Event::GameFinished { winner, runs });
-        self.phase = Phase::GameOneEnded;
+        self.phase = if self.in_game_two() {
+            Phase::GameTwoEnded
+        } else {
+            Phase::GameOneEnded
+        };
     }
 
     pub(super) fn apply_game_one_cleanup(&mut self, choice: ManagerChoice) -> Result<(), Refusal> {
@@ -221,6 +229,24 @@ impl Position {
         Ok(card)
     }
 
+    pub(super) fn start_game_two(&mut self, home: Seat, private_seed: u64) {
+        self.first_buyer = None;
+        self.buyer = None;
+        self.winner = None;
+        self.revenue = SEATS.map(|seat| Revenue::earned(seat, &[]));
+        self.events.push(Event::GameStarted { home });
+        let mut random = recycle_stream(self.recycle_random, private_seed);
+        let before = random.state();
+        for (seat, club) in SEATS.into_iter().zip(&mut self.clubs) {
+            club.deal_opening(seat, &mut random, &mut self.events);
+        }
+        if random.state() != before {
+            self.recycle_random = Some(random.state());
+        }
+        self.opening = Some(Field::opening(home));
+        self.phase = Phase::GameTwo { pending: [true; 2] };
+    }
+
     pub(super) fn new_game_one(private_seed: u64) -> Self {
         let mut random = SeededRandom::new(private_seed);
         let home = SEATS[random.index(SEATS.len())];
@@ -258,6 +284,24 @@ impl Position {
 }
 
 impl Club {
+    fn deal_opening(&mut self, seat: Seat, random: &mut SeededRandom, events: &mut Vec<Event>) {
+        self.hand.clear();
+        for drawn in 0..REGULATION_CARDS {
+            let (card, recycled) = self
+                .draw_response(ResponseSource::Lineup, random)
+                .expect("opening deal has a Lineup or Dugout card");
+            if recycled > 0 {
+                events.push(Event::OpeningLineupRecycled {
+                    seat,
+                    count: recycled,
+                    drawn,
+                    needed: REGULATION_CARDS,
+                });
+            }
+            self.hand.push(card);
+        }
+    }
+
     fn draw_extra_hand(&mut self, seat: Seat, random: &mut SeededRandom, events: &mut Vec<Event>) {
         for drawn in 0..EXTRA_HAND_SIZE {
             if self.lineup.is_empty() && self.dugout.is_empty() {
@@ -367,18 +411,24 @@ impl Club {
         Some((incoming, recycled))
     }
 
-    pub(super) fn arrange_opening(&mut self, action: Action) -> Result<(), Refusal> {
+    pub(super) fn arrange_opening(
+        &mut self,
+        action: Action,
+        random: &mut SeededRandom,
+    ) -> Result<usize, Refusal> {
         match action {
-            Action::KeepSix => Ok(()),
+            Action::KeepSix => Ok(0),
             Action::SetOnDeck { card } => {
                 let index = self
                     .hand
                     .iter()
                     .position(|&held| held == card)
                     .ok_or(Refusal::CardNotInHand)?;
-                let replacement = self.lineup.pop().expect("opening replacement in Lineup");
+                let (replacement, recycled) = self
+                    .draw_response(ResponseSource::Lineup, random)
+                    .expect("opening replacement in Lineup or Dugout");
                 self.on_deck = Some(std::mem::replace(&mut self.hand[index], replacement));
-                Ok(())
+                Ok(recycled)
             }
             _ => Err(Refusal::WrongDecision),
         }

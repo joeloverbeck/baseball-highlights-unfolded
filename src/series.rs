@@ -175,6 +175,14 @@ pub enum Event {
     GameStarted {
         home: Seat,
     },
+    OpeningLineupRecycled {
+        seat: Seat,
+        count: usize,
+        /// Cards already drawn from the previous Lineup before the recycle.
+        drawn: usize,
+        /// Total cards required by this opening draw.
+        needed: usize,
+    },
     CardPlayed {
         seat: Seat,
         card: Card,
@@ -212,10 +220,27 @@ pub enum Event {
     FastballCancelled {
         seat: Seat,
     },
+    CurveCancelled {
+        seat: Seat,
+    },
+    SpitBallCancelled {
+        seat: Seat,
+    },
+    KnuckleballApplied {
+        seat: Seat,
+        cancelled: u8,
+        reduced: u8,
+    },
     ImmediateHit {
         seat: Seat,
         card: Card,
         hit: Hit,
+        runs: u16,
+    },
+    StolenBase {
+        seat: Seat,
+        card: Card,
+        advanced: u8,
         runs: u16,
     },
     GloveCancelled {
@@ -398,6 +423,14 @@ pub struct NextGame {
     pub first_player: Seat,
 }
 
+pub fn current_game_events(events: &[Event]) -> &[Event] {
+    let start = events
+        .iter()
+        .rposition(|event| matches!(event, Event::GameStarted { .. }))
+        .map_or(0, |index| index + 1);
+    &events[start..]
+}
+
 impl Observation {
     pub fn submission(&self, action: Action) -> Submission {
         Submission {
@@ -406,6 +439,10 @@ impl Observation {
             revision: self.revision,
             action,
         }
+    }
+
+    pub fn current_game_events(&self) -> &[Event] {
+        current_game_events(&self.events)
     }
 }
 
@@ -452,9 +489,11 @@ impl Club {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 enum Phase {
     GameOne { pending: [bool; 2] },
+    GameTwo { pending: [bool; 2] },
     ExtraInning { sealed: [Option<Action>; 2] },
     ExtraPair,
     GameOneEnded,
+    GameTwoEnded,
     Order,
     Shopping,
     Demotion,
@@ -689,6 +728,39 @@ impl Position {
         }
     }
 
+    pub(super) fn current_game_events(&self) -> &[Event] {
+        current_game_events(&self.events)
+    }
+
+    fn game_started_count(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|event| matches!(event, Event::GameStarted { .. }))
+            .count()
+    }
+
+    pub(super) fn in_game_two(&self) -> bool {
+        matches!(self.phase, Phase::GameTwo { .. } | Phase::GameTwoEnded)
+            || (matches!(self.phase, Phase::ExtraInning { .. } | Phase::ExtraPair)
+                && self.game_started_count() >= 2)
+    }
+
+    fn wins(&self) -> [u8; 2] {
+        let mut wins = [0u8; 2];
+        let mut recorded = false;
+        for event in &self.events {
+            if let Event::GameFinished { winner, .. } = *event {
+                wins[winner.index()] += 1;
+                recorded = true;
+            }
+        }
+        if recorded {
+            wins
+        } else {
+            SEATS.map(|seat| u8::from(self.winner == Some(seat)))
+        }
+    }
+
     fn acting_manager(&self, market_review: bool) -> Option<Seat> {
         match self.phase {
             Phase::GameOneEnded => {
@@ -699,6 +771,7 @@ impl Position {
                     [false, false] => self.winner,
                 };
             }
+            Phase::GameTwoEnded => return None,
             Phase::ExtraInning { sealed } => {
                 return match sealed.map(|choice| choice.is_none()) {
                     [true, false] => Some(Seat::SanFrancisco),
@@ -709,7 +782,7 @@ impl Position {
             Phase::ExtraPair => return self.opening.as_ref().and_then(Field::manager),
             _ => {}
         }
-        if let Phase::GameOne { pending } = self.phase {
+        if let Phase::GameOne { pending } | Phase::GameTwo { pending } = self.phase {
             match pending {
                 [true, true] => return None,
                 [true, false] => return Some(Seat::SanFrancisco),
@@ -723,24 +796,25 @@ impl Position {
         if let Some(field) = &self.opening {
             return field.manager().or_else(|| {
                 let acting = field.acting();
-                let can_play = if matches!(self.phase, Phase::GameOne { .. }) {
-                    self.visitor_save_pending() || !self.clubs[acting.index()].hand.is_empty()
-                } else {
-                    self.opening_plays() < REVIEWED_OPENING_PLAYS
-                };
+                let can_play =
+                    if matches!(self.phase, Phase::GameOne { .. } | Phase::GameTwo { .. }) {
+                        self.visitor_save_pending() || !self.clubs[acting.index()].hand.is_empty()
+                    } else {
+                        self.opening_plays() < REVIEWED_OPENING_PLAYS
+                    };
                 can_play.then_some(acting)
             });
         }
         match self.phase {
             Phase::Order => self.order_chooser(),
             Phase::Shopping | Phase::Demotion => self.buyer,
-            Phase::Complete => {
-                (!market_review && self.game_one_home().is_none()).then_some(FIRST_HOME)
-            }
+            Phase::Complete => (!market_review).then(|| self.game_one_home().unwrap_or(FIRST_HOME)),
             Phase::GameOne { .. }
+            | Phase::GameTwo { .. }
             | Phase::ExtraInning { .. }
             | Phase::ExtraPair
-            | Phase::GameOneEnded => unreachable!("game one handled above"),
+            | Phase::GameOneEnded
+            | Phase::GameTwoEnded => unreachable!("active game handled above"),
         }
     }
 
@@ -762,21 +836,25 @@ impl Position {
         });
         let acting_manager = self.acting_manager(market_review);
         let opening_setup = match self.phase {
-            Phase::GameOne { pending } if pending.contains(&true) => Some(pending),
+            Phase::GameOne { pending } | Phase::GameTwo { pending } if pending.contains(&true) => {
+                Some(pending)
+            }
             _ => None,
         };
         let extra_commitments = match self.phase {
             Phase::ExtraInning { sealed } => Some(sealed.map(|choice| choice.is_some())),
             _ => None,
         };
-        let game_one = matches!(
+        let in_series_game = matches!(
             self.phase,
             Phase::GameOne { .. }
+                | Phase::GameTwo { .. }
                 | Phase::ExtraInning { .. }
                 | Phase::ExtraPair
                 | Phase::GameOneEnded
+                | Phase::GameTwoEnded
         );
-        let game_one_end = if self.phase == Phase::GameOneEnded {
+        let game_one_end = if matches!(self.phase, Phase::GameOneEnded | Phase::GameTwoEnded) {
             self.winner.map(|winner| GameOneEnd::Decided { winner })
         } else {
             self.visitor_save_pending()
@@ -796,6 +874,8 @@ impl Position {
                 .on_deck
                 .map(|card| Decision::PlaceOnDeck { card })
                 .or_else(|| (acting_manager == Some(seat)).then_some(Decision::OpenBuyRound))
+        } else if self.phase == Phase::GameTwoEnded {
+            None
         } else if let Some(committed) = extra_commitments {
             (!committed[seat.index()]).then(|| self.clubs[seat.index()].play_decision(true))
         } else if let Some(field) = &self.field_review {
@@ -810,7 +890,7 @@ impl Position {
                         sources: club.response_sources(),
                     })
                 } else {
-                    Some(club.play_decision(game_one))
+                    Some(club.play_decision(in_series_game))
                 }
             } else {
                 None
@@ -830,16 +910,18 @@ impl Position {
                 }),
                 Phase::Complete => Some(Decision::StartGame),
                 Phase::GameOne { .. }
+                | Phase::GameTwo { .. }
                 | Phase::ExtraInning { .. }
                 | Phase::ExtraPair
-                | Phase::GameOneEnded => {
-                    unreachable!("game one handled above")
+                | Phase::GameOneEnded
+                | Phase::GameTwoEnded => {
+                    unreachable!("active game handled above")
                 }
             }
         } else {
             None
         };
-        let wins = SEATS.map(|seat| u8::from(self.winner == Some(seat)));
+        let wins = self.wins();
         let first_home = self.game_one_home().unwrap_or(FIRST_HOME);
         let next_home = first_home.opponent();
         Observation {
@@ -868,14 +950,18 @@ impl Position {
             decision,
             opening_setup,
             game_one_end,
-            final_runs: self.events.iter().rev().find_map(|event| match event {
-                Event::GameFinished { runs, .. } => Some(*runs),
-                _ => None,
-            }),
+            final_runs: self
+                .current_game_events()
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    Event::GameFinished { runs, .. } => Some(*runs),
+                    _ => None,
+                }),
             extra_commitments,
             events: self.events.clone(),
             standing: self.field_review.is_none().then(|| Standing {
-                game: if self.opening.is_some() && !game_one {
+                game: if self.in_game_two() || (self.opening.is_some() && !in_series_game) {
                     2
                 } else {
                     1
@@ -909,15 +995,30 @@ impl Position {
         market_review: bool,
         private_seed: u64,
     ) -> Result<(), Refusal> {
-        if let Phase::GameOne { pending } = &mut self.phase
+        if let Phase::GameOne { mut pending } | Phase::GameTwo { mut pending } = self.phase
             && pending.contains(&true)
         {
             let index = choice.seat.index();
             if !pending[index] {
                 return Err(Refusal::WrongDecision);
             }
-            self.clubs[index].arrange_opening(choice.action)?;
+            let mut random = game_one::recycle_stream(self.recycle_random, private_seed);
+            let recycled = self.clubs[index].arrange_opening(choice.action, &mut random)?;
+            if recycled > 0 {
+                self.recycle_random = Some(random.state());
+                self.events.push(Event::OpeningLineupRecycled {
+                    seat: choice.seat,
+                    count: recycled,
+                    drawn: 0,
+                    needed: 1,
+                });
+            }
             pending[index] = false;
+            self.phase = match self.phase {
+                Phase::GameOne { .. } => Phase::GameOne { pending },
+                Phase::GameTwo { .. } => Phase::GameTwo { pending },
+                _ => unreachable!("checked above"),
+            };
             return Ok(());
         }
         if let Phase::ExtraInning { sealed } = self.phase {
@@ -962,14 +1063,15 @@ impl Position {
             let card = self.take_play(
                 choice,
                 private_seed,
-                matches!(self.phase, Phase::GameOne { .. }),
+                matches!(self.phase, Phase::GameOne { .. } | Phase::GameTwo { .. }),
             )?;
             self.events.push(Event::CardPlayed { seat, card });
+            let first_play = self.clubs[seat.index()].in_play.len() == 1;
             return self
                 .opening
                 .as_mut()
                 .unwrap()
-                .play_card(card, &mut self.events);
+                .play_card(card, first_play, &mut self.events);
         }
         let club = &mut self.clubs[seat.index()];
         let balance = &mut self.balances[seat.index()];
@@ -1033,12 +1135,16 @@ impl Position {
                 }
             }
             (Phase::Complete, Action::StartGame) => {
-                let home = GAME_TWO_HOME;
-                for club in &mut self.clubs {
-                    club.deal_six();
+                if let Some(first_home) = self.game_one_home() {
+                    self.start_game_two(first_home.opponent(), private_seed);
+                } else {
+                    let home = GAME_TWO_HOME;
+                    for club in &mut self.clubs {
+                        club.deal_six();
+                    }
+                    self.opening = Some(Field::opening(home));
+                    self.events.push(Event::GameStarted { home });
                 }
-                self.opening = Some(Field::opening(home));
-                self.events.push(Event::GameStarted { home });
             }
             _ => return Err(Refusal::WrongDecision),
         }
@@ -1157,7 +1263,7 @@ struct SeriesFormat;
 
 impl save::Format for SeriesFormat {
     type Payload = SavedSeries;
-    const LIMIT: u64 = 64 * 1024;
+    const LIMIT: u64 = 256 * 1024;
 
     fn identity(&self, _: &SavedSeries) -> save::Identity {
         [

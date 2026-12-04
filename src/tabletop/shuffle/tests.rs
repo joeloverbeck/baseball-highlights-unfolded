@@ -5,7 +5,7 @@ use crate::tabletop::{
     test_support,
 };
 use baseball_highlights_unfolded::{
-    Action, Decision, Seat::NewYork as NY, Seat::SanFrancisco as SF,
+    Action, Decision, OnDeckDestination, Seat::NewYork as NY, Seat::SanFrancisco as SF,
 };
 use bevy::input::keyboard::Key;
 use std::{fs, path::Path};
@@ -270,4 +270,485 @@ fn packet_faces_follow_their_scaled_and_rolled_bodies() {
             }
         }
     }
+}
+
+fn finish_seed_61_earned_buy_round(path: &Path) -> Game {
+    let mut game = before_extra_refill(path);
+    play(&mut game, NY, 58, Some(ResponseSource::Lineup));
+    play(&mut game, SF, 6, Some(ResponseSource::OnDeck));
+    play(&mut game, NY, 59, None);
+    for (sf, ny) in [
+        (12, 58),
+        (14, 60),
+        (13, 49),
+        (9, 57),
+        (8, 46),
+        (1, 60),
+        (15, 58),
+    ] {
+        play(&mut game, SF, sf, None);
+        play(&mut game, NY, ny, None);
+    }
+    game.submit(game.observe(SF).submission(Action::OpenBuyRound))
+        .unwrap();
+    game.submit(
+        game.observe(SF)
+            .submission(Action::ChooseOrder { first: SF }),
+    )
+    .unwrap();
+    for seat in [SF, NY] {
+        let shopping = game.observe(seat);
+        let offer = &shopping.offers[4];
+        game.submit(shopping.submission(Action::Sign {
+            slot: 5,
+            card: offer.player.card,
+        }))
+        .unwrap();
+        let pending = game.observe(seat);
+        let Some(Decision::Demote { eligible }) = &pending.decision else {
+            panic!("signing owes one demotion");
+        };
+        game.submit(pending.submission(Action::Demote {
+            card: *eligible.last().unwrap(),
+        }))
+        .unwrap();
+        game.submit(game.observe(seat).submission(Action::Pass))
+            .unwrap();
+    }
+    game
+}
+
+fn finish_seed_53_earned_buy_round(path: &Path) -> Game {
+    let mut game = Game::open_game_one(path, Some(53)).unwrap();
+    for seat in [SF, NY] {
+        game.submit(game.observe(seat).submission(Action::KeepSix))
+            .unwrap();
+    }
+    for (ny, sf) in [(59, 1), (53, 4), (49, 3), (52, 12), (58, 5), (55, 14)] {
+        for (seat, serial) in [(NY, ny), (SF, sf)] {
+            play(&mut game, seat, serial, None);
+            let view = game.observe(seat);
+            if let Some(Decision::Glove { targets }) = &view.decision {
+                game.submit(view.submission(Action::CancelHit {
+                    target: targets[0].target,
+                }))
+                .unwrap();
+            }
+        }
+    }
+    game.submit(game.observe(NY).submission(Action::DeclineVisitorSave))
+        .unwrap();
+    game.submit(game.observe(SF).submission(Action::OpenBuyRound))
+        .unwrap();
+    game.submit(
+        game.observe(SF)
+            .submission(Action::ChooseOrder { first: NY }),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let shopping = game.observe(NY);
+        let offer = &shopping.offers[4];
+        game.submit(shopping.submission(Action::Sign {
+            slot: 5,
+            card: offer.player.card,
+        }))
+        .unwrap();
+        let pending = game.observe(NY);
+        let Some(Decision::Demote { eligible }) = &pending.decision else {
+            panic!("signing owes one demotion");
+        };
+        game.submit(pending.submission(Action::Demote {
+            card: *eligible.last().unwrap(),
+        }))
+        .unwrap();
+    }
+    game.submit(game.observe(NY).submission(Action::Pass))
+        .unwrap();
+    game.submit(game.observe(SF).submission(Action::Pass))
+        .unwrap();
+    game
+}
+
+fn finish_seed_61_six_card_lineups(path: &Path) -> Game {
+    let mut game = Game::open_game_one(path, Some(61)).unwrap();
+    let visitor = game.observe(SF);
+    game.submit(visitor.submission(Action::SetOnDeck {
+        card: held(&visitor, 11),
+    }))
+    .unwrap();
+    game.submit(game.observe(NY).submission(Action::KeepSix))
+        .unwrap();
+    for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 50)] {
+        for (seat, serial) in [(SF, sf), (NY, ny)] {
+            play(&mut game, seat, serial, None);
+            let view = game.observe(seat);
+            match &view.decision {
+                Some(Decision::Glove { targets }) => {
+                    game.submit(view.submission(Action::CancelHit {
+                        target: targets[0].target,
+                    }))
+                    .unwrap();
+                }
+                Some(Decision::RemoveRunners { .. }) => {
+                    game.submit(view.submission(Action::RemoveRunners { bases: [false; 3] }))
+                        .unwrap();
+                }
+                _ => {}
+            }
+        }
+    }
+    game.submit(game.observe(SF).submission(Action::DeclineVisitorSave))
+        .unwrap();
+    for (sf, ny) in [(15, 59), (9, 57), (13, 51)] {
+        if game.observe(SF).extra_commitments.is_none() {
+            break;
+        }
+        play(&mut game, SF, sf, None);
+        play(&mut game, NY, ny, None);
+        while let Some(actor) = game.observe(SF).acting_manager {
+            let view = game.observe(actor);
+            match &view.decision {
+                Some(Decision::Glove { targets }) => {
+                    game.submit(view.submission(Action::CancelHit {
+                        target: targets[0].target,
+                    }))
+                    .unwrap();
+                }
+                Some(Decision::RemoveRunners { .. }) => {
+                    game.submit(view.submission(Action::RemoveRunners { bases: [false; 3] }))
+                        .unwrap();
+                }
+                _ => break,
+            }
+        }
+    }
+    game.submit(game.observe(SF).submission(Action::PlaceOnDeck {
+        destination: OnDeckDestination::Lineup,
+    }))
+    .unwrap();
+    let opener = game.observe(SF).acting_manager.unwrap();
+    game.submit(game.observe(opener).submission(Action::OpenBuyRound))
+        .unwrap();
+    let chooser = game.observe(SF).order_chooser.unwrap();
+    game.submit(
+        game.observe(chooser)
+            .submission(Action::ChooseOrder { first: SF }),
+    )
+    .unwrap();
+    for seat in [SF, NY] {
+        game.submit(game.observe(seat).submission(Action::Pass))
+            .unwrap();
+    }
+    game
+}
+
+fn seat_faces(view: &Observation) -> Vec<baseball_highlights_unfolded::CardId> {
+    view.rosters
+        .iter()
+        .filter_map(|club| club.hand.as_ref())
+        .flatten()
+        .map(|card| card.identity)
+        .chain(view.offers.iter().map(|offer| offer.player.card.identity))
+        .collect()
+}
+
+fn board_texts(world: &mut World) -> Vec<String> {
+    world
+        .query::<&Text>()
+        .iter(world)
+        .map(|text| text.0.clone())
+        .collect()
+}
+
+#[test]
+fn game_two_start_plays_face_down_recycle_only_when_draw_requires_one_and_skips_to_settled_desk() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Seed 61 requires a face-down Dugout recycle for both short Lineups.
+    let path_61 = dir.path().join("seed-61.json");
+    let mut game = finish_seed_61_earned_buy_round(&path_61);
+    let playback = Playback::new(&game, NY);
+    game.submit(game.observe(NY).submission(Action::StartGame))
+        .unwrap();
+    let bytes = fs::read(&path_61).unwrap();
+    let view = game.observe(NY);
+    let (mut app, _) = test_support::tabletop(game, NY, seat_faces(&view));
+    app.insert_resource(playback)
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_message::<ActionRequest>()
+        .add_systems(Update, (advance, controls::draw, status).chain());
+    app.update();
+
+    assert!(crate::tabletop::field::opening::on_opening_screen(&view));
+    assert_eq!(
+        app.world().resource::<Playback>().title(),
+        Some("Lineup recycle")
+    );
+    let labels: Vec<_> = app
+        .world()
+        .resource::<Playback>()
+        .sequence
+        .as_ref()
+        .unwrap()
+        .beats
+        .phases()
+        .map(|(beat, _)| beat.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "SF Lineup 0 / Draw one",
+            "SF Dugout to Lineup / 14",
+            "SF Lineup 14",
+            "SF Lineup 13 / Draw one",
+            "SF Lineup 12 / Draw one",
+            "SF Lineup 11 / Draw one",
+            "SF Lineup 10 / Draw one",
+            "SF Lineup 9 / Draw one",
+            "NY Lineup 3 / Draw one",
+            "NY Lineup 2 / Draw one",
+            "NY Lineup 1 / Draw one",
+            "NY Lineup 0 / Draw one",
+            "NY Dugout to Lineup / 11",
+            "NY Lineup 11",
+            "NY Lineup 10 / Draw one",
+            "NY Lineup 9 / Draw one",
+        ]
+    );
+    let texts = board_texts(app.world_mut());
+    assert!(texts.iter().any(|text| text == "EXPERT / GAME 2"));
+    assert!(texts.iter().any(|text| text == "Lineup recycle"));
+    assert!(texts.iter().any(|text| text == "Skip / Space"));
+
+    // Pressing Space skips the recycle and settles the Game 2 opening desk without changing the save.
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Space);
+    app.update();
+    assert!(app.world().resource::<Playback>().title().is_none());
+    let texts = board_texts(app.world_mut());
+    assert!(texts.iter().any(|text| text == "EXPERT / GAME 2"));
+    assert!(!texts.iter().any(|text| text == "Lineup recycle"));
+    assert_eq!(fs::read(&path_61).unwrap(), bytes);
+
+    // Seed 53 supplies both 6-card deals from existing Lineups -> no face-down recycle.
+    let path_53 = dir.path().join("seed-53.json");
+    let mut game = finish_seed_53_earned_buy_round(&path_53);
+    let playback = Playback::new(&game, SF);
+    game.submit(game.observe(SF).submission(Action::StartGame))
+        .unwrap();
+    let view = game.observe(SF);
+    let (mut app, _) = test_support::tabletop(game, SF, seat_faces(&view));
+    app.insert_resource(playback)
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_message::<ActionRequest>()
+        .add_systems(Update, (advance, controls::draw, status).chain());
+    app.update();
+
+    assert!(crate::tabletop::field::opening::on_opening_screen(&view));
+    assert!(app.world().resource::<Playback>().title().is_none());
+    let texts = board_texts(app.world_mut());
+    assert!(texts.iter().any(|text| text == "EXPERT / GAME 2"));
+    assert!(!texts.iter().any(|text| text == "Lineup recycle"));
+}
+
+#[test]
+fn on_deck_replacement_plays_recycle_only_when_sixth_card_emptied_the_lineup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("six-card-lineup.json");
+    let mut game = finish_seed_61_six_card_lineups(&path);
+    let playback = Playback::new(&game, NY);
+
+    // StartGame consumes all 6 cards from both 6-card Lineups without shuffling.
+    game.submit(game.observe(NY).submission(Action::StartGame))
+        .unwrap();
+    let view = game.observe(NY);
+    let (mut app, _) = test_support::tabletop(game, NY, seat_faces(&view));
+    app.insert_resource(playback)
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_message::<ActionRequest>()
+        .add_systems(Update, (advance, controls::draw, status).chain());
+    app.update();
+    assert!(app.world().resource::<Playback>().title().is_none());
+
+    // SF keeps six -> still no shuffle.
+    {
+        let mut session = app.world_mut().resource_mut::<Session>();
+        let sf = session.game.observe(SF);
+        session.game.submit(sf.submission(Action::KeepSix)).unwrap();
+    }
+    app.update();
+    assert!(app.world().resource::<Playback>().title().is_none());
+
+    // NY sets a card On Deck -> triggers the first shuffle of NY's 9-card Dugout.
+    {
+        let mut session = app.world_mut().resource_mut::<Session>();
+        let ny = session.game.observe(NY);
+        let reserved = ny.rosters[1].hand.as_ref().unwrap()[0];
+        session
+            .game
+            .submit(ny.submission(Action::SetOnDeck { card: reserved }))
+            .unwrap();
+    }
+    let after = app.world().resource::<Session>().game.observe(NY);
+    let new_face = after.rosters[1].hand.as_ref().unwrap()[0].identity;
+    let dummy_handle = app.world().resource::<Prints>().back.clone();
+    app.world_mut()
+        .resource_mut::<Prints>()
+        .faces
+        .entry(new_face)
+        .or_insert(dummy_handle);
+    app.update();
+
+    assert_eq!(
+        app.world().resource::<Playback>().title(),
+        Some("Lineup recycle")
+    );
+    let labels: Vec<_> = app
+        .world()
+        .resource::<Playback>()
+        .sequence
+        .as_ref()
+        .unwrap()
+        .beats
+        .phases()
+        .map(|(beat, _)| beat.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "NY Dugout to Lineup / 9",
+            "NY Lineup 9",
+            "NY Lineup 8 / Draw one",
+        ]
+    );
+    // Space skips cleanly to the settled board.
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Space);
+    app.update();
+    assert!(app.world().resource::<Playback>().title().is_none());
+}
+
+#[test]
+fn game_two_extra_inning_refill_plays_extra_draw_recycle_and_skips_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("seed-53-g2-extra-shuffle.json");
+    let mut game = Game::open_game_one(&path, Some(53)).unwrap();
+    for seat in [SF, NY] {
+        game.submit(game.observe(seat).submission(Action::KeepSix))
+            .unwrap();
+    }
+    for (ny, sf) in [(59, 1), (53, 4), (49, 3), (52, 12), (58, 5), (55, 14)] {
+        for (seat, serial) in [(NY, ny), (SF, sf)] {
+            play(&mut game, seat, serial, None);
+            if let Some(Decision::Glove { targets }) = game.observe(seat).decision {
+                game.submit(game.observe(seat).submission(Action::CancelHit {
+                    target: targets[0].target,
+                }))
+                .unwrap();
+            }
+        }
+    }
+    game.submit(game.observe(NY).submission(Action::DeclineVisitorSave))
+        .unwrap();
+    game.submit(game.observe(SF).submission(Action::OpenBuyRound))
+        .unwrap();
+    game.submit(
+        game.observe(SF)
+            .submission(Action::ChooseOrder { first: NY }),
+    )
+    .unwrap();
+    for (seat, slot) in [(NY, 3u8), (SF, 2u8)] {
+        let card = game.observe(seat).offers[usize::from(slot - 1)].player.card;
+        game.submit(game.observe(seat).submission(Action::Sign { slot, card }))
+            .unwrap();
+        let Some(Decision::Demote { eligible }) = game.observe(seat).decision else {
+            panic!("demotion pending");
+        };
+        game.submit(game.observe(seat).submission(Action::Demote {
+            card: *eligible.last().unwrap(),
+        }))
+        .unwrap();
+        game.submit(game.observe(seat).submission(Action::Pass))
+            .unwrap();
+    }
+    game.submit(game.observe(SF).submission(Action::StartGame))
+        .unwrap();
+    for seat in [SF, NY] {
+        game.submit(game.observe(seat).submission(Action::KeepSix))
+            .unwrap();
+    }
+    for (sf, ny) in [(2, 51), (13, 46), (9, 56), (10, 54), (15, 67), (64, 60)] {
+        play(&mut game, SF, sf, None);
+        play(&mut game, NY, ny, None);
+        if let Some(Decision::Glove { targets }) = game.observe(NY).decision {
+            game.submit(game.observe(NY).submission(Action::CancelHit {
+                target: targets[0].target,
+            }))
+            .unwrap();
+        }
+    }
+    game.submit(game.observe(SF).submission(Action::DeclineVisitorSave))
+        .unwrap();
+    play(&mut game, SF, 11, None);
+    play(&mut game, NY, 47, None);
+    game.submit(game.observe(NY).submission(Action::RemoveRunners {
+        bases: [false, true, false],
+    }))
+    .unwrap();
+    play(&mut game, SF, 6, None);
+    play(&mut game, NY, 57, None);
+    play(&mut game, SF, 8, None);
+
+    // Take Playback snapshot right before NY commits Pair 3 (which ends 7-7 and recycles both Dugouts).
+    let playback = Playback::new(&game, NY);
+    play(&mut game, NY, 48, None);
+    let bytes = fs::read(&path).unwrap();
+    let view = game.observe(NY);
+    let mut faces = seat_faces(&view);
+    faces.extend(
+        view.rosters
+            .iter()
+            .flat_map(|club| club.in_play.iter().map(|player| player.card.identity)),
+    );
+    let (mut app, _) = test_support::tabletop(game, NY, faces);
+    app.insert_resource(playback)
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_message::<ActionRequest>()
+        .add_systems(Update, (advance, controls::draw, status).chain());
+    app.update();
+
+    assert_eq!(app.world().resource::<Playback>().title(), Some(EXTRA_DRAW));
+    let labels: Vec<_> = app
+        .world()
+        .resource::<Playback>()
+        .sequence
+        .as_ref()
+        .unwrap()
+        .beats
+        .phases()
+        .map(|(beat, _)| beat.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "SF Lineup 0 / Draw one",
+            "SF Dugout to Lineup / 5",
+            "SF Lineup 5",
+            "SF Lineup 4 / Draw one",
+            "SF Lineup 3 / Draw one",
+            "NY Lineup 0 / Draw one",
+            "NY Dugout to Lineup / 5",
+            "NY Lineup 5",
+            "NY Lineup 4 / Draw one",
+            "NY Lineup 3 / Draw one",
+        ]
+    );
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Space);
+    app.update();
+    assert!(app.world().resource::<Playback>().title().is_none());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }

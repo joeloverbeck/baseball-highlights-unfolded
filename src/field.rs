@@ -100,6 +100,16 @@ impl Hit {
             Self::Walk => 1,
         }
     }
+
+    fn reduce(self) -> Option<Self> {
+        match self {
+            Self::Single => None,
+            Self::Double => Some(Self::Single),
+            Self::Triple => Some(Self::Double),
+            Self::HomeRun => Some(Self::Triple),
+            Self::Walk => Some(Self::Walk),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -257,6 +267,36 @@ impl Diamond {
         }
         self.score - before
     }
+
+    fn resolve_stolen_base(&mut self, mut advance: impl FnMut(RunnerAdvance)) -> u16 {
+        let before = self.score;
+        for base in (0..self.bases.len()).rev() {
+            let Some(runner) = self.bases[base] else {
+                continue;
+            };
+            if runner.speed == RunnerSpeed::Slow {
+                continue;
+            }
+            if base == 2 {
+                self.bases[2] = None;
+                self.score += 1;
+                advance(RunnerAdvance {
+                    runner,
+                    from_base: Some(3),
+                    to_base: None,
+                });
+            } else if self.bases[base + 1].is_none() {
+                self.bases[base] = None;
+                self.bases[base + 1] = Some(runner);
+                advance(RunnerAdvance {
+                    runner,
+                    from_base: Some(base + 1),
+                    to_base: Some(base + 2),
+                });
+            }
+        }
+        self.score - before
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -311,6 +351,7 @@ fn is_empty_removal(removed: &[Option<Runner>; 3]) -> bool {
 pub enum ResolutionKind {
     Hit { threat: Threat },
     ImmediateHit { card: Card, hit: Hit, clutch: bool },
+    StolenBase { card: Card },
     RunnersRemoved { by: Seat, effect: RunnerRemoval },
 }
 
@@ -429,13 +470,18 @@ impl Field {
         self.acting
     }
 
-    pub(crate) fn play_card(&mut self, card: Card, events: &mut Vec<Event>) -> Result<(), Refusal> {
+    pub(crate) fn play_card(
+        &mut self,
+        card: Card,
+        first_play: bool,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Refusal> {
         let opposing = self.play.as_ref().map(|play| play.defender);
         self.play = Some(Play {
             defender: card,
             opposing,
         });
-        self.resolve_immediate(card, opposing, events);
+        self.resolve_immediate(card, opposing, first_play, events);
         Ok(())
     }
 
@@ -473,7 +519,7 @@ impl Field {
             defender,
             opposing: Some(opposing),
         });
-        self.resolve_immediate(defender, Some(opposing), events);
+        self.resolve_immediate(defender, Some(opposing), false, events);
     }
 
     fn opposing_threat(&self, threat: &Threat) -> bool {
@@ -481,7 +527,55 @@ impl Field {
             .is_none_or(|cards| threat.target.card == cards[self.acting.opponent().index()])
     }
 
-    fn resolve_immediate(&mut self, card: Card, opposing: Option<Card>, events: &mut Vec<Event>) {
+    fn cancel_opposing_threats(&mut self) -> bool {
+        let before = self.threatened.len();
+        let opposing = self
+            .extra_pair
+            .map(|cards| cards[self.acting.opponent().index()]);
+        self.threatened
+            .retain(|threat| opposing.is_some_and(|card| threat.target.card != card));
+        self.threatened.len() != before
+    }
+
+    fn apply_knuckleball(&mut self, events: &mut Vec<Event>) {
+        let opposing = self
+            .extra_pair
+            .map(|cards| cards[self.acting.opponent().index()]);
+        let mut cancelled = 0u8;
+        let mut reduced = 0u8;
+        self.threatened.retain_mut(|threat| {
+            if opposing.is_some_and(|card| threat.target.card != card) {
+                return true;
+            }
+            match threat.hit.reduce() {
+                Some(next) if next != threat.hit => {
+                    threat.hit = next;
+                    reduced += 1;
+                    true
+                }
+                Some(_) => true,
+                None => {
+                    cancelled += 1;
+                    false
+                }
+            }
+        });
+        if cancelled > 0 || reduced > 0 {
+            events.push(Event::KnuckleballApplied {
+                seat: self.acting,
+                cancelled,
+                reduced,
+            });
+        }
+    }
+
+    fn resolve_immediate(
+        &mut self,
+        card: Card,
+        opposing: Option<Card>,
+        first_play: bool,
+        events: &mut Vec<Event>,
+    ) {
         let player = Player::public(card);
         let opposing = opposing.map(Player::public);
         let batting = self.acting.index();
@@ -508,13 +602,25 @@ impl Field {
                 None
             }
             Immediate::Fastball if opposing.is_some_and(Player::is_natural) => {
-                let before = self.threatened.len();
-                let own_extra = self.extra_pair.map(|cards| cards[self.acting.index()]);
-                self.threatened
-                    .retain(|threat| own_extra == Some(threat.target.card));
-                if self.threatened.len() != before {
+                if self.cancel_opposing_threats() {
                     events.push(Event::FastballCancelled { seat: self.acting });
                 }
+                None
+            }
+            Immediate::Curve if opposing.is_some_and(Player::is_robot) => {
+                if self.cancel_opposing_threats() {
+                    events.push(Event::CurveCancelled { seat: self.acting });
+                }
+                None
+            }
+            Immediate::SpitBall if opposing.is_some_and(Player::is_cyborg) => {
+                if self.cancel_opposing_threats() {
+                    events.push(Event::SpitBallCancelled { seat: self.acting });
+                }
+                None
+            }
+            Immediate::Knuckleball => {
+                self.apply_knuckleball(events);
                 None
             }
             Immediate::Clutch(hit)
@@ -526,6 +632,30 @@ impl Field {
             }
             Immediate::QuickEye(hit) if opposing.is_some_and(Player::is_cyborg) => {
                 Some((hit, false))
+            }
+            Immediate::Leadoff(hit) if first_play => Some((hit, false)),
+            Immediate::StolenBase => {
+                let mut advances = Vec::new();
+                let runs = self.diamonds[batting].resolve_stolen_base(|advance| {
+                    advances.push(advance);
+                });
+                if !advances.is_empty() {
+                    let advanced = advances.len() as u8;
+                    events.push(Event::StolenBase {
+                        seat: self.acting,
+                        card,
+                        advanced,
+                        runs,
+                    });
+                    self.record_resolution(
+                        self.acting,
+                        ResolutionKind::StolenBase { card },
+                        advances,
+                        [None; 3],
+                        runs,
+                    );
+                }
+                None
             }
             Immediate::RemoveRunners(effect) => {
                 if effect
@@ -571,7 +701,7 @@ impl Field {
         events: &mut Vec<Event>,
     ) -> Result<(), Refusal> {
         self.playing_save = true;
-        self.play_card(card, events)
+        self.play_card(card, false, events)
     }
 
     pub(crate) fn visitor_save_card(&self) -> Option<Card> {

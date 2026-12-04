@@ -189,3 +189,55 @@ local/issue-53/left-field-and-hand/play refill
 For a shorter assessment of **Left field and hand**, run its `play` launcher with no argument to start at 13–13. The original `local/issue-53/owner/play` launcher also has `buy` for the 16–14 Scorebook and `demotion` for SF's 14-card decision. Each run uses a fresh scratch file. The owner played into the Buy Round and accepted the recorded native evidence for the remaining walkthrough checkpoints. [Owner acceptance and closeout](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues/53)
 
 To regenerate the starting position in another checkout with the audited collection, run `scripts/native-buy-round --game-one --long-extra-inning recycle --size 1080x720`. Copy `long-extra-recycle/pending.json` from the printed evidence directory to a fresh scratch path. Open the copy twice with the executable from that directory, passing the shared `--save` path and `--seat sf` or `--seat ny`. Pass `--assets` to both seats when using a collection outside the ordinary launch path.
+
+## Issue #249 implementation
+
+[Use bought offensive actions and finish the earned two-game route](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues/249) completes the remaining original Free Agent offensive Immediate Actions (`Leadoff` Single and Double, `Stolen Base`, and `Quick Eye` Triple) and finishes the two-game SF–NY Expert route from an earned short-Lineup Game 1 through Game 2's final Scorebook under [#244](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues/244).
+
+Every described original starter and Free Agent (`ST-001..=060` for SF/NY and `FA-061..=120`) resolves its printed Immediate Action without fallback, and `Immediate::defensive` drops offensive actions (`Leadoff`, `Stolen Base`, `Quick Eye`, `Clutch`) during Visitor Save. `Leadoff` fires only on a club's own first regulation play of a mini-game (including a first-play Pinch Hit) and stays inactive on later plays, Visitor Save, and extra innings. `Stolen Base` advances eligible `Average` and `Fast` runners one base from highest base first while respecting blockers (allowing a lead runner on third to score while a trailing eligible runner stays blocked behind a `Slow` runner on second), emits `Event::StolenBase` and `ResolutionKind::StolenBase`, animates runner movement without a batted-ball route, and narrates the result in Recent plays and the extra-inning Previous pair summary.
+
+The [Game 2 offensive and integrated tests](../../tests/game_two_offense.rs) exercise `Leadoff` Single (`FA-074`) and Double (`FA-116`), `Stolen Base` (`FA-104`, `FA-114`) with a `Slow` blocker between two eligible runners and with unblocked multi-runner Pinch Hit advance, `Quick Eye` Triple (`FA-099`) against audited Cyborgs and non-Cyborgs, Pinch Hit windows for bought `Curve` (`FA-092`), `Spit Ball` (`FA-084`), and `Knuckle Ball` (`FA-085`), and real sealed extra-inning pairs verifying joint reveal, Home-first Immediate Actions, opposing-only threat cancellation/reduction, independent immediate hits (`FA-085` Knuckle Ball vs `FA-099` Quick Eye Triple; `FA-092` Curve vs `ST-058` Quick Eye Single; Home and Visitor `FA-084` Spit Ball vs Cyborg `FA-092`; `FA-104` Stolen Base vs `FA-113` ineligible Leadoff), and exact-replay reopen and `--recover-from` recovery. Card-level evidence is recorded in [the card ledger](../foundation/card-content.csv).
+
+**Automated evidence vs. owner evaluation.** Checked-in display-independent tests run by `scripts/check` cover rules, exact-replay persistence and `--recover-from` recovery (`tests/game_two_defense.rs`, `tests/game_two_offense.rs`), headless tabletop presentation, Scorebook, and shuffle/motion playback (`src/tabletop/field.rs`, `src/tabletop/shuffle.rs`), and two-seat JSON-lines `AgentTable` protocol sessions covering `start-game-two`, Game 2 opening setup, acquired Free Agent play, Visitor Save, sealed extra-inning privacy/reveal, stale-revision refusal, the second final Scorebook, and disk reopen (`src/tabletop/controls/seat_tests.rs`). Equipped-machine native X11 checks (`scripts/native-capture` renders and the outside-checkout `scripts/play-two-seats` launcher check) require Xvfb/X11 and the audited owner-local art collection (`local/issue-43/assets`) and run outside `scripts/check`. The owner's native walkthrough evaluation of physical input, readability, animation feel, and anticipation of consequences remains separate and pending owner inspection.
+
+Consulted constitution revision 2026-11-28.1: PURP-3, WORK-1–3/5, EVID-3–6, REP-2, AGENT-5, OPS-1/4, and FID-1–4.
+
+### Play the earned two-game seed-61 route
+
+With `xdotool` installed and the complete audited collection staged at `local/issue-43/assets`, run this from the checkout or invoke the script by its absolute path from any directory:
+
+```sh
+scripts/play-two-seats --game-one --seed 61
+```
+
+The launcher opens **Baseball Highlights / SF** and **Baseball Highlights / NY** on one fresh shared save and prints the exact `--save` resume command. Keep the terminal open while you play.
+
+1. **Game 1 opening (NY hosts, SF Visitor).** In SF, select **Veteran Natural** (`ST-011`, Clutch double) and choose **Set On Deck**. In NY, choose **Keep six**.
+2. **Game 1 regulation to a 2–2 tie.** Alternate turns, starting with SF:
+
+| Turn | SF plays | NY plays | Notes |
+| --- | --- | --- | --- |
+| 1 | Rookie Natural (Glove, no hits) | Rookie Robot (Slow double) | 0–0 |
+| 2 | Rookie Natural (Single) | Rookie Cyborg (Pick Off) | No SF runners yet (0–0) |
+| 3 | Rookie Cyborg (Pick Off) | Rookie Robot (Average double) | In SF, choose **Keep all runners** |
+| 4 | Rookie Robot (Slow two singles) | Rookie Robot (Slow two singles) | Runs begin scoring |
+| 5 | Rookie Robot (Slow double) | Rookie Natural (Single) | Tied threat race |
+| 6 | Rookie Natural (Single) | Rookie Natural (Glove, no hits) | Regulation ends tied **2–2** |
+
+3. **Short-Lineup Visitor Save and one sealed extra-inning pair.** At **2–2**, in SF choose **Draw from Lineup** for the Visitor Save (cycling one card leaves the score **2–2** and drops SF's Lineup to **4** after dealing the extra hand). In the sealed extra-inning pair, commit **Veteran Robot** (two singles) in SF and **Veteran Natural** (home run) in NY. After joint reveal, **NY wins Game 1 6–4**.
+4. **Cleanup and earned Buy Round.** In SF, send the unused On Deck player to the **Dugout** so SF keeps its 4-card Lineup. In NY, choose **Open Buy Round**, then **SF buys first** (SF earned $12, NY earned $9).
+   - In SF, inspect **Speedo 42** ($6, Stolen Base) in slot 5, choose **Sign**, send the last **In Play** player (**Veteran Robot**) to Minors, and choose **Finish buying**. SF now has **5 in Lineup + 10 in Dugout = 15 active**.
+   - In NY, inspect **Sonic Bat** ($5, Quick Eye triple) in slot 4, choose **Sign**, send the last **In Play** player (**Veteran Natural**) to Minors, and choose **Finish buying**. NY now has **7 in Lineup + 8 in Dugout = 15 active**.
+5. **Start Game 2 and face-down recycle.** Confirm SF hosts Game 2, NY plays first, and NY leads **1–0**. In NY, choose **Start Game 2**. Watch SF draw its 5 Lineup cards (placing **Speedo 42** first in SF's hand) and then shuffle its 10-card Dugout face down to complete the 6-card opening hand (choose **Skip** or press Space at any time to settle the motion). Choose **Keep six** in both windows.
+6. **Game 2 with both acquisitions.** Alternate turns, starting with NY:
+
+| Turn | NY plays | SF plays | Consequence |
+| --- | --- | --- | --- |
+| 1 | Rookie Natural ($2 single) | Veteran Cyborg (Fastball) | Fastball cancels NY's single (**0–0**). |
+| 2 | **Sonic Bat** (Quick Eye triple) | Rookie Natural (Glove, single) | **Sonic Bat's Quick Eye triple** fires against SF's Cyborg, placing Sonic Bat on 3rd; SF's Glove cancels Sonic Bat's single (**0–0**). |
+| 3 | Rookie Robot (two singles) | **Speedo 42** (Stolen Base) | SF's runner takes 1st; **Speedo 42's Stolen Base** advances SF's runner **1st → 2nd**; NY scores Sonic Bat (**NY 1–0 SF**). |
+| 4 | Rookie Natural (Glove) — **Cancel double** | Veteran Robot (home run) | Speedo 42's surviving single **scores SF's runner from 2nd** (enabled by Stolen Base) to tie **1–1**, with Fast Speedo 42 on 1st. |
+| 5 | Veteran Robot (double) | Rookie Cyborg (Pick Off — remove **3rd**) | SF's home run scores Fast Speedo 42 and batter (**SF 3–1 NY**); Pick Off limits NY's double to one run (**SF 3–2 NY**). |
+| 6 | Veteran Natural (Double Play, single) | Rookie Cyborg (Walk) | Walk puts NY on 1st with no run scored (**SF 3–2 NY**). |
+
+7. **Second final Scorebook.** In NY, choose **Decline Save**. Confirm both seats show **Expert / Game 2**, **Game two final**, **San Francisco wins game two** (**SF 3 | NY 2**), **Game 1 final** (**SF 4 | NY 6**, New York won), **Series Wins SF 1 | NY 1**, and Game 2 itemized revenue crediting **Speedo 42 ($1)** for SF and **Sonic Bat ($2)** for NY. To verify same-build return at any step (for example at the Game 2 Visitor Save), close both windows and reopen them with the printed `Resume:` command or `--recover-from`.
