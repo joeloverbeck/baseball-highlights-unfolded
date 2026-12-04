@@ -14,11 +14,14 @@ pub(super) fn recycle_stream(saved: Option<u64>, private_seed: u64) -> SeededRan
 
 impl Position {
     pub(super) fn visitor_save_pending(&self) -> bool {
-        self.phase
-            == (Phase::GameOne {
-                pending: [false; 2],
-            })
-            && self.clubs.iter().all(|club| club.hand.is_empty())
+        matches!(
+            self.phase,
+            Phase::GameOne {
+                pending: [false, false],
+            } | Phase::GameTwo {
+                pending: [false, false],
+            }
+        ) && self.clubs.iter().all(|club| club.hand.is_empty())
             && self
                 .opening
                 .as_ref()
@@ -63,7 +66,7 @@ impl Position {
         if runs[0] == runs[1] {
             self.start_extra_pair(private_seed);
         } else {
-            self.finish_game_one(runs);
+            self.finish_game(runs);
         }
     }
 
@@ -88,19 +91,18 @@ impl Position {
             field.clear_extra_pair();
             self.start_extra_pair(private_seed);
         } else {
-            self.finish_game_one(runs);
+            self.finish_game(runs);
         }
     }
 
-    fn finish_game_one(&mut self, runs: [u16; 2]) {
+    fn finish_game(&mut self, runs: [u16; 2]) {
         debug_assert_ne!(runs[0], runs[1]);
         let winner = SEATS[usize::from(runs[1] > runs[0])];
-        self.winner = Some(winner);
-        self.revenue = SEATS.map(|seat| {
+        let game_events = self.current_game_events();
+        let revenue = SEATS.map(|seat| {
             // The play history includes contributors that have since left In Play.
             let mut seen = std::collections::BTreeSet::new();
-            let contributors: Vec<_> = self
-                .events
+            let contributors: Vec<_> = game_events
                 .iter()
                 .filter_map(|event| match *event {
                     Event::CardPlayed {
@@ -114,8 +116,14 @@ impl Position {
                 .collect();
             Revenue::earned(seat, &contributors)
         });
+        self.winner = Some(winner);
+        self.revenue = revenue;
         self.events.push(Event::GameFinished { winner, runs });
-        self.phase = Phase::GameOneEnded;
+        self.phase = if self.in_game_two() {
+            Phase::GameTwoEnded
+        } else {
+            Phase::GameOneEnded
+        };
     }
 
     pub(super) fn apply_game_one_cleanup(&mut self, choice: ManagerChoice) -> Result<(), Refusal> {
@@ -222,6 +230,10 @@ impl Position {
     }
 
     pub(super) fn start_game_two(&mut self, home: Seat, private_seed: u64) {
+        self.first_buyer = None;
+        self.buyer = None;
+        self.winner = None;
+        self.revenue = SEATS.map(|seat| Revenue::earned(seat, &[]));
         self.events.push(Event::GameStarted { home });
         let mut random = recycle_stream(self.recycle_random, private_seed);
         let before = random.state();

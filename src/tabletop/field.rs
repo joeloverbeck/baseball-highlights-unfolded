@@ -990,6 +990,14 @@ fn ballpark(root: &mut ChildSpawnerCommands, layout: Layout) {
         });
 }
 
+fn game_number_word(game: u8) -> String {
+    match game {
+        1 => "one".into(),
+        2 => "two".into(),
+        _ => game.to_string(),
+    }
+}
+
 pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
     if view.extra_commitments.is_some() {
         return if view.decision.is_some() {
@@ -1026,7 +1034,10 @@ pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
                 "Visitor Save".into()
             }
             GameOneEnd::VisitorSave => "Waiting for the Visitor Save".into(),
-            GameOneEnd::Decided { .. } => "Game one final".into(),
+            GameOneEnd::Decided { .. } => {
+                let game = view.standing.map_or(1, |standing| standing.game);
+                format!("Game {} final", game_number_word(game))
+            }
         }
     } else if view.acting_manager.is_none() {
         match view.standing {
@@ -1063,7 +1074,7 @@ fn final_scorebook(
     prints: &Prints,
 ) {
     let s = layout.scale;
-    let standings = view.standing.expect("game one has a series standing");
+    let standings = view.standing.expect("completed game has a series standing");
     for (index, seat) in [Seat::SanFrancisco, Seat::NewYork].into_iter().enumerate() {
         let score = game.diamonds[index].score;
         let wins = standings.wins[index];
@@ -1093,7 +1104,11 @@ fn final_scorebook(
             );
         });
     }
-    let outcome = format!("{} wins game one.", club_name(winner));
+    let outcome = format!(
+        "{} wins game {}.",
+        club_name(winner),
+        game_number_word(standings.game)
+    );
     root.spawn((layout.place(1130., 535., 744., 45.), Pickable::IGNORE))
         .with_children(|row| text(row, outcome, 24. * s, CREAM));
 
@@ -1144,16 +1159,16 @@ fn final_scorebook(
             1.4 * s,
         ),
         _ => {
-            let waiting = view
-                .acting_manager
-                .expect("another manager can finish cleanup");
-            let label = if waiting == winner && view.rosters[index(waiting)].on_deck_count == 0 {
-                format!("Waiting for {} to open the Buy Round", club_name(waiting))
-            } else {
-                format!("Waiting for {} to place On Deck", club_name(waiting))
-            };
-            root.spawn((layout.place(1130., 892., 744., 64.), Pickable::IGNORE))
-                .with_children(|row| text(row, label, 22. * s, FIELD_LABEL));
+            if let Some(waiting) = view.acting_manager {
+                let label = if waiting == winner && view.rosters[index(waiting)].on_deck_count == 0
+                {
+                    format!("Waiting for {} to open the Buy Round", club_name(waiting))
+                } else {
+                    format!("Waiting for {} to place On Deck", club_name(waiting))
+                };
+                root.spawn((layout.place(1130., 892., 744., 64.), Pickable::IGNORE))
+                    .with_children(|row| text(row, label, 22. * s, FIELD_LABEL));
+            }
         }
     }
 }
@@ -2162,5 +2177,155 @@ mod threat_copy_tests {
                 || t == "No threats at reveal"),
             "Joint reveal faces must not repeat live threat captions once shelves show them: {reveal_texts:?}"
         );
+    }
+
+    #[test]
+    fn game_two_final_scorebook_renders_game_two_labels_without_cleanup_controls_while_preserving_game_one()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("seed-53-scorebooks.json");
+        let mut game = Game::open_game_one(&path, Some(53)).unwrap();
+        let held = |game: &Game, seat: Seat, serial: u8| -> Card {
+            game.observe(seat).rosters[index(seat)]
+                .hand
+                .as_ref()
+                .unwrap()
+                .iter()
+                .copied()
+                .find(|c| c.identity.serial() == serial)
+                .unwrap()
+        };
+        let submit = |game: &mut Game, seat: Seat, action: Action| {
+            game.submit(game.observe(seat).submission(action)).unwrap();
+        };
+        let play = |game: &mut Game, seat: Seat, serial: u8| {
+            let card = held(game, seat, serial);
+            submit(game, seat, Action::PlayCard { card });
+            let view = game.observe(seat);
+            match &view.decision {
+                Some(Decision::Glove { targets }) => submit(
+                    game,
+                    seat,
+                    Action::CancelHit {
+                        target: targets[0].target,
+                    },
+                ),
+                Some(Decision::RemoveRunners { .. }) => {
+                    submit(game, seat, Action::RemoveRunners { bases: [false; 3] })
+                }
+                _ => {}
+            }
+        };
+
+        // Finish Game 1 on Seed 53 (SF 4-3 NY).
+        submit(&mut game, Seat::SanFrancisco, Action::KeepSix);
+        submit(&mut game, Seat::NewYork, Action::KeepSix);
+        for (ny, sf) in [(59, 1), (53, 4), (49, 3), (52, 12), (58, 5), (55, 14)] {
+            play(&mut game, Seat::NewYork, ny);
+            play(&mut game, Seat::SanFrancisco, sf);
+        }
+        submit(&mut game, Seat::NewYork, Action::DeclineVisitorSave);
+
+        // Game 1 final Scorebook preserves its existing labels and Open Buy Round button.
+        let g1_texts = board_texts(
+            Game::open_game_one(&path, None).unwrap(),
+            Seat::SanFrancisco,
+        );
+        assert!(g1_texts.iter().any(|t| t == "Expert / Game 1"));
+        assert!(g1_texts.iter().any(|t| t == "Game one final"));
+        assert!(g1_texts.iter().any(|t| t == "San Francisco wins game one."));
+        assert!(g1_texts.iter().any(|t| t == "Open Buy Round"));
+
+        // Finish Buy Round (NY signs FA-114 then FA-065 Frankie Foxx) and start Game 2.
+        submit(&mut game, Seat::SanFrancisco, Action::OpenBuyRound);
+        submit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::ChooseOrder {
+                first: Seat::NewYork,
+            },
+        );
+        for _ in 0..2 {
+            let card = game.observe(Seat::NewYork).offers[4].player.card;
+            submit(&mut game, Seat::NewYork, Action::Sign { slot: 5, card });
+            let Some(Decision::Demote { eligible }) = game.observe(Seat::NewYork).decision else {
+                panic!("demotion pending");
+            };
+            submit(
+                &mut game,
+                Seat::NewYork,
+                Action::Demote {
+                    card: *eligible.last().unwrap(),
+                },
+            );
+        }
+        submit(&mut game, Seat::NewYork, Action::Pass);
+        submit(&mut game, Seat::SanFrancisco, Action::Pass);
+        submit(&mut game, Seat::SanFrancisco, Action::StartGame);
+
+        // Play Game 2 regulation through NY's 4-1 win (1-1 split).
+        submit(&mut game, Seat::SanFrancisco, Action::KeepSix);
+        let mini_motor = held(&game, Seat::NewYork, 114);
+        submit(
+            &mut game,
+            Seat::NewYork,
+            Action::SetOnDeck { card: mini_motor },
+        );
+        play(&mut game, Seat::SanFrancisco, 15);
+        play(&mut game, Seat::NewYork, 65);
+        play(&mut game, Seat::SanFrancisco, 10);
+        play(&mut game, Seat::NewYork, 46);
+        let pick = held(&game, Seat::SanFrancisco, 2);
+        submit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::PlayCard { card: pick },
+        );
+        submit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::RemoveRunners {
+                bases: [false, true, false],
+            },
+        );
+        let dp = held(&game, Seat::NewYork, 56);
+        submit(&mut game, Seat::NewYork, Action::PlayCard { card: dp });
+        submit(
+            &mut game,
+            Seat::NewYork,
+            Action::RemoveRunners {
+                bases: [true, true, false],
+            },
+        );
+        play(&mut game, Seat::SanFrancisco, 8);
+        play(&mut game, Seat::NewYork, 54);
+        play(&mut game, Seat::SanFrancisco, 9);
+        let ph = held(&game, Seat::NewYork, 51);
+        submit(
+            &mut game,
+            Seat::NewYork,
+            Action::PinchHit {
+                card: ph,
+                source: PinchHitSource::Lineup,
+            },
+        );
+        play(&mut game, Seat::SanFrancisco, 13);
+        play(&mut game, Seat::NewYork, 60);
+        submit(&mut game, Seat::SanFrancisco, Action::DeclineVisitorSave);
+
+        // Both seats render the Game 2 final Scorebook without panicking or showing Game 1 labels/cleanup.
+        for seat in [Seat::SanFrancisco, Seat::NewYork] {
+            let g2_texts = board_texts(Game::open_game_one(&path, None).unwrap(), seat);
+            assert!(g2_texts.iter().any(|t| t == "Expert / Game 2"));
+            assert!(g2_texts.iter().any(|t| t == "Game two final"));
+            assert!(g2_texts.iter().any(|t| t == "New York wins game two."));
+            assert!(g2_texts.iter().any(|t| t == "SF  1     NY  1"));
+            assert!(g2_texts.iter().any(|t| t == "In Play revenue"));
+            assert!(g2_texts.iter().any(|t| t.contains("NY earned less")));
+            assert!(!g2_texts.iter().any(|t| t == "Game one final"));
+            assert!(!g2_texts.iter().any(|t| t.contains("game one")));
+            assert!(!g2_texts.iter().any(|t| t == "Open Buy Round"));
+            assert!(!g2_texts.iter().any(|t| t.contains("Waiting for")));
+        }
     }
 }
