@@ -80,6 +80,11 @@ impl PresentationRng {
                 mix(u64::from(clutch));
                 mix(hit_discriminant(hit));
             }
+            ResolutionKind::StolenBase { card } => {
+                mix(4);
+                mix(u64::from(card.identity.serial()));
+                mix(u64::from(card.instance));
+            }
             ResolutionKind::RunnersRemoved { .. } => {
                 mix(3);
             }
@@ -149,7 +154,7 @@ impl RouteContext<'_> {
         match self.resolution.kind {
             ResolutionKind::Hit { threat } => Some(threat.hit),
             ResolutionKind::ImmediateHit { hit, .. } => Some(hit),
-            ResolutionKind::RunnersRemoved { .. } => None,
+            ResolutionKind::StolenBase { .. } | ResolutionKind::RunnersRemoved { .. } => None,
         }
     }
 

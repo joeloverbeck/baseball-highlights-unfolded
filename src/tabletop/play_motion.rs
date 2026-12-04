@@ -442,6 +442,10 @@ impl BoxBeat {
                 let name = Player::describe(card).map_or("Batter", |p| p.name);
                 format!("{name} - {}", hit.label())
             }
+            ResolutionKind::StolenBase { card } => {
+                let name = Player::describe(card).map_or("Runner", |p| p.name);
+                format!("{name} - Stolen Base")
+            }
             ResolutionKind::RunnersRemoved { effect, .. } => effect.label().to_string(),
         }
     }
@@ -623,6 +627,36 @@ pub(super) fn plan_beats_with_previous(
                     stationary,
                     removals,
                     duration: REMOVAL_SECS,
+                    trailing_hold: 0.0,
+                }
+            }
+            ResolutionKind::StolenBase { .. } => {
+                if resolution.advances.is_empty() {
+                    current = after;
+                    continue;
+                }
+                let lead_in = 0.0;
+                let runners = solve_runner_timing(&resolution.advances, lead_in);
+                let duration = runners
+                    .iter()
+                    .map(|track| track.finish_time)
+                    .fold(0.0, f32::max);
+                let stationary = collect_stationary(
+                    &current,
+                    &after,
+                    resolution.seat,
+                    &resolution.advances,
+                    &[None; 3],
+                );
+                BoxBeat {
+                    resolution: resolution.clone(),
+                    before_diamonds: current,
+                    lead_in,
+                    route: None,
+                    runners,
+                    stationary,
+                    removals: Vec::new(),
+                    duration,
                     trailing_hold: 0.0,
                 }
             }
@@ -4265,5 +4299,58 @@ mod tests {
             beat.runners[0].finish_time < beat.runners[1].finish_time,
             "Lead scorer must clear home strictly before trailing scorer"
         );
+    }
+
+    #[test]
+    fn stolen_base_beat_animates_scoring_runner_without_hit_route_and_keeps_blocked_runners_stationary()
+     {
+        let first_avg = make_runner("ST-004", 1, RunnerSpeed::Average);
+        let second_slow = make_runner("ST-007", 2, RunnerSpeed::Slow);
+        let third_avg = make_runner("ST-003", 3, RunnerSpeed::Average);
+        let speedo = Card {
+            identity: "FA-104".parse().unwrap(),
+            instance: 4,
+        };
+        let mut before = [Diamond::default(); 2];
+        before[0].bases = [Some(first_avg), Some(second_slow), Some(third_avg)];
+        let mut after = [Diamond::default(); 2];
+        after[0].score = 1;
+        after[0].bases = [Some(first_avg), Some(second_slow), None];
+
+        let resolution = PlayResolution {
+            occurrence: 1,
+            seat: Seat::SanFrancisco,
+            kind: ResolutionKind::StolenBase { card: speedo },
+            advances: vec![RunnerAdvance {
+                runner: third_avg,
+                from_base: Some(3),
+                to_base: None,
+            }],
+            removed: [None; 3],
+            runs: 1,
+            diamonds: after,
+        };
+
+        let beats = plan_beats(2, before, &[resolution]);
+        assert_eq!(beats.len(), 1);
+        let beat = &beats[0];
+        assert_eq!(beat.label(), "Speedo 42 - Stolen Base");
+        assert!(
+            beat.route.is_none(),
+            "Stolen Base must not spawn a batted-ball hit route"
+        );
+        assert_eq!(beat.lead_in, 0.0);
+        assert_eq!(beat.runners.len(), 1);
+        assert_eq!(beat.runners[0].start_station, 3);
+        assert_eq!(beat.runners[0].end_station, 4);
+        assert!(beat.duration > 0.0);
+        assert_eq!(
+            beat.stationary.len(),
+            2,
+            "Slow blocker on 2nd and blocked runner on 1st must remain stationary"
+        );
+        // At t = 0 the scoring runner is visible at 3rd; after finish_time it vanishes cleanly at home.
+        assert!(beat.sample_runner(0, 0.0).visible);
+        assert!(!beat.sample_runner(0, beat.duration + 0.01).visible);
     }
 }

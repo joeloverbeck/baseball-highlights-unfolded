@@ -122,11 +122,13 @@ const FASTBALL: &str = "Fastball (cancel a Natural's hits)";
 const CLUTCH_DOUBLE: &str = "Clutch (double with a runner on second or third)";
 const CLUTCH_SINGLE: &str = "Clutch (single with a runner on second or third)";
 const QUICK_EYE: &str = "Quick Eye (single against a Cyborg)";
+const QUICK_EYE_TRIPLE: &str = "Quick Eye (triple against a Cyborg)";
 const QUICK_EYE_HOME_RUN: &str = "Quick Eye (home run against a Cyborg)";
 const CURVE: &str = "Curve (cancel a Robot's hits)";
 const SPIT_BALL: &str = "Spit Ball (cancel a Cyborg's hits)";
 const KNUCKLE_BALL: &str = "Knuckle Ball (reduce all hits by one base)";
 const LEADOFF_SINGLE: &str = "Leadoff (single on your first play)";
+const LEADOFF_DOUBLE: &str = "Leadoff (double on your first play)";
 const STOLEN_BASE: &str = "Stolen Base (advance all average and fast runners one base)";
 
 pub(crate) enum Immediate {
@@ -138,6 +140,8 @@ pub(crate) enum Immediate {
     Knuckleball,
     Clutch(crate::Hit),
     QuickEye(crate::Hit),
+    Leadoff(crate::Hit),
+    StolenBase,
     RemoveRunners(crate::RunnerRemoval),
     None,
 }
@@ -152,7 +156,11 @@ impl Immediate {
             | Self::SpitBall
             | Self::Knuckleball
             | Self::RemoveRunners(_) => self,
-            Self::Clutch(_) | Self::QuickEye(_) | Self::None => Self::None,
+            Self::Clutch(_)
+            | Self::QuickEye(_)
+            | Self::Leadoff(_)
+            | Self::StolenBase
+            | Self::None => Self::None,
         }
     }
 }
@@ -222,12 +230,7 @@ impl Player {
             96 => ("Wiffle", 0, "", THREE_SINGLES),
             97 => ("Model T", 0, "", &["Single", "Double", "Double"][..]),
             98 | 101 => ("Bat 90", 1, QUICK_EYE, HOME_RUN),
-            99 => (
-                "Sonic Bat",
-                2,
-                "Quick Eye (triple against a Cyborg)",
-                SINGLE,
-            ),
+            99 => ("Sonic Bat", 2, QUICK_EYE_TRIPLE, SINGLE),
             100 => ("Big Mo", 0, QUICK_EYE_HOME_RUN, SINGLES),
             102 => ("Kong 35", 1, CLUTCH_SINGLE, HOME_RUN),
             103 => ("Sprint 36", 1, STOLEN_BASE, SINGLE_DOUBLE),
@@ -243,7 +246,7 @@ impl Player {
             113 => ("Boomer 3", 0, LEADOFF_SINGLE, SINGLES),
             114 => ("Mini Motor CX", 0, STOLEN_BASE, SINGLES),
             115 => ("Mini Motor FX", 0, STOLEN_BASE, SINGLES),
-            116 => ("Cy Pie", 2, "Leadoff (double on your first play)", SINGLE),
+            116 => ("Cy Pie", 2, LEADOFF_DOUBLE, SINGLE),
             117 => ("Max Verlander", 2, CURVE, &["Triple", "Double"][..]),
             118 => (
                 "Catfish Carlton",
@@ -295,7 +298,11 @@ impl Player {
             CLUTCH_DOUBLE => Immediate::Clutch(crate::Hit::Double),
             CLUTCH_SINGLE => Immediate::Clutch(crate::Hit::Single),
             QUICK_EYE => Immediate::QuickEye(crate::Hit::Single),
+            QUICK_EYE_TRIPLE => Immediate::QuickEye(crate::Hit::Triple),
             QUICK_EYE_HOME_RUN => Immediate::QuickEye(crate::Hit::HomeRun),
+            LEADOFF_SINGLE => Immediate::Leadoff(crate::Hit::Single),
+            LEADOFF_DOUBLE => Immediate::Leadoff(crate::Hit::Double),
+            STOLEN_BASE => Immediate::StolenBase,
             PICK_OFF => Immediate::RemoveRunners(crate::RunnerRemoval::PickOff { count: 1 }),
             DOUBLE_PLAY => Immediate::RemoveRunners(crate::RunnerRemoval::DoublePlay),
             "" => Immediate::None,
@@ -327,5 +334,75 @@ impl Player {
             117 => 11,
             _ => unreachable!("only Free Agents have a signing cost"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_described_card_has_a_known_immediate_and_drops_offensive_actions_on_save() {
+        let mut described = 0usize;
+        for serial in 1u8..=120 {
+            let card = Card {
+                identity: CardId::original(serial),
+                instance: serial,
+            };
+            let Some(player) = Player::describe(card) else {
+                continue;
+            };
+            described += 1;
+            let immediate = player.immediate();
+            match serial {
+                74 | 79 | 113 => assert!(
+                    matches!(immediate, Immediate::Leadoff(crate::Hit::Single)),
+                    "FA-{serial:03} must be Leadoff Single"
+                ),
+                116 => assert!(
+                    matches!(immediate, Immediate::Leadoff(crate::Hit::Double)),
+                    "FA-116 must be Leadoff Double"
+                ),
+                103 | 104 | 106 | 114 | 115 => assert!(
+                    matches!(immediate, Immediate::StolenBase),
+                    "FA-{serial:03} must be Stolen Base"
+                ),
+                99 => assert!(
+                    matches!(immediate, Immediate::QuickEye(crate::Hit::Triple)),
+                    "FA-099 must be Quick Eye Triple"
+                ),
+                _ => {}
+            }
+            if matches!(
+                serial,
+                11 | 58
+                    | 64
+                    | 71
+                    | 74
+                    | 79
+                    | 80
+                    | 98
+                    | 99
+                    | 100
+                    | 101
+                    | 102
+                    | 103
+                    | 104
+                    | 106
+                    | 109
+                    | 113
+                    | 114
+                    | 115
+                    | 116
+                    | 119
+                    | 120
+            ) {
+                assert!(
+                    matches!(immediate.defensive(), Immediate::None),
+                    "offensive card {serial} must drop to Immediate::None on Visitor Save"
+                );
+            }
+        }
+        assert_eq!(described, 90, "30 SF/NY starters + 60 original Free Agents");
     }
 }
