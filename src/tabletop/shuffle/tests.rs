@@ -629,3 +629,126 @@ fn on_deck_replacement_plays_recycle_only_when_sixth_card_emptied_the_lineup() {
     app.update();
     assert!(app.world().resource::<Playback>().title().is_none());
 }
+
+#[test]
+fn game_two_extra_inning_refill_plays_extra_draw_recycle_and_skips_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("seed-53-g2-extra-shuffle.json");
+    let mut game = Game::open_game_one(&path, Some(53)).unwrap();
+    for seat in [SF, NY] {
+        game.submit(game.observe(seat).submission(Action::KeepSix))
+            .unwrap();
+    }
+    for (ny, sf) in [(59, 1), (53, 4), (49, 3), (52, 12), (58, 5), (55, 14)] {
+        for (seat, serial) in [(NY, ny), (SF, sf)] {
+            play(&mut game, seat, serial, None);
+            if let Some(Decision::Glove { targets }) = game.observe(seat).decision {
+                game.submit(game.observe(seat).submission(Action::CancelHit {
+                    target: targets[0].target,
+                }))
+                .unwrap();
+            }
+        }
+    }
+    game.submit(game.observe(NY).submission(Action::DeclineVisitorSave))
+        .unwrap();
+    game.submit(game.observe(SF).submission(Action::OpenBuyRound))
+        .unwrap();
+    game.submit(
+        game.observe(SF)
+            .submission(Action::ChooseOrder { first: NY }),
+    )
+    .unwrap();
+    for (seat, slot) in [(NY, 3u8), (SF, 2u8)] {
+        let card = game.observe(seat).offers[usize::from(slot - 1)].player.card;
+        game.submit(game.observe(seat).submission(Action::Sign { slot, card }))
+            .unwrap();
+        let Some(Decision::Demote { eligible }) = game.observe(seat).decision else {
+            panic!("demotion pending");
+        };
+        game.submit(game.observe(seat).submission(Action::Demote {
+            card: *eligible.last().unwrap(),
+        }))
+        .unwrap();
+        game.submit(game.observe(seat).submission(Action::Pass))
+            .unwrap();
+    }
+    game.submit(game.observe(SF).submission(Action::StartGame))
+        .unwrap();
+    for seat in [SF, NY] {
+        game.submit(game.observe(seat).submission(Action::KeepSix))
+            .unwrap();
+    }
+    for (sf, ny) in [(2, 51), (13, 46), (9, 56), (10, 54), (15, 67), (64, 60)] {
+        play(&mut game, SF, sf, None);
+        play(&mut game, NY, ny, None);
+        if let Some(Decision::Glove { targets }) = game.observe(NY).decision {
+            game.submit(game.observe(NY).submission(Action::CancelHit {
+                target: targets[0].target,
+            }))
+            .unwrap();
+        }
+    }
+    game.submit(game.observe(SF).submission(Action::DeclineVisitorSave))
+        .unwrap();
+    play(&mut game, SF, 11, None);
+    play(&mut game, NY, 47, None);
+    game.submit(game.observe(NY).submission(Action::RemoveRunners {
+        bases: [false, true, false],
+    }))
+    .unwrap();
+    play(&mut game, SF, 6, None);
+    play(&mut game, NY, 57, None);
+    play(&mut game, SF, 8, None);
+
+    // Take Playback snapshot right before NY commits Pair 3 (which ends 7-7 and recycles both Dugouts).
+    let playback = Playback::new(&game, NY);
+    play(&mut game, NY, 48, None);
+    let bytes = fs::read(&path).unwrap();
+    let view = game.observe(NY);
+    let mut faces = seat_faces(&view);
+    faces.extend(
+        view.rosters
+            .iter()
+            .flat_map(|club| club.in_play.iter().map(|player| player.card.identity)),
+    );
+    let (mut app, _) = test_support::tabletop(game, NY, faces);
+    app.insert_resource(playback)
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_message::<ActionRequest>()
+        .add_systems(Update, (advance, controls::draw, status).chain());
+    app.update();
+
+    assert_eq!(app.world().resource::<Playback>().title(), Some(EXTRA_DRAW));
+    let labels: Vec<_> = app
+        .world()
+        .resource::<Playback>()
+        .sequence
+        .as_ref()
+        .unwrap()
+        .beats
+        .phases()
+        .map(|(beat, _)| beat.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "SF Lineup 0 / Draw one",
+            "SF Dugout to Lineup / 5",
+            "SF Lineup 5",
+            "SF Lineup 4 / Draw one",
+            "SF Lineup 3 / Draw one",
+            "NY Lineup 0 / Draw one",
+            "NY Dugout to Lineup / 5",
+            "NY Lineup 5",
+            "NY Lineup 4 / Draw one",
+            "NY Lineup 3 / Draw one",
+        ]
+    );
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Space);
+    app.update();
+    assert!(app.world().resource::<Playback>().title().is_none());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}

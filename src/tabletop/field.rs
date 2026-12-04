@@ -2407,4 +2407,144 @@ mod threat_copy_tests {
             None
         );
     }
+
+    #[test]
+    fn game_two_extra_inning_desk_sealed_waiting_and_final_scorebook_render_game_two_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("seed-53-g2-extra-ui.json");
+        let mut game = Game::open_game_one(&path, Some(53)).unwrap();
+        let held = |game: &Game, seat: Seat, serial: u8| -> Card {
+            game.observe(seat).rosters[index(seat)]
+                .hand
+                .as_ref()
+                .unwrap()
+                .iter()
+                .copied()
+                .find(|c| c.identity.serial() == serial)
+                .unwrap()
+        };
+        let submit = |game: &mut Game, seat: Seat, action: Action| {
+            game.submit(game.observe(seat).submission(action)).unwrap();
+        };
+        let play = |game: &mut Game, seat: Seat, serial: u8| {
+            let card = held(game, seat, serial);
+            submit(game, seat, Action::PlayCard { card });
+            let view = game.observe(seat);
+            if let Some(Decision::Glove { targets }) = &view.decision {
+                submit(
+                    game,
+                    seat,
+                    Action::CancelHit {
+                        target: targets[0].target,
+                    },
+                );
+            }
+        };
+
+        // Finish Game 1 on Seed 53 (SF 4-3 NY).
+        submit(&mut game, Seat::SanFrancisco, Action::KeepSix);
+        submit(&mut game, Seat::NewYork, Action::KeepSix);
+        for (ny, sf) in [(59, 1), (53, 4), (49, 3), (52, 12), (58, 5), (55, 14)] {
+            play(&mut game, Seat::NewYork, ny);
+            play(&mut game, Seat::SanFrancisco, sf);
+        }
+        submit(&mut game, Seat::NewYork, Action::DeclineVisitorSave);
+        submit(&mut game, Seat::SanFrancisco, Action::OpenBuyRound);
+        submit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::ChooseOrder {
+                first: Seat::NewYork,
+            },
+        );
+        for (seat, slot) in [(Seat::NewYork, 3u8), (Seat::SanFrancisco, 2u8)] {
+            let card = game.observe(seat).offers[usize::from(slot - 1)].player.card;
+            submit(&mut game, seat, Action::Sign { slot, card });
+            let Some(Decision::Demote { eligible }) = game.observe(seat).decision else {
+                panic!("demotion pending");
+            };
+            submit(
+                &mut game,
+                seat,
+                Action::Demote {
+                    card: *eligible.last().unwrap(),
+                },
+            );
+            submit(&mut game, seat, Action::Pass);
+        }
+        submit(&mut game, Seat::SanFrancisco, Action::StartGame);
+
+        // Play Game 2 regulation to a 6-6 tie.
+        submit(&mut game, Seat::SanFrancisco, Action::KeepSix);
+        submit(&mut game, Seat::NewYork, Action::KeepSix);
+        for (sf, ny) in [(2, 51), (13, 46), (9, 56), (10, 54), (15, 67), (64, 60)] {
+            play(&mut game, Seat::SanFrancisco, sf);
+            play(&mut game, Seat::NewYork, ny);
+        }
+        submit(&mut game, Seat::SanFrancisco, Action::DeclineVisitorSave);
+
+        // Seal SF's extra-inning choice; verify waiting vs choosing desks both show Expert / Game 2.
+        let sf_clutch = held(&game, Seat::SanFrancisco, 11);
+        submit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::PlayCard { card: sf_clutch },
+        );
+        let sf_waiting = board_texts(
+            Game::open_game_one(&path, None).unwrap(),
+            Seat::SanFrancisco,
+        );
+        assert!(sf_waiting.iter().any(|t| t == "Expert / Game 2"));
+        assert!(sf_waiting.iter().any(|t| t == "Waiting for New York"));
+        assert!(
+            sf_waiting
+                .iter()
+                .any(|t| t == "San Francisco / Committed face down")
+        );
+        assert!(sf_waiting.iter().any(|t| t == "New York / Choosing"));
+
+        let ny_choosing = board_texts(Game::open_game_one(&path, None).unwrap(), Seat::NewYork);
+        assert!(ny_choosing.iter().any(|t| t == "Expert / Game 2"));
+        assert!(
+            ny_choosing
+                .iter()
+                .any(|t| t == "Commit an extra-inning card")
+        );
+        assert!(
+            ny_choosing
+                .iter()
+                .any(|t| t == "Your opponent has committed. The cards reveal together.")
+        );
+
+        // Finish extra innings (NY wins 8-7 -> 1-1 split) and check second final Scorebook.
+        let ny_pick = held(&game, Seat::NewYork, 47);
+        submit(&mut game, Seat::NewYork, Action::PlayCard { card: ny_pick });
+        submit(
+            &mut game,
+            Seat::NewYork,
+            Action::RemoveRunners {
+                bases: [false, true, false],
+            },
+        );
+        for (sf, ny) in [(6, 57), (8, 48), (12, 53)] {
+            let sf_card = held(&game, Seat::SanFrancisco, sf);
+            let ny_card = held(&game, Seat::NewYork, ny);
+            submit(
+                &mut game,
+                Seat::SanFrancisco,
+                Action::PlayCard { card: sf_card },
+            );
+            submit(&mut game, Seat::NewYork, Action::PlayCard { card: ny_card });
+        }
+        for seat in [Seat::SanFrancisco, Seat::NewYork] {
+            let final_texts = board_texts(Game::open_game_one(&path, None).unwrap(), seat);
+            assert!(final_texts.iter().any(|t| t == "Expert / Game 2"));
+            assert!(final_texts.iter().any(|t| t == "Game two final"));
+            assert!(final_texts.iter().any(|t| t == "New York wins game two."));
+            assert!(final_texts.iter().any(|t| t == "SF  1     NY  1"));
+            assert!(final_texts.iter().any(|t| t == "In Play revenue"));
+            assert!(!final_texts.iter().any(|t| t == "Game one final"));
+            assert!(!final_texts.iter().any(|t| t == "Open Buy Round"));
+        }
+    }
 }

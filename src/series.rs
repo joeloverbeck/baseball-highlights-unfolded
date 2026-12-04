@@ -1249,7 +1249,7 @@ struct SeriesFormat;
 
 impl save::Format for SeriesFormat {
     type Payload = SavedSeries;
-    const LIMIT: u64 = 64 * 1024;
+    const LIMIT: u64 = 256 * 1024;
 
     fn identity(&self, _: &SavedSeries) -> save::Identity {
         [

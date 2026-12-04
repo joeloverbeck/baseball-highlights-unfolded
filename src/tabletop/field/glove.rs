@@ -400,13 +400,24 @@ fn render_checkmark_rgba() -> (u32, u32, Vec<u8>) {
     (width, height, data)
 }
 
+fn current_game_events(events: &[Event]) -> &[Event] {
+    let start = events
+        .iter()
+        .rposition(|event| matches!(event, Event::GameStarted { .. }))
+        .map_or(0, |index| index + 1);
+    &events[start..]
+}
+
 fn revealed_pair(view: &Observation, game: &FieldView) -> Option<[Card; 2]> {
     game.extra_pair.or_else(|| {
         view.extra_commitments?;
-        view.events.iter().rev().find_map(|event| match *event {
-            Event::ExtraPairRevealed { cards } => Some(cards),
-            _ => None,
-        })
+        current_game_events(&view.events)
+            .iter()
+            .rev()
+            .find_map(|event| match *event {
+                Event::ExtraPairRevealed { cards } => Some(cards),
+                _ => None,
+            })
     })
 }
 
@@ -485,6 +496,7 @@ fn face_key(
 }
 
 fn previous_result(events: &[Event], card: Card) -> String {
+    let events = current_game_events(events);
     let Some(reveal) = events
         .iter()
         .rposition(|event| matches!(event, Event::ExtraPairRevealed { .. }))
@@ -1963,5 +1975,228 @@ mod tests {
                 .any(|t| t.contains("2B Average") || t.contains("1B ") || t.contains("3B ")),
             "Passive compact base/speed summary must be removed from draw_previous_pair, found: {compact_texts:?}"
         );
+    }
+
+    #[test]
+    fn game_two_first_extra_inning_ignores_game_one_extra_pair() {
+        use baseball_highlights_unfolded::{PinchHitSource, ResponseSource};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("seed-61-g2-first-extra.json");
+        let mut game = Game::open_game_one(&path, Some(61)).unwrap();
+        let held = |game: &Game, seat: Seat, serial: u8| -> Card {
+            game.observe(seat).rosters[index(seat)]
+                .hand
+                .as_ref()
+                .unwrap()
+                .iter()
+                .copied()
+                .find(|c| c.identity.serial() == serial)
+                .unwrap()
+        };
+        let submit = |game: &mut Game, seat: Seat, action: Action| {
+            game.submit(game.observe(seat).submission(action)).unwrap();
+        };
+        let play = |game: &mut Game, seat: Seat, serial: u8| {
+            let card = held(game, seat, serial);
+            submit(game, seat, Action::PlayCard { card });
+            let view = game.observe(seat);
+            match &view.decision {
+                Some(Decision::Glove { targets }) => submit(
+                    game,
+                    seat,
+                    Action::CancelHit {
+                        target: targets[0].target,
+                    },
+                ),
+                Some(Decision::RemoveRunners { .. }) => {
+                    submit(game, seat, Action::RemoveRunners { bases: [false; 3] })
+                }
+                _ => {}
+            }
+        };
+        let extra_play =
+            |game: &mut Game, seat: Seat, serial: u8, source: Option<PinchHitSource>| {
+                let card = held(game, seat, serial);
+                let action = match source {
+                    None => Action::PlayCard { card },
+                    Some(source) => Action::PinchHit { card, source },
+                };
+                submit(game, seat, action);
+            };
+
+        // Finish Game 1 on Seed 61 in extra innings (16-14 SF), leaving Event::ExtraPairRevealed in Game 1.
+        let sf_od = held(&game, Seat::SanFrancisco, 11);
+        submit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::SetOnDeck { card: sf_od },
+        );
+        submit(&mut game, Seat::NewYork, Action::KeepSix);
+        for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 50)] {
+            play(&mut game, Seat::SanFrancisco, sf);
+            play(&mut game, Seat::NewYork, ny);
+        }
+        submit(&mut game, Seat::SanFrancisco, Action::DeclineVisitorSave);
+        extra_play(&mut game, Seat::SanFrancisco, 15, None);
+        extra_play(&mut game, Seat::NewYork, 59, Some(PinchHitSource::Lineup));
+        submit(
+            &mut game,
+            Seat::NewYork,
+            Action::RemoveRunners {
+                bases: [false, true, false],
+            },
+        );
+        for (sf, ny) in [(9, 57), (13, 51), (8, 55)] {
+            extra_play(&mut game, Seat::SanFrancisco, sf, None);
+            extra_play(&mut game, Seat::NewYork, ny, None);
+        }
+        extra_play(
+            &mut game,
+            Seat::SanFrancisco,
+            14,
+            Some(PinchHitSource::Lineup),
+        );
+        extra_play(&mut game, Seat::NewYork, 49, None);
+        extra_play(&mut game, Seat::SanFrancisco, 1, None);
+        extra_play(&mut game, Seat::NewYork, 58, Some(PinchHitSource::Lineup));
+        extra_play(
+            &mut game,
+            Seat::SanFrancisco,
+            6,
+            Some(PinchHitSource::OnDeck),
+        );
+        extra_play(&mut game, Seat::NewYork, 59, None);
+        for (sf, ny) in [
+            (12, 58),
+            (14, 60),
+            (13, 49),
+            (9, 57),
+            (8, 46),
+            (1, 60),
+            (15, 58),
+        ] {
+            extra_play(&mut game, Seat::SanFrancisco, sf, None);
+            extra_play(&mut game, Seat::NewYork, ny, None);
+        }
+
+        // Earned Buy Round: SF signs FA-068 Babe Bench, NY signs FA-096 Wiffle, Start Game 2.
+        submit(&mut game, Seat::SanFrancisco, Action::OpenBuyRound);
+        submit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::ChooseOrder {
+                first: Seat::SanFrancisco,
+            },
+        );
+        for seat in [Seat::SanFrancisco, Seat::NewYork] {
+            let card = game.observe(seat).offers[5].player.card;
+            submit(&mut game, seat, Action::Sign { slot: 6, card });
+            let Some(Decision::Demote { eligible }) = game.observe(seat).decision else {
+                panic!("demotion pending");
+            };
+            submit(
+                &mut game,
+                seat,
+                Action::Demote {
+                    card: *eligible.last().unwrap(),
+                },
+            );
+            submit(&mut game, seat, Action::Pass);
+        }
+        submit(&mut game, Seat::NewYork, Action::StartGame);
+
+        // Play Game 2 regulation to a genuine 4-4 tie after NY's On Deck Visitor Save.
+        let sf_g2_od = held(&game, Seat::SanFrancisco, 3);
+        submit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::SetOnDeck { card: sf_g2_od },
+        );
+        let ny_g2_od = held(&game, Seat::NewYork, 50);
+        submit(
+            &mut game,
+            Seat::NewYork,
+            Action::SetOnDeck { card: ny_g2_od },
+        );
+        for (ny, sf) in [(59, 68), (51, 11), (96, 6), (60, 7), (53, 13), (55, 4)] {
+            play(&mut game, Seat::NewYork, ny);
+            play(&mut game, Seat::SanFrancisco, sf);
+        }
+        submit(
+            &mut game,
+            Seat::NewYork,
+            Action::PlayVisitorSave {
+                source: ResponseSource::OnDeck,
+            },
+        );
+
+        let view = game.observe(Seat::SanFrancisco);
+        let field_view = view.field.as_ref().unwrap();
+        assert_eq!(view.extra_commitments, Some([false, false]));
+        assert_eq!(field_view.diamonds.map(|d| d.score), [4, 4]);
+        assert!(
+            revealed_pair(&view, field_view).is_none(),
+            "Game 2's first extra inning has no revealed pair yet; must not reuse Game 1's ExtraPairRevealed"
+        );
+        assert_eq!(
+            previous_result(&view.events, view.rosters[0].in_play.last().unwrap().card),
+            "",
+            "Game 2's first extra inning must not pull Game 1's extra-pair result"
+        );
+
+        let render_pair = |view: &Observation| -> Vec<String> {
+            let field_view = view.field.as_ref().unwrap();
+            let faces: HashMap<_, _> = view
+                .rosters
+                .iter()
+                .flat_map(|r| &r.in_play)
+                .map(|p| (p.card.identity, Handle::default()))
+                .collect();
+            let prints = Prints { faces, ..default() };
+            let mut world = World::new();
+            {
+                let mut commands = world.commands();
+                let desk = extra::Desk::new(Vec2::new(1080., 720.));
+                commands.spawn(Node::default()).with_children(|root| {
+                    draw_previous_pair(root, &desk, view, field_view, &prints, None);
+                });
+            }
+            world.flush();
+            world
+                .query::<&Text>()
+                .iter(&world)
+                .map(|t| t.0.clone())
+                .collect()
+        };
+
+        // Before Game 2 reveals any extra pair, the compact box shows Game 2's In Play regulation pair,
+        // NOT "Previous pair" with Game 1's final extra-inning cards (ST-015 / ST-058 Veteran Robot).
+        let before_texts = render_pair(&view);
+        assert!(before_texts.iter().any(|t| t == "In Play"));
+        assert!(!before_texts.iter().any(|t| t == "Previous pair"));
+        assert!(!before_texts.iter().any(|t| t.contains("Veteran Robot")));
+
+        // Reveal Game 2 Pair 1 (SF ST-005 Glove vs NY ST-057 Fastball 1B -> 4-4 tie):
+        // now Game 2's own revealed pair becomes the Previous pair.
+        let sf_p1 = held(&game, Seat::SanFrancisco, 5);
+        let ny_p1 = held(&game, Seat::NewYork, 57);
+        submit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::PlayCard { card: sf_p1 },
+        );
+        submit(&mut game, Seat::NewYork, Action::PlayCard { card: ny_p1 });
+        let after = game.observe(Seat::SanFrancisco);
+        let after_field = after.field.as_ref().unwrap();
+        assert_eq!(revealed_pair(&after, after_field), Some([sf_p1, ny_p1]));
+        let after_texts = render_pair(&after);
+        assert!(after_texts.iter().any(|t| t == "Previous pair"));
+        assert!(
+            after_texts
+                .iter()
+                .any(|t| t == "NY Visitor / Veteran Cyborg")
+        );
+        assert!(after_texts.iter().any(|t| t == "Single cancelled"));
     }
 }
