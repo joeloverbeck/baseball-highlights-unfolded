@@ -15,7 +15,7 @@ use super::{
 };
 use baseball_highlights_unfolded::{
     Action, Card, Decision, Diamond, Event, FieldView, GameOneEnd, Hit, Observation,
-    OnDeckDestination, Player, ResponseSource, Seat,
+    OnDeckDestination, Player, ResponseSource, Seat, current_game_events,
 };
 use bevy::{a11y::AccessibilityNode, picking::prelude::Pickable, prelude::*};
 
@@ -717,12 +717,7 @@ fn collect_recent_plays(
 ) -> Vec<PlayEntry> {
     let mut recent = Vec::new();
     let mut previous = None;
-    let events = &view.events[..limit];
-    let start = events
-        .iter()
-        .rposition(|event| matches!(event, Event::GameStarted { .. }))
-        .map_or(0, |index| index + 1);
-    for &event in &events[start..] {
+    for &event in current_game_events(&view.events[..limit]) {
         match event {
             Event::ThreatsPlaced { seat, card, count } if count > 0 => {
                 if !hide_threats_for(card)
@@ -1186,6 +1181,46 @@ fn final_scorebook(
                 text(lines, revenue::order_reason(view), 21. * s, INK);
             });
         });
+    }
+    if standings.game >= 2 {
+        let prior_end = view.events.len() - view.current_game_events().len();
+        if let Some((prior_winner, prior_runs)) =
+            view.events[..prior_end]
+                .iter()
+                .find_map(|event| match *event {
+                    Event::GameFinished { winner, runs } => Some((winner, runs)),
+                    _ => None,
+                })
+        {
+            root.spawn((
+                Node {
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    padding: UiRect::horizontal(px(22. * s)),
+                    border: UiRect::all(px(1.5 * s)),
+                    border_radius: BorderRadius::all(px(7. * s)),
+                    ..layout.place(1130., 880., 744., 72.)
+                },
+                BackgroundColor(PANEL),
+                BorderColor::all(DIVIDER),
+                Pickable::IGNORE,
+            ))
+            .with_children(|row| {
+                text(row, "Game 1 final", 22. * s, GOLD);
+                text(
+                    row,
+                    format!("SF {} | NY {}", prior_runs[0], prior_runs[1]),
+                    24. * s,
+                    CREAM,
+                );
+                text(
+                    row,
+                    format!("{} won", club_name(prior_winner)),
+                    22. * s,
+                    FIELD_LABEL,
+                );
+            });
+        }
     }
     match view.decision {
         Some(Decision::PlaceOnDeck { card }) => {
@@ -2280,6 +2315,7 @@ mod threat_copy_tests {
         assert!(g1_texts.iter().any(|t| t == "Game one final"));
         assert!(g1_texts.iter().any(|t| t == "San Francisco wins game one."));
         assert!(g1_texts.iter().any(|t| t == "Open Buy Round"));
+        assert!(!g1_texts.iter().any(|t| t == "Game 1 final"));
 
         // Finish Buy Round (NY signs FA-114 then FA-065 Frankie Foxx) and start Game 2.
         submit(&mut game, Seat::SanFrancisco, Action::OpenBuyRound);
@@ -2358,12 +2394,18 @@ mod threat_copy_tests {
         play(&mut game, Seat::NewYork, 60);
         submit(&mut game, Seat::SanFrancisco, Action::DeclineVisitorSave);
 
-        // Both seats render the Game 2 final Scorebook without panicking or showing Game 1 labels/cleanup.
+        // Both seats render the Game 2 final Scorebook with both Game 1 and Game 2 results,
+        // cumulative standings, and Game 2 revenue without cleanup controls.
         for seat in [Seat::SanFrancisco, Seat::NewYork] {
             let g2_texts = board_texts(Game::open_game_one(&path, None).unwrap(), seat);
             assert!(g2_texts.iter().any(|t| t == "Expert / Game 2"));
             assert!(g2_texts.iter().any(|t| t == "Game two final"));
+            assert!(g2_texts.iter().any(|t| t == "1 run"));
+            assert!(g2_texts.iter().any(|t| t == "4 runs"));
             assert!(g2_texts.iter().any(|t| t == "New York wins game two."));
+            assert!(g2_texts.iter().any(|t| t == "Game 1 final"));
+            assert!(g2_texts.iter().any(|t| t == "SF 4 | NY 3"));
+            assert!(g2_texts.iter().any(|t| t == "San Francisco won"));
             assert!(g2_texts.iter().any(|t| t == "SF  1     NY  1"));
             assert!(g2_texts.iter().any(|t| t == "In Play revenue"));
             assert!(g2_texts.iter().any(|t| t.contains("NY earned less")));
@@ -2583,7 +2625,12 @@ mod threat_copy_tests {
             let final_texts = board_texts(Game::open_game_one(&path, None).unwrap(), seat);
             assert!(final_texts.iter().any(|t| t == "Expert / Game 2"));
             assert!(final_texts.iter().any(|t| t == "Game two final"));
+            assert!(final_texts.iter().any(|t| t == "7 runs"));
+            assert!(final_texts.iter().any(|t| t == "8 runs"));
             assert!(final_texts.iter().any(|t| t == "New York wins game two."));
+            assert!(final_texts.iter().any(|t| t == "Game 1 final"));
+            assert!(final_texts.iter().any(|t| t == "SF 4 | NY 3"));
+            assert!(final_texts.iter().any(|t| t == "San Francisco won"));
             assert!(final_texts.iter().any(|t| t == "SF  1     NY  1"));
             assert!(final_texts.iter().any(|t| t == "In Play revenue"));
             assert!(!final_texts.iter().any(|t| t == "Game one final"));

@@ -423,6 +423,14 @@ pub struct NextGame {
     pub first_player: Seat,
 }
 
+pub fn current_game_events(events: &[Event]) -> &[Event] {
+    let start = events
+        .iter()
+        .rposition(|event| matches!(event, Event::GameStarted { .. }))
+        .map_or(0, |index| index + 1);
+    &events[start..]
+}
+
 impl Observation {
     pub fn submission(&self, action: Action) -> Submission {
         Submission {
@@ -431,6 +439,10 @@ impl Observation {
             revision: self.revision,
             action,
         }
+    }
+
+    pub fn current_game_events(&self) -> &[Event] {
+        current_game_events(&self.events)
     }
 }
 
@@ -717,12 +729,7 @@ impl Position {
     }
 
     pub(super) fn current_game_events(&self) -> &[Event] {
-        let start = self
-            .events
-            .iter()
-            .rposition(|event| matches!(event, Event::GameStarted { .. }))
-            .map_or(0, |index| index + 1);
-        &self.events[start..]
+        current_game_events(&self.events)
     }
 
     fn game_started_count(&self) -> usize {

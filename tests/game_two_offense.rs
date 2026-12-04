@@ -1297,6 +1297,380 @@ fn bought_defensive_cards_in_pinch_hit_and_sealed_extra_inning_pairs() {
         assert_eq!(after.final_runs, Some([5, 3]));
         assert_eq!(after.game_one_end, Some(GameOneEnd::Decided { winner: SF }));
     }
+
+    // Part D: Real sealed extra-inning pairs in Game 2 for bought Curve (FA-092 Daisuke Darvish)
+    // and bought Spit Ball (FA-084 Dizzy Drysdale), verifying joint reveal, Home-first Immediate
+    // Actions, opposing-only threat cancellation (own threats survive!), and independent resolution
+    // of eligible immediate hits.
+    // Seed 70 Buy Row holds both FA-092 ($7, Cyborg, Curve, 1B+2B) and FA-084 ($5, Cyborg, Spit Ball, 2B);
+    // Game 2 Home = SF, Visitor = NY.
+    let tie_seed_70_game_two = |game: &mut Game, ny_turn_six: u8| {
+        let play_reg = |game: &mut Game, seat: Seat, serial: u8, ph_lineup: bool| {
+            let card = held_card(&game.observe(seat), seat, serial);
+            if ph_lineup {
+                submit(
+                    game,
+                    seat,
+                    Action::PinchHit {
+                        card,
+                        source: PinchHitSource::Lineup,
+                    },
+                );
+                loop {
+                    let view = game.observe(seat);
+                    match &view.decision {
+                        Some(Decision::Glove { targets }) => submit(
+                            game,
+                            seat,
+                            Action::CancelHit {
+                                target: targets[0].target,
+                            },
+                        ),
+                        Some(Decision::RemoveRunners { .. }) => {
+                            submit(game, seat, Action::RemoveRunners { bases: [false; 3] });
+                        }
+                        _ => break,
+                    }
+                }
+            } else {
+                play_and_settle_choices(game, seat, card);
+            }
+        };
+        for (ny, ny_ph, sf, sf_ph) in [
+            (ny_turn_six, false, 3u8, false),
+            (46u8, false, 11u8, false),
+            (47, true, 2, true),
+            (50, false, 9, false),
+            (48, false, 10, false),
+            (59, false, 6, false),
+        ] {
+            play_reg(game, NY, ny, ny_ph);
+            play_reg(game, SF, sf, sf_ph);
+        }
+        submit(
+            game,
+            NY,
+            Action::PlayVisitorSave {
+                source: ResponseSource::Lineup,
+            },
+        );
+        if matches!(
+            game.observe(NY).decision,
+            Some(Decision::RemoveRunners { .. })
+        ) {
+            submit(game, NY, Action::RemoveRunners { bases: [false; 3] });
+        }
+        let sf_tie = game.observe(SF);
+        assert_eq!(
+            sf_tie.field.as_ref().unwrap().diamonds.map(|d| d.score),
+            [2, 2],
+            "seed 70 regulation sequence must end in a 2-2 tie"
+        );
+        assert_eq!(sf_tie.extra_commitments, Some([false, false]));
+    };
+
+    // D1: Home Curve (FA-092 Daisuke Darvish) vs Visitor Robot with Quick Eye (ST-058 Veteran Robot).
+    {
+        let path = dir.path().join("extra-pair-curve-vs-quick-eye.json");
+        let mut game = earned_game_two_max_revenue(&path, 70, Some(92), Some(84));
+        let darvish = held_card(&game.observe(SF), SF, 92);
+        let ny_vet_robot = held_card(&game.observe(NY), NY, 58);
+
+        submit(&mut game, SF, Action::SetOnDeck { card: darvish });
+        submit(&mut game, NY, Action::SetOnDeck { card: ny_vet_robot });
+        tie_seed_70_game_two(&mut game, 84);
+
+        let sf_ph = hand_cards(&game.observe(SF), SF)
+            .into_iter()
+            .find(|&c| Player::describe(c).unwrap().pinch_hitter)
+            .expect("SF extra hand holds a PH card");
+        let ny_ph = hand_cards(&game.observe(NY), NY)
+            .into_iter()
+            .find(|&c| Player::describe(c).unwrap().pinch_hitter)
+            .expect("NY extra hand holds a PH card");
+
+        // Seal SF's On Deck Pinch Hit first; NY must see only the sealed flag, never Darvish.
+        let ny_before = game.observe(NY);
+        submit(
+            &mut game,
+            SF,
+            Action::PinchHit {
+                card: sf_ph,
+                source: PinchHitSource::OnDeck,
+            },
+        );
+        let ny_waiting = game.observe(NY);
+        assert_eq!(ny_waiting.extra_commitments, Some([true, false]));
+        assert_eq!(ny_waiting.events.len(), ny_before.events.len());
+        assert!(ny_waiting.field.as_ref().unwrap().extra_pair.is_none());
+
+        // Seal NY's On Deck Pinch Hit -> JOINT REVEAL [FA-092 Darvish, ST-058 Veteran Robot].
+        let before_reveal = ny_waiting.events.len();
+        submit(
+            &mut game,
+            NY,
+            Action::PinchHit {
+                card: ny_ph,
+                source: PinchHitSource::OnDeck,
+            },
+        );
+
+        let sf_after = game.observe(SF);
+        let ny_after = game.observe(NY);
+        let added = &sf_after.events[before_reveal..];
+
+        let reveal_idx = added
+            .iter()
+            .position(|e| {
+                *e == Event::ExtraPairRevealed {
+                    cards: [darvish, ny_vet_robot],
+                }
+            })
+            .expect("joint reveal must expose FA-092 Darvish and ST-058 Veteran Robot");
+        // Home (SF) resolves FIRST: Curve cancels ONLY opposing Robot ST-058's printed Double.
+        let curve_idx = added
+            .iter()
+            .position(|e| *e == Event::CurveCancelled { seat: SF })
+            .expect("Home Darvish Curve must cancel opposing Robot ST-058's printed Double");
+        // Visitor (NY) resolves SECOND: ST-058's Quick Eye Single fires INDEPENDENTLY against Home Cyborg!
+        // NY had bases loaded [59 (Avg), 48 (Avg), 54 (Slow)] -> Single scores 54 from 3rd and Avg 48 from 2nd (2 runs)!
+        let qe_idx = added
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    Event::ImmediateHit { seat: NY, card, hit: Hit::Single, runs }
+                        if *card == ny_vet_robot && *runs == 2
+                )
+            })
+            .expect("Visitor ST-058 Quick Eye Single must resolve independently against Home Cyborg Darvish");
+        // Home Darvish's own Single + Double survive and resolve; Visitor's cancelled Double does NOT.
+        let sf_hits: Vec<Hit> = added
+            .iter()
+            .filter_map(|e| match *e {
+                Event::HitResolved {
+                    seat: SF, threat, ..
+                } if threat.target.card == darvish => Some(threat.hit),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sf_hits,
+            vec![Hit::Single, Hit::Double],
+            "Home Darvish's own Single + Double must survive Curve: {added:?}"
+        );
+        let first_sf_hit_idx = added
+            .iter()
+            .position(|e| matches!(e, Event::HitResolved { seat: SF, .. }))
+            .unwrap();
+        assert!(
+            !added
+                .iter()
+                .any(|e| matches!(e, Event::HitResolved { seat: NY, .. })),
+            "ST-058's printed Double was cancelled by Curve and must not resolve: {added:?}"
+        );
+        assert!(
+            reveal_idx < curve_idx && curve_idx < qe_idx && qe_idx < first_sf_hit_idx,
+            "order must be Joint Reveal -> Home Curve -> Visitor Quick Eye Single -> surviving Home hits: {added:?}"
+        );
+        // Exact-replay reopen matches on both seats.
+        assert_eq!(
+            Game::open_game_one(&path, None).unwrap().observe(SF),
+            sf_after
+        );
+        assert_eq!(
+            Game::open_game_one(&path, None).unwrap().observe(NY),
+            ny_after
+        );
+    }
+
+    // D2: Home Spit Ball (FA-084 Dizzy Drysdale, Cyborg) vs Visitor Cyborg (FA-092 Daisuke Darvish).
+    {
+        let path = dir.path().join("extra-pair-home-spit-ball.json");
+        let mut game = earned_game_two_max_revenue(&path, 70, Some(84), Some(92));
+        let drysdale = held_card(&game.observe(SF), SF, 84);
+        let darvish = held_card(&game.observe(NY), NY, 92);
+
+        submit(&mut game, SF, Action::SetOnDeck { card: drysdale });
+        submit(&mut game, NY, Action::SetOnDeck { card: darvish });
+        tie_seed_70_game_two(&mut game, 58);
+
+        let sf_ph = hand_cards(&game.observe(SF), SF)
+            .into_iter()
+            .find(|&c| Player::describe(c).unwrap().pinch_hitter)
+            .expect("SF extra hand holds a PH card");
+        let ny_ph = hand_cards(&game.observe(NY), NY)
+            .into_iter()
+            .find(|&c| Player::describe(c).unwrap().pinch_hitter)
+            .expect("NY extra hand holds a PH card");
+
+        let before_reveal = game.observe(SF).events.len();
+        submit(
+            &mut game,
+            SF,
+            Action::PinchHit {
+                card: sf_ph,
+                source: PinchHitSource::OnDeck,
+            },
+        );
+        submit(
+            &mut game,
+            NY,
+            Action::PinchHit {
+                card: ny_ph,
+                source: PinchHitSource::OnDeck,
+            },
+        );
+
+        let sf_after = game.observe(SF);
+        let ny_after = game.observe(NY);
+        let added = &sf_after.events[before_reveal..];
+
+        let reveal_idx = added
+            .iter()
+            .position(|e| {
+                *e == Event::ExtraPairRevealed {
+                    cards: [drysdale, darvish],
+                }
+            })
+            .expect("joint reveal must expose Home FA-084 Drysdale and Visitor FA-092 Darvish");
+        let spit_idx = added
+            .iter()
+            .position(|e| *e == Event::SpitBallCancelled { seat: SF })
+            .expect("Home Drysdale Spit Ball must cancel opposing Cyborg Darvish's threats");
+        assert!(
+            !added
+                .iter()
+                .any(|e| matches!(e, Event::CurveCancelled { .. })),
+            "Visitor Darvish's Curve must not fire against Home Cyborg Drysdale: {added:?}"
+        );
+        let sf_hits: Vec<Hit> = added
+            .iter()
+            .filter_map(|e| match *e {
+                Event::HitResolved {
+                    seat: SF, threat, ..
+                } if threat.target.card == drysdale => Some(threat.hit),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sf_hits,
+            vec![Hit::Double],
+            "Home Cyborg Drysdale's own Double must survive its own Spit Ball: {added:?}"
+        );
+        let hit_idx = added
+            .iter()
+            .position(|e| matches!(e, Event::HitResolved { seat: SF, .. }))
+            .unwrap();
+        assert!(
+            !added
+                .iter()
+                .any(|e| matches!(e, Event::HitResolved { seat: NY, .. })),
+            "Visitor Cyborg Darvish's Single + Double were cancelled by Spit Ball and must not resolve: {added:?}"
+        );
+        assert!(
+            reveal_idx < spit_idx && spit_idx < hit_idx,
+            "order must be Joint Reveal -> Home Spit Ball -> surviving Home Double: {added:?}"
+        );
+        assert_eq!(
+            sf_after.game_one_end,
+            Some(GameOneEnd::Decided { winner: SF })
+        );
+        assert_eq!(
+            Game::open_game_one(&path, None).unwrap().observe(SF),
+            sf_after
+        );
+        assert_eq!(
+            Game::open_game_one(&path, None).unwrap().observe(NY),
+            ny_after
+        );
+    }
+
+    // D3: Visitor Spit Ball (FA-084 Dizzy Drysdale, Cyborg) vs Home Cyborg (FA-092 Daisuke Darvish).
+    {
+        let path = dir.path().join("extra-pair-visitor-spit-ball.json");
+        let mut game = earned_game_two_max_revenue(&path, 70, Some(92), Some(84));
+        let darvish = held_card(&game.observe(SF), SF, 92);
+        let drysdale = held_card(&game.observe(NY), NY, 84);
+
+        submit(&mut game, SF, Action::SetOnDeck { card: darvish });
+        submit(&mut game, NY, Action::SetOnDeck { card: drysdale });
+        tie_seed_70_game_two(&mut game, 58);
+
+        let sf_ph = hand_cards(&game.observe(SF), SF)
+            .into_iter()
+            .find(|&c| Player::describe(c).unwrap().pinch_hitter)
+            .expect("SF extra hand holds a PH card");
+        let ny_ph = hand_cards(&game.observe(NY), NY)
+            .into_iter()
+            .find(|&c| Player::describe(c).unwrap().pinch_hitter)
+            .expect("NY extra hand holds a PH card");
+
+        let before_reveal = game.observe(SF).events.len();
+        submit(
+            &mut game,
+            NY,
+            Action::PinchHit {
+                card: ny_ph,
+                source: PinchHitSource::OnDeck,
+            },
+        );
+        submit(
+            &mut game,
+            SF,
+            Action::PinchHit {
+                card: sf_ph,
+                source: PinchHitSource::OnDeck,
+            },
+        );
+
+        let sf_after = game.observe(SF);
+        let added = &sf_after.events[before_reveal..];
+        let reveal_idx = added
+            .iter()
+            .position(|e| {
+                *e == Event::ExtraPairRevealed {
+                    cards: [darvish, drysdale],
+                }
+            })
+            .expect("joint reveal must expose Home Darvish and Visitor Drysdale");
+        let spit_idx = added
+            .iter()
+            .position(|e| *e == Event::SpitBallCancelled { seat: NY })
+            .expect("Visitor Drysdale Spit Ball must cancel opposing Home Cyborg Darvish");
+        let ny_hits: Vec<Hit> = added
+            .iter()
+            .filter_map(|e| match *e {
+                Event::HitResolved {
+                    seat: NY, threat, ..
+                } if threat.target.card == drysdale => Some(threat.hit),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ny_hits,
+            vec![Hit::Double],
+            "Visitor Cyborg Drysdale's own Double must survive its own Spit Ball: {added:?}"
+        );
+        let hit_idx = added
+            .iter()
+            .position(|e| matches!(e, Event::HitResolved { seat: NY, .. }))
+            .unwrap();
+        assert!(
+            !added
+                .iter()
+                .any(|e| matches!(e, Event::HitResolved { seat: SF, .. })),
+            "Home Cyborg Darvish's threats were cancelled by Visitor Spit Ball: {added:?}"
+        );
+        assert!(
+            reveal_idx < spit_idx && spit_idx < hit_idx,
+            "order must be Joint Reveal -> Visitor Spit Ball -> surviving Visitor Double: {added:?}"
+        );
+        assert_eq!(
+            sf_after.game_one_end,
+            Some(GameOneEnd::Decided { winner: NY })
+        );
+    }
 }
 
 #[test]

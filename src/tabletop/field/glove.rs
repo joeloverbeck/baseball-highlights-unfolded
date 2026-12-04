@@ -9,7 +9,7 @@ use crate::tabletop::{
 };
 use baseball_highlights_unfolded::{
     Action, Card, Event, FieldView, GameOneEnd, GlovePreview, Hit, Observation, Player,
-    RunnerAdvance, RunnerSpeed, Seat,
+    RunnerAdvance, RunnerSpeed, Seat, current_game_events,
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -400,18 +400,10 @@ fn render_checkmark_rgba() -> (u32, u32, Vec<u8>) {
     (width, height, data)
 }
 
-fn current_game_events(events: &[Event]) -> &[Event] {
-    let start = events
-        .iter()
-        .rposition(|event| matches!(event, Event::GameStarted { .. }))
-        .map_or(0, |index| index + 1);
-    &events[start..]
-}
-
 fn revealed_pair(view: &Observation, game: &FieldView) -> Option<[Card; 2]> {
     game.extra_pair.or_else(|| {
         view.extra_commitments?;
-        current_game_events(&view.events)
+        view.current_game_events()
             .iter()
             .rev()
             .find_map(|event| match *event {
