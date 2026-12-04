@@ -9,7 +9,9 @@ use baseball_tools::{
     glove::HitBox,
     market::FaceBox,
     seat::Target,
-    stadium::{BOARD, Geometry, action_span, check_park, faces_visible, geometry},
+    stadium::{
+        BOARD, Geometry, action_span, check_park, faces_visible, geometry, locate_hand_faces,
+    },
 };
 use common::{built, verdicts};
 use image::{Rgb, RgbImage};
@@ -162,6 +164,40 @@ fn a_hand_face_shows_by_its_top_frame() {
     let second = face((777, 201, 902, 375));
     assert!(!faces_visible(&painted(202, 112), &[first, second], 0.5625));
     assert!(faces_visible(&board(), &[], 0.5625));
+}
+
+#[test]
+fn locate_hand_faces_tracks_a_uniform_heading_wrap_shift_and_rejects_misaligned_rows() {
+    let stadium = geometry((1080, 720));
+    let paint_faces = |offsets: &[i64]| {
+        let mut image = board();
+        for (&face, &dy) in stadium.hand_faces.iter().zip(offsets) {
+            let row = u32::try_from(face.top + dy).unwrap();
+            let left = u32::try_from(face.left).unwrap();
+            for x in left..left + 120 {
+                image.put_pixel(x, row, Rgb(FRAME));
+            }
+        }
+        image
+    };
+
+    // Unshifted 5-card hand resolves at dy = 0.
+    let unshifted = paint_faces(&[0, 0, 0, 0, 0]);
+    let located = locate_hand_faces(&unshifted, &stadium, 5).expect("unshifted hand");
+    assert_eq!(located, stadium.hand_faces[..5]);
+
+    // A wrapped Glove summary shifts both rows uniformly downward (e.g. +16 px at 1080x720).
+    let shifted = paint_faces(&[16, 16, 16, 16, 16]);
+    let located = locate_hand_faces(&shifted, &stadium, 5).expect("uniformly shifted hand");
+    assert_eq!(located[0].top, stadium.hand_faces[0].top + 16);
+    assert_eq!(located[3].top, stadium.hand_faces[3].top + 16);
+    assert_eq!(located[0].bottom, stadium.hand_faces[0].bottom + 16);
+
+    // Non-uniform row shifts or shifts beyond the heading-wrap band are rejected.
+    let misaligned = paint_faces(&[16, 16, 16, 24, 24]);
+    assert!(locate_hand_faces(&misaligned, &stadium, 5).is_none());
+    let too_far = paint_faces(&[45, 45, 45, 45, 45]);
+    assert!(locate_hand_faces(&too_far, &stadium, 5).is_none());
 }
 
 #[test]

@@ -78,6 +78,10 @@ pub fn geometry(size: (u32, u32)) -> Geometry {
     }
 }
 
+/// Maximum downward shift in 1920 × 1080 design units when a wrapped Recent plays
+/// summary pushes the regulation hand grid below its default `y = 258` baseline.
+pub const MAX_HAND_WRAP_SHIFT: f64 = 70.0;
+
 /// Python's `faces_visible`: each face has a frame run nearly its width on one of
 /// its first rows.
 pub fn faces_visible(image: &RgbImage, faces: &[FaceBox], scale: f64) -> bool {
@@ -86,6 +90,48 @@ pub fn faces_visible(image: &RgbImage, faces: &[FaceBox], scale: f64) -> bool {
         (face.top..=face.top + round(3.0 * scale))
             .any(|y| !row_runs(image, y, FRAME, minimum, Some((face.left, face.right))).is_empty())
     })
+}
+
+/// Locates `count` regulation hand faces, allowing a uniform downward shift when a
+/// wrapped heading pushes the hand grid below `stadium.hand_faces[0].top`.
+pub fn locate_hand_faces(
+    image: &RgbImage,
+    stadium: &Geometry,
+    count: usize,
+) -> Option<Vec<FaceBox>> {
+    let base = stadium.hand_faces.get(..count)?;
+    if base.is_empty() {
+        return Some(Vec::new());
+    }
+    if faces_visible(image, base, stadium.scale) {
+        return Some(base.to_vec());
+    }
+    let max_shift = round(MAX_HAND_WRAP_SHIFT * stadium.scale);
+    for shift in 1..=max_shift {
+        let exact_top = base.iter().all(|face| {
+            let minimum = (face.right - face.left) - round(22.0 * stadium.scale);
+            !row_runs(
+                image,
+                face.top + shift,
+                FRAME,
+                minimum,
+                Some((face.left, face.right)),
+            )
+            .is_empty()
+        });
+        if exact_top {
+            return Some(
+                base.iter()
+                    .map(|face| FaceBox {
+                        top: face.top + shift,
+                        bottom: face.bottom + shift,
+                        ..*face
+                    })
+                    .collect(),
+            );
+        }
+    }
+    None
 }
 
 /// Python's `outline`: `colour` just above the face's middle column.

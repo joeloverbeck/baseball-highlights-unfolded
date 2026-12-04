@@ -22,7 +22,7 @@ Communication to and from subagents should be sparse. Communicate primarily thro
 
 1. Read the spec and tickets to understand the task graph. If the spec will use a draft PR, check [draft publication authority](../../../docs/agents/issue-tracker.md#draft-publication) at activation.
 
-2. (optional) Use an **exploration subagent** to conduct any exploration required by the tickets - relevant codebase files or external documentation. Ensure the exploration subagent can save files - it should save its markdown notes in a directory outside the repo, accessible by all future subagents. This lets **implementer subagents** focus on implementation rather than exploration.
+2. (optional) Use an **exploration subagent** to conduct any exploration required by the tickets - relevant codebase files or external documentation. Ensure the exploration subagent can save files - it should save its markdown notes in a directory outside the repo, accessible by all future subagents. This lets **implementer subagents** focus on implementation rather than exploration. Save the exact `rule` output (including its `**Constitution revision:**` line) for the spec's shared activation and evidence rules alongside those notes so implementers read it in one `read_file` call and run `rule` only for newly triggered rule families.
 
 3. Create the integration branch. With draft publication authorized, push the branch and open the draft after the first ticket is integrated. Link the spec and tickets through the [tracker workflow](../../../docs/agents/issue-tracker.md#draft-publication).
 
@@ -30,7 +30,7 @@ Communication to and from subagents should be sparse. Communicate primarily thro
    - confirms its worktree is based on the integration branch before starting, and resets onto it if not;
    - builds only on merged work, never on another implementer's unmerged branch;
    - writes its logs and evidence in its own scratch directory, never a shared one;
-   - calls the Skill tool with `tdd` to build the ticket;
+   - calls the Skill tool with `tdd` to build the ticket (placing reusable multi-ticket integration drivers under `tests/support/` on the first slice, extending `src/tabletop/controls/seat_tests.rs` for checked-in JSON-lines seat tests, and using `scripts/native-capture` for ad-hoc X11 visual checks);
    - merges the integration branch tip into its own branch before reporting done
 
 5. Once an **implementer subagent** completes, merge its work to the integration branch with a **merger subagent**, then retire the completed implementer's worktree right away so Bevy `target/` directories do not accumulate on disk. In this repository, run at most two concurrent Bevy implementers under the 8 GB scope cap (passing `CARGO_BUILD_JOBS=1` whenever two compile concurrently). Before merging a review repair that changes code earlier tickets share, review the repair's delta and rerun the merged behaviour it touches (in this repository, `scripts/native-routes` with those routes).

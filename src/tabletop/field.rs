@@ -2033,9 +2033,17 @@ mod threat_copy_tests {
             .find(|(control, _, _)| control.label() == "Inspect Rookie Robot, position 1")
             .expect("NY's last card");
         let card = Rect::from_center_size(transform.translation, card.size());
+        let max_top = Layout::fit(Vec2::new(1280., 800.), DESIGN)
+            .rect(1130., 258. + 70., 222., 309.)
+            .min
+            .y;
         assert!(
             card.min.y >= suffix.max.y + 3.,
             "heading and hand need a visible gap: {suffix:?} and {card:?}"
+        );
+        assert!(
+            card.min.y <= max_top,
+            "wrapped heading shift must stay within the harness clearance band (<= {max_top}): {card:?}"
         );
     }
 

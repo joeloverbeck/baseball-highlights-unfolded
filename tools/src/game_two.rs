@@ -21,7 +21,7 @@ use crate::{
     seat::{Target, truthy},
     signing::{FINISH_BUTTONS, PENDING_DEMOTION, finish_buttons, secondary_offer_faces},
     source::{Executable, evidence_directory},
-    stadium::{self, BOARD, action_span, check_park, faces_visible},
+    stadium::{self, BOARD, action_span, check_park, locate_hand_faces},
     start_game::{CLUB_PANEL, DUGOUT_FACES},
     wait::{TIMEOUT, wait_for},
 };
@@ -838,22 +838,33 @@ impl Window<'_> {
         );
         let hand = at(club, "/hand")?;
         let held = hand.as_array().context("The club has no hand")?.len();
-        let face = *stadium
-            .hand_faces
-            .get(index_of(hand)?)
-            .context("The card is beyond the six hand faces")?;
+        let card_index = index_of(hand)?;
+        ensure!(
+            card_index < stadium.hand_faces.len(),
+            "The card is beyond the six hand faces"
+        );
         if let Target::Component(_) = entry.target {
-            let shown = &stadium.hand_faces[..held.min(6)];
+            let count = held.min(6);
             let hand = named(&format!("{seat}-hand"));
             let render = self.capture_until(desktop, &hand, None, |image| {
                 failing(&[
                     ("lower board", field_frame_ready(image)),
-                    ("hand faces", faces_visible(image, shown, stadium.scale)),
+                    (
+                        "hand faces",
+                        locate_hand_faces(image, stadium, count).is_some(),
+                    ),
                 ])
             })?;
             check_park(&render, stadium.park)?;
+            let face = locate_hand_faces(&render, stadium, count)
+                .and_then(|faces| faces.get(card_index).copied())
+                .context("The hand face vanished after capture")?;
+            measured.selected_face = Some(face);
             return Ok(face.center());
         }
+        let face = measured
+            .selected_face
+            .unwrap_or(stadium.hand_faces[card_index]);
         let play = named(&format!("{seat}-play"));
         let render = self.capture_until(desktop, &play, inspected, |image| {
             action_span(image, face, stadium.scale, GOLD)
