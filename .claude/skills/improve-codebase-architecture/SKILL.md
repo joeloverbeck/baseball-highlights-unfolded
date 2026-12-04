@@ -1,6 +1,6 @@
 ---
 name: improve-codebase-architecture
-description: Scan a codebase for deepening opportunities, present them as a visual HTML report, then grill through whichever one you pick.
+description: Find deepening opportunities, show them in an HTML report, and explore a candidate through investigation or design discussion.
 disable-model-invocation: true
 ---
 
@@ -38,7 +38,7 @@ Apply the **deletion test** to anything you suspect is shallow: would deleting i
 
 ### 2. Present candidates as an HTML report
 
-Write a self-contained HTML file to the OS temp directory so nothing lands in the repo. Resolve the temp dir from `$TMPDIR`, falling back to `/tmp` (or `%TEMP%` on Windows), and write to `<tmpdir>/architecture-review-<timestamp>.html` so each run gets a fresh file. Open it for the user (`xdg-open <path>` on Linux, `open <path>` on macOS, `start <path>` on Windows) and tell them the absolute path.
+Write a self-contained HTML file to the OS temp directory so nothing lands in the repo. Resolve the temp dir from `$TMPDIR`, falling back to `/tmp` (or `%TEMP%` on Windows), and write to `<tmpdir>/architecture-review-<timestamp>.html` so each run gets a fresh file.
 
 The report uses **Tailwind via CDN** for layout and styling, and **Mermaid via CDN** for diagrams where a graph/flow/sequence reliably communicates the structure. Mix Mermaid with hand-crafted CSS/SVG visuals: use Mermaid when relationships are graph-shaped (call graphs, dependencies, sequences), and hand-built divs/SVG when you want something more editorial (mass diagrams, cross-sections, collapse animations). Each candidate gets a **before/after visualisation**. Be visual.
 
@@ -59,11 +59,13 @@ End the report with a **Top recommendation** section: which candidate you'd tack
 
 See [HTML-REPORT.md](HTML-REPORT.md) for the full HTML scaffold, diagram patterns, and styling guidance.
 
-Do NOT propose interfaces yet. After the file is written, ask the user: "Which of these would you like to explore?"
+Once the report is written, call the default opener once. If a window-title check is available, check once for a visible window matching the report title. In the first handoff, link the absolute file path and give a shell-quoted reopen command for the user's platform (for example, `xdg-open '/absolute/path/to/report.html'` on Linux). If visibility is unconfirmed, say so and stop checking. Ask “Which of these would you like to explore?” Save interface design for the follow-up.
 
-### 3. Grilling loop
+### 3. Follow up on a candidate
 
-Once the user picks a candidate, call the Skill tool with "grilling" to walk the decision tree with them: constraints, dependencies, the shape of the deepened module, what sits behind the seam, what tests survive.
+**Delegated investigation.** For “explore this and file a ticket if warranted,” trace the current callers and what each must preserve. Reuse the report’s baseline for cases it covers on the same revision and inputs. Run focused checks for gaps or changed inputs. Search the tracker, then link an existing issue, file a focused ticket, or explain why the evidence falls short. In the ticket, distinguish reused results from checks run during follow-up. Ask the user only when a remaining design choice needs their judgment.
+
+**Design discussion.** When the user wants to work through the design together, use `grilling` to explore constraints, dependencies, what belongs behind the seam, and which tests survive.
 
 Side effects happen inline as decisions crystallize; call the Skill tool with "domain-modeling" to keep the domain model current as you go:
 
