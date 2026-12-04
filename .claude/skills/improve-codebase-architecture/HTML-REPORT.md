@@ -27,6 +27,7 @@ The architectural review is rendered as a single self-contained HTML file in the
     <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
       <header>...</header>
       <section id="candidates" class="space-y-10">...</section>
+      <details><summary>Baseline evidence</summary>...</details>
       <section id="top-recommendation">...</section>
     </main>
   </body>
@@ -36,6 +37,10 @@ The architectural review is rendered as a single self-contained HTML file in the
 ## Header
 
 Repo name, date, and a compact legend: solid box = module, dashed line = seam, red arrow = leakage, thick dark box = deep module. No introduction paragraph. Straight into the candidates.
+
+## Baseline evidence
+
+Record the reviewed commit and any local changes relevant to the checks. For each command actually run, give the exact invocation, the cases it covered, and the outcome, including failures or skips. Identify checks from a modified scratch checkout separately. If the review used source inspection alone, say so.
 
 ## Candidate card
 
