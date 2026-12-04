@@ -267,6 +267,36 @@ impl Diamond {
         }
         self.score - before
     }
+
+    fn resolve_stolen_base(&mut self, mut advance: impl FnMut(RunnerAdvance)) -> u16 {
+        let before = self.score;
+        for base in (0..self.bases.len()).rev() {
+            let Some(runner) = self.bases[base] else {
+                continue;
+            };
+            if runner.speed == RunnerSpeed::Slow {
+                continue;
+            }
+            if base == 2 {
+                self.bases[2] = None;
+                self.score += 1;
+                advance(RunnerAdvance {
+                    runner,
+                    from_base: Some(3),
+                    to_base: None,
+                });
+            } else if self.bases[base + 1].is_none() {
+                self.bases[base] = None;
+                self.bases[base + 1] = Some(runner);
+                advance(RunnerAdvance {
+                    runner,
+                    from_base: Some(base + 1),
+                    to_base: Some(base + 2),
+                });
+            }
+        }
+        self.score - before
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -321,6 +351,7 @@ fn is_empty_removal(removed: &[Option<Runner>; 3]) -> bool {
 pub enum ResolutionKind {
     Hit { threat: Threat },
     ImmediateHit { card: Card, hit: Hit, clutch: bool },
+    StolenBase { card: Card },
     RunnersRemoved { by: Seat, effect: RunnerRemoval },
 }
 
@@ -439,13 +470,18 @@ impl Field {
         self.acting
     }
 
-    pub(crate) fn play_card(&mut self, card: Card, events: &mut Vec<Event>) -> Result<(), Refusal> {
+    pub(crate) fn play_card(
+        &mut self,
+        card: Card,
+        first_play: bool,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Refusal> {
         let opposing = self.play.as_ref().map(|play| play.defender);
         self.play = Some(Play {
             defender: card,
             opposing,
         });
-        self.resolve_immediate(card, opposing, events);
+        self.resolve_immediate(card, opposing, first_play, events);
         Ok(())
     }
 
@@ -483,7 +519,7 @@ impl Field {
             defender,
             opposing: Some(opposing),
         });
-        self.resolve_immediate(defender, Some(opposing), events);
+        self.resolve_immediate(defender, Some(opposing), false, events);
     }
 
     fn opposing_threat(&self, threat: &Threat) -> bool {
@@ -533,7 +569,13 @@ impl Field {
         }
     }
 
-    fn resolve_immediate(&mut self, card: Card, opposing: Option<Card>, events: &mut Vec<Event>) {
+    fn resolve_immediate(
+        &mut self,
+        card: Card,
+        opposing: Option<Card>,
+        first_play: bool,
+        events: &mut Vec<Event>,
+    ) {
         let player = Player::public(card);
         let opposing = opposing.map(Player::public);
         let batting = self.acting.index();
@@ -591,6 +633,30 @@ impl Field {
             Immediate::QuickEye(hit) if opposing.is_some_and(Player::is_cyborg) => {
                 Some((hit, false))
             }
+            Immediate::Leadoff(hit) if first_play => Some((hit, false)),
+            Immediate::StolenBase => {
+                let mut advances = Vec::new();
+                let runs = self.diamonds[batting].resolve_stolen_base(|advance| {
+                    advances.push(advance);
+                });
+                if !advances.is_empty() {
+                    let advanced = advances.len() as u8;
+                    events.push(Event::StolenBase {
+                        seat: self.acting,
+                        card,
+                        advanced,
+                        runs,
+                    });
+                    self.record_resolution(
+                        self.acting,
+                        ResolutionKind::StolenBase { card },
+                        advances,
+                        [None; 3],
+                        runs,
+                    );
+                }
+                None
+            }
             Immediate::RemoveRunners(effect) => {
                 if effect
                     .eligible(&self.diamonds[self.acting.opponent().index()])
@@ -635,7 +701,7 @@ impl Field {
         events: &mut Vec<Event>,
     ) -> Result<(), Refusal> {
         self.playing_save = true;
-        self.play_card(card, events)
+        self.play_card(card, false, events)
     }
 
     pub(crate) fn visitor_save_card(&self) -> Option<Card> {

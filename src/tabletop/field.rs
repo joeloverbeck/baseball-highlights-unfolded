@@ -554,6 +554,25 @@ fn field_event(event: Event) -> Option<String> {
             hit.label(),
             runs,
         )),
+        Event::StolenBase {
+            card,
+            advanced,
+            runs,
+            ..
+        } => {
+            let name = Player::describe(card)?.name;
+            let count = if advanced == 1 {
+                "1 runner".to_string()
+            } else {
+                format!("{advanced} runners")
+            };
+            let tail = match runs {
+                0 => ".".into(),
+                1 => ", scoring one run.".into(),
+                runs => format!(", scoring {runs} runs."),
+            };
+            Some(format!("{name} used Stolen Base to advance {count}{tail}"))
+        }
         Event::HitResolved { threat, runs, .. } => Some(resolved_hit(
             Player::describe(threat.target.card)?.name,
             threat.hit.label(),
@@ -2405,6 +2424,30 @@ mod threat_copy_tests {
                 reduced: 0,
             }),
             None
+        );
+        let speedo = Card {
+            identity: "FA-104".parse().unwrap(),
+            instance: 104,
+        };
+        assert_eq!(
+            field_event(Event::StolenBase {
+                seat: Seat::SanFrancisco,
+                card: speedo,
+                advanced: 1,
+                runs: 1,
+            })
+            .as_deref(),
+            Some("Speedo 42 used Stolen Base to advance 1 runner, scoring one run.")
+        );
+        assert_eq!(
+            field_event(Event::StolenBase {
+                seat: Seat::NewYork,
+                card: speedo,
+                advanced: 2,
+                runs: 0,
+            })
+            .as_deref(),
+            Some("Speedo 42 used Stolen Base to advance 2 runners.")
         );
     }
 

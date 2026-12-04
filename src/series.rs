@@ -237,6 +237,12 @@ pub enum Event {
         hit: Hit,
         runs: u16,
     },
+    StolenBase {
+        seat: Seat,
+        card: Card,
+        advanced: u8,
+        runs: u16,
+    },
     GloveCancelled {
         seat: Seat,
         threat: Threat,
@@ -1053,11 +1059,12 @@ impl Position {
                 matches!(self.phase, Phase::GameOne { .. } | Phase::GameTwo { .. }),
             )?;
             self.events.push(Event::CardPlayed { seat, card });
+            let first_play = self.clubs[seat.index()].in_play.len() == 1;
             return self
                 .opening
                 .as_mut()
                 .unwrap()
-                .play_card(card, &mut self.events);
+                .play_card(card, first_play, &mut self.events);
         }
         let club = &mut self.clubs[seat.index()];
         let balance = &mut self.balances[seat.index()];

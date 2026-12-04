@@ -503,11 +503,18 @@ fn previous_result(events: &[Event], card: Card) -> String {
     else {
         return String::new();
     };
+    let card_seat = match events[reveal] {
+        Event::ExtraPairRevealed { cards } if cards[0] == card => Some(Seat::SanFrancisco),
+        Event::ExtraPairRevealed { cards } if cards[1] == card => Some(Seat::NewYork),
+        _ => None,
+    };
     let mut hits = 0;
     let mut walks = 0;
     let mut runs = 0;
     let mut last_result = None;
     let mut cancelled = None;
+    let mut cancelled_by = None;
+    let mut stolen_base = false;
     for &event in &events[reveal + 1..] {
         let resolved = match event {
             Event::ImmediateHit {
@@ -521,8 +528,37 @@ fn previous_result(events: &[Event], card: Card) -> String {
                 runs: scored,
                 ..
             } if threat.target.card == card => Some((threat.hit, scored)),
+            Event::StolenBase {
+                card: stealer,
+                runs: scored,
+                ..
+            } if stealer == card => {
+                stolen_base = true;
+                runs += scored;
+                None
+            }
             Event::GloveCancelled { threat, .. } if threat.target.card == card => {
                 cancelled = Some(threat.hit.label());
+                None
+            }
+            Event::FastballCancelled { seat } if card_seat == Some(seat.opponent()) => {
+                cancelled_by = Some("Fastball");
+                None
+            }
+            Event::CurveCancelled { seat } if card_seat == Some(seat.opponent()) => {
+                cancelled_by = Some("Curve");
+                None
+            }
+            Event::SpitBallCancelled { seat } if card_seat == Some(seat.opponent()) => {
+                cancelled_by = Some("Spit Ball");
+                None
+            }
+            Event::KnuckleballApplied {
+                seat,
+                cancelled: removed,
+                ..
+            } if card_seat == Some(seat.opponent()) && removed > 0 => {
+                cancelled_by = Some("Knuckle Ball");
                 None
             }
             _ => None,
@@ -542,16 +578,28 @@ fn previous_result(events: &[Event], card: Card) -> String {
         1 => "1 run".into(),
         runs => format!("{runs} runs"),
     };
-    match (hits, walks, last_result, cancelled) {
-        (1, 0, Some(result), _) | (0, 1, Some(result), _) => format!("{result}, {scoring}"),
-        (0, 0, _, Some(hit)) => format!("{hit} cancelled"),
-        (0, 0, _, _) => "No surviving threats".into(),
-        (_, 0, _, _) => format!("{hits} hits, {scoring}"),
-        (0, _, _, _) => format!("{walks} walks, {scoring}"),
+    let prefix = if stolen_base { "Stolen Base + " } else { "" };
+    match (
+        hits,
+        walks,
+        last_result,
+        stolen_base,
+        cancelled,
+        cancelled_by,
+    ) {
+        (1, 0, Some(result), _, _, _) | (0, 1, Some(result), _, _, _) => {
+            format!("{prefix}{result}, {scoring}")
+        }
+        (0, 0, _, true, _, _) => format!("Stolen Base, {scoring}"),
+        (0, 0, _, false, Some(hit), _) => format!("{hit} cancelled"),
+        (0, 0, _, false, None, Some(defense)) => format!("Cancelled by {defense}"),
+        (0, 0, _, false, None, None) => "No surviving threats".into(),
+        (_, 0, _, _, _, _) => format!("{prefix}{hits} hits, {scoring}"),
+        (0, _, _, _, _, _) => format!("{prefix}{walks} walks, {scoring}"),
         _ => {
             let hit_word = if hits == 1 { "hit" } else { "hits" };
             let walk_word = if walks == 1 { "walk" } else { "walks" };
-            format!("{hits} {hit_word}, {walks} {walk_word}, {scoring}")
+            format!("{prefix}{hits} {hit_word}, {walks} {walk_word}, {scoring}")
         }
     }
 }
@@ -1393,6 +1441,62 @@ mod tests {
         assert_eq!(
             previous_result(&[reveal, walk, resolved(2, Hit::Single, 1)], batter),
             "1 hit, 1 walk, 1 run"
+        );
+
+        let sf_card = Card {
+            identity: "FA-104".parse().unwrap(),
+            instance: 104,
+        };
+        let ny_card = Card {
+            identity: "FA-092".parse().unwrap(),
+            instance: 92,
+        };
+        let pair_reveal = Event::ExtraPairRevealed {
+            cards: [sf_card, ny_card],
+        };
+        assert_eq!(
+            previous_result(
+                &[
+                    pair_reveal,
+                    Event::StolenBase {
+                        seat: Seat::SanFrancisco,
+                        card: sf_card,
+                        advanced: 1,
+                        runs: 1,
+                    },
+                    Event::CurveCancelled {
+                        seat: Seat::NewYork,
+                    },
+                ],
+                sf_card,
+            ),
+            "Stolen Base, 1 run"
+        );
+        assert_eq!(
+            previous_result(
+                &[
+                    pair_reveal,
+                    Event::CurveCancelled {
+                        seat: Seat::NewYork,
+                    },
+                ],
+                sf_card,
+            ),
+            "Cancelled by Curve"
+        );
+        assert_eq!(
+            previous_result(
+                &[
+                    pair_reveal,
+                    Event::KnuckleballApplied {
+                        seat: Seat::SanFrancisco,
+                        cancelled: 1,
+                        reduced: 0,
+                    },
+                ],
+                ny_card,
+            ),
+            "Cancelled by Knuckle Ball"
         );
     }
 
