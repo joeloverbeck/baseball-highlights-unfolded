@@ -100,6 +100,16 @@ impl Hit {
             Self::Walk => 1,
         }
     }
+
+    fn reduce(self) -> Option<Self> {
+        match self {
+            Self::Single => None,
+            Self::Double => Some(Self::Single),
+            Self::Triple => Some(Self::Double),
+            Self::HomeRun => Some(Self::Triple),
+            Self::Walk => Some(Self::Walk),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -481,6 +491,48 @@ impl Field {
             .is_none_or(|cards| threat.target.card == cards[self.acting.opponent().index()])
     }
 
+    fn cancel_opposing_threats(&mut self) -> bool {
+        let before = self.threatened.len();
+        let opposing = self
+            .extra_pair
+            .map(|cards| cards[self.acting.opponent().index()]);
+        self.threatened
+            .retain(|threat| opposing.is_some_and(|card| threat.target.card != card));
+        self.threatened.len() != before
+    }
+
+    fn apply_knuckleball(&mut self, events: &mut Vec<Event>) {
+        let opposing = self
+            .extra_pair
+            .map(|cards| cards[self.acting.opponent().index()]);
+        let mut cancelled = 0u8;
+        let mut reduced = 0u8;
+        self.threatened.retain_mut(|threat| {
+            if opposing.is_some_and(|card| threat.target.card != card) {
+                return true;
+            }
+            match threat.hit.reduce() {
+                Some(next) if next != threat.hit => {
+                    threat.hit = next;
+                    reduced += 1;
+                    true
+                }
+                Some(_) => true,
+                None => {
+                    cancelled += 1;
+                    false
+                }
+            }
+        });
+        if cancelled > 0 || reduced > 0 {
+            events.push(Event::KnuckleballApplied {
+                seat: self.acting,
+                cancelled,
+                reduced,
+            });
+        }
+    }
+
     fn resolve_immediate(&mut self, card: Card, opposing: Option<Card>, events: &mut Vec<Event>) {
         let player = Player::public(card);
         let opposing = opposing.map(Player::public);
@@ -508,13 +560,25 @@ impl Field {
                 None
             }
             Immediate::Fastball if opposing.is_some_and(Player::is_natural) => {
-                let before = self.threatened.len();
-                let own_extra = self.extra_pair.map(|cards| cards[self.acting.index()]);
-                self.threatened
-                    .retain(|threat| own_extra == Some(threat.target.card));
-                if self.threatened.len() != before {
+                if self.cancel_opposing_threats() {
                     events.push(Event::FastballCancelled { seat: self.acting });
                 }
+                None
+            }
+            Immediate::Curve if opposing.is_some_and(Player::is_robot) => {
+                if self.cancel_opposing_threats() {
+                    events.push(Event::CurveCancelled { seat: self.acting });
+                }
+                None
+            }
+            Immediate::SpitBall if opposing.is_some_and(Player::is_cyborg) => {
+                if self.cancel_opposing_threats() {
+                    events.push(Event::SpitBallCancelled { seat: self.acting });
+                }
+                None
+            }
+            Immediate::Knuckleball => {
+                self.apply_knuckleball(events);
                 None
             }
             Immediate::Clutch(hit)

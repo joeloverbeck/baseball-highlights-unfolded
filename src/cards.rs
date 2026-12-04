@@ -75,11 +75,30 @@ pub struct Card {
     pub instance: u8,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerType {
+    Natural,
+    Robot,
+    Cyborg,
+}
+
+impl PlayerType {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Natural => "Natural",
+            Self::Robot => "Robot",
+            Self::Cyborg => "Cyborg",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct Player {
     pub card: Card,
     pub printed_face: CardId,
     pub name: &'static str,
+    pub player_type: PlayerType,
     pub immediate_action: &'static str,
     pub threatened_hits: &'static [&'static str],
     pub revenue: u8,
@@ -114,6 +133,9 @@ pub(crate) enum Immediate {
     Glove,
     Walk,
     Fastball,
+    Curve,
+    SpitBall,
+    Knuckleball,
     Clutch(crate::Hit),
     QuickEye(crate::Hit),
     RemoveRunners(crate::RunnerRemoval),
@@ -123,7 +145,13 @@ pub(crate) enum Immediate {
 impl Immediate {
     pub(crate) fn defensive(self) -> Self {
         match self {
-            Self::Glove | Self::Walk | Self::Fastball | Self::RemoveRunners(_) => self,
+            Self::Glove
+            | Self::Walk
+            | Self::Fastball
+            | Self::Curve
+            | Self::SpitBall
+            | Self::Knuckleball
+            | Self::RemoveRunners(_) => self,
             Self::Clutch(_) | Self::QuickEye(_) | Self::None => Self::None,
         }
     }
@@ -227,6 +255,12 @@ impl Player {
             120 => ("Model TT", 2, QUICK_EYE, DOUBLE_SINGLE),
             _ => return None,
         };
+        let player_type = match printed_face.serial() {
+            1 | 4 | 5 | 11 | 13 | 46 | 49 | 50 | 56 | 59 | 61..=83 | 116 => PlayerType::Natural,
+            2 | 6 | 12 | 47 | 51 | 57 | 84..=94 | 117 | 118 => PlayerType::Cyborg,
+            7 | 8 | 10 | 14 | 15 | 52..=54 | 58 | 60 | 95..=115 | 119 | 120 => PlayerType::Robot,
+            _ => unreachable!("described cards have an audited printed player type"),
+        };
         let speed = match printed_face.serial() {
             7 | 10 | 52 | 54 | 58 | 65 | 68 | 95..=98 | 100..=102 | 106 | 110 => "Slow",
             62 | 63 | 66 | 74 | 76 | 77 | 79 | 82 | 103..=105 | 109 | 113..=117 => "Fast",
@@ -241,6 +275,7 @@ impl Player {
             card,
             printed_face,
             name,
+            player_type,
             immediate_action,
             threatened_hits,
             revenue,
@@ -254,6 +289,9 @@ impl Player {
             GLOVE => Immediate::Glove,
             WALK => Immediate::Walk,
             FASTBALL => Immediate::Fastball,
+            CURVE => Immediate::Curve,
+            SPIT_BALL => Immediate::SpitBall,
+            KNUCKLE_BALL => Immediate::Knuckleball,
             CLUTCH_DOUBLE => Immediate::Clutch(crate::Hit::Double),
             CLUTCH_SINGLE => Immediate::Clutch(crate::Hit::Single),
             QUICK_EYE => Immediate::QuickEye(crate::Hit::Single),
@@ -266,14 +304,15 @@ impl Player {
     }
 
     pub(crate) fn is_natural(self) -> bool {
-        matches!(
-            self.printed_face.serial(),
-            1 | 4 | 5 | 11 | 13 | 46 | 49 | 50 | 56 | 59 | 61..=69
-        )
+        self.player_type == PlayerType::Natural
+    }
+
+    pub(crate) fn is_robot(self) -> bool {
+        self.player_type == PlayerType::Robot
     }
 
     pub(crate) fn is_cyborg(self) -> bool {
-        matches!(self.printed_face.serial(), 2 | 6 | 12 | 47 | 51 | 57)
+        self.player_type == PlayerType::Cyborg
     }
 
     pub(crate) fn cost(self) -> u8 {

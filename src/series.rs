@@ -220,6 +220,17 @@ pub enum Event {
     FastballCancelled {
         seat: Seat,
     },
+    CurveCancelled {
+        seat: Seat,
+    },
+    SpitBallCancelled {
+        seat: Seat,
+    },
+    KnuckleballApplied {
+        seat: Seat,
+        cancelled: u8,
+        reduced: u8,
+    },
     ImmediateHit {
         seat: Seat,
         card: Card,
