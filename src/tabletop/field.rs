@@ -490,6 +490,32 @@ fn field_event(event: Event) -> Option<String> {
             "{} canceled the opposing threats with Fastball.",
             club_name(seat)
         )),
+        Event::CurveCancelled { seat } => Some(format!(
+            "{} canceled the opposing threats with Curve.",
+            club_name(seat)
+        )),
+        Event::SpitBallCancelled { seat } => Some(format!(
+            "{} canceled the opposing threats with Spit Ball.",
+            club_name(seat)
+        )),
+        Event::KnuckleballApplied {
+            seat,
+            cancelled,
+            reduced,
+        } => {
+            let singles = if cancelled == 1 { "single" } else { "singles" };
+            let hits = if reduced == 1 { "hit" } else { "hits" };
+            let effect = match (cancelled, reduced) {
+                (0, 0) => return None,
+                (c, 0) => format!("cancel {c} opposing {singles}"),
+                (0, r) => format!("reduce {r} opposing {hits}"),
+                (c, r) => format!("cancel {c} {singles} and reduce {r} {hits}"),
+            };
+            Some(format!(
+                "{} used Knuckle Ball to {effect}.",
+                club_name(seat)
+            ))
+        }
         Event::PinchHit {
             seat,
             outgoing,
@@ -2327,5 +2353,58 @@ mod threat_copy_tests {
             assert!(!g2_texts.iter().any(|t| t == "Open Buy Round"));
             assert!(!g2_texts.iter().any(|t| t.contains("Waiting for")));
         }
+    }
+
+    #[test]
+    fn field_event_narrates_curve_spit_ball_and_knuckleball_consequences() {
+        assert_eq!(
+            field_event(Event::CurveCancelled {
+                seat: Seat::SanFrancisco,
+            })
+            .as_deref(),
+            Some("San Francisco canceled the opposing threats with Curve.")
+        );
+        assert_eq!(
+            field_event(Event::SpitBallCancelled {
+                seat: Seat::NewYork,
+            })
+            .as_deref(),
+            Some("New York canceled the opposing threats with Spit Ball.")
+        );
+        assert_eq!(
+            field_event(Event::KnuckleballApplied {
+                seat: Seat::SanFrancisco,
+                cancelled: 3,
+                reduced: 0,
+            })
+            .as_deref(),
+            Some("San Francisco used Knuckle Ball to cancel 3 opposing singles.")
+        );
+        assert_eq!(
+            field_event(Event::KnuckleballApplied {
+                seat: Seat::NewYork,
+                cancelled: 0,
+                reduced: 2,
+            })
+            .as_deref(),
+            Some("New York used Knuckle Ball to reduce 2 opposing hits.")
+        );
+        assert_eq!(
+            field_event(Event::KnuckleballApplied {
+                seat: Seat::SanFrancisco,
+                cancelled: 1,
+                reduced: 2,
+            })
+            .as_deref(),
+            Some("San Francisco used Knuckle Ball to cancel 1 single and reduce 2 hits.")
+        );
+        assert_eq!(
+            field_event(Event::KnuckleballApplied {
+                seat: Seat::SanFrancisco,
+                cancelled: 0,
+                reduced: 0,
+            }),
+            None
+        );
     }
 }

@@ -3,7 +3,7 @@ mod cards;
 mod field;
 mod series;
 
-pub use cards::{Card, CardId, Player};
+pub use cards::{Card, CardId, Player, PlayerType};
 pub use field::{
     Diamond, FieldPlay, FieldView, GlovePreview, GloveReview, Hit, HitBox, PlayResolution,
     ResolutionKind, Runner, RunnerAdvance, RunnerRemoval, RunnerSpeed, Threat,
