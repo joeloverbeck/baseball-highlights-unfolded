@@ -464,6 +464,7 @@ enum Phase {
     ExtraInning { sealed: [Option<Action>; 2] },
     ExtraPair,
     GameOneEnded,
+    GameTwoEnded,
     Order,
     Shopping,
     Demotion,
@@ -698,6 +699,44 @@ impl Position {
         }
     }
 
+    pub(super) fn current_game_events(&self) -> &[Event] {
+        let start = self
+            .events
+            .iter()
+            .rposition(|event| matches!(event, Event::GameStarted { .. }))
+            .map_or(0, |index| index + 1);
+        &self.events[start..]
+    }
+
+    fn game_started_count(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|event| matches!(event, Event::GameStarted { .. }))
+            .count()
+    }
+
+    pub(super) fn in_game_two(&self) -> bool {
+        matches!(self.phase, Phase::GameTwo { .. } | Phase::GameTwoEnded)
+            || (matches!(self.phase, Phase::ExtraInning { .. } | Phase::ExtraPair)
+                && self.game_started_count() >= 2)
+    }
+
+    fn wins(&self) -> [u8; 2] {
+        let mut wins = [0u8; 2];
+        let mut recorded = false;
+        for event in &self.events {
+            if let Event::GameFinished { winner, .. } = *event {
+                wins[winner.index()] += 1;
+                recorded = true;
+            }
+        }
+        if recorded {
+            wins
+        } else {
+            SEATS.map(|seat| u8::from(self.winner == Some(seat)))
+        }
+    }
+
     fn acting_manager(&self, market_review: bool) -> Option<Seat> {
         match self.phase {
             Phase::GameOneEnded => {
@@ -708,6 +747,7 @@ impl Position {
                     [false, false] => self.winner,
                 };
             }
+            Phase::GameTwoEnded => return None,
             Phase::ExtraInning { sealed } => {
                 return match sealed.map(|choice| choice.is_none()) {
                     [true, false] => Some(Seat::SanFrancisco),
@@ -749,7 +789,8 @@ impl Position {
             | Phase::GameTwo { .. }
             | Phase::ExtraInning { .. }
             | Phase::ExtraPair
-            | Phase::GameOneEnded => unreachable!("active game handled above"),
+            | Phase::GameOneEnded
+            | Phase::GameTwoEnded => unreachable!("active game handled above"),
         }
     }
 
@@ -787,8 +828,9 @@ impl Position {
                 | Phase::ExtraInning { .. }
                 | Phase::ExtraPair
                 | Phase::GameOneEnded
+                | Phase::GameTwoEnded
         );
-        let game_one_end = if self.phase == Phase::GameOneEnded {
+        let game_one_end = if matches!(self.phase, Phase::GameOneEnded | Phase::GameTwoEnded) {
             self.winner.map(|winner| GameOneEnd::Decided { winner })
         } else {
             self.visitor_save_pending()
@@ -808,6 +850,8 @@ impl Position {
                 .on_deck
                 .map(|card| Decision::PlaceOnDeck { card })
                 .or_else(|| (acting_manager == Some(seat)).then_some(Decision::OpenBuyRound))
+        } else if self.phase == Phase::GameTwoEnded {
+            None
         } else if let Some(committed) = extra_commitments {
             (!committed[seat.index()]).then(|| self.clubs[seat.index()].play_decision(true))
         } else if let Some(field) = &self.field_review {
@@ -845,14 +889,15 @@ impl Position {
                 | Phase::GameTwo { .. }
                 | Phase::ExtraInning { .. }
                 | Phase::ExtraPair
-                | Phase::GameOneEnded => {
+                | Phase::GameOneEnded
+                | Phase::GameTwoEnded => {
                     unreachable!("active game handled above")
                 }
             }
         } else {
             None
         };
-        let wins = SEATS.map(|seat| u8::from(self.winner == Some(seat)));
+        let wins = self.wins();
         let first_home = self.game_one_home().unwrap_or(FIRST_HOME);
         let next_home = first_home.opponent();
         Observation {
@@ -881,16 +926,18 @@ impl Position {
             decision,
             opening_setup,
             game_one_end,
-            final_runs: self.events.iter().rev().find_map(|event| match event {
-                Event::GameFinished { runs, .. } => Some(*runs),
-                _ => None,
-            }),
+            final_runs: self
+                .current_game_events()
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    Event::GameFinished { runs, .. } => Some(*runs),
+                    _ => None,
+                }),
             extra_commitments,
             events: self.events.clone(),
             standing: self.field_review.is_none().then(|| Standing {
-                game: if matches!(self.phase, Phase::GameTwo { .. })
-                    || (self.opening.is_some() && !in_series_game)
-                {
+                game: if self.in_game_two() || (self.opening.is_some() && !in_series_game) {
                     2
                 } else {
                     1
