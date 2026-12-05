@@ -96,7 +96,7 @@ impl DeliveryRunner for RealDeliveryRunner {
             .with_context(|| format!("starting delivery check {}", check.id))?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
-        let (stdout_mode, stderr_mode) = if !self.verbose
+        let (stdout_filter, stderr_filter) = if !self.verbose
             && matches!(
                 check.kind,
                 CheckKind::Cargo {
@@ -105,15 +105,17 @@ impl DeliveryRunner for RealDeliveryRunner {
                 } | CheckKind::XvfbExactTest { .. }
             ) {
             (
-                StreamMode::CompactLibtestStdout,
-                StreamMode::CompactCargoStderr,
+                Some(CompactFilterKind::LibtestStdout(
+                    LibtestBlockState::default(),
+                )),
+                Some(CompactFilterKind::CargoStderr),
             )
         } else {
-            (StreamMode::PassThrough, StreamMode::PassThrough)
+            (None, None)
         };
         thread::scope(|scope| -> Result<_> {
-            let stdout = scope.spawn(|| stream_output(stdout, io::stdout().lock(), stdout_mode));
-            let stderr = scope.spawn(|| stream_output(stderr, io::stderr().lock(), stderr_mode));
+            let stdout = scope.spawn(|| stream_output(stdout, io::stdout().lock(), stdout_filter));
+            let stderr = scope.spawn(|| stream_output(stderr, io::stderr().lock(), stderr_filter));
             let status = child.wait()?;
             let read =
                 |reader: thread::ScopedJoinHandle<'_, io::Result<String>>| -> Result<String> {
@@ -132,29 +134,22 @@ impl DeliveryRunner for RealDeliveryRunner {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StreamMode {
-    PassThrough,
-    CompactLibtestStdout,
-    CompactCargoStderr,
+enum CompactFilterKind {
+    LibtestStdout(LibtestBlockState),
+    CargoStderr,
 }
 
 /// Forward each chunk promptly and keep the original bytes for terminal accounting.
-/// In compact libtest modes, routine passing Cargo/libtest boilerplate is omitted from the
+/// When `filter` is `Some`, routine passing Cargo/libtest boilerplate is omitted from the
 /// live terminal stream while failures, compiler output, and raw captured bytes are preserved.
 fn stream_output(
     mut pipe: impl Read,
     terminal: impl Write,
-    mode: StreamMode,
+    filter: Option<CompactFilterKind>,
 ) -> io::Result<String> {
     let mut terminal = Some(terminal);
     let mut output = Vec::new();
-    let mut filter = match mode {
-        StreamMode::PassThrough => None,
-        StreamMode::CompactLibtestStdout | StreamMode::CompactCargoStderr => {
-            Some(CompactStreamFilter::new(mode))
-        }
-    };
+    let mut filter = filter.map(CompactStreamFilter::new);
     let mut buffer = [0; 8192];
     loop {
         let count = match pipe.read(&mut buffer) {
@@ -193,17 +188,15 @@ fn forward_bytes(bytes: &[u8], terminal: &mut Option<impl Write>) {
 }
 
 struct CompactStreamFilter {
-    mode: StreamMode,
+    kind: CompactFilterKind,
     pending: Vec<u8>,
-    state: LibtestBlockState,
 }
 
 impl CompactStreamFilter {
-    fn new(mode: StreamMode) -> Self {
+    fn new(kind: CompactFilterKind) -> Self {
         Self {
-            mode,
+            kind,
             pending: Vec::new(),
-            state: LibtestBlockState::default(),
         }
     }
 
@@ -235,27 +228,18 @@ impl CompactStreamFilter {
     }
 
     fn should_forward(&mut self, line: &str) -> bool {
-        match self.mode {
-            StreamMode::PassThrough => true,
-            StreamMode::CompactCargoStderr => !is_suite_header(line),
-            StreamMode::CompactLibtestStdout => {
-                let prev = self.state;
-                match self.state.advance(line) {
+        match &mut self.kind {
+            CompactFilterKind::CargoStderr => !is_suite_header(line),
+            CompactFilterKind::LibtestStdout(state) => {
+                let in_failures = *state == LibtestBlockState::InFailures;
+                match state.advance(line) {
                     LibtestLine::SuiteHeader(_)
                     | LibtestLine::RunningHeader
-                    | LibtestLine::Result(_, TestOutcome::Ok) => false,
-                    LibtestLine::Result(_, TestOutcome::Failed | TestOutcome::Ignored) => true,
-                    LibtestLine::Other => {
-                        if prev == LibtestBlockState::InResults
-                            && line.starts_with("test result: ok.")
-                        {
-                            false
-                        } else if line.trim().is_empty() && prev != LibtestBlockState::InFailures {
-                            false
-                        } else {
-                            true
-                        }
-                    }
+                    | LibtestLine::Result(_, TestOutcome::Ok)
+                    | LibtestLine::Summary { ok: true } => false,
+                    LibtestLine::Result(_, TestOutcome::Failed | TestOutcome::Ignored)
+                    | LibtestLine::Summary { ok: false } => true,
+                    LibtestLine::Other => in_failures || !line.trim().is_empty(),
                 }
             }
         }
@@ -971,7 +955,9 @@ test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
         let captured_passing = stream_output(
             Cursor::new(passing_stdout.as_bytes()),
             &mut passing_live,
-            StreamMode::CompactLibtestStdout,
+            Some(CompactFilterKind::LibtestStdout(
+                LibtestBlockState::default(),
+            )),
         )
         .expect("compact passing stream");
         assert_eq!(captured_passing, passing_stdout);
@@ -1002,7 +988,9 @@ test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out
         let captured = stream_output(
             Cursor::new(raw.as_bytes()),
             &mut compact_terminal,
-            StreamMode::CompactLibtestStdout,
+            Some(CompactFilterKind::LibtestStdout(
+                LibtestBlockState::default(),
+            )),
         )
         .expect("compact stream");
         assert_eq!(captured, raw);
@@ -1032,7 +1020,7 @@ warning: unused variable
         let captured_stderr = stream_output(
             Cursor::new(cargo_stderr.as_bytes()),
             &mut compact_stderr,
-            StreamMode::CompactCargoStderr,
+            Some(CompactFilterKind::CargoStderr),
         )
         .expect("compact stderr");
         assert_eq!(captured_stderr, cargo_stderr);
@@ -1060,12 +1048,9 @@ warning: unused variable
         );
 
         let mut verbose_terminal = Vec::new();
-        let captured_verbose = stream_output(
-            Cursor::new(raw.as_bytes()),
-            &mut verbose_terminal,
-            StreamMode::PassThrough,
-        )
-        .expect("verbose stream");
+        let captured_verbose =
+            stream_output(Cursor::new(raw.as_bytes()), &mut verbose_terminal, None)
+                .expect("verbose stream");
         assert_eq!(captured_verbose, raw);
         assert_eq!(String::from_utf8(verbose_terminal).unwrap(), raw);
     }

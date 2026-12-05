@@ -149,6 +149,7 @@ pub(crate) enum LibtestLine {
     SuiteHeader(String),
     RunningHeader,
     Result(String, TestOutcome),
+    Summary { ok: bool },
     Other,
 }
 
@@ -171,7 +172,9 @@ impl LibtestBlockState {
                     LibtestLine::Other
                 } else if line.starts_with("test result:") {
                     *self = Self::BetweenSuites;
-                    LibtestLine::Other
+                    LibtestLine::Summary {
+                        ok: line.starts_with("test result: ok."),
+                    }
                 } else if let Some((name, outcome)) = parse_result_line(line) {
                     LibtestLine::Result(name, outcome)
                 } else {
@@ -181,8 +184,12 @@ impl LibtestBlockState {
             Self::InFailures => {
                 if line.starts_with("test result:") {
                     *self = Self::BetweenSuites;
+                    LibtestLine::Summary {
+                        ok: line.starts_with("test result: ok."),
+                    }
+                } else {
+                    LibtestLine::Other
                 }
-                LibtestLine::Other
             }
         }
     }
@@ -214,7 +221,7 @@ pub fn parse_cargo_test_output(stdout: &str, stderr: &str) -> BTreeMap<String, T
                     block.entries.push((name, outcome));
                 }
             }
-            LibtestLine::Other => {}
+            LibtestLine::Summary { .. } | LibtestLine::Other => {}
         }
     }
 
