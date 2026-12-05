@@ -8,8 +8,7 @@ use super::evidence::{
 use super::obligations::{CheckKind, DeliveryCheck, ObligationTier, OptionalRoute};
 use super::plan::{DeliveryFingerprint, DeliveryPlan, PlannedCheckStatus};
 use crate::select::{
-    TestOutcome, is_running_header, parse_cargo_test_output, parse_libtest_output,
-    parse_result_line,
+    LibtestBlockState, LibtestLine, TestOutcome, parse_cargo_test_output, parse_libtest_output,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -177,7 +176,7 @@ fn forward_bytes(bytes: &[u8], terminal: &mut Option<impl Write>) {
 #[derive(Default)]
 struct LibtestStreamFilter {
     pending: Vec<u8>,
-    in_results: bool,
+    state: LibtestBlockState,
 }
 
 impl LibtestStreamFilter {
@@ -209,17 +208,10 @@ impl LibtestStreamFilter {
     }
 
     fn should_forward(&mut self, line: &str) -> bool {
-        if !self.in_results {
-            if is_running_header(line) {
-                self.in_results = true;
-            }
-            return true;
-        }
-        if line == "failures:" || line.starts_with("test result:") {
-            self.in_results = false;
-            return true;
-        }
-        !matches!(parse_result_line(line), Some((_, TestOutcome::Ok)))
+        !matches!(
+            self.state.advance(line),
+            LibtestLine::Result(_, TestOutcome::Ok)
+        )
     }
 }
 
@@ -913,6 +905,7 @@ test delta ... ok
 failures:
 
 ---- beta stdout ----
+running 1 test
 test spoofed_inside_failure ... ok
 assertion failed
 

@@ -790,7 +790,7 @@ impl Desktop {
     }
 }
 
-fn should_report_adapter(last: &mut Option<String>, adapter: &str) -> bool {
+fn record_adapter_change(last: &mut Option<String>, adapter: &str) -> bool {
     if last.as_deref() == Some(adapter) {
         return false;
     }
@@ -804,7 +804,7 @@ fn report_vulkan_adapter(label: &OsStr, adapter: &str) {
         .get_or_init(|| Mutex::new(None))
         .lock()
         .expect("vulkan adapter lock");
-    if should_report_adapter(&mut last, adapter) {
+    if record_adapter_change(&mut last, adapter) {
         println!("Vulkan adapter ({}) {adapter}", label.display());
     }
 }
@@ -814,20 +814,20 @@ mod resize_tests;
 
 #[cfg(test)]
 mod adapter_tests {
-    use super::should_report_adapter;
+    use super::record_adapter_change;
 
     #[test]
     fn reports_first_adapter_and_changes_without_repeating_identical_lines() {
         let mut last = None;
-        assert!(should_report_adapter(
+        assert!(record_adapter_change(
             &mut last,
             "NVIDIA GeForce RTX 2080 Ti"
         ));
-        assert!(!should_report_adapter(
+        assert!(!record_adapter_change(
             &mut last,
             "NVIDIA GeForce RTX 2080 Ti"
         ));
-        assert!(should_report_adapter(&mut last, "llvmpipe"));
-        assert!(!should_report_adapter(&mut last, "llvmpipe"));
+        assert!(record_adapter_change(&mut last, "llvmpipe"));
+        assert!(!record_adapter_change(&mut last, "llvmpipe"));
     }
 }

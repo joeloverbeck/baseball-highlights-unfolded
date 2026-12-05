@@ -137,56 +137,84 @@ pub fn parse_libtest_output(stdout: &str) -> BTreeMap<String, TestOutcome> {
     parse_cargo_test_output(stdout, "")
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum LibtestBlockState {
+    #[default]
+    BetweenSuites,
+    InResults,
+    InFailures,
+}
+
+pub(crate) enum LibtestLine {
+    SuiteHeader(String),
+    RunningHeader,
+    Result(String, TestOutcome),
+    Other,
+}
+
+impl LibtestBlockState {
+    pub(crate) fn advance(&mut self, line: &str) -> LibtestLine {
+        match self {
+            Self::BetweenSuites => {
+                if let Some(suite) = parse_suite_header(line) {
+                    LibtestLine::SuiteHeader(suite)
+                } else if is_running_header(line) {
+                    *self = Self::InResults;
+                    LibtestLine::RunningHeader
+                } else {
+                    LibtestLine::Other
+                }
+            }
+            Self::InResults => {
+                if line == "failures:" {
+                    *self = Self::InFailures;
+                    LibtestLine::Other
+                } else if line.starts_with("test result:") {
+                    *self = Self::BetweenSuites;
+                    LibtestLine::Other
+                } else if let Some((name, outcome)) = parse_result_line(line) {
+                    LibtestLine::Result(name, outcome)
+                } else {
+                    LibtestLine::Other
+                }
+            }
+            Self::InFailures => {
+                if line.starts_with("test result:") {
+                    *self = Self::BetweenSuites;
+                }
+                LibtestLine::Other
+            }
+        }
+    }
+}
+
 /// Parses exact test names and terminal outcomes from a `cargo test` invocation's
 /// `stdout` and `stderr`, pairing Cargo's `Running ...` / `Doc-tests ...` suite headers
 /// with each libtest `running N test(s)` block when multiple test binaries execute.
 pub fn parse_cargo_test_output(stdout: &str, stderr: &str) -> BTreeMap<String, TestOutcome> {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum ParseState {
-        BetweenSuites,
-        InResults,
-        InFailures,
-    }
-
     struct Block {
         suite: Option<String>,
         entries: Vec<(String, TestOutcome)>,
     }
 
     let mut blocks: Vec<Block> = Vec::new();
-    let mut state = ParseState::BetweenSuites;
+    let mut state = LibtestBlockState::default();
     let mut pending_suite: Option<String> = None;
 
     for raw_line in stdout.lines() {
         let line = raw_line.trim_end_matches('\r');
-        match state {
-            ParseState::BetweenSuites => {
-                if let Some(suite) = parse_suite_header(line) {
-                    pending_suite = Some(suite);
-                } else if is_running_header(line) {
-                    blocks.push(Block {
-                        suite: pending_suite.take(),
-                        entries: Vec::new(),
-                    });
-                    state = ParseState::InResults;
-                }
-            }
-            ParseState::InResults => {
-                if line == "failures:" {
-                    state = ParseState::InFailures;
-                } else if line.starts_with("test result:") {
-                    state = ParseState::BetweenSuites;
-                } else if let Some((name, outcome)) = parse_result_line(line)
-                    && let Some(block) = blocks.last_mut()
-                {
+        match state.advance(line) {
+            LibtestLine::SuiteHeader(suite) => pending_suite = Some(suite),
+            LibtestLine::RunningHeader => blocks.push(Block {
+                suite: pending_suite.take(),
+                entries: Vec::new(),
+            }),
+            LibtestLine::Result(name, outcome) => {
+                if let Some(block) = blocks.last_mut() {
                     block.entries.push((name, outcome));
                 }
             }
-            ParseState::InFailures => {
-                if line.starts_with("test result:") {
-                    state = ParseState::BetweenSuites;
-                }
-            }
+            LibtestLine::Other => {}
         }
     }
 
@@ -247,7 +275,7 @@ fn parse_suite_header(line: &str) -> Option<String> {
     None
 }
 
-pub(crate) fn is_running_header(line: &str) -> bool {
+fn is_running_header(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("running ") else {
         return false;
     };
@@ -257,7 +285,7 @@ pub(crate) fn is_running_header(line: &str) -> bool {
     count.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-pub(crate) fn parse_result_line(line: &str) -> Option<(String, TestOutcome)> {
+fn parse_result_line(line: &str) -> Option<(String, TestOutcome)> {
     let rest = line.strip_prefix("test ")?;
     let (raw_name, raw_outcome) = rest.rsplit_once(" ... ")?;
     let name = raw_name
