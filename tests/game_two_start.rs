@@ -1,6 +1,6 @@
 use baseball_highlights_unfolded::{
-    Action, Card, Decision, Event, Game, Observation, OnDeckDestination, PinchHitSource, Refusal,
-    Seat, Standing,
+    Action, Card, Decision, Event, Game, GameResult, Observation, OnDeckDestination,
+    PinchHitSource, Refusal, Seat, Standing,
 };
 use serde_json::Value;
 use std::{fs, path::Path};
@@ -145,8 +145,16 @@ fn seed_61_starts_game_two_from_short_lineups_with_private_opening_choices_and_r
     // Between-games display: Game 1 result, public Dugouts, series standing, next Home & first player.
     let sf_between = sf_seat.observe(SF);
     let ny_between = game.observe(NY);
+    let game_one = GameResult {
+        game: 1,
+        winner: SF,
+        runs: [16, 14],
+    };
     assert_eq!(sf_between.final_runs, Some([16, 14]));
     assert_eq!(ny_between.final_runs, Some([16, 14]));
+    assert_eq!(sf_between.results, vec![game_one]);
+    assert_eq!(sf_between.current_result(), Some(game_one));
+    assert!(sf_between.prior_results().is_empty());
     assert_eq!(sf_between.rosters[0].dugout.len(), 14);
     assert_eq!(sf_between.rosters[1].dugout.len(), 11);
     assert_eq!(sf_between.rosters[0].dugout, ny_between.rosters[0].dugout);
@@ -197,6 +205,19 @@ fn seed_61_starts_game_two_from_short_lineups_with_private_opening_choices_and_r
     assert_eq!(game.submit(start_submission), Err(Refusal::StaleDecision));
     assert_eq!(fs::read(&path).unwrap(), after_start);
     let ny_after_start = game.observe(NY);
+    assert_eq!(ny_after_start.final_runs, None);
+    assert_eq!(ny_after_start.current_result(), None);
+    assert_eq!(ny_after_start.results, vec![game_one]);
+    assert_eq!(ny_after_start.prior_results(), &[game_one]);
+    assert_eq!(
+        ny_after_start
+            .field
+            .as_ref()
+            .unwrap()
+            .diamonds
+            .map(|d| d.score),
+        [0, 0]
+    );
     assert_eq!(
         game.submit(ny_after_start.submission(Action::StartGame)),
         Err(Refusal::WrongDecision)

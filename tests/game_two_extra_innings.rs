@@ -1,5 +1,5 @@
 use baseball_highlights_unfolded::{
-    Action, Card, Decision, Event, ExtraRecycleSource, Game, GameOneEnd, Observation,
+    Action, Card, Decision, Event, ExtraRecycleSource, Game, GameOneEnd, GameResult, Observation,
     PinchHitSource, Player, Refusal, ResponseSource, ResponseSources, RunnerRemoval, Seat,
     Standing,
 };
@@ -264,6 +264,15 @@ fn seed_61_game_two_regulation_tie_seals_commitments_reveals_home_first_and_cont
         assert_eq!(view.acting_manager, None);
         assert_eq!(view.game_one_end, None);
         assert_eq!(view.final_runs, None);
+        assert_eq!(view.current_result(), None);
+        assert_eq!(
+            view.prior_results(),
+            &[GameResult {
+                game: 1,
+                winner: SF,
+                runs: [16, 14],
+            }]
+        );
         assert_eq!(view.order_chooser, None);
         assert_eq!(view.revenue.each_ref().map(|r| r.total), [0, 0]);
         assert!(view.field.as_ref().unwrap().extra_pair.is_none());
@@ -622,9 +631,22 @@ fn seed_61_game_two_long_tie_replenishes_per_club_recovers_and_caps_game_two_rev
     let sf_cap = active_roster_revenue_cap(&stored, 0);
     let ny_cap = active_roster_revenue_cap(&stored, 1);
 
+    let game_one = GameResult {
+        game: 1,
+        winner: SF,
+        runs: [16, 14],
+    };
+    let game_two = GameResult {
+        game: 2,
+        winner: SF,
+        runs: [10, 9],
+    };
     for view in [&sf_final, &ny_final] {
         assert_eq!(view.game_one_end, Some(GameOneEnd::Decided { winner: SF }));
         assert_eq!(view.final_runs, Some([10, 9]));
+        assert_eq!(view.results, vec![game_one, game_two]);
+        assert_eq!(view.current_result(), Some(game_two));
+        assert_eq!(view.prior_results(), &[game_one]);
         assert_eq!(
             view.standing,
             Some(Standing {
@@ -855,9 +877,22 @@ fn seed_53_game_two_extra_innings_with_ny_home_resolves_home_first_and_records_o
 
     let final_sf = game.observe(SF);
     let final_ny = game.observe(NY);
+    let game_one = GameResult {
+        game: 1,
+        winner: SF,
+        runs: [4, 3],
+    };
+    let game_two = GameResult {
+        game: 2,
+        winner: NY,
+        runs: [7, 8],
+    };
     for view in [&final_sf, &final_ny] {
         assert_eq!(view.game_one_end, Some(GameOneEnd::Decided { winner: NY }));
         assert_eq!(view.final_runs, Some([7, 8]));
+        assert_eq!(view.results, vec![game_one, game_two]);
+        assert_eq!(view.current_result(), Some(game_two));
+        assert_eq!(view.prior_results(), &[game_one]);
         assert_eq!(
             view.standing,
             Some(Standing {

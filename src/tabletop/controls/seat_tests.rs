@@ -387,6 +387,13 @@ fn agent_seat_json_lines_plays_game_two_through_extras_scorebook_reopen_and_stal
         );
         assert_eq!(view["observation"]["final_runs"], json!([7, 8]));
         assert_eq!(
+            view["observation"]["results"],
+            json!([
+                { "game": 1, "winner": "san_francisco", "runs": [4, 3] },
+                { "game": 2, "winner": "new_york", "runs": [7, 8] }
+            ])
+        );
+        assert_eq!(
             view["table"]["stadium"]["prompt"].as_str(),
             Some("Game two final")
         );

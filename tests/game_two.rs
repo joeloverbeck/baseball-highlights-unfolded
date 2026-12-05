@@ -100,6 +100,11 @@ fn game_two_draws_the_actual_lineups_after_both_purchases() {
     assert_eq!(closed.balances, [0, 0]);
     assert_eq!(closed.decision, Some(Decision::StartGame));
     assert_eq!(closed.standing.unwrap().game, 1);
+    assert_eq!(closed.standing.unwrap().wins, [0, 1]);
+    assert_eq!(closed.final_runs, None);
+    assert!(closed.results.is_empty());
+    assert_eq!(closed.current_result(), None);
+    assert!(closed.prior_results().is_empty());
     for (index, demoted) in [sf_demoted, ny_demoted].into_iter().enumerate() {
         assert_eq!(closed.rosters[index].active, 15);
         assert_eq!(closed.rosters[index].dugout.len(), 5);
@@ -141,6 +146,10 @@ fn game_two_draws_the_actual_lineups_after_both_purchases() {
     assert_eq!(standing.game, 2);
     assert_eq!(standing.home, NY);
     assert_eq!(standing.wins, [0, 1]);
+    assert_eq!(sf.final_runs, None);
+    assert!(sf.results.is_empty());
+    assert_eq!(sf.current_result(), None);
+    assert!(sf.prior_results().is_empty());
     assert_eq!(ny.standing, sf.standing);
     assert_eq!(sf.field, ny.field);
     assert_eq!(sf.acting_manager, Some(SF));

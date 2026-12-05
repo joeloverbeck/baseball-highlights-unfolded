@@ -1,5 +1,5 @@
 use baseball_highlights_unfolded::{
-    Action, Card, Decision, Event, Game, GameOneEnd, Observation, OnDeckDestination,
+    Action, Card, Decision, Event, Game, GameOneEnd, GameResult, Observation, OnDeckDestination,
     PinchHitSource, Refusal, ResponseSource, ResponseSources, Seat, Standing,
 };
 use std::{fs, path::Path};
@@ -64,7 +64,24 @@ fn seed_53_game_two_opening(path: &Path) -> Game {
         }
     }
     submit(&mut game, NY, Action::DeclineVisitorSave);
+    let game_one = GameResult {
+        game: 1,
+        winner: SF,
+        runs: [4, 3],
+    };
+    for seat in [SF, NY] {
+        let g1_final = game.observe(seat);
+        assert_eq!(g1_final.final_runs, Some([4, 3]));
+        assert_eq!(g1_final.results, vec![game_one]);
+        assert_eq!(g1_final.current_result(), Some(game_one));
+        assert!(g1_final.prior_results().is_empty());
+    }
     submit(&mut game, SF, Action::OpenBuyRound);
+    let buy_order = game.observe(SF);
+    assert_eq!(buy_order.final_runs, Some([4, 3]));
+    assert_eq!(buy_order.results, vec![game_one]);
+    assert_eq!(buy_order.current_result(), Some(game_one));
+    assert!(buy_order.prior_results().is_empty());
     submit(&mut game, SF, Action::ChooseOrder { first: NY });
     for (purchase, demote) in [(114, 55), (65, 58)] {
         let shopping = game.observe(NY);
@@ -106,8 +123,20 @@ fn seed_53_game_two_regulation_plays_acquired_foxx_and_records_one_one_split() {
     submit(&mut game, NY, Action::SetOnDeck { card: mini_motor });
 
     // During Game 2 play, Game 1's score and revenue do not leak into Game 2 accounting.
+    let game_one = GameResult {
+        game: 1,
+        winner: SF,
+        runs: [4, 3],
+    };
     let sf_start = game.observe(SF);
     assert_eq!(sf_start.final_runs, None);
+    assert_eq!(sf_start.current_result(), None);
+    assert_eq!(sf_start.results, vec![game_one]);
+    assert_eq!(sf_start.prior_results(), &[game_one]);
+    assert_eq!(
+        sf_start.field.as_ref().unwrap().diamonds.map(|d| d.score),
+        [0, 0]
+    );
     assert_eq!(sf_start.order_chooser, None);
     assert_eq!(sf_start.first_buyer, None);
     assert_eq!(sf_start.revenue.each_ref().map(|r| r.total), [0, 0]);
@@ -221,15 +250,25 @@ fn seed_53_game_two_regulation_plays_acquired_foxx_and_records_one_one_split() {
     );
     assert_eq!(ny_save.decision, None);
     assert_eq!(sf_save.final_runs, None);
+    assert_eq!(sf_save.current_result(), None);
+    assert_eq!(sf_save.prior_results(), &[game_one]);
 
     // Branch A1: SF declines Visitor Save -> NY's 3B scores 2 runs -> NY wins Game 2 4-1 (1-1 split).
     submit(&mut game, SF, Action::DeclineVisitorSave);
     let sf_final = game.observe(SF);
     let ny_final = game.observe(NY);
 
+    let game_two_split = GameResult {
+        game: 2,
+        winner: NY,
+        runs: [1, 4],
+    };
     for view in [&sf_final, &ny_final] {
         assert_eq!(view.game_one_end, Some(GameOneEnd::Decided { winner: NY }));
         assert_eq!(view.final_runs, Some([1, 4]));
+        assert_eq!(view.results, vec![game_one, game_two_split]);
+        assert_eq!(view.current_result(), Some(game_two_split));
+        assert_eq!(view.prior_results(), &[game_one]);
         assert_eq!(
             view.standing,
             Some(Standing {
@@ -407,6 +446,13 @@ fn seed_53_game_two_visitor_save_glove_keeps_hit_boxes_and_revenue_out_and_recor
     assert_eq!(targets.len(), 2);
     assert_eq!(sf_save_glove.game_one_end, Some(GameOneEnd::VisitorSave));
     assert_eq!(sf_save_glove.final_runs, None);
+    assert_eq!(sf_save_glove.current_result(), None);
+    let game_one = GameResult {
+        game: 1,
+        winner: SF,
+        runs: [4, 3],
+    };
+    assert_eq!(sf_save_glove.prior_results(), &[game_one]);
     assert_eq!(
         sf_save_glove.rosters.each_ref().map(|club| club.active),
         [15, 15]
@@ -430,9 +476,17 @@ fn seed_53_game_two_visitor_save_glove_keeps_hit_boxes_and_revenue_out_and_recor
     let sf_final = game.observe(SF);
     let ny_final = game.observe(NY);
 
+    let game_two_sweep = GameResult {
+        game: 2,
+        winner: SF,
+        runs: [5, 3],
+    };
     for view in [&sf_final, &ny_final] {
         assert_eq!(view.game_one_end, Some(GameOneEnd::Decided { winner: SF }));
         assert_eq!(view.final_runs, Some([5, 3]));
+        assert_eq!(view.results, vec![game_one, game_two_sweep]);
+        assert_eq!(view.current_result(), Some(game_two_sweep));
+        assert_eq!(view.prior_results(), &[game_one]);
         assert_eq!(
             view.standing,
             Some(Standing {

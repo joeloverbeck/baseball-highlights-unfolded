@@ -14,7 +14,7 @@ use super::{
     play_motion, revenue, shelves, shuffle,
 };
 use baseball_highlights_unfolded::{
-    Action, Card, Decision, Diamond, Event, FieldView, GameOneEnd, Hit, Observation,
+    Action, Card, Decision, Diamond, Event, FieldView, GameOneEnd, GameResult, Hit, Observation,
     OnDeckDestination, Player, ResponseSource, Seat, current_game_events,
 };
 use bevy::{a11y::AccessibilityNode, picking::prelude::Pickable, prelude::*};
@@ -1075,7 +1075,10 @@ pub(super) fn prompt(view: &Observation, game: &FieldView) -> String {
             }
             GameOneEnd::VisitorSave => "Waiting for the Visitor Save".into(),
             GameOneEnd::Decided { .. } => {
-                let game = view.standing.map_or(1, |standing| standing.game);
+                let game = view
+                    .current_result()
+                    .expect("decided mini-game has a recorded final")
+                    .game;
                 format!("Game {} final", game_number_word(game))
             }
         }
@@ -1109,14 +1112,13 @@ fn final_scorebook(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
     view: &Observation,
-    game: &FieldView,
-    winner: Seat,
+    current: GameResult,
     prints: &Prints,
 ) {
     let s = layout.scale;
     let standings = view.standing.expect("completed game has a series standing");
     for (index, seat) in [Seat::SanFrancisco, Seat::NewYork].into_iter().enumerate() {
-        let score = game.diamonds[index].score;
+        let score = current.runs[index];
         let wins = standings.wins[index];
         root.spawn((
             Node {
@@ -1146,8 +1148,8 @@ fn final_scorebook(
     }
     let outcome = format!(
         "{} wins game {}.",
-        club_name(winner),
-        game_number_word(standings.game)
+        club_name(current.winner),
+        game_number_word(current.game)
     );
     root.spawn((layout.place(1130., 535., 744., 45.), Pickable::IGNORE))
         .with_children(|row| text(row, outcome, 24. * s, CREAM));
@@ -1182,45 +1184,35 @@ fn final_scorebook(
             });
         });
     }
-    if standings.game >= 2 {
-        let prior_end = view.events.len() - view.current_game_events().len();
-        if let Some((prior_winner, prior_runs)) =
-            view.events[..prior_end]
-                .iter()
-                .find_map(|event| match *event {
-                    Event::GameFinished { winner, runs } => Some((winner, runs)),
-                    _ => None,
-                })
-        {
-            root.spawn((
-                Node {
-                    justify_content: JustifyContent::SpaceBetween,
-                    align_items: AlignItems::Center,
-                    padding: UiRect::horizontal(px(22. * s)),
-                    border: UiRect::all(px(1.5 * s)),
-                    border_radius: BorderRadius::all(px(7. * s)),
-                    ..layout.place(1130., 880., 744., 72.)
-                },
-                BackgroundColor(PANEL),
-                BorderColor::all(DIVIDER),
-                Pickable::IGNORE,
-            ))
-            .with_children(|row| {
-                text(row, "Game 1 final", 22. * s, GOLD);
-                text(
-                    row,
-                    format!("SF {} | NY {}", prior_runs[0], prior_runs[1]),
-                    24. * s,
-                    CREAM,
-                );
-                text(
-                    row,
-                    format!("{} won", club_name(prior_winner)),
-                    22. * s,
-                    FIELD_LABEL,
-                );
-            });
-        }
+    if let Some(prior) = view.prior_results().last() {
+        root.spawn((
+            Node {
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                padding: UiRect::horizontal(px(22. * s)),
+                border: UiRect::all(px(1.5 * s)),
+                border_radius: BorderRadius::all(px(7. * s)),
+                ..layout.place(1130., 880., 744., 72.)
+            },
+            BackgroundColor(PANEL),
+            BorderColor::all(DIVIDER),
+            Pickable::IGNORE,
+        ))
+        .with_children(|row| {
+            text(row, format!("Game {} final", prior.game), 22. * s, GOLD);
+            text(
+                row,
+                format!("SF {} | NY {}", prior.runs[0], prior.runs[1]),
+                24. * s,
+                CREAM,
+            );
+            text(
+                row,
+                format!("{} won", club_name(prior.winner)),
+                22. * s,
+                FIELD_LABEL,
+            );
+        });
     }
     match view.decision {
         Some(Decision::PlaceOnDeck { card }) => {
@@ -1240,7 +1232,8 @@ fn final_scorebook(
         ),
         _ => {
             if let Some(waiting) = view.acting_manager {
-                let label = if waiting == winner && view.rosters[index(waiting)].on_deck_count == 0
+                let label = if waiting == current.winner
+                    && view.rosters[index(waiting)].on_deck_count == 0
                 {
                     format!("Waiting for {} to open the Buy Round", club_name(waiting))
                 } else {
@@ -1466,8 +1459,11 @@ fn adjacent(
         }
         _ => {}
     }
-    if let Some(GameOneEnd::Decided { winner }) = view.game_one_end {
-        final_scorebook(root, layout, view, game, winner, prints);
+    if matches!(view.game_one_end, Some(GameOneEnd::Decided { .. })) {
+        let current = view
+            .current_result()
+            .expect("decided mini-game has a recorded final");
+        final_scorebook(root, layout, view, current, prints);
     }
     if game.runner_choice.is_none()
         && !matches!(view.decision, Some(Decision::PlayCard { .. }))
@@ -2321,6 +2317,10 @@ mod threat_copy_tests {
         );
         assert!(g1_texts.iter().any(|t| t == "Expert / Game 1"));
         assert!(g1_texts.iter().any(|t| t == "Game one final"));
+        assert!(g1_texts.iter().any(|t| t == "4 runs"));
+        assert!(g1_texts.iter().any(|t| t == "3 runs"));
+        assert!(g1_texts.iter().any(|t| t == "1 series win"));
+        assert!(g1_texts.iter().any(|t| t == "0 series wins"));
         assert!(g1_texts.iter().any(|t| t == "San Francisco wins game one."));
         assert!(g1_texts.iter().any(|t| t == "Open Buy Round"));
         assert!(!g1_texts.iter().any(|t| t == "Game 1 final"));
