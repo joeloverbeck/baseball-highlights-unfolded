@@ -8,7 +8,8 @@ use super::evidence::{
 use super::obligations::{CheckKind, DeliveryCheck, ObligationTier, OptionalRoute};
 use super::plan::{DeliveryFingerprint, DeliveryPlan, PlannedCheckStatus};
 use crate::select::{
-    LibtestBlockState, LibtestLine, TestOutcome, parse_cargo_test_output, parse_libtest_output,
+    LibtestBlockState, LibtestLine, TestOutcome, is_suite_header, parse_cargo_test_output,
+    parse_libtest_output,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -17,6 +18,7 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
+use std::time::Instant;
 
 /// Raw process output from running one delivery check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,18 +96,26 @@ impl DeliveryRunner for RealDeliveryRunner {
             .with_context(|| format!("starting delivery check {}", check.id))?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
-        let suppress_passing_tests = !self.verbose
+        let (stdout_filter, stderr_filter) = if !self.verbose
             && matches!(
                 check.kind,
                 CheckKind::Cargo {
                     expect_libtest: true,
                     ..
-                }
-            );
+                } | CheckKind::XvfbExactTest { .. }
+            ) {
+            (
+                Some(CompactFilterKind::LibtestStdout(
+                    LibtestBlockState::default(),
+                )),
+                Some(CompactFilterKind::CargoStderr),
+            )
+        } else {
+            (None, None)
+        };
         thread::scope(|scope| -> Result<_> {
-            let stdout =
-                scope.spawn(|| stream_output(stdout, io::stdout().lock(), suppress_passing_tests));
-            let stderr = scope.spawn(|| stream_output(stderr, io::stderr().lock(), false));
+            let stdout = scope.spawn(|| stream_output(stdout, io::stdout().lock(), stdout_filter));
+            let stderr = scope.spawn(|| stream_output(stderr, io::stderr().lock(), stderr_filter));
             let status = child.wait()?;
             let read =
                 |reader: thread::ScopedJoinHandle<'_, io::Result<String>>| -> Result<String> {
@@ -124,18 +134,22 @@ impl DeliveryRunner for RealDeliveryRunner {
     }
 }
 
+enum CompactFilterKind {
+    LibtestStdout(LibtestBlockState),
+    CargoStderr,
+}
+
 /// Forward each chunk promptly and keep the original bytes for terminal accounting.
-/// When `suppress_passing_tests` is true, individual passing libtest `test ... ok` lines
-/// inside `running N test(s)` blocks are omitted from the live terminal stream while the
-/// full raw output is still captured for exact accounting and evidence recording.
+/// When `filter` is `Some`, routine passing Cargo/libtest boilerplate is omitted from the
+/// live terminal stream while failures, compiler output, and raw captured bytes are preserved.
 fn stream_output(
     mut pipe: impl Read,
     terminal: impl Write,
-    suppress_passing_tests: bool,
+    filter: Option<CompactFilterKind>,
 ) -> io::Result<String> {
     let mut terminal = Some(terminal);
     let mut output = Vec::new();
-    let mut filter = suppress_passing_tests.then(LibtestStreamFilter::default);
+    let mut filter = filter.map(CompactStreamFilter::new);
     let mut buffer = [0; 8192];
     loop {
         let count = match pipe.read(&mut buffer) {
@@ -173,13 +187,19 @@ fn forward_bytes(bytes: &[u8], terminal: &mut Option<impl Write>) {
     }
 }
 
-#[derive(Default)]
-struct LibtestStreamFilter {
+struct CompactStreamFilter {
+    kind: CompactFilterKind,
     pending: Vec<u8>,
-    state: LibtestBlockState,
 }
 
-impl LibtestStreamFilter {
+impl CompactStreamFilter {
+    fn new(kind: CompactFilterKind) -> Self {
+        Self {
+            kind,
+            pending: Vec::new(),
+        }
+    }
+
     fn push(&mut self, chunk: &[u8], terminal: &mut Option<impl Write>) {
         let mut rest = chunk;
         while let Some(newline) = rest.iter().position(|&b| b == b'\n') {
@@ -208,10 +228,21 @@ impl LibtestStreamFilter {
     }
 
     fn should_forward(&mut self, line: &str) -> bool {
-        !matches!(
-            self.state.advance(line),
-            LibtestLine::Result(_, TestOutcome::Ok)
-        )
+        match &mut self.kind {
+            CompactFilterKind::CargoStderr => !is_suite_header(line),
+            CompactFilterKind::LibtestStdout(state) => {
+                let in_failures = *state == LibtestBlockState::InFailures;
+                match state.advance(line) {
+                    LibtestLine::SuiteHeader(_)
+                    | LibtestLine::RunningHeader
+                    | LibtestLine::Result(_, TestOutcome::Ok)
+                    | LibtestLine::Summary { ok: true } => false,
+                    LibtestLine::Result(_, TestOutcome::Failed | TestOutcome::Ignored)
+                    | LibtestLine::Summary { ok: false } => true,
+                    LibtestLine::Other => in_failures || !line.trim().is_empty(),
+                }
+            }
+        }
     }
 }
 
@@ -234,6 +265,7 @@ pub struct AccountedDeliveryCheck {
     pub outcome: AccountedCheckOutcome,
     pub preserves: Vec<String>,
     pub passed_tests: Vec<String>,
+    pub duration_ms: Option<u64>,
 }
 
 /// Terminal verdict for a delivery verification run.
@@ -331,6 +363,7 @@ impl DeliveryAccounting {
                 status,
                 detail,
                 passed_tests: c.passed_tests.clone(),
+                duration_ms: c.duration_ms,
             });
         }
         Ok(EvidenceRecord {
@@ -390,7 +423,7 @@ impl DeliveryAccounting {
                         None,
                     ),
                 };
-                json!({
+                let mut entry = json!({
                     "id": c.id,
                     "tier": tier_to_str(c.tier),
                     "command": c.command_summary,
@@ -400,7 +433,11 @@ impl DeliveryAccounting {
                     "reused_evidence": reused,
                     "preserves": c.preserves,
                     "passed_tests": c.passed_tests,
-                })
+                });
+                if let Some(duration_ms) = c.duration_ms {
+                    entry["duration_ms"] = json!(duration_ms);
+                }
+                entry
             })
             .collect();
         let impact = match self.impact {
@@ -598,9 +635,11 @@ pub fn execute_delivery(
     let mut fingerprint = plan.fingerprint.clone();
 
     for planned in plan.hosted.iter().chain(&plan.native) {
-        let (outcome, passed_tests) = match &planned.status {
+        let (outcome, passed_tests, duration_ms) = match &planned.status {
             PlannedCheckStatus::WillRun => {
+                let started = Instant::now();
                 let output = runner.run_check(&planned.check)?;
+                let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 if matches!(planned.check.kind, CheckKind::NativeRoute { .. })
                     && let Some(fp) = fingerprint.as_mut()
                     && fp.renderer_env.observed_adapter.is_none()
@@ -614,7 +653,7 @@ pub fn execute_delivery(
                     AccountedCheckOutcome::Failed { .. } => failed_count += 1,
                     _ => {}
                 }
-                (evaluated, passed_tests)
+                (evaluated, passed_tests, Some(duration_ms))
             }
             PlannedCheckStatus::ReusedEarlierEvidence { evidence } => {
                 reused_count += 1;
@@ -624,6 +663,7 @@ pub fn execute_delivery(
                         evidence: evidence.clone(),
                     },
                     tests,
+                    None,
                 )
             }
             PlannedCheckStatus::SkippedUnrelated { reason } => (
@@ -631,6 +671,7 @@ pub fn execute_delivery(
                     reason: reason.clone(),
                 },
                 Vec::new(),
+                None,
             ),
             PlannedCheckStatus::BlockedMissingPrerequisites { missing } => {
                 outstanding_count += 1;
@@ -639,6 +680,7 @@ pub fn execute_delivery(
                         missing: missing.clone(),
                     },
                     Vec::new(),
+                    None,
                 )
             }
         };
@@ -650,6 +692,7 @@ pub fn execute_delivery(
             outcome,
             preserves: planned.check.preserves.clone(),
             passed_tests,
+            duration_ms,
         });
     }
 
@@ -747,9 +790,13 @@ pub fn render_delivery_accounting_verbose(
         out.push_str("  (none)\n");
     } else {
         for c in &executed {
+            let elapsed = c
+                .duration_ms
+                .map(|ms| format!(" [{:.1}s]", ms as f64 / 1000.0))
+                .unwrap_or_default();
             match &c.outcome {
                 AccountedCheckOutcome::Passed { detail } => {
-                    out.push_str(&format!("  {:<22} ok      ({detail})\n", c.id));
+                    out.push_str(&format!("  {:<22} ok      ({detail}){elapsed}\n", c.id));
                     if verbose && !c.passed_tests.is_empty() {
                         out.push_str(&format!(
                             "    passed tests ({}): {}\n",
@@ -759,7 +806,7 @@ pub fn render_delivery_accounting_verbose(
                     }
                 }
                 AccountedCheckOutcome::Failed { detail } => {
-                    out.push_str(&format!("  {:<22} FAILED  ({detail})\n", c.id));
+                    out.push_str(&format!("  {:<22} FAILED  ({detail}){elapsed}\n", c.id));
                 }
                 _ => {}
             }
@@ -892,7 +939,30 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn stream_output_suppresses_passing_libtest_lines_while_preserving_raw_output_and_failures() {
+    fn stream_output_suppresses_passing_libtest_boilerplate_while_preserving_raw_output_and_failures()
+     {
+        let passing_stdout = "\
+     Running unittests src/lib.rs (target/debug/deps/app)
+
+running 2 tests
+test alpha ... ok
+test delta ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+";
+        let mut passing_live = Vec::new();
+        let captured_passing = stream_output(
+            Cursor::new(passing_stdout.as_bytes()),
+            &mut passing_live,
+            Some(CompactFilterKind::LibtestStdout(
+                LibtestBlockState::default(),
+            )),
+        )
+        .expect("compact passing stream");
+        assert_eq!(captured_passing, passing_stdout);
+        assert_eq!(String::from_utf8(passing_live).unwrap(), "");
+
         let raw = "\
      Running unittests src/lib.rs (target/debug/deps/app)
 
@@ -915,25 +985,71 @@ failures:
 test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out
 ";
         let mut compact_terminal = Vec::new();
-        let captured = stream_output(Cursor::new(raw.as_bytes()), &mut compact_terminal, true)
-            .expect("compact stream");
+        let captured = stream_output(
+            Cursor::new(raw.as_bytes()),
+            &mut compact_terminal,
+            Some(CompactFilterKind::LibtestStdout(
+                LibtestBlockState::default(),
+            )),
+        )
+        .expect("compact stream");
         assert_eq!(captured, raw);
         let live = String::from_utf8(compact_terminal).unwrap();
+        assert!(!live.contains("Running unittests src/lib.rs"), "{live}");
+        assert!(!live.contains("running 4 tests"), "{live}");
         assert!(!live.contains("test alpha ... ok"), "{live}");
         assert!(!live.contains("test delta ... ok"), "{live}");
-        assert!(live.contains("Running unittests src/lib.rs"), "{live}");
-        assert!(live.contains("running 4 tests"), "{live}");
         assert!(live.contains("test beta ... FAILED"), "{live}");
         assert!(live.contains("test gamma ... ignored"), "{live}");
+        assert!(live.contains("running 1 test"), "{live}");
         assert!(
             live.contains("test spoofed_inside_failure ... ok"),
             "{live}"
         );
         assert!(live.contains("test result: FAILED."), "{live}");
 
+        let cargo_stderr = "\
+   Compiling baseball-highlights-unfolded v0.1.0 (/repo)
+    Finished `test` profile [unoptimized] target(s) in 0.40s
+     Running unittests src/lib.rs (target/debug/deps/app)
+     Running tests/game_two.rs (target/debug/deps/game_two)
+   Doc-tests baseball_tools
+warning: unused variable
+";
+        let mut compact_stderr = Vec::new();
+        let captured_stderr = stream_output(
+            Cursor::new(cargo_stderr.as_bytes()),
+            &mut compact_stderr,
+            Some(CompactFilterKind::CargoStderr),
+        )
+        .expect("compact stderr");
+        assert_eq!(captured_stderr, cargo_stderr);
+        let live_stderr = String::from_utf8(compact_stderr).unwrap();
+        assert!(
+            live_stderr.contains("Compiling baseball-highlights-unfolded"),
+            "{live_stderr}"
+        );
+        assert!(
+            live_stderr.contains("Finished `test` profile"),
+            "{live_stderr}"
+        );
+        assert!(
+            live_stderr.contains("warning: unused variable"),
+            "{live_stderr}"
+        );
+        assert!(!live_stderr.contains("Running unittests"), "{live_stderr}");
+        assert!(
+            !live_stderr.contains("Running tests/game_two.rs"),
+            "{live_stderr}"
+        );
+        assert!(
+            !live_stderr.contains("Doc-tests baseball_tools"),
+            "{live_stderr}"
+        );
+
         let mut verbose_terminal = Vec::new();
         let captured_verbose =
-            stream_output(Cursor::new(raw.as_bytes()), &mut verbose_terminal, false)
+            stream_output(Cursor::new(raw.as_bytes()), &mut verbose_terminal, None)
                 .expect("verbose stream");
         assert_eq!(captured_verbose, raw);
         assert_eq!(String::from_utf8(verbose_terminal).unwrap(), raw);

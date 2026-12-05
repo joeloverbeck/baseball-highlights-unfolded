@@ -21,8 +21,9 @@ Implement the work described by the user in the spec or tickets.
    - When changing system registration or resources shared by desktop and headless seats, run the [headless tabletop tests](../../../docs/agents/verification.md#repository-checks).
    - When changing seeded series setup or save replay, run `cargo test --locked --no-default-features --test game_two` (opens the documented Expert scratch save through replay admission).
 
-6. Commit your candidate to the branch selected at activation, then verify that exact commit:
+6. Commit your candidate to the branch selected at activation, then verify and review that exact commit:
    - Preview obligations with `scripts/check --delivery --list --base main`.
-   - If the commit is classified `NATIVE-IMPACTING` or `UNCERTAIN`, run `scripts/check --delivery --base main --record-evidence <path>` directly instead of running plain `scripts/check` first (delivery already runs every `scripts/check` obligation on the clean commit). Otherwise run `scripts/check`.
+   - If the commit is classified `NATIVE-IMPACTING` or `UNCERTAIN`, start `scripts/check --delivery --base main --record-evidence <path>` directly instead of running plain `scripts/check` first (delivery already runs every `scripts/check` obligation on the clean commit), and run `code-review` in parallel on the same committed SHA once formatting and focused tests are green (the read-only reviewers do not touch Cargo). If review requires code changes, cancel the in-flight delivery run early.
+   - Otherwise run `scripts/check`, then call the Skill tool with `code-review` on the committed candidate.
 
-7. Once verified, call the Skill tool with `code-review` to review the committed candidate. If review repairs change code, commit the repair and re-verify before handing off or publishing.
+7. Wait for both verification and `code-review` to finish on the final committed SHA. If review repairs change code, commit the repair and re-verify (plus delta review when `code-review` requires it) before handing off or publishing.

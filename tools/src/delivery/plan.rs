@@ -307,9 +307,52 @@ pub fn build_delivery_plan(request: DeliveryPlanRequest<'_>) -> DeliveryPlan {
     }
 }
 
-/// Renders the human-readable pre-execution plan before any check runs.
-pub fn render_delivery_plan(plan: &DeliveryPlan) -> String {
+struct PartitionedChecks<'a> {
+    will_run: Vec<&'a PlannedCheck>,
+    reused: Vec<&'a PlannedCheck>,
+    skipped: Vec<&'a PlannedCheck>,
+    blocked: Vec<&'a PlannedCheck>,
+}
+
+fn partition_planned_checks(plan: &DeliveryPlan) -> PartitionedChecks<'_> {
+    let mut partitioned = PartitionedChecks {
+        will_run: Vec::new(),
+        reused: Vec::new(),
+        skipped: Vec::new(),
+        blocked: Vec::new(),
+    };
+    for check in plan.hosted.iter().chain(&plan.native) {
+        match check.status {
+            PlannedCheckStatus::WillRun => partitioned.will_run.push(check),
+            PlannedCheckStatus::ReusedEarlierEvidence { .. } => partitioned.reused.push(check),
+            PlannedCheckStatus::SkippedUnrelated { .. } => partitioned.skipped.push(check),
+            PlannedCheckStatus::BlockedMissingPrerequisites { .. } => {
+                partitioned.blocked.push(check)
+            }
+        }
+    }
+    partitioned
+}
+
+/// Renders the compact pre-execution header used during default delivery execution,
+/// omitting the full obligation lists and optional route catalog already summarized in
+/// `--list` and post-execution accounting.
+pub fn render_delivery_plan_compact(plan: &DeliveryPlan) -> String {
     let mut out = String::new();
+    render_delivery_plan_header(plan, true, &mut out);
+    let buckets = partition_planned_checks(plan);
+    out.push_str(&format!(
+        "Checks to execute now ({}); earlier evidence used ({}); explained \
+         unrelated skips ({}); blocked ({}).\n",
+        buckets.will_run.len(),
+        buckets.reused.len(),
+        buckets.skipped.len(),
+        buckets.blocked.len(),
+    ));
+    out
+}
+
+fn render_delivery_plan_header(plan: &DeliveryPlan, compact: bool, out: &mut String) {
     let tree = if plan.classification.working_tree_dirty {
         "working tree modified"
     } else {
@@ -392,9 +435,13 @@ pub fn render_delivery_plan(plan: &DeliveryPlan) -> String {
             ));
         }
         if !plan.evidence.reused.is_empty() {
+            let where_explained = if compact {
+                "explained in post-execution accounting"
+            } else {
+                "explained below before execution"
+            };
             out.push_str(&format!(
-                "  [QUALIFIED] {} obligation(s) satisfied by earlier evidence (explained below \
-                 before execution).\n",
+                "  [QUALIFIED] {} obligation(s) satisfied by earlier evidence ({where_explained}).\n",
                 plan.evidence.reused.len()
             ));
         }
@@ -424,6 +471,12 @@ pub fn render_delivery_plan(plan: &DeliveryPlan) -> String {
             out.push_str(&format!("  - {note}\n"));
         }
     }
+}
+
+/// Renders the human-readable pre-execution plan before any check runs.
+pub fn render_delivery_plan(plan: &DeliveryPlan) -> String {
+    let mut out = String::new();
+    render_delivery_plan_header(plan, false, &mut out);
 
     out.push_str("\nHosted CI obligations (.github/workflows/check.yml):\n");
     render_check_list(&plan.hosted, &mut out);
@@ -433,32 +486,12 @@ pub fn render_delivery_plan(plan: &DeliveryPlan) -> String {
 
     // Pre-execution 4-category accounting summary so reuse, unrelated skips, and blocked work
     // are explicitly separated before any remaining check executes (#216).
-    let all_checks: Vec<&PlannedCheck> = plan.hosted.iter().chain(&plan.native).collect();
-    let will_run: Vec<&PlannedCheck> = all_checks
-        .iter()
-        .copied()
-        .filter(|c| matches!(c.status, PlannedCheckStatus::WillRun))
-        .collect();
-    let reused: Vec<&PlannedCheck> = all_checks
-        .iter()
-        .copied()
-        .filter(|c| matches!(c.status, PlannedCheckStatus::ReusedEarlierEvidence { .. }))
-        .collect();
-    let skipped: Vec<&PlannedCheck> = all_checks
-        .iter()
-        .copied()
-        .filter(|c| matches!(c.status, PlannedCheckStatus::SkippedUnrelated { .. }))
-        .collect();
-    let blocked: Vec<&PlannedCheck> = all_checks
-        .iter()
-        .copied()
-        .filter(|c| {
-            matches!(
-                c.status,
-                PlannedCheckStatus::BlockedMissingPrerequisites { .. }
-            )
-        })
-        .collect();
+    let PartitionedChecks {
+        will_run,
+        reused,
+        skipped,
+        blocked,
+    } = partition_planned_checks(plan);
 
     out.push_str("\nPre-execution obligation accounting (4 categories):\n");
     out.push_str(&format!("  Checks to execute now ({}):\n", will_run.len()));

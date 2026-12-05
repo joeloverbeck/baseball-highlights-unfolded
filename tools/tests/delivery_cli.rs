@@ -560,11 +560,33 @@ fn cli_delivery_omits_passing_test_lines_by_default_and_streams_them_with_verbos
         "default delivery should omit individual passing test lines:\n{stdout}"
     );
     assert!(
-        stdout.contains("test result: ok. 1 passed; 0 failed;"),
-        "{stdout}"
+        !stdout.contains("test result: ok. 1 passed; 0 failed;"),
+        "default delivery should omit passing per-binary libtest summaries:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("Pre-execution obligation accounting"),
+        "default delivery should print the compact pre-execution header:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Checks to execute now (7);"),
+        "default delivery should print the compact pre-execution counts line:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("hosted:core-tests      ok      (1 test(s) passed (ok)) ["),
+        "delivery accounting should include per-check elapsed time:\n{stdout}"
     );
     let recorded: serde_json::Value =
         serde_json::from_slice(&fs::read(&evidence).unwrap()).unwrap();
+    let core_duration = recorded["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "hosted:core-tests")
+        .and_then(|c| c["duration_ms"].as_u64());
+    assert!(
+        core_duration.is_some(),
+        "evidence must record duration_ms for executed checks: {recorded}"
+    );
     let covered: Vec<&str> = recorded["covered_tests"]
         .as_array()
         .unwrap()
@@ -583,8 +605,16 @@ fn cli_delivery_omits_passing_test_lines_by_default_and_streams_them_with_verbos
         "stderr: {verbose_stderr}\nstdout: {verbose_stdout}"
     );
     assert!(
+        verbose_stdout.contains("Pre-execution obligation accounting"),
+        "--verbose should print the full pre-execution plan:\n{verbose_stdout}"
+    );
+    assert!(
         verbose_stdout.contains("test sample_ok ... ok"),
         "--verbose should stream individual passing test lines:\n{verbose_stdout}"
+    );
+    assert!(
+        verbose_stdout.contains("test result: ok. 1 passed; 0 failed;"),
+        "--verbose should stream per-binary libtest summaries:\n{verbose_stdout}"
     );
     assert!(
         verbose_stdout.contains("passed tests (1): sample_ok"),

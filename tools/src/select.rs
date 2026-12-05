@@ -14,7 +14,7 @@ pub use accounting::{
     AccountedOutcome, AccountedTest, AccountingReport, CargoRunner, TargetRunOutput, TestOutcome,
     TestRunner, execute_plan, parse_cargo_test_output, parse_libtest_output, render_accounting,
 };
-pub(crate) use accounting::{LibtestBlockState, LibtestLine};
+pub(crate) use accounting::{LibtestBlockState, LibtestLine, is_suite_header};
 pub use analyse::{
     SelectedTest, SelectionReport, Sources, Target, TargetSpec, TestEntry, WorkspaceLayout,
     analyse, discover_tests,
