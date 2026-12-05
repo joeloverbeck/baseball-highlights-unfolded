@@ -7,7 +7,10 @@ use super::evidence::{
 };
 use super::obligations::{CheckKind, DeliveryCheck, ObligationTier, OptionalRoute};
 use super::plan::{DeliveryFingerprint, DeliveryPlan, PlannedCheckStatus};
-use crate::select::{TestOutcome, parse_cargo_test_output, parse_libtest_output};
+use crate::select::{
+    TestOutcome, is_running_header, parse_cargo_test_output, parse_libtest_output,
+    parse_result_line,
+};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -33,6 +36,7 @@ pub trait DeliveryRunner {
 pub struct RealDeliveryRunner {
     pub repo_root: PathBuf,
     pub assets_override: Option<PathBuf>,
+    pub verbose: bool,
 }
 
 impl DeliveryRunner for RealDeliveryRunner {
@@ -91,9 +95,18 @@ impl DeliveryRunner for RealDeliveryRunner {
             .with_context(|| format!("starting delivery check {}", check.id))?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
+        let suppress_passing_tests = !self.verbose
+            && matches!(
+                check.kind,
+                CheckKind::Cargo {
+                    expect_libtest: true,
+                    ..
+                }
+            );
         thread::scope(|scope| -> Result<_> {
-            let stdout = scope.spawn(|| stream_output(stdout, io::stdout().lock()));
-            let stderr = scope.spawn(|| stream_output(stderr, io::stderr().lock()));
+            let stdout =
+                scope.spawn(|| stream_output(stdout, io::stdout().lock(), suppress_passing_tests));
+            let stderr = scope.spawn(|| stream_output(stderr, io::stderr().lock(), false));
             let status = child.wait()?;
             let read =
                 |reader: thread::ScopedJoinHandle<'_, io::Result<String>>| -> Result<String> {
@@ -113,9 +126,17 @@ impl DeliveryRunner for RealDeliveryRunner {
 }
 
 /// Forward each chunk promptly and keep the original bytes for terminal accounting.
-fn stream_output(mut pipe: impl Read, terminal: impl Write) -> io::Result<String> {
+/// When `suppress_passing_tests` is true, individual passing libtest `test ... ok` lines
+/// inside `running N test(s)` blocks are omitted from the live terminal stream while the
+/// full raw output is still captured for exact accounting and evidence recording.
+fn stream_output(
+    mut pipe: impl Read,
+    terminal: impl Write,
+    suppress_passing_tests: bool,
+) -> io::Result<String> {
     let mut terminal = Some(terminal);
     let mut output = Vec::new();
+    let mut filter = suppress_passing_tests.then(LibtestStreamFilter::default);
     let mut buffer = [0; 8192];
     loop {
         let count = match pipe.read(&mut buffer) {
@@ -126,17 +147,80 @@ fn stream_output(mut pipe: impl Read, terminal: impl Write) -> io::Result<String
         };
         let chunk = &buffer[..count];
         output.extend_from_slice(chunk);
-        if let Some(writer) = &mut terminal
-            && writer
-                .write_all(chunk)
-                .and_then(|()| writer.flush())
-                .is_err()
-        {
-            // Keep draining and collecting if the parent closes the live output.
-            terminal = None;
+        if let Some(filter) = &mut filter {
+            filter.push(chunk, &mut terminal);
+        } else {
+            forward_bytes(chunk, &mut terminal);
         }
     }
+    if let Some(filter) = &mut filter {
+        filter.finish(&mut terminal);
+    }
     Ok(String::from_utf8_lossy(&output).into_owned())
+}
+
+fn forward_bytes(bytes: &[u8], terminal: &mut Option<impl Write>) {
+    if bytes.is_empty() {
+        return;
+    }
+    if let Some(writer) = terminal
+        && writer
+            .write_all(bytes)
+            .and_then(|()| writer.flush())
+            .is_err()
+    {
+        // Keep draining and collecting if the parent closes the live output.
+        *terminal = None;
+    }
+}
+
+#[derive(Default)]
+struct LibtestStreamFilter {
+    pending: Vec<u8>,
+    in_results: bool,
+}
+
+impl LibtestStreamFilter {
+    fn push(&mut self, chunk: &[u8], terminal: &mut Option<impl Write>) {
+        let mut rest = chunk;
+        while let Some(newline) = rest.iter().position(|&b| b == b'\n') {
+            let (head, tail) = rest.split_at(newline + 1);
+            self.pending.extend_from_slice(head);
+            let line = std::mem::take(&mut self.pending);
+            self.emit_line(&line, terminal);
+            rest = tail;
+        }
+        self.pending.extend_from_slice(rest);
+    }
+
+    fn finish(&mut self, terminal: &mut Option<impl Write>) {
+        if !self.pending.is_empty() {
+            let line = std::mem::take(&mut self.pending);
+            self.emit_line(&line, terminal);
+        }
+    }
+
+    fn emit_line(&mut self, raw: &[u8], terminal: &mut Option<impl Write>) {
+        let text = String::from_utf8_lossy(raw);
+        let line = text.trim_end_matches(['\r', '\n']);
+        if self.should_forward(line) {
+            forward_bytes(raw, terminal);
+        }
+    }
+
+    fn should_forward(&mut self, line: &str) -> bool {
+        if !self.in_results {
+            if is_running_header(line) {
+                self.in_results = true;
+            }
+            return true;
+        }
+        if line == "failures:" || line.starts_with("test result:") {
+            self.in_results = false;
+            return true;
+        }
+        !matches!(parse_result_line(line), Some((_, TestOutcome::Ok)))
+    }
 }
 
 /// Post-execution outcome for one delivery check.
@@ -808,4 +892,57 @@ pub fn render_delivery_accounting_verbose(
     ));
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn stream_output_suppresses_passing_libtest_lines_while_preserving_raw_output_and_failures() {
+        let raw = "\
+     Running unittests src/lib.rs (target/debug/deps/app)
+
+running 4 tests
+test alpha ... ok
+test beta ... FAILED
+test gamma ... ignored
+test delta ... ok
+
+failures:
+
+---- beta stdout ----
+test spoofed_inside_failure ... ok
+assertion failed
+
+failures:
+    beta
+
+test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out
+";
+        let mut compact_terminal = Vec::new();
+        let captured = stream_output(Cursor::new(raw.as_bytes()), &mut compact_terminal, true)
+            .expect("compact stream");
+        assert_eq!(captured, raw);
+        let live = String::from_utf8(compact_terminal).unwrap();
+        assert!(!live.contains("test alpha ... ok"), "{live}");
+        assert!(!live.contains("test delta ... ok"), "{live}");
+        assert!(live.contains("Running unittests src/lib.rs"), "{live}");
+        assert!(live.contains("running 4 tests"), "{live}");
+        assert!(live.contains("test beta ... FAILED"), "{live}");
+        assert!(live.contains("test gamma ... ignored"), "{live}");
+        assert!(
+            live.contains("test spoofed_inside_failure ... ok"),
+            "{live}"
+        );
+        assert!(live.contains("test result: FAILED."), "{live}");
+
+        let mut verbose_terminal = Vec::new();
+        let captured_verbose =
+            stream_output(Cursor::new(raw.as_bytes()), &mut verbose_terminal, false)
+                .expect("verbose stream");
+        assert_eq!(captured_verbose, raw);
+        assert_eq!(String::from_utf8(verbose_terminal).unwrap(), raw);
+    }
 }

@@ -532,3 +532,62 @@ exit 7
     );
     assert_eq!(evidence["exit_code"], 1);
 }
+
+#[test]
+fn cli_delivery_omits_passing_test_lines_by_default_and_streams_them_with_verbose() {
+    let _guard = common::scripts();
+    let fx = DeliveryFixture::new();
+    let evidence = fx.scratch.path().join("evidence.json");
+
+    write_file(
+        &fx.root,
+        "docs/foundation/product.md",
+        "# Product\nCompact live streaming check.\n",
+    );
+    git(&fx.root, &["add", "docs/foundation/product.md"]);
+    git(&fx.root, &["commit", "-q", "-m", "docs"]);
+
+    let (code, stdout, stderr, _) = fx.run_equipped(&[
+        "--delivery",
+        "--base",
+        &fx.base_sha,
+        "--record-evidence",
+        evidence.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(
+        !stdout.contains("test sample_ok ... ok"),
+        "default delivery should omit individual passing test lines:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("test result: ok. 1 passed; 0 failed;"),
+        "{stdout}"
+    );
+    let recorded: serde_json::Value =
+        serde_json::from_slice(&fs::read(&evidence).unwrap()).unwrap();
+    let covered: Vec<&str> = recorded["covered_tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        covered.contains(&"sample_ok"),
+        "evidence must still record exact passing test names: {covered:?}"
+    );
+
+    let (verbose_code, verbose_stdout, verbose_stderr, _) =
+        fx.run_equipped(&["--delivery", "--verbose", "--base", &fx.base_sha]);
+    assert_eq!(
+        verbose_code, 0,
+        "stderr: {verbose_stderr}\nstdout: {verbose_stdout}"
+    );
+    assert!(
+        verbose_stdout.contains("test sample_ok ... ok"),
+        "--verbose should stream individual passing test lines:\n{verbose_stdout}"
+    );
+    assert!(
+        verbose_stdout.contains("passed tests (1): sample_ok"),
+        "--verbose should list passing tests in the summary:\n{verbose_stdout}"
+    );
+}

@@ -8,10 +8,12 @@ use crate::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use image::RgbImage;
 use std::{
+    ffi::OsStr,
     fs::File,
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::{Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -371,11 +373,8 @@ impl Desktop {
         let connection = connect(None)?;
         let (game, window) = launch.open()?;
         let log = launch.log.display();
-        println!(
-            "Vulkan adapter ({}) {}",
-            launch.log.file_stem().unwrap_or_default().display(),
-            vulkan_adapter(launch.log)?
-        );
+        let adapter = vulkan_adapter(launch.log)?;
+        report_vulkan_adapter(launch.log.file_stem().unwrap_or_default(), &adapter);
         if let Some((x, y)) = launch.origin {
             xdotool(&[
                 "windowmove",
@@ -791,5 +790,44 @@ impl Desktop {
     }
 }
 
+fn should_report_adapter(last: &mut Option<String>, adapter: &str) -> bool {
+    if last.as_deref() == Some(adapter) {
+        return false;
+    }
+    *last = Some(adapter.to_owned());
+    true
+}
+
+fn report_vulkan_adapter(label: &OsStr, adapter: &str) {
+    static LAST_ADAPTER: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    let mut last = LAST_ADAPTER
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .expect("vulkan adapter lock");
+    if should_report_adapter(&mut last, adapter) {
+        println!("Vulkan adapter ({}) {adapter}", label.display());
+    }
+}
+
 #[cfg(test)]
 mod resize_tests;
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::should_report_adapter;
+
+    #[test]
+    fn reports_first_adapter_and_changes_without_repeating_identical_lines() {
+        let mut last = None;
+        assert!(should_report_adapter(
+            &mut last,
+            "NVIDIA GeForce RTX 2080 Ti"
+        ));
+        assert!(!should_report_adapter(
+            &mut last,
+            "NVIDIA GeForce RTX 2080 Ti"
+        ));
+        assert!(should_report_adapter(&mut last, "llvmpipe"));
+        assert!(!should_report_adapter(&mut last, "llvmpipe"));
+    }
+}

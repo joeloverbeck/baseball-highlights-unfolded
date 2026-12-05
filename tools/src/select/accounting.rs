@@ -247,7 +247,7 @@ fn parse_suite_header(line: &str) -> Option<String> {
     None
 }
 
-fn is_running_header(line: &str) -> bool {
+pub(crate) fn is_running_header(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("running ") else {
         return false;
     };
@@ -257,7 +257,7 @@ fn is_running_header(line: &str) -> bool {
     count.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn parse_result_line(line: &str) -> Option<(String, TestOutcome)> {
+pub(crate) fn parse_result_line(line: &str) -> Option<(String, TestOutcome)> {
     let rest = line.strip_prefix("test ")?;
     let (raw_name, raw_outcome) = rest.rsplit_once(" ... ")?;
     let name = raw_name
