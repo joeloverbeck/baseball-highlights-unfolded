@@ -14,6 +14,7 @@ pub use accounting::{
     AccountedOutcome, AccountedTest, AccountingReport, CargoRunner, TargetRunOutput, TestOutcome,
     TestRunner, execute_plan, parse_cargo_test_output, parse_libtest_output, render_accounting,
 };
+pub(crate) use accounting::{LibtestBlockState, LibtestLine};
 pub use analyse::{
     SelectedTest, SelectionReport, Sources, Target, TargetSpec, TestEntry, WorkspaceLayout,
     analyse, discover_tests,
@@ -98,7 +99,7 @@ pub struct Args {
     #[arg(long = "list")]
     pub list: bool,
 
-    /// Include full passing test-name lists in the delivery terminal summary (requires `--delivery`).
+    /// Stream individual passing test lines and include full passing test-name lists in the delivery terminal summary (requires `--delivery`).
     #[arg(long = "verbose", requires = "delivery")]
     pub verbose: bool,
 

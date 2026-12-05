@@ -48,7 +48,7 @@ If required text cannot be located or read, substantive work is unauthorized. Pr
 
 Read constitution rules by ID with `rule <ID>...` (install once with `cargo install --locked --git https://github.com/joeloverbeck/principles-for-repos --rev 63c91dc8b1438f91fa545a5c77065de4561b94fb --bin rule`; switch to `--tag <revision>` once tagged).
 
-Start with README.md, docs/foundation and the active GitHub issue. Use the eight approved starter proxies in docs/foundation/content.md and preserve each logical card identity. Check the card ledger when touching content. Before every spec inspect all four sibling games and the shared library, following docs/foundation/engineering.md. Use docs/foundation/design.md for new visuals.
+Start with the active GitHub issue. Consult [Repository checks](README.md#repository-checks) for check commands and native smoke routes, `docs/foundation/rules.md` for gameplay rules, `docs/foundation/engineering.md` before specs (inspect all four sibling games and the shared library) or save-replay and shared-library work, `docs/foundation/content.md` and `docs/foundation/card-content.csv` when touching card content (use the eight approved starter proxies and preserve each logical card identity), and `docs/foundation/design.md` for new visuals.
 
 Read [subagent launches and standing choices](docs/agents/subagents.md) before launching, relaunching or resuming any subagent in Codex, Claude Code or Antigravity.
 

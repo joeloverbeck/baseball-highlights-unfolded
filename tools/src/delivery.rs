@@ -113,6 +113,7 @@ pub fn run(args: DeliveryArgs) -> Result<ExitCode> {
     let runner = RealDeliveryRunner {
         repo_root: root,
         assets_override: args.assets,
+        verbose: args.verbose,
     };
     let accounting = execute_delivery(&plan, &runner)?;
     print!(
