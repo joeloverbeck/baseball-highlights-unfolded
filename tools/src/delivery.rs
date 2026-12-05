@@ -18,7 +18,7 @@ pub use evidence::{
 pub use execute::{
     AccountedCheckOutcome, AccountedDeliveryCheck, CheckRunOutput, DeliveryAccounting,
     DeliveryRunner, DeliveryVerdict, RealDeliveryRunner, execute_delivery,
-    render_delivery_accounting,
+    render_delivery_accounting, render_delivery_accounting_verbose,
 };
 pub use obligations::{
     AssetsStatus, CheckKind, DeliveryCheck, EnvironmentProbe, HostEnvironmentProbe,
@@ -42,6 +42,7 @@ pub struct DeliveryArgs {
     pub base: Option<String>,
     pub full: bool,
     pub list: bool,
+    pub verbose: bool,
     pub assets: Option<PathBuf>,
     pub record_evidence: Option<PathBuf>,
     pub reuse_evidence: Vec<PathBuf>,
@@ -114,7 +115,10 @@ pub fn run(args: DeliveryArgs) -> Result<ExitCode> {
         assets_override: args.assets,
     };
     let accounting = execute_delivery(&plan, &runner)?;
-    print!("{}", render_delivery_accounting(&accounting));
+    print!(
+        "{}",
+        render_delivery_accounting_verbose(&accounting, args.verbose)
+    );
 
     if let Some(dest) = &args.record_evidence {
         let record = accounting.to_evidence_record()?;

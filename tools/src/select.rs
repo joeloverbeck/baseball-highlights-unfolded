@@ -98,6 +98,10 @@ pub struct Args {
     #[arg(long = "list")]
     pub list: bool,
 
+    /// Include full passing test-name lists in the delivery terminal summary (requires `--delivery`).
+    #[arg(long = "verbose", requires = "delivery")]
+    pub verbose: bool,
+
     /// Repository root to inspect (defaults to the current git checkout root).
     #[arg(long = "root", value_name = "DIR", hide = true)]
     pub root: Option<PathBuf>,
@@ -110,6 +114,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             base: args.base,
             full: args.full,
             list: args.list,
+            verbose: args.verbose,
             assets: args.assets,
             record_evidence: args.record_evidence,
             reuse_evidence: args.reuse_evidence,

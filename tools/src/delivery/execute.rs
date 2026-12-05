@@ -606,12 +606,21 @@ pub fn execute_delivery(
     })
 }
 
-/// Renders the post-execution accounting report across all 4 required categories:
-/// 1. Checks executed now
+/// Renders the compact post-execution accounting report across all 4 required categories:
+/// 1. Checks executed now (per-check counts; pass `verbose = true` for full test-name lists)
 /// 2. Earlier evidence used
 /// 3. Explained unrelated skips
 /// 4. Incomplete, outstanding, or failed work (including rejected prior-evidence reasons).
 pub fn render_delivery_accounting(accounting: &DeliveryAccounting) -> String {
+    render_delivery_accounting_verbose(accounting, false)
+}
+
+/// Renders the post-execution accounting report, optionally listing every passing test name
+/// inline under each check when `verbose` is true.
+pub fn render_delivery_accounting_verbose(
+    accounting: &DeliveryAccounting,
+    verbose: bool,
+) -> String {
     let mut out = String::new();
     out.push_str("\nDelivery verification accounting:\n");
 
@@ -665,7 +674,7 @@ pub fn render_delivery_accounting(accounting: &DeliveryAccounting) -> String {
             match &c.outcome {
                 AccountedCheckOutcome::Passed { detail } => {
                     out.push_str(&format!("  {:<22} ok      ({detail})\n", c.id));
-                    if !c.passed_tests.is_empty() {
+                    if verbose && !c.passed_tests.is_empty() {
                         out.push_str(&format!(
                             "    passed tests ({}): {}\n",
                             c.passed_tests.len(),

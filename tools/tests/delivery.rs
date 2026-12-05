@@ -6,7 +6,8 @@ use baseball_tools::delivery::{
     DeliveryFingerprint, DeliveryImpact, DeliveryPlanRequest, DeliveryRunner, DeliveryVerdict,
     EnvironmentProbe, ObligationCatalog, ObligationTier, PlannedCheckStatus,
     RESIZE_REGRESSION_TEST, RendererEnvironment, VulkanStatus, build_delivery_plan,
-    classify_delivery, execute_delivery, render_delivery_accounting, render_delivery_plan,
+    classify_delivery, execute_delivery, render_delivery_accounting,
+    render_delivery_accounting_verbose, render_delivery_plan,
 };
 use baseball_tools::select::{GitSources, Sources, Target, TargetSpec, WorkspaceLayout};
 use std::cell::RefCell;
@@ -792,12 +793,19 @@ fn unrelated_doc_delivery_skips_native_with_explanation_runs_hosted_and_separate
 
     let rendered = render_delivery_accounting(&accounting);
     assert!(rendered.contains("Checks executed now"), "{rendered}");
-    assert!(rendered.contains("passed tests (2): a, b"), "{rendered}");
+    assert!(rendered.contains("2 test(s) passed (ok)"), "{rendered}");
+    assert!(
+        !rendered.contains("passed tests (2): a, b"),
+        "default delivery summary should stay compact:\n{rendered}"
+    );
     assert!(rendered.contains(RESIZE_REGRESSION_TEST), "{rendered}");
     assert!(rendered.contains("Explained unrelated skips"), "{rendered}");
     assert!(rendered.contains("native:buy-round"), "{rendered}");
     assert!(rendered.contains("Optional route catalog"), "{rendered}");
     assert!(rendered.contains("PASSED"), "{rendered}");
+
+    let verbose = render_delivery_accounting_verbose(&accounting, true);
+    assert!(verbose.contains("passed tests (2): a, b"), "{verbose}");
 
     // Hosted Cargo test checks record their exact passed test names (#216).
     let core_check = accounting
