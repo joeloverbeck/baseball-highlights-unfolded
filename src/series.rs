@@ -386,9 +386,12 @@ pub struct Observation {
     pub opening_setup: Option<[bool; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub game_one_end: Option<GameOneEnd>,
-    /// Final game-one runs in SF, NY order, including after cleanup.
+    /// Final runs of the current mini-game in SF, NY order, including after cleanup.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub final_runs: Option<[u16; 2]>,
+    /// Recorded mini-game finals in series order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub results: Vec<GameResult>,
     /// Sealed commitments in SF, NY order, present until joint reveal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra_commitments: Option<[bool; 2]>,
@@ -406,6 +409,14 @@ pub struct Observation {
 pub enum GameOneEnd {
     VisitorSave,
     Decided { winner: Seat },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct GameResult {
+    pub game: u8,
+    pub winner: Seat,
+    /// Final SF and NY runs, in that order.
+    pub runs: [u16; 2],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -431,6 +442,14 @@ pub fn current_game_events(events: &[Event]) -> &[Event] {
     &events[start..]
 }
 
+fn current_result(results: &[GameResult], game: u8) -> Option<GameResult> {
+    results
+        .iter()
+        .rev()
+        .find(|result| result.game == game)
+        .copied()
+}
+
 impl Observation {
     pub fn submission(&self, action: Action) -> Submission {
         Submission {
@@ -443,6 +462,18 @@ impl Observation {
 
     pub fn current_game_events(&self) -> &[Event] {
         current_game_events(&self.events)
+    }
+
+    pub fn current_result(&self) -> Option<GameResult> {
+        current_result(&self.results, self.standing?.game)
+    }
+
+    pub fn prior_results(&self) -> &[GameResult] {
+        let Some(game) = self.standing.map(|standing| standing.game) else {
+            return &[];
+        };
+        let end = self.results.partition_point(|result| result.game < game);
+        &self.results[..end]
     }
 }
 
@@ -780,20 +811,37 @@ impl Position {
         }
     }
 
-    fn wins(&self) -> [u8; 2] {
-        let mut wins = [0u8; 2];
-        let mut recorded = false;
-        for event in &self.events {
-            if let Event::GameFinished { winner, .. } = *event {
-                wins[winner.index()] += 1;
-                recorded = true;
+    fn recorded_results(&self, setup: StartingSetup) -> Vec<GameResult> {
+        let Some(mut game) = setup.implied_prior_games() else {
+            return Vec::new();
+        };
+        let mut results = Vec::new();
+        for &event in &self.events {
+            match event {
+                Event::GameStarted { .. } => {
+                    game = game.checked_add(1).expect("series game count fits in u8");
+                }
+                Event::GameFinished { winner, runs } => {
+                    debug_assert!(game > 0, "finished game follows a game start");
+                    results.push(GameResult { game, winner, runs });
+                }
+                _ => {}
             }
         }
-        if recorded {
-            wins
-        } else {
-            SEATS.map(|seat| u8::from(self.winner == Some(seat)))
+        results
+    }
+
+    fn wins(&self, results: &[GameResult]) -> [u8; 2] {
+        let mut wins = [0u8; 2];
+        for result in results {
+            wins[result.winner.index()] += 1;
         }
+        if results.is_empty()
+            && let Some(winner) = self.winner
+        {
+            wins[winner.index()] += 1;
+        }
+        wins
     }
 
     fn acting_manager(&self, setup: StartingSetup) -> Option<Seat> {
@@ -883,8 +931,14 @@ impl Position {
             Phase::ExtraInning { sealed } => Some(sealed.map(|choice| choice.is_some())),
             _ => None,
         };
+        let results = self.recorded_results(setup);
+        let current_game = self.current_game(setup);
+        let current_result = current_game.and_then(|game| current_result(&results, game));
+        let wins = self.wins(&results);
         let game_one_end = if self.phase == Phase::Final {
-            self.winner.map(|winner| GameOneEnd::Decided { winner })
+            current_result.map(|result| GameOneEnd::Decided {
+                winner: result.winner,
+            })
         } else {
             self.visitor_save_pending()
                 .then_some(GameOneEnd::VisitorSave)
@@ -943,8 +997,6 @@ impl Position {
         } else {
             None
         };
-        let wins = self.wins();
-        let current_game = self.current_game(setup);
         let first_home = self.game_one_home().unwrap_or(FIRST_HOME);
         Observation {
             series: series.to_owned(),
@@ -972,14 +1024,8 @@ impl Position {
             decision,
             opening_setup,
             game_one_end,
-            final_runs: self
-                .current_game_events()
-                .iter()
-                .rev()
-                .find_map(|event| match event {
-                    Event::GameFinished { runs, .. } => Some(*runs),
-                    _ => None,
-                }),
+            final_runs: current_result.map(|result| result.runs),
+            results,
             extra_commitments,
             events: self.events.clone(),
             standing: current_game.map(|game| Standing {
