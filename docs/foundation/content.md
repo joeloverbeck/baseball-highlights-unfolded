@@ -4,7 +4,7 @@ Owner-local root on Ubuntu: `~/Pictures/Baseball Highlights: 2045 Resources/`. T
 
 ## Extract card artwork in PhotoCraft
 
-Game one uses the [complete original market collection](#complete-original-free-agent-market). The desktop and agent review seats load the [recovered artwork collection](#recovered-card-artwork) from `~/Pictures/Baseball Highlights: 2045 Recovered/`. Its base is the approved 35 PhotoCraft fronts and the original shared back. Use `--assets` to choose an audited alternate collection.
+Ordinary play uses the [complete original market collection](#set-up-the-card-collection-for-ordinary-play). The desktop and agent review seats load the [recovered artwork collection](#recovered-card-artwork) from `~/Pictures/Baseball Highlights: 2045 Recovered/`. Its base is the approved 35 PhotoCraft fronts and the original shared back. Use `--assets` to choose an audited alternate collection.
 
 Use the project's PhotoCraft MCP to crop and export each card extracted from a sheet. The Workshop catalog locates the source sheet and cell. Measure the actual card bounds in the source pixels because the nominal grid can cut into a card or include its neighbor. Inspect all four edges and corners, confirm the printed identity and orientation against the ledger, and preserve the illustration, text and game symbols. Inspect the full bounds of standalone fronts or backs in PhotoCraft and keep the original file when its bounds are correct. Flag source damage that would require clipping the print or reconstructing it.
 
@@ -106,6 +106,12 @@ cargo run --locked -- --assets local/issue-43/assets --review-market 2 --save lo
 ```
 
 Select **SF buys first**, inspect **Derek Belanger** in slot 4, and choose **Sign**. **Dave Trout** fills slot 4, SF has $1 left, and the next choice is a demotion. Use the same page when reopening or recovering its save. Use a fresh save path to inspect a different page.
+
+#### Set up the card collection for ordinary play
+
+Use the entire audited collection from an authorized owner-local copy or backup. In an equipped checkout it is staged at `local/issue-43/assets`. To use another location, copy the complete folder, including its catalog and `SHA256SUMS`. The folder itself is the argument to `--assets` in the [two-window launch](../../README.md#play-on-ubuntu). The older recovered review pack covers the staged review positions. Ordinary play verifies the complete collection, including all sixty Free Agent fronts and the common back.
+
+If the startup diagnostic names a manifest or card file, check that `--assets` points to the root of the complete collection and restore the missing or damaged file from an authorized copy. Without the pack you can still run the [display-independent checks](../agents/verification.md#repository-checks).
 
 ## Remaining content
 

@@ -12,7 +12,7 @@ Before editing a native decision transition, record the choices and inspections 
 
 ## One-off native replay
 
-For a one-off native replay, use the [capture command for clicks or the named route's launcher for timed keyboard input](../../../README.md#one-off-native-replay). Start with [`ManagerSeat::observe`](../../../tools/src/seat.rs) to settle before reading controls, and [`Desktop::resize_sync` and `Desktop::click`](../../../tools/src/desktop.rs) to wait for redraw and deliver a press.
+For a one-off native replay, use the [capture command for clicks or the named route's launcher for timed keyboard input](../../../docs/agents/verification.md#one-off-native-replay). Start with [`ManagerSeat::observe`](../../../tools/src/seat.rs) to settle before reading controls, and [`Desktop::resize_sync` and `Desktop::click`](../../../tools/src/desktop.rs) to wait for redraw and deliver a press.
 
 ## Animated transitions
 
@@ -24,11 +24,11 @@ Before changing a native decision layout, open the selected frame and any accomp
 
 ## Smoke frame-check red/green loop
 
-For a smoke frame check, the red/green loop is `scripts/frame-check` on retained captures (`README.md`, Repository checks). Routes and the harness tests import a check's constant directly, so grep the constant across `tools/src` and `tools/tests`, then grade and rerun every route that uses it. Compare a shared check's verdicts on every retained capture with `scripts/frame-check --baseline`.
+For a smoke frame check, the red/green loop is [`scripts/frame-check` on retained captures](../../../docs/agents/verification.md#frame-checks). Routes and the harness tests import a check's constant directly, so grep the constant across `tools/src` and `tools/tests`, then grade and rerun every route that uses it. Compare a shared check's verdicts on every retained capture with `scripts/frame-check --baseline`.
 
 ## Native sweeps
 
-Run a native sweep from a committed tree, or pass a retained run's `--executable`, so `source.txt` names the tested commit (passing `target/debug/…` leaves `source.txt` without a commit, so `scripts/frame-check` skips its captures). For desktop changes, choose the native route before running the smoke. Start with the affected decision, the most demanding window sizes, and one neighboring decision the change could disturb. Expand to the broader matrix when the change reaches those behaviors or the approved spec calls for it. Use [native wait timings](../../../README.md#repository-checks) to localize a stall. Before exact review, complete the affected routes at the sizes in the approved spec, including default and minimum, and include the most demanding rendered position in the review brief.
+Run a native sweep from a committed tree, or pass a retained run's `--executable`, so `source.txt` names the tested commit (passing `target/debug/…` leaves `source.txt` without a commit, so `scripts/frame-check` skips its captures). For desktop changes, choose the native route before running the smoke. Start with the affected decision, the most demanding window sizes, and one neighboring decision the change could disturb. Expand to the broader matrix when the change reaches those behaviors or the approved spec calls for it. Use [native wait timings](../../../docs/agents/verification.md#native-wait-timings) to localize a stall. Before exact review, complete the affected routes at the sizes in the approved spec, including default and minimum, and include the most demanding rendered position in the review brief.
 
 ## Visual handoff
 

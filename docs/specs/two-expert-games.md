@@ -101,7 +101,7 @@ Issue #22 regenerated the scratch starting position at the same SF purchase-orde
 | [Current scratch save](../../tests/fixtures/expert-game-two-start.json) | `319eeef67f4b8f98769de7560493e5b293810dd96bd1be11b6156c615811b8d6` |
 | [Original issue #8 save](https://github.com/joeloverbeck/baseball-highlights-unfolded/blob/2f4a6cfee1200d57ba07be91d68e00c469c5e06c/tests/fixtures/expert-game-two-start.json) | `9a000386da0ca3b9df47ab4caa86ed2276b2d92641a88d3920aa6ebd1836dad4` |
 
-The [README replay](../../README.md#follow-the-signings-into-game-two) works from a copy. The two signings and demotions preserve both 15-card rosters and each card's instance. In that replay NY's acquired Maris cancels ST-013's single, then threatens a single and a home run. SF's acquired Foxx cancels either box. The home run alone scores one. The single alone leaves the score at 0–0 and puts Maris on first. Foxx then threatens a double. RB 5–6 and Ref 2 supply the timing and two independently calculated projections.
+The [reviewed playthrough](../playtesting.md#follow-the-signings-into-game-two) works from a copy. The two signings and demotions preserve both 15-card rosters and each card's instance. In that replay NY's acquired Maris cancels ST-013's single, then threatens a single and a home run. SF's acquired Foxx cancels either box. The home run alone scores one. The single alone leaves the score at 0–0 and puts Maris on first. Foxx then threatens a double. RB 5–6 and Ref 2 supply the timing and two independently calculated projections.
 
 | Repository | Inspected revision | Carryover path |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ The issue #8 two-process JSON-lines run used the named controls on both seats, i
 
 **Replay identity.** The Ubuntu and JSON-lines runs used the debug executable with SHA-256 `b55667fbb9c9a88df8e9872c88c08ff7413519198a4737d2bc32daec9c5e3f88`. The two resulting saves were byte-for-byte identical with SHA-256 `349832864c46a5deec9bce79c9c2966e123a5327c505215f4e45c2d65af4c43f`. The trace, saves, control labels, captures and build digest are in the owner-local `local/issue-8/replay/` directory.
 
-**Ubuntu owner check.** Pending. Use the README replay and the separate Glove review to locate the runner and read its speed, explain both target outcomes, compare Rizzuto and Foxx at playing size, name Foxx's replacement and SF's remaining funds, and select a demotion. The offer inspector already displays speed, revenue and PH as text. Whether comparison needs those fields directly in the Buy Row depends on the owner's pass at playing size.
+**Ubuntu owner check.** Pending. Use the reviewed playthrough and the [separate Glove review](../playtesting.md#review-the-glove-decision) to locate the runner and read its speed, explain both target outcomes, compare Rizzuto and Foxx at playing size, name Foxx's replacement and SF's remaining funds, and select a demotion. The offer inspector already displays speed, revenue and PH as text. Whether comparison needs those fields directly in the Buy Row depends on the owner's pass at playing size.
 
 Consulted PURP-3/5/6, WORK-1–3/5/6, EVID-3–6/8, SEM-1, REP-1–3, AUTH-1–3, AGENT-3–5, OPS-1–7, PUB-1, FID-1–4, SIM-4, INT-1/2/4 and LONG-1.
 

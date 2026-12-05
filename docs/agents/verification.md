@@ -1,0 +1,113 @@
+# Repository verification
+
+Run commands from the checkout unless a recipe says otherwise. Use a clean, committed checkout for delivery evidence. Record the command, candidate revision and result in the issue or PR. For failures, keep the full log and include the failing check and relevant excerpt.
+
+## Repository checks
+
+Use `scripts/check` for the display-independent suite. It checks the Git index for tracked Python, checks formatting, runs rules, save, repository path and card-ledger tests, runs Clippy, and tests tabletop input, motion and the native harness without a display or card artwork. Use `git config core.hooksPath .githooks` once per clone to enable the Python and formatting checks before commit.
+
+For focused iteration, use `scripts/check --changed-since REV` or `scripts/check --select SELECTOR...` (`--exact` selects exact test names). `--list` previews a plan. The runner reports the selected tests, why they were included, and any uncertain or non-test changes. A focused result covers those tests. Run `cargo test --locked --bin baseball-highlights-unfolded runner_tests` for the focused headless Scorebook keyboard checks.
+
+Hosted CI also checks X11 resize redraw under Xvfb. To run that regression locally:
+
+```bash
+xvfb-run -a cargo test --locked -p baseball-tools --lib resize_waits_for_the_client_to_paint_the_bottom_strip -- --ignored
+```
+
+The geometry report regression checks root-relative client coordinates after reparenting and resizing on a second X11 screen:
+
+```bash
+xvfb-run -a -s '-screen 0 640x480x24 -screen 1 640x480x24 -nolisten tcp' \
+  cargo test --locked -p baseball-tools --lib geometry_report_tracks_the_client_inside_its_frame_on_screen_one -- --ignored
+```
+
+## Delivery verification
+
+```sh
+scripts/check --delivery --base REV --list
+scripts/check --delivery --base REV --record-evidence PATH
+```
+
+Use the live comparison base. The runner inspects native build and runtime inputs, including embedded documents. It reports hosted CI obligations, equipped-machine routes (`buy-round`, `glove`, `stadium`), and the reason for every skip. Unrelated docs still undergo hosted checks. An uncertain change or an unresolved base requires the full delivery suite. `scripts/native-routes --list` lists optional routes. `--full` (alias `--fresh-full`) bypasses comparison skips and prior evidence, `--assets DIRECTORY` selects the audited collection, and `--verbose` includes individual passing test lines. Run `scripts/check --help` for the supported check forms.
+
+Pass repeatable `--reuse-evidence PATH` with files or directories of earlier run, detached job, or shard records. Reuse requires completed, successful evidence from a clean tree and the expected input fingerprints. Native results also require matching asset and renderer fingerprints. A narrow, audited trial lets clean revisions carry forward qualifying native results after modifying only the README or the implementation skill instructions. The executable and harness build-input audit and current route commands must still agree. Hosted evidence requires whole-tree fingerprint equality. The report lists each result as executed, reused, unrelated, or incomplete. An incomplete obligation makes delivery fail.
+
+For a run that may outlast the shell, use the [shared detached check recipe](https://github.com/joeloverbeck/unfolded-tabletop/blob/8ce9bb236ecc7a653f4f275a6feac3cacbcee00a/docs/testing.md#checks-that-can-outlast-the-shell) from the clean checkout. Use `scripts/check --delivery --base REV --record-evidence "$record_dir/delivery.json"` as the recorded command. After an interruption, check the service and follow `check.log`. Read `run.json` for the terminal exit and `delivery.json` for the delivery verdict. Retain the old record and use a fresh directory for a failed or incomplete retry.
+
+## Native setup and routes
+
+Use Ubuntu with Vulkan, Xvfb, xauth, xdotool, and the [complete audited collection](../foundation/content.md#set-up-the-card-collection-for-ordinary-play). Use `--assets DIRECTORY` to pick a collection and `WGPU_ADAPTER_NAME` when you need to select a Vulkan adapter. If the sandbox hides Xvfb or denies its isolated X11 socket, rerun the same authorized command on the host as your normal user. For ad hoc isolated runs use `scripts/with-xvfb DEADLINE WIDTHxHEIGHT COMMAND...`, which closes stdin and enforces a deadline.
+
+Before handing off a two-window playtest, run the exact launcher via its absolute path from outside the checkout. Verify the reported executable, distinct SF and NY windows, and the shared save's starting position. For a launch or resume change, commit a choice using the desktop and reopen that position with the printed command.
+
+Choose the smallest route covering the affected input. `scripts/native-routes --list` lists the catalog. Running named routes gives a verdict and evidence directory for each. `--all` runs the whole catalog, which can take about two hours. Check the owning checkout and pass an explicit collection if using a linked worktree.
+
+| Command | What it exercises |
+| --- | --- |
+| `scripts/native-buy-round` | Both signings, refills, pending demotion reopen, cleanup, and Round history. |
+| `scripts/native-buy-round --order` | Both buyer orders, read-only offers and itemized revenue. `--seats-only` checks only the manager seats. |
+| `scripts/native-buy-round --game-one` | Both seeded Home assignments, private opening setup, regulation, Visitor Save and a tied extra-inning commitment. |
+| `scripts/native-buy-round --game-one --opening --size 3756x2074` | On Deck, inspection, keyboard help, header clearance and the Visitor opener at the selected size. |
+| `scripts/native-buy-round --game-one --save-case on-deck --size 1080x720` | A single Visitor Save case. Available cases are `decline`, `lineup`, `on-deck`, and `tie`. `--size` and `--save-case` can be repeated. |
+| `scripts/native-buy-round --game-one --extra-inning` | Seed-61 first pair, sealed commitment sources, Home Glove and the 3–2 result. |
+| `scripts/native-buy-round --game-one --long-extra-inning recycle` | The 7–7 refill and a click during motion. Use `pinch-hit` for a later blind draw and Space during recycling, or `finish` for the 16–14 final. |
+| `scripts/native-buy-round --game-one --earned-buy-round --size 1080x720` | Seed-53 regulation, two signings, two demotions and both clubs finishing. |
+| `scripts/native-buy-round --game-one --earned-buy-round-after-extras --size 1080x720` | Seed-61 16–14, both buyers, wrapped In Play rows, recovery and reopened Dugouts. |
+| `scripts/native-buy-round --pinch-hit` | All three PH choices, both seats, saved commitments and the reopened NY rail. |
+| `scripts/native-buy-round --runner-targets` | Pick Off, Double Play, and the one-target limit. Use `--keyboard-only` for the quick 1280 × 800 Double Play replay. |
+| `scripts/native-buy-round --market` | Stable offers, symbol help, keyboard and pointer input, and unaffordable offers. |
+| `scripts/native-buy-round --signing` | Transfers, both demotions, save recovery and the restored confirmation. |
+| `scripts/native-buy-round --names` | Both SF Rookie Natural starters by name, and reopening the same physical card. |
+| `scripts/native-buy-round --start-game` | Both public Dugouts, resulting opening hands and starting Game 2. Use `--seats-only` for the manager seats. |
+| `scripts/native-buy-round --game-two` | The [Foxx and Maris replay](../playtesting.md#follow-the-signings-into-game-two), both Glove previews and save parity. |
+| `scripts/native-stadium` | The Visitor opener at three sizes, private hands, slow pointer travel, keyboard inspection and anchored stadium. |
+| `scripts/native-stadium --camera` | Close zoom, centering, orbit clearance, pitch and Home at the On Deck desk and in live play. |
+| `scripts/native-glove` | Both Glove commitments, both client sizes, the NY observer, and recovery of the pending SF choice. |
+
+For the [complete Free Agent review](../foundation/content.md#complete-original-free-agent-market), use `scripts/native-buy-round --full-market --assets local/issue-43/assets --printed-audit local/issue-43/printed-market.csv --provenance local/issue-43/provenance.json`. Add `--smoke` for the focused page-2 signing, refill and reopen. When comparing the market and full-market runs, pass the same executable and check its digest in their `inputs.sha256` records.
+
+## Native evidence and replay
+
+The wrappers build the harness through `scripts/harness.sh` and run the Cargo-reported binary outside `cargo run`, so Cargo's library path does not alter game startup. The run deadline starts after the build. Evidence directories contain captures, logs and scratch saves. `source.txt` identifies the compiled revision or supplied executable. Use `--executable PATH` where supported (`--binary PATH` for stadium) to reuse a verified build. Inspect each command's help for its options.
+
+Game-one evidence retains the executable and collection manifest. Run its `open.sh` for the same binary and collection on a fresh save, or pass `--save FILE` to reopen. Focused game-one and pinch-hit routes can take `--replay-from EVIDENCE` to reuse a manager checkpoint. Supply the original `--executable` as needed, or run without `--replay-from` to record evidence for a changed build. The long extra-inning `finish` route retains the earned result in `long-extra-finish/managers.json`. The game-two route keeps `sf-hand-position.json` for additional inspections. Inspect scratch copies.
+
+### Native wait timings
+
+Set `BASEBALL_NATIVE_TIMINGS=1` to report elapsed time for manager readiness, windows, frames and save checks. Start with the first failed check in a frame timeout. For a frame following input, use `capture_after` in [the desktop harness](../../tools/src/desktop.rs) or give `capture_when` the before frame in [the wait helpers](../../tools/src/wait.rs). The before frame must reject a check intended to show the input's effect. Use `found_after` or `checked_after` for a local pixel wait. If the settled result can match the pre-input frame, bound the time from the motion's actual beats and use a mutation probe that removes the input's effect, as in [the late-game routes](../../tools/src/game_one/late.rs).
+
+### Frame checks
+
+Use earlier captures before rerunning a changed frame check. Include accepted and rejected neighbors. `--with-before` adds matching before frames as rejected cases. A capture matching both accept and reject globs is an error. `--verbose` shows individual verdicts and the first failed part. `--since COMMIT` skips older evidence, and `--list-skipped` explains skipped captures. Inspect stale or black captures before interpreting a changed verdict. Mark a known stale capture with a `.stale` sidecar and a reason.
+
+```sh
+scripts/frame-check game_one.extra_commitment_opened \
+  --accept '~/.cache/agent-tmp/baseball-native-game-one-*/tie/*/*-extra-commitment.png' \
+  --reject '~/.cache/agent-tmp/baseball-native-game-one-*/decline/*/*final.png'
+scripts/frame-check CHECK --baseline COMMIT --captures '~/.cache/agent-tmp/baseball-*/**/*.png'
+scripts/pixels --at 1506,363 --at 1140,803 GLOB
+```
+
+The baseline comparison grades the same captures with the old and new checks. For a fixed regression set, keep visually verified `accept.txt` and `reject.txt` beside the captures. Use absolute or `~/` paths, one per line. Record the evidence directory in the issue and use `--require-all`, which fails on an unmatched or skipped input.
+
+```bash
+(
+    set -e
+    frame_args=()
+    for verdict in accept reject; do
+        test -s "$evidence/$verdict.txt"
+        while IFS= read -r path || [[ -n "$path" ]]; do
+            frame_args+=("--$verdict" "$path")
+        done < "$evidence/$verdict.txt"
+    done
+    scripts/frame-check game_two.ny_buy_row --require-all "${frame_args[@]}"
+)
+```
+
+For changes to grader output, check the [baseline reader](../../tools/src/frame_check/baseline.rs) and [frame-check CLI tests](../../tools/tests/frame_check.rs), then run `cargo test --locked -p baseball-tools`.
+
+### One-off native replay
+
+Use `scripts/native-capture --seed N` or `--save FILE`, with `--size` for each client size. The command writes captures to the printed evidence directory and uses a scratch copy of any supplied save. For a click, pass `--click X,Y` in client pixels and a single `--size`. `--allow-change` permits a save change. Use `--crop header` for strips without card faces, `--seat ny` for NY, and `--assets DIRECTORY` or `--executable PATH` to select the inputs.
+
+For timed keyboard input, start with the closest named route's launcher in the harness. Pass the route's window title pattern without anchors to `Launch::new`. The launcher anchors it on the isolated display and checks the process. [Game-one launcher](../../tools/src/game_one.rs) · [Desktop launcher](../../tools/src/desktop.rs)

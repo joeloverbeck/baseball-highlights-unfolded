@@ -32,7 +32,7 @@ Card-symbol help uses the approved beside-card placement. Escape closes the popu
 
 Run `cargo test --locked --bin baseball-highlights-unfolded harbor::tests` to load the actual GLB and exercise the missing-scene diagnostic. Run `scripts/native-stadium` for the two-seat opener and the desktop framing and hand checks. The native view is cropped to the field pane of the 1080 × 720 Expert match capture. The full private match frames stay in the smoke output directory.
 
-For camera changes, use the [focused close-zoom replay](../../README.md#repository-checks).
+For camera changes, use the [focused close-zoom replay](../../docs/agents/verification.md#native-setup-and-routes) (`scripts/native-stadium --camera`).
 
 ## Threat shelves and Score discs
 
