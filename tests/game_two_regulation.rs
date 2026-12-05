@@ -1,6 +1,6 @@
 use baseball_highlights_unfolded::{
-    Action, Card, Decision, Event, Game, GameOneEnd, Observation, PinchHitSource, Refusal,
-    ResponseSource, ResponseSources, Seat, Standing,
+    Action, Card, Decision, Event, Game, GameOneEnd, Observation, OnDeckDestination,
+    PinchHitSource, Refusal, ResponseSource, ResponseSources, Seat, Standing,
 };
 use std::{fs, path::Path};
 
@@ -284,6 +284,18 @@ fn seed_53_game_two_regulation_plays_acquired_foxx_and_records_one_one_split() {
     for (seat, action) in [
         (SF, Action::OpenBuyRound),
         (NY, Action::OpenBuyRound),
+        (
+            NY,
+            Action::PlaceOnDeck {
+                destination: OnDeckDestination::Lineup,
+            },
+        ),
+        (
+            NY,
+            Action::PlaceOnDeck {
+                destination: OnDeckDestination::Dugout,
+            },
+        ),
         (NY, Action::DeclineVisitorSave),
     ] {
         assert_eq!(
