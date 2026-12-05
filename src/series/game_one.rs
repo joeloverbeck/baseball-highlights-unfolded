@@ -238,12 +238,7 @@ impl Position {
         Ok(card)
     }
 
-    pub(super) fn start_mini_game(&mut self, home: Seat, private_seed: u64) {
-        self.first_buyer = None;
-        self.buyer = None;
-        self.winner = None;
-        self.revenue = SEATS.map(|seat| Revenue::earned(seat, &[]));
-        self.events.push(Event::GameStarted { home });
+    pub(super) fn deal_opening_hands(&mut self, private_seed: u64) {
         let mut random = recycle_stream(self.recycle_random, private_seed);
         let before = random.state();
         for (seat, club) in SEATS.into_iter().zip(&mut self.clubs) {
@@ -252,6 +247,15 @@ impl Position {
         if random.state() != before {
             self.recycle_random = Some(random.state());
         }
+    }
+
+    pub(super) fn start_mini_game(&mut self, home: Seat, private_seed: u64) {
+        self.first_buyer = None;
+        self.buyer = None;
+        self.winner = None;
+        self.revenue = SEATS.map(|seat| Revenue::earned(seat, &[]));
+        self.events.push(Event::GameStarted { home });
+        self.deal_opening_hands(private_seed);
         self.opening = Some(Field::opening(home));
         self.phase = Phase::MiniGame { pending: [true; 2] };
     }
@@ -263,18 +267,16 @@ impl Position {
         let mut club = |starters: std::ops::RangeInclusive<u8>| {
             let mut lineup: Vec<_> = starters.map(&physical).collect();
             random.shuffle(&mut lineup);
-            let mut club = Club {
+            Club {
                 lineup,
                 ..Club::default()
-            };
-            club.deal_six();
-            club
+            }
         };
         let clubs = [club(1..=15), club(46..=60)];
         let mut free_agent_deck: Vec<_> = CardId::ORIGINAL_FREE_AGENTS.map(physical).collect();
         random.shuffle(&mut free_agent_deck);
         let row = std::array::from_fn(|_| free_agent_deck.pop().expect("original Free Agent Deck"));
-        Self {
+        let mut position = Self {
             phase: Phase::MiniGame { pending: [true; 2] },
             first_buyer: None,
             buyer: None,
@@ -288,7 +290,9 @@ impl Position {
             field_review: None,
             opening: Some(Field::opening(home)),
             recycle_random: None,
-        }
+        };
+        position.deal_opening_hands(private_seed);
+        position
     }
 }
 

@@ -459,12 +459,6 @@ struct Club {
 }
 
 impl Club {
-    fn deal_six(&mut self) {
-        self.hand = (0..REGULATION_CARDS)
-            .map(|_| self.lineup.pop().expect("opening Lineup"))
-            .collect();
-    }
-
     fn observe(&self, seat: Seat, viewer: Seat) -> Roster {
         let on_deck_count = usize::from(self.on_deck.is_some());
         Roster {
@@ -1154,11 +1148,9 @@ impl Position {
             (Phase::Complete, Action::StartGame) => {
                 let home = self.next_game_home();
                 if matches!(setup, StartingSetup::BuyRound { .. }) {
-                    for club in &mut self.clubs {
-                        club.deal_six();
-                    }
-                    self.opening = Some(Field::opening(home));
                     self.events.push(Event::GameStarted { home });
+                    self.deal_opening_hands(private_seed);
+                    self.opening = Some(Field::opening(home));
                 } else {
                     self.start_mini_game(home, private_seed);
                 }
