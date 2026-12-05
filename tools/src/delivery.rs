@@ -27,7 +27,7 @@ pub use obligations::{
 };
 pub use plan::{
     DeliveryFingerprint, DeliveryPlan, DeliveryPlanRequest, PlannedCheck, PlannedCheckStatus,
-    build_delivery_plan, render_delivery_plan,
+    build_delivery_plan, render_delivery_plan, render_delivery_plan_compact,
 };
 
 use crate::select::{
@@ -105,7 +105,11 @@ pub fn run(args: DeliveryArgs) -> Result<ExitCode> {
         evidence_candidates: &candidates,
     });
 
-    print!("{}", render_delivery_plan(&plan));
+    if args.list || args.verbose {
+        print!("{}", render_delivery_plan(&plan));
+    } else {
+        print!("{}", render_delivery_plan_compact(&plan));
+    }
     if args.list {
         return Ok(ExitCode::SUCCESS);
     }

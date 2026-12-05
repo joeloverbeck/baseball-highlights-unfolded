@@ -307,9 +307,30 @@ pub fn build_delivery_plan(request: DeliveryPlanRequest<'_>) -> DeliveryPlan {
     }
 }
 
-/// Renders the human-readable pre-execution plan before any check runs.
-pub fn render_delivery_plan(plan: &DeliveryPlan) -> String {
+/// Renders the compact pre-execution header used during default delivery execution,
+/// omitting the full obligation lists and optional route catalog already summarized in
+/// `--list` and post-execution accounting.
+pub fn render_delivery_plan_compact(plan: &DeliveryPlan) -> String {
     let mut out = String::new();
+    render_delivery_plan_header(plan, &mut out);
+    let all_checks = plan.hosted.iter().chain(&plan.native);
+    let (mut will_run, mut reused, mut skipped, mut blocked) = (0usize, 0usize, 0usize, 0usize);
+    for check in all_checks {
+        match check.status {
+            PlannedCheckStatus::WillRun => will_run += 1,
+            PlannedCheckStatus::ReusedEarlierEvidence { .. } => reused += 1,
+            PlannedCheckStatus::SkippedUnrelated { .. } => skipped += 1,
+            PlannedCheckStatus::BlockedMissingPrerequisites { .. } => blocked += 1,
+        }
+    }
+    out.push_str(&format!(
+        "Checks to execute now ({will_run}); earlier evidence used ({reused}); explained \
+         unrelated skips ({skipped}); blocked ({blocked}).\n"
+    ));
+    out
+}
+
+fn render_delivery_plan_header(plan: &DeliveryPlan, out: &mut String) {
     let tree = if plan.classification.working_tree_dirty {
         "working tree modified"
     } else {
@@ -424,6 +445,12 @@ pub fn render_delivery_plan(plan: &DeliveryPlan) -> String {
             out.push_str(&format!("  - {note}\n"));
         }
     }
+}
+
+/// Renders the human-readable pre-execution plan before any check runs.
+pub fn render_delivery_plan(plan: &DeliveryPlan) -> String {
+    let mut out = String::new();
+    render_delivery_plan_header(plan, &mut out);
 
     out.push_str("\nHosted CI obligations (.github/workflows/check.yml):\n");
     render_check_list(&plan.hosted, &mut out);

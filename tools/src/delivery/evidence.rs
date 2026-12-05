@@ -92,6 +92,7 @@ pub struct RecordedCheck {
     pub status: String,
     pub detail: String,
     pub passed_tests: Vec<String>,
+    pub duration_ms: Option<u64>,
 }
 
 /// Structured evidence record written by delivery/focused checks and read by `--reuse-evidence`.
@@ -131,14 +132,18 @@ impl EvidenceRecord {
             .checks
             .iter()
             .map(|c| {
-                json!({
+                let mut entry = json!({
                     "id": c.id,
                     "tier": tier_to_str(c.tier),
                     "command": c.command_summary,
                     "status": c.status,
                     "detail": c.detail,
                     "passed_tests": c.passed_tests,
-                })
+                });
+                if let Some(duration_ms) = c.duration_ms {
+                    entry["duration_ms"] = json!(duration_ms);
+                }
+                entry
             })
             .collect();
         let (scope, focused_selectors) = match &self.scope {
@@ -348,6 +353,7 @@ impl EvidenceRecord {
                     .unwrap_or_default()
                     .to_string();
                 let passed_tests = string_array(c.get("passed_tests"));
+                let duration_ms = c.get("duration_ms").and_then(Value::as_u64);
                 checks.push(RecordedCheck {
                     id,
                     tier,
@@ -355,6 +361,7 @@ impl EvidenceRecord {
                     status,
                     detail,
                     passed_tests,
+                    duration_ms,
                 });
             }
         }

@@ -254,6 +254,10 @@ pub fn parse_cargo_test_output(stdout: &str, stderr: &str) -> BTreeMap<String, T
     outcomes
 }
 
+pub(crate) fn is_suite_header(line: &str) -> bool {
+    parse_suite_header(line).is_some()
+}
+
 fn parse_suite_header(line: &str) -> Option<String> {
     let trimmed = line.trim();
     if let Some(rest) = trimmed.strip_prefix("Running ") {

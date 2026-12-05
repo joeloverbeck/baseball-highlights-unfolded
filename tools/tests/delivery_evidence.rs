@@ -177,6 +177,7 @@ fn full_passing_record(
             status: "passed".into(),
             detail: "ok".into(),
             passed_tests: Vec::new(),
+            duration_ms: None,
         })
         .collect();
     let covered_checks = checks.iter().map(|c| c.id.clone()).collect();
@@ -545,6 +546,7 @@ fn shard_record(
             status: check_status.into(),
             detail: check_status.into(),
             passed_tests: Vec::new(),
+            duration_ms: None,
         })
         .collect();
     let covered_checks = if check_status == "passed" {
@@ -1260,6 +1262,7 @@ fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting
             status: "passed".into(),
             detail: "ok".into(),
             passed_tests: Vec::new(),
+            duration_ms: None,
         })
         .collect();
     let partial_hosted = EvidenceRecord {
