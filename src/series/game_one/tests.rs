@@ -16,7 +16,7 @@ pub(in crate::series) enum Fixture {
 impl Fixture {
     pub(in crate::series) fn position(self, seed: u64) -> Position {
         let mut position = Position::new_game_one(seed);
-        position.phase = Phase::GameOne {
+        position.phase = Phase::MiniGame {
             pending: [false; 2],
         };
         match self {

@@ -1,7 +1,8 @@
 use super::{
     Action, Card, CardId, Club, Decision, EXTRA_HAND_SIZE, Event, ExtraRecycleSource, Field,
-    ManagerChoice, OnDeckDestination, Phase, Player, Position, REGULATION_CARDS, Refusal,
-    ResponseSource, ResponseSources, Revenue, SEATS, Seat, SeededRandom, physical_cards,
+    ManagerChoice, OnDeckDestination, Phase, Player, Position, PostFinal, REGULATION_CARDS,
+    Refusal, ResponseSource, ResponseSources, Revenue, SEATS, Seat, SeededRandom, StartingSetup,
+    physical_cards,
 };
 
 #[cfg(test)]
@@ -16,9 +17,7 @@ impl Position {
     pub(super) fn visitor_save_pending(&self) -> bool {
         matches!(
             self.phase,
-            Phase::GameOne {
-                pending: [false, false],
-            } | Phase::GameTwo {
+            Phase::MiniGame {
                 pending: [false, false],
             }
         ) && self.clubs.iter().all(|club| club.hand.is_empty())
@@ -34,7 +33,7 @@ impl Position {
         action: Action,
         private_seed: u64,
     ) -> Result<(), Refusal> {
-        let field = self.opening.as_mut().expect("game one has a field");
+        let field = self.opening.as_mut().expect("active mini-game has a field");
         match action {
             Action::DeclineVisitorSave => self.events.push(Event::VisitorSaveDeclined { seat }),
             Action::PlayVisitorSave { source } => {
@@ -58,7 +57,7 @@ impl Position {
     }
 
     pub(super) fn finish_visitor_save(&mut self, seat: Seat, private_seed: u64) {
-        let field = self.opening.as_mut().expect("game one has a field");
+        let field = self.opening.as_mut().expect("active mini-game has a field");
         if let Some(card) = field.visitor_save_card() {
             self.clubs[seat.index()].dugout.push(card);
         }
@@ -119,40 +118,50 @@ impl Position {
         self.winner = Some(winner);
         self.revenue = revenue;
         self.events.push(Event::GameFinished { winner, runs });
-        self.phase = if self.in_game_two() {
-            Phase::GameTwoEnded
-        } else {
-            Phase::GameOneEnded
-        };
+        self.phase = Phase::Final;
     }
 
-    pub(super) fn apply_game_one_cleanup(&mut self, choice: ManagerChoice) -> Result<(), Refusal> {
-        if self
-            .acting_manager(false)
-            .is_some_and(|manager| manager != choice.seat)
-        {
-            return Err(Refusal::WrongSeat);
-        }
-        match choice.action {
-            Action::PlaceOnDeck { destination } => {
+    pub(super) fn apply_post_final(
+        &mut self,
+        setup: StartingSetup,
+        choice: ManagerChoice,
+    ) -> Result<(), Refusal> {
+        match self.post_final(setup) {
+            PostFinal::Stopped => Err(Refusal::WrongDecision),
+            PostFinal::PlaceOnDeck(on_deck) => {
+                if on_deck[choice.seat.index()].is_none() {
+                    return Err(Refusal::WrongSeat);
+                }
+                let Action::PlaceOnDeck { destination } = choice.action else {
+                    return Err(Refusal::WrongDecision);
+                };
                 let club = &mut self.clubs[choice.seat.index()];
-                let card = club.on_deck.take().ok_or(Refusal::WrongDecision)?;
+                let card = club
+                    .on_deck
+                    .take()
+                    .expect("pending On Deck placement has an On Deck card");
                 match destination {
                     OnDeckDestination::Lineup => club.lineup.push(card),
                     OnDeckDestination::Dugout => club.dugout.push(card),
                 }
+                Ok(())
             }
-            Action::OpenBuyRound if self.clubs.iter().all(|club| club.on_deck.is_none()) => {
+            PostFinal::OpenBuyRound(winner) => {
+                if choice.seat != winner {
+                    return Err(Refusal::WrongSeat);
+                }
+                let Action::OpenBuyRound = choice.action else {
+                    return Err(Refusal::WrongDecision);
+                };
                 for club in &mut self.clubs {
                     club.dugout.append(&mut club.hand);
                 }
                 self.opening = None;
                 self.balances = self.revenue.each_ref().map(|earned| earned.total);
                 self.phase = Phase::Order;
+                Ok(())
             }
-            _ => return Err(Refusal::WrongDecision),
         }
-        Ok(())
     }
 
     pub(super) fn commit_extra(
@@ -229,7 +238,7 @@ impl Position {
         Ok(card)
     }
 
-    pub(super) fn start_game_two(&mut self, home: Seat, private_seed: u64) {
+    pub(super) fn start_mini_game(&mut self, home: Seat, private_seed: u64) {
         self.first_buyer = None;
         self.buyer = None;
         self.winner = None;
@@ -244,7 +253,7 @@ impl Position {
             self.recycle_random = Some(random.state());
         }
         self.opening = Some(Field::opening(home));
-        self.phase = Phase::GameTwo { pending: [true; 2] };
+        self.phase = Phase::MiniGame { pending: [true; 2] };
     }
 
     pub(super) fn new_game_one(private_seed: u64) -> Self {
@@ -266,7 +275,7 @@ impl Position {
         random.shuffle(&mut free_agent_deck);
         let row = std::array::from_fn(|_| free_agent_deck.pop().expect("original Free Agent Deck"));
         Self {
-            phase: Phase::GameOne { pending: [true; 2] },
+            phase: Phase::MiniGame { pending: [true; 2] },
             first_buyer: None,
             buyer: None,
             winner: None,

@@ -99,6 +99,7 @@ fn game_two_draws_the_actual_lineups_after_both_purchases() {
     let closed = game.observe(SF);
     assert_eq!(closed.balances, [0, 0]);
     assert_eq!(closed.decision, Some(Decision::StartGame));
+    assert_eq!(closed.standing.unwrap().game, 1);
     for (index, demoted) in [sf_demoted, ny_demoted].into_iter().enumerate() {
         assert_eq!(closed.rosters[index].active, 15);
         assert_eq!(closed.rosters[index].dugout.len(), 5);

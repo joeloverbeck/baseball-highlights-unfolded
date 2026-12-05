@@ -14,6 +14,8 @@ fn both_maris_glove_outcomes_are_visible_before_committing() {
         let ny = observer.observe(Seat::NewYork);
         assert_eq!(sf, before);
         assert_eq!(game.observe(Seat::NewYork), ny);
+        assert_eq!(sf.standing, None);
+        assert_eq!(ny.standing, None);
         let field = sf.field.as_ref().unwrap();
         assert_eq!(field, ny.field.as_ref().unwrap());
         assert_eq!(field.home, Seat::NewYork);
