@@ -1628,9 +1628,10 @@ fn cli_record_and_reuse_qualifying_delivery_evidence_and_full_override_end_to_en
         resize_check["passed_tests"],
         serde_json::json!([RESIZE_REGRESSION_TEST])
     );
+    assert!(stdout.contains("1 test(s) passed (ok)"), "{stdout}");
     assert!(
-        stdout.contains("passed tests (1): tests::sample_ok"),
-        "{stdout}"
+        !stdout.contains("passed tests (1): tests::sample_ok"),
+        "default delivery summary should omit verbose passed-test dumps:\n{stdout}"
     );
 
     // 2. Reuse qualifying prior evidence -> 0 checks executed, reuse explained before execution!
@@ -1665,6 +1666,7 @@ fn cli_record_and_reuse_qualifying_delivery_evidence_and_full_override_end_to_en
             "--reuse-evidence",
             evidence_dir.to_str().unwrap(),
             "--full",
+            "--verbose",
         ],
         &[],
     );
@@ -1672,6 +1674,10 @@ fn cli_record_and_reuse_qualifying_delivery_evidence_and_full_override_end_to_en
     assert!(stdout.contains("[OVERRIDE]"), "{stdout}");
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
     assert!(stdout.contains("Checks executed now (10)"), "{stdout}");
+    assert!(
+        stdout.contains("passed tests (1): tests::sample_ok"),
+        "{stdout}"
+    );
     assert!(log.contains("script:no-python"), "{log}");
     assert!(log.contains("script:native-buy-round"), "{log}");
     assert!(log.contains("script:native-glove"), "{log}");

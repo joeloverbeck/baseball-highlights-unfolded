@@ -46,23 +46,13 @@ Stop discretionary expansion and read the controlling rules when inputs, oracles
 If required text cannot be located or read, substantive work is unauthorized. Preserve potentially applicable safeguards while investigating. `AGENT-5` reserves only the human remainder; ordinary implementation uncertainty permits governed investigation and reversible work.
 <!-- END PRINCIPLES-FOR-REPOS BOOTSTRAP 2026-11-28.1 -->
 
-Read constitution rules by ID with `rule <ID>...` (prints this repository's revision line, `**Rules:**`, exact rule blocks, and `**End of rules:**`). Install once per machine from `principles-for-repos` (switch to `--tag <revision>` once a tagged revision includes `rule`):
-
-```console
-cargo install --locked --git https://github.com/joeloverbeck/principles-for-repos --rev 63c91dc8b1438f91fa545a5c77065de4561b94fb --bin rule
-```
+Read constitution rules by ID with `rule <ID>...` (install once with `cargo install --locked --git https://github.com/joeloverbeck/principles-for-repos --rev 63c91dc8b1438f91fa545a5c77065de4561b94fb --bin rule`; switch to `--tag <revision>` once tagged).
 
 Start with README.md, docs/foundation and the active GitHub issue. Use the eight approved starter proxies in docs/foundation/content.md and preserve each logical card identity. Check the card ledger when touching content. Before every spec inspect all four sibling games and the shared library, following docs/foundation/engineering.md. Use docs/foundation/design.md for new visuals.
 
-In Codex, read [subagent launches](docs/agents/subagents.md) before launching, relaunching or resuming any subagent.
+Read [subagent launches and standing choices](docs/agents/subagents.md) before launching, relaunching or resuming any subagent in Codex, Claude Code or Antigravity.
 
 Jon's standing choice for publication (2026-11-30): activating an issue authorizes pushing its topic branch and opening its PR. After CI passes on the reviewed head, it also authorizes merging with a merge commit, pulling `main` and closing the issue with an acceptance comment.
-
-Jon's standing choice for `/code-review` in Claude Code (2026-11-30): the Standards reviewer runs on Opus 5.5 at its usual effort, and the Spec reviewer on Opus 5.5 at high effort.
-
-Jon's standing choice for `/code-review` in Antigravity (2026-12-02): both the Standards reviewer and the Spec reviewer run on `inherit`.
-
-Jon's standing choice for `/implement-spec` in Antigravity (2026-12-03): read-only exploration and clean merges run on `flash`; ticket implementers, conflict merges and review fixes run on `inherit`.
 
 ## Agent skills
 
