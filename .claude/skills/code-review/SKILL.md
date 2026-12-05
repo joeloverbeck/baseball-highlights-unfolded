@@ -35,7 +35,7 @@ Look for the originating spec, in this order:
 
 Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
 
-In this repository, the list is `CLAUDE.md`, `docs/foundation/engineering.md`, the README's Repository checks section, and `docs/foundation/content.md` when card assets change. For engineering.md's "consume the library" rule, give the reviewer the unfolded-tabletop revision pinned in `Cargo.toml`.
+In this repository, the list is `CLAUDE.md`, `docs/foundation/engineering.md`, `docs/agents/verification.md`, and `docs/foundation/content.md` when card assets change. For root README edits, apply `CLAUDE.md`'s README scope rule. For engineering.md's "consume the library" rule, give the reviewer the unfolded-tabletop revision pinned in `Cargo.toml`.
 
 On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
 

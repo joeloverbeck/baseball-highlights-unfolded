@@ -18,7 +18,7 @@ Implement the work described by the user in the spec or tickets.
 4. Call the Skill tool with `tdd` where possible. Run typechecking, focused tests (`cargo test --locked ...` or `scripts/check --changed-since`), and `cargo fmt --all` regularly while iterating.
 
 5. Before the first native smoke:
-   - When changing system registration or resources shared by desktop and headless seats, run the [headless tabletop tests](../../../README.md#repository-checks).
+   - When changing system registration or resources shared by desktop and headless seats, run the [headless tabletop tests](../../../docs/agents/verification.md#repository-checks).
    - When changing seeded series setup or save replay, run `cargo test --locked --no-default-features --test game_two` (opens the documented Expert scratch save through replay admission).
 
 6. Commit your candidate to the branch selected at activation, then verify that exact commit:
