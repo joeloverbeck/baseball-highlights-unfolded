@@ -38,6 +38,7 @@ const MANAGER_BUBBLE_BG: Color = Color::srgb_u8(236, 224, 198);
 const PLAY_TURN_BG: Color = Color::srgb_u8(198, 152, 74);
 const WAIT_PILL_BG: Color = Color::srgb_u8(54, 78, 84);
 const TALK_READY_BG: Color = Color::srgb_u8(49, 98, 79);
+const TALK_UNREAD_BG: Color = Color::srgb_u8(56, 118, 128);
 const TALK_WAIT_BG: Color = Color::srgb_u8(146, 108, 44);
 const TALK_UNCERTAIN_BG: Color = Color::srgb_u8(158, 74, 52);
 const TALK_MUTED_BG: Color = Color::srgb_u8(86, 86, 84);
@@ -199,6 +200,8 @@ pub(super) fn stage_rect(
 pub(super) struct StatusSummary {
     pub(super) choice_connected: bool,
     pub(super) talk_connected: bool,
+    pub(super) muted: bool,
+    pub(super) unread_replies: usize,
     pub(super) waiting_on_play: bool,
     pub(super) waiting_on_talk: bool,
     pub(super) has_uncertain: bool,
@@ -245,10 +248,10 @@ pub(super) fn status_summary(
         "Talk: Delivery uncertain".to_owned()
     } else if waiting_on_talk {
         "Talk: Waiting on reply".to_owned()
-    } else if !talk_connected {
-        "Talk: Not joined".to_owned()
     } else if unread_replies > 0 {
         format!("Talk: Unread ({unread_replies})")
+    } else if !talk_connected {
+        "Talk: Not joined".to_owned()
     } else {
         "Talk: Ready".to_owned()
     };
@@ -256,6 +259,8 @@ pub(super) fn status_summary(
     StatusSummary {
         choice_connected,
         talk_connected,
+        muted: record.muted,
+        unread_replies,
         waiting_on_play,
         waiting_on_talk,
         has_uncertain,
@@ -501,7 +506,10 @@ pub(super) fn keyboard(
     }
     ui.consumed_keys_this_frame = true;
     if let Some(mut keys) = keys {
-        keys.reset_all();
+        // Clear edge transitions (`just_pressed`/`just_released`) without wiping `pressed`
+        // so held Control/Alt/Super modifiers survive across frames while `blocks_table_keys()`
+        // keeps gameplay hotkeys suppressed.
+        keys.clear();
     }
 }
 
@@ -841,7 +849,7 @@ fn spawn_compact_strip(
                             flex_shrink: 0.,
                             ..default()
                         },
-                        BackgroundColor(talk_pill_color(muted, summary)),
+                        BackgroundColor(talk_pill_color(summary)),
                         Pickable::IGNORE,
                     ))
                     .with_children(|pill| {
@@ -1142,7 +1150,7 @@ fn spawn_expanded_dock(
                                     border_radius: BorderRadius::all(px(4. * s)),
                                     ..default()
                                 },
-                                BackgroundColor(talk_pill_color(muted, summary)),
+                                BackgroundColor(talk_pill_color(summary)),
                                 Pickable::IGNORE,
                             ))
                             .with_children(|pill| {
@@ -1403,13 +1411,17 @@ fn populate_transcript_list(
     }
 }
 
-fn talk_pill_color(muted: bool, summary: &StatusSummary) -> Color {
-    if muted || !summary.talk_connected {
+fn talk_pill_color(summary: &StatusSummary) -> Color {
+    if summary.muted {
         TALK_MUTED_BG
     } else if summary.has_uncertain {
         TALK_UNCERTAIN_BG
     } else if summary.waiting_on_talk {
         TALK_WAIT_BG
+    } else if summary.unread_replies > 0 {
+        TALK_UNREAD_BG
+    } else if !summary.talk_connected {
+        TALK_MUTED_BG
     } else {
         TALK_READY_BG
     }
@@ -1649,7 +1661,7 @@ pub(super) fn draw(
             text.0 = summary.talk_status.clone();
         }
     }
-    let talk_bg = talk_pill_color(muted, &summary);
+    let talk_bg = talk_pill_color(&summary);
     for mut bg in &mut widgets.talk_pills {
         if bg.0 != talk_bg {
             bg.0 = talk_bg;
@@ -1763,5 +1775,158 @@ mod tests {
         assert_eq!(stage_narrow, Rect::new(0., 0., 900., 682.));
         assert_eq!(dock_narrow, Some(Rect::new(0., 682., 900., 720.)));
         assert!(compact_narrow);
+    }
+
+    #[test]
+    fn keyboard_preserves_held_modifiers_across_frames_so_ctrl_c_does_not_type_c() {
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("ctrl-c.json");
+        let game = Game::open_game_one(&save, Some(53)).unwrap();
+        let config = super::super::ManagerConfig {
+            choice_socket: dir.path().join("choice.sock"),
+            talk_socket: dir.path().join("talk.sock"),
+            human_talk_socket: dir.path().join("human-talk.sock"),
+            companion_path: baseball_highlights_unfolded::manager::companion_path(&save),
+            binding: baseball_highlights_unfolded::manager::ManagerBinding {
+                club: Seat::NewYork,
+                name: "Casey Stengel".into(),
+                provider: "codex".into(),
+            },
+        };
+        let runtime = ManagerRuntime::open(&game, Seat::SanFrancisco, config, None).unwrap();
+
+        let mut app = App::new();
+        app.add_message::<KeyboardInput>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(Session {
+                game,
+                seat: Seat::SanFrancisco,
+            })
+            .insert_resource(runtime)
+            .insert_resource(PressBoxUi {
+                open: true,
+                composer_focused: true,
+                ..default()
+            })
+            .add_systems(Update, keyboard);
+        let dummy_window = app.world_mut().spawn_empty().id();
+
+        // Frame 1: user presses and holds ControlLeft.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ControlLeft);
+        app.world_mut()
+            .write_message(KeyboardInput {
+                key_code: KeyCode::ControlLeft,
+                logical_key: Key::Control,
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window: dummy_window,
+            })
+            .unwrap();
+        app.update();
+        assert!(
+            app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .pressed(KeyCode::ControlLeft),
+            "held ControlLeft must remain pressed across frames"
+        );
+
+        // Frame 2: while ControlLeft is still held, user presses 'c'.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyC);
+        app.world_mut()
+            .write_message(KeyboardInput {
+                key_code: KeyCode::KeyC,
+                logical_key: Key::Character("c".into()),
+                state: ButtonState::Pressed,
+                text: Some("c".into()),
+                repeat: false,
+                window: dummy_window,
+            })
+            .unwrap();
+        app.update();
+        assert_eq!(
+            app.world().resource::<PressBoxUi>().draft,
+            "",
+            "Ctrl+C across frames must not insert 'c' into draft"
+        );
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .just_pressed(KeyCode::KeyC),
+            "just_pressed edge transition must still be cleared while composer is focused"
+        );
+
+        // Frame 3: user releases ControlLeft and types 'a'.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::ControlLeft);
+        app.world_mut()
+            .write_message(KeyboardInput {
+                key_code: KeyCode::KeyA,
+                logical_key: Key::Character("a".into()),
+                state: ButtonState::Pressed,
+                text: Some("a".into()),
+                repeat: false,
+                window: dummy_window,
+            })
+            .unwrap();
+        app.update();
+        assert_eq!(
+            app.world().resource::<PressBoxUi>().draft,
+            "a",
+            "ordinary typing must resume once ControlLeft is released"
+        );
+    }
+
+    #[test]
+    fn talk_pill_color_matches_talk_status_priority_before_reconnect() {
+        let make =
+            |muted, has_uncertain, waiting_on_talk, unread_replies, talk_connected| StatusSummary {
+                choice_connected: false,
+                talk_connected,
+                muted,
+                unread_replies,
+                waiting_on_play: false,
+                waiting_on_talk,
+                has_uncertain,
+                play_status: String::new(),
+                talk_status: String::new(),
+                human_turn: true,
+            };
+
+        // Reopen with uncertain delivery before talk reconnect -> amber/warn, not muted-grey.
+        assert_eq!(
+            talk_pill_color(&make(false, true, true, 0, false)),
+            TALK_UNCERTAIN_BG
+        );
+        // Waiting on reply before talk reconnect -> waiting gold, not muted-grey.
+        assert_eq!(
+            talk_pill_color(&make(false, false, true, 0, false)),
+            TALK_WAIT_BG
+        );
+        // Unread reply before talk reconnect -> unread highlight, not muted-grey.
+        assert_eq!(
+            talk_pill_color(&make(false, false, false, 2, false)),
+            TALK_UNREAD_BG
+        );
+        // Muted always takes top priority even when uncertain/waiting/unread/connected.
+        assert_eq!(
+            talk_pill_color(&make(true, true, true, 1, true)),
+            TALK_MUTED_BG
+        );
+        // Idle and disconnected -> muted-grey ("Talk: Not joined").
+        assert_eq!(
+            talk_pill_color(&make(false, false, false, 0, false)),
+            TALK_MUTED_BG
+        );
+        // Idle and connected -> ready green ("Talk: Ready").
+        assert_eq!(
+            talk_pill_color(&make(false, false, false, 0, true)),
+            TALK_READY_BG
+        );
     }
 }

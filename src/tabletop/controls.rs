@@ -23,6 +23,39 @@ pub(super) const GOLD: Color = Color::srgb(0.96, 0.78, 0.48);
 pub(super) const DARK: Color = Color::srgb(0.10, 0.16, 0.13);
 pub(super) const FIELD_LABEL: Color = Color::srgb(0.81, 0.88, 0.77);
 
+/// Stage-relative layout metrics shared by full-stage tabletop overlays (`revenue`, `between_games`).
+#[derive(Clone, Copy)]
+pub(super) struct StageMetrics {
+    w: f32,
+    h: f32,
+    font_h: f32,
+}
+
+impl StageMetrics {
+    pub(super) fn for_stage(stage_size: Vec2) -> Self {
+        let w = stage_size.x.max(1.0);
+        let h = stage_size.y.max(1.0);
+        let font_h = h.min(w * (720.0 / 1080.0));
+        Self { w, h, font_h }
+    }
+
+    pub(super) fn vw(self, percent: f32) -> Val {
+        px(percent * self.w / 100.)
+    }
+
+    pub(super) fn vh(self, percent: f32) -> Val {
+        px(percent * self.h / 100.)
+    }
+
+    pub(super) fn font_px(self, percent: f32) -> Val {
+        px(percent * self.font_h / 100.)
+    }
+
+    pub(super) fn font(self, percent: f32) -> FontSize {
+        FontSize::Px(percent * self.font_h / 100.)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Selection {
     BuyRow,
@@ -245,71 +278,51 @@ fn activate(
     ui: &mut ResMut<Interface>,
     card_focus: &mut ResMut<card_focus::Interaction>,
     runtime: Option<&mut manager::ManagerRuntime>,
-    press_box_ui: Option<&mut press_box::PressBoxUi>,
+    mut press_box_ui: Option<&mut press_box::PressBoxUi>,
 ) {
+    if !matches!(
+        control.input,
+        Input::PressBoxFocusComposer | Input::PressBoxToggle
+    ) && let Some(pb) = press_box_ui.as_deref_mut()
+    {
+        press_box::blur_composer(pb);
+    }
     match &control.input {
         Input::PressBoxFocusComposer => {
             if let Some(pb) = press_box_ui {
                 press_box::focus_composer(pb);
             }
-            return;
         }
         Input::PressBoxToggle => {
             if let Some(pb) = press_box_ui {
                 press_box::toggle_open(pb);
             }
-            return;
         }
         Input::PressBoxMute => {
-            if let Some(pb) = press_box_ui {
-                press_box::blur_composer(pb);
-                if let Some(rt) = runtime {
-                    press_box::toggle_mute(&session.as_ref().game, rt, pb);
-                }
+            if let (Some(pb), Some(rt)) = (press_box_ui, runtime) {
+                press_box::toggle_mute(&session.as_ref().game, rt, pb);
             }
-            return;
         }
         Input::PressBoxSend => {
-            if let Some(pb) = press_box_ui {
-                press_box::blur_composer(pb);
-                if let Some(rt) = runtime {
-                    press_box::send_draft(&session.as_ref().game, rt, pb);
-                }
+            if let (Some(pb), Some(rt)) = (press_box_ui, runtime) {
+                press_box::send_draft(&session.as_ref().game, rt, pb);
             }
-            return;
         }
         Input::PressBoxScroll(delta) => {
             if let Some(pb) = press_box_ui {
-                press_box::blur_composer(pb);
                 press_box::scroll_by(pb, *delta);
             }
-            return;
         }
         Input::PressBoxRetry(exchange_id) => {
-            if let Some(pb) = press_box_ui {
-                press_box::blur_composer(pb);
-                if let Some(rt) = runtime {
-                    press_box::retry_exchange(&session.as_ref().game, rt, pb, *exchange_id);
-                }
+            if let (Some(pb), Some(rt)) = (press_box_ui, runtime) {
+                press_box::retry_exchange(&session.as_ref().game, rt, pb, *exchange_id);
             }
-            return;
         }
         Input::PressBoxDismiss(exchange_id) => {
-            if let Some(pb) = press_box_ui {
-                press_box::blur_composer(pb);
-                if let Some(rt) = runtime {
-                    press_box::dismiss_exchange(&session.as_ref().game, rt, pb, *exchange_id);
-                }
-            }
-            return;
-        }
-        _ => {
-            if let Some(pb) = press_box_ui {
-                press_box::blur_composer(pb);
+            if let (Some(pb), Some(rt)) = (press_box_ui, runtime) {
+                press_box::dismiss_exchange(&session.as_ref().game, rt, pb, *exchange_id);
             }
         }
-    }
-    match &control.input {
         Input::Inspect(selection) => {
             ui.inspect(*selection);
             if let Some(region) = region {
@@ -329,13 +342,6 @@ fn activate(
             ui.error = None;
         }
         Input::Submit(submission) => submit(session, ui, submission.clone()),
-        Input::PressBoxToggle
-        | Input::PressBoxMute
-        | Input::PressBoxFocusComposer
-        | Input::PressBoxSend
-        | Input::PressBoxScroll(_)
-        | Input::PressBoxRetry(_)
-        | Input::PressBoxDismiss(_) => unreachable!("handled above"),
     }
 }
 

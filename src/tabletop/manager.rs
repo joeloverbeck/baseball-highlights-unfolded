@@ -219,14 +219,18 @@ impl ManagerRuntime {
         let snapshot = PublicSnapshot::from_game(game);
         let answers = self
             .talk_host
-            .retry_exchange(&snapshot, exchange_id, Instant::now())?;
+            .retry_exchange(&snapshot, exchange_id, Instant::now())
+            .map_err(|error| error.to_string())?;
         send_answers(answers);
         Ok(())
     }
 
     pub(super) fn dismiss_exchange(&mut self, game: &Game, exchange_id: u64) -> Result<(), String> {
         let snapshot = PublicSnapshot::from_game(game);
-        let answers = self.talk_host.dismiss_exchange(&snapshot, exchange_id)?;
+        let answers = self
+            .talk_host
+            .dismiss_exchange(&snapshot, exchange_id)
+            .map_err(|error| error.to_string())?;
         send_answers(answers);
         Ok(())
     }

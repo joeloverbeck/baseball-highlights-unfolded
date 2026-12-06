@@ -2,7 +2,7 @@
 use super::{
     Prints,
     card_focus::{Interaction, Part, Region, Source, Target},
-    controls::{self, Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input},
+    controls::{self, Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input, StageMetrics},
 };
 use baseball_highlights_unfolded::{Action, Decision, Observation, Player, Revenue, Seat};
 use bevy::{
@@ -20,34 +20,6 @@ pub(super) struct OrderPage;
 #[derive(Component)]
 pub(super) struct ContributionFace;
 
-#[derive(Clone, Copy)]
-struct Metrics {
-    w: f32,
-    h: f32,
-    font_h: f32,
-}
-
-impl Metrics {
-    fn for_stage(stage_size: Vec2) -> Self {
-        let w = stage_size.x.max(1.0);
-        let h = stage_size.y.max(1.0);
-        let font_h = h.min(w * (720.0 / 1080.0));
-        Self { w, h, font_h }
-    }
-
-    fn vw(self, percent: f32) -> Val {
-        px(percent * self.w / 100.)
-    }
-
-    fn vh(self, percent: f32) -> Val {
-        px(percent * self.h / 100.)
-    }
-
-    fn font(self, percent: f32) -> FontSize {
-        FontSize::Px(percent * self.font_h / 100.)
-    }
-}
-
 fn club(seat: Seat) -> &'static str {
     match seat {
         Seat::SanFrancisco => "San Francisco",
@@ -57,7 +29,7 @@ fn club(seat: Seat) -> &'static str {
 
 fn text(
     parent: &mut ChildSpawnerCommands,
-    m: Metrics,
+    m: StageMetrics,
     words: impl Into<String>,
     size: f32,
     color: Color,
@@ -75,7 +47,7 @@ fn text(
 
 fn face(
     parent: &mut ChildSpawnerCommands,
-    m: Metrics,
+    m: StageMetrics,
     image: Handle<Image>,
     height: f32,
     max_width: f32,
@@ -91,7 +63,7 @@ fn face(
     ));
 }
 
-fn horizontal(m: Metrics, gap: f32) -> Node {
+fn horizontal(m: StageMetrics, gap: f32) -> Node {
     Node {
         column_gap: m.vw(gap),
         align_items: AlignItems::Center,
@@ -99,7 +71,7 @@ fn horizontal(m: Metrics, gap: f32) -> Node {
     }
 }
 
-fn vertical(m: Metrics, gap: f32) -> Node {
+fn vertical(m: StageMetrics, gap: f32) -> Node {
     Node {
         row_gap: m.vh(gap),
         flex_direction: FlexDirection::Column,
@@ -107,7 +79,7 @@ fn vertical(m: Metrics, gap: f32) -> Node {
     }
 }
 
-fn market(root: &mut ChildSpawnerCommands, m: Metrics, view: &Observation, prints: &Prints) {
+fn market(root: &mut ChildSpawnerCommands, m: StageMetrics, view: &Observation, prints: &Prints) {
     root.spawn(Node {
         height: m.vh(35.),
         justify_content: JustifyContent::SpaceBetween,
@@ -154,7 +126,12 @@ fn market(root: &mut ChildSpawnerCommands, m: Metrics, view: &Observation, print
     });
 }
 
-fn ledger(ledgers: &mut ChildSpawnerCommands, m: Metrics, view: &Observation, revenue: &Revenue) {
+fn ledger(
+    ledgers: &mut ChildSpawnerCommands,
+    m: StageMetrics,
+    view: &Observation,
+    revenue: &Revenue,
+) {
     let inspectable = view.final_runs.is_some();
     ledgers
         .spawn((
@@ -373,7 +350,7 @@ pub(super) fn present(
     *shown = selected;
 }
 
-fn purchase_order(root: &mut ChildSpawnerCommands, m: Metrics, view: &Observation) {
+fn purchase_order(root: &mut ChildSpawnerCommands, m: StageMetrics, view: &Observation) {
     root.spawn(Node {
         justify_content: JustifyContent::SpaceBetween,
         ..horizontal(m, 1.2)
@@ -428,7 +405,7 @@ pub(super) fn draw(
     prints: &Prints,
     error: Option<&str>,
 ) {
-    let m = Metrics::for_stage(stage_size);
+    let m = StageMetrics::for_stage(stage_size);
     root.spawn((
         Node {
             width: percent(100.),

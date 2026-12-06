@@ -38,11 +38,20 @@ const SPEC: ClientSpec<'static> = ClientSpec {
     prose_subcommands: &["reply", "remark"],
 };
 
-fn parse_reply(rest: &[String]) -> Result<(Value, Option<Duration>), String> {
-    let (session, tail) = rest
-        .split_first()
-        .ok_or("reply requires <SESSION> --exchange <ID> <TEXT>; see --help.")?;
-    let mut exchange_id: Option<u64> = None;
+struct ParsedMessage<'a> {
+    session: &'a str,
+    text: String,
+    wait: bool,
+    timeout: Option<u64>,
+}
+
+fn parse_talk_message<'a>(
+    command: &str,
+    usage: &str,
+    rest: &'a [String],
+    mut on_arg: impl FnMut(&'a str, &'a [String], &mut usize) -> Result<bool, String>,
+) -> Result<ParsedMessage<'a>, String> {
+    let (session, tail) = rest.split_first().ok_or(usage)?;
     let mut wait = false;
     let mut timeout: Option<u64> = None;
     let mut text_parts: Vec<&str> = Vec::new();
@@ -50,9 +59,7 @@ fn parse_reply(rest: &[String]) -> Result<(Value, Option<Duration>), String> {
     while idx < tail.len() {
         let arg = tail[idx].as_str();
         if arg == "--" {
-            for part in &tail[idx + 1..] {
-                text_parts.push(part.as_str());
-            }
+            text_parts.extend(tail[idx + 1..].iter().map(String::as_str));
             break;
         }
         if !text_parts.is_empty() {
@@ -61,29 +68,16 @@ fn parse_reply(rest: &[String]) -> Result<(Value, Option<Duration>), String> {
             continue;
         }
         match arg {
-            "--exchange" => {
-                idx += 1;
-                exchange_id = Some(cli::parse_positive_u64(
-                    tail.get(idx),
-                    "--exchange requires a positive integer exchange ID.",
-                )?);
-            }
             "--wait" => wait = true,
             "--timeout" => {
                 idx += 1;
                 timeout = Some(cli::parse_timeout(tail.get(idx))?);
             }
-            flag if flag.starts_with("--") => {
-                return Err(format!("reply takes no {flag}; see --help."));
-            }
             _ => {
-                if exchange_id.is_none()
-                    && let Ok(parsed) = arg.parse::<u64>()
-                    && parsed > 0
-                    && idx + 1 < tail.len()
-                {
-                    exchange_id = Some(parsed);
-                } else {
+                if !on_arg(arg, tail, &mut idx)? {
+                    if arg.starts_with("--") {
+                        return Err(format!("{command} takes no {arg}; see --help."));
+                    }
                     text_parts.push(arg);
                 }
             }
@@ -92,96 +86,99 @@ fn parse_reply(rest: &[String]) -> Result<(Value, Option<Duration>), String> {
     }
 
     if timeout.is_some() && !wait {
-        return Err("--timeout requires --wait with reply.".into());
+        return Err(format!("--timeout requires --wait with {command}."));
     }
-    let exchange_id =
-        exchange_id.ok_or("reply requires --exchange <ID> (a positive integer); see --help.")?;
     let text = text_parts.join(" ");
     if text.trim().is_empty() {
-        return Err("reply requires non-empty message text.".into());
+        return Err(format!("{command} requires non-empty message text."));
     }
-    let mut req = json!({
-        "op": "reply",
-        "session": session,
-        "exchange_id": exchange_id,
-        "text": text,
-    });
-    if wait {
+    Ok(ParsedMessage {
+        session,
+        text,
+        wait,
+        timeout,
+    })
+}
+
+fn finish_talk_message(mut req: Value, parsed: &ParsedMessage<'_>) -> (Value, Option<Duration>) {
+    if parsed.wait {
         req["wait"] = json!(true);
     }
-    if let Some(secs) = timeout {
+    if let Some(secs) = parsed.timeout {
         req["timeout_seconds"] = json!(secs);
     }
-    Ok((req, cli::wait_within(timeout)))
+    (req, cli::wait_within(parsed.timeout))
+}
+
+fn parse_reply(rest: &[String]) -> Result<(Value, Option<Duration>), String> {
+    let mut exchange_id: Option<u64> = None;
+    let parsed = parse_talk_message(
+        "reply",
+        "reply requires <SESSION> --exchange <ID> <TEXT>; see --help.",
+        rest,
+        |arg, tail, idx| {
+            if arg == "--exchange" {
+                *idx += 1;
+                exchange_id = Some(cli::parse_positive_u64(
+                    tail.get(*idx),
+                    "--exchange requires a positive integer exchange ID.",
+                )?);
+                return Ok(true);
+            }
+            if !arg.starts_with("--")
+                && exchange_id.is_none()
+                && let Ok(parsed) = arg.parse::<u64>()
+                && parsed > 0
+                && *idx + 1 < tail.len()
+            {
+                exchange_id = Some(parsed);
+                return Ok(true);
+            }
+            Ok(false)
+        },
+    )?;
+
+    let exchange_id =
+        exchange_id.ok_or("reply requires --exchange <ID> (a positive integer); see --help.")?;
+    let req = json!({
+        "op": "reply",
+        "session": parsed.session,
+        "exchange_id": exchange_id,
+        "text": parsed.text,
+    });
+    Ok(finish_talk_message(req, &parsed))
 }
 
 fn parse_remark(rest: &[String]) -> Result<(Value, Option<Duration>), String> {
-    let (session, tail) = rest.split_first().ok_or(
-        "remark requires <SESSION> [--id KEY] [--wait [--timeout SECONDS]] <TEXT>; see --help.",
-    )?;
     let mut remark_id: Option<String> = None;
-    let mut wait = false;
-    let mut timeout: Option<u64> = None;
-    let mut text_parts: Vec<&str> = Vec::new();
-    let mut idx = 0usize;
-    while idx < tail.len() {
-        let arg = tail[idx].as_str();
-        if arg == "--" {
-            for part in &tail[idx + 1..] {
-                text_parts.push(part.as_str());
-            }
-            break;
-        }
-        if !text_parts.is_empty() {
-            text_parts.push(arg);
-            idx += 1;
-            continue;
-        }
-        match arg {
-            "--id" => {
-                idx += 1;
+    let parsed = parse_talk_message(
+        "remark",
+        "remark requires <SESSION> [--id KEY] [--wait [--timeout SECONDS]] <TEXT>; see --help.",
+        rest,
+        |arg, tail, idx| {
+            if arg == "--id" {
+                *idx += 1;
                 let value = tail
-                    .get(idx)
+                    .get(*idx)
                     .map(|raw| raw.trim())
                     .filter(|raw| !raw.is_empty())
                     .ok_or("--id requires a non-empty remark key.")?;
                 remark_id = Some(value.to_owned());
+                return Ok(true);
             }
-            "--wait" => wait = true,
-            "--timeout" => {
-                idx += 1;
-                timeout = Some(cli::parse_timeout(tail.get(idx))?);
-            }
-            flag if flag.starts_with("--") => {
-                return Err(format!("remark takes no {flag}; see --help."));
-            }
-            _ => text_parts.push(arg),
-        }
-        idx += 1;
-    }
+            Ok(false)
+        },
+    )?;
 
-    if timeout.is_some() && !wait {
-        return Err("--timeout requires --wait with remark.".into());
-    }
-    let text = text_parts.join(" ");
-    if text.trim().is_empty() {
-        return Err("remark requires non-empty message text.".into());
-    }
     let mut req = json!({
         "op": "remark",
-        "session": session,
-        "text": text,
+        "session": parsed.session,
+        "text": parsed.text,
     });
     if let Some(key) = remark_id {
         req["remark_id"] = json!(key);
     }
-    if wait {
-        req["wait"] = json!(true);
-    }
-    if let Some(secs) = timeout {
-        req["timeout_seconds"] = json!(secs);
-    }
-    Ok((req, cli::wait_within(timeout)))
+    Ok(finish_talk_message(req, &parsed))
 }
 
 fn parse_request(args: &[String]) -> Result<(Value, Option<Duration>), String> {

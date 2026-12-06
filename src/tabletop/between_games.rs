@@ -1,7 +1,7 @@
 //! The completed Buy Round and its public Dugouts.
 use super::{
     Prints,
-    controls::{self, CREAM, FIELD_LABEL, GOLD, INK, Input, Selection},
+    controls::{self, CREAM, FIELD_LABEL, GOLD, INK, Input, Selection, StageMetrics},
 };
 use baseball_highlights_unfolded::{
     Action, Decision, Event, NextGame, Observation, Player, Roster, Seat,
@@ -36,38 +36,6 @@ pub(super) fn inspection(
     })
 }
 
-#[derive(Clone, Copy)]
-struct Metrics {
-    w: f32,
-    h: f32,
-    font_h: f32,
-}
-
-impl Metrics {
-    fn for_stage(stage_size: Vec2) -> Self {
-        let w = stage_size.x.max(1.0);
-        let h = stage_size.y.max(1.0);
-        let font_h = h.min(w * (720.0 / 1080.0));
-        Self { w, h, font_h }
-    }
-
-    fn vw(self, percent: f32) -> Val {
-        px(percent * self.w / 100.)
-    }
-
-    fn vh(self, percent: f32) -> Val {
-        px(percent * self.h / 100.)
-    }
-
-    fn font_px(self, percent: f32) -> Val {
-        px(percent * self.font_h / 100.)
-    }
-
-    fn font(self, percent: f32) -> FontSize {
-        FontSize::Px(percent * self.font_h / 100.)
-    }
-}
-
 fn club(seat: Seat) -> &'static str {
     match seat {
         Seat::SanFrancisco => "San Francisco",
@@ -77,7 +45,7 @@ fn club(seat: Seat) -> &'static str {
 
 fn text(
     parent: &mut ChildSpawnerCommands,
-    m: Metrics,
+    m: StageMetrics,
     words: impl Into<String>,
     size: f32,
     color: Color,
@@ -95,7 +63,7 @@ fn text(
 
 fn face(
     parent: &mut ChildSpawnerCommands,
-    m: Metrics,
+    m: StageMetrics,
     player: Player,
     prints: &Prints,
     height: f32,
@@ -126,7 +94,7 @@ fn region(left: f32, top: f32, width: f32, height: f32) -> Node {
 
 fn button(
     parent: &mut ChildSpawnerCommands,
-    m: Metrics,
+    m: StageMetrics,
     name: SeatName,
     label: impl Into<String>,
     input: Input,
@@ -166,7 +134,7 @@ fn button(
 #[allow(clippy::too_many_arguments)]
 fn roster(
     root: &mut ChildSpawnerCommands,
-    m: Metrics,
+    m: StageMetrics,
     roster: &Roster,
     view: &Observation,
     prints: &Prints,
@@ -310,7 +278,7 @@ fn roster(
 
 fn matchup(
     root: &mut ChildSpawnerCommands,
-    m: Metrics,
+    m: StageMetrics,
     view: &Observation,
     next: NextGame,
     prints: &Prints,
@@ -393,7 +361,12 @@ fn matchup(
     }
 }
 
-fn dugout(root: &mut ChildSpawnerCommands, m: Metrics, reading: Inspection<'_>, prints: &Prints) {
+fn dugout(
+    root: &mut ChildSpawnerCommands,
+    m: StageMetrics,
+    reading: Inspection<'_>,
+    prints: &Prints,
+) {
     root.spawn((
         Node {
             justify_content: JustifyContent::Center,
@@ -466,7 +439,7 @@ pub(super) fn draw(
     selection: Option<Selection>,
     error: Option<&str>,
 ) {
-    let m = Metrics::for_stage(stage_size);
+    let m = StageMetrics::for_stage(stage_size);
     root.spawn((
         Node {
             width: percent(100.),

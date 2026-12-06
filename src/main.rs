@@ -308,6 +308,8 @@ Terminal Talk (owner public baseline):
   Status:        {table_talk} --socket {human_sock} status
   Say:           {table_talk} --socket {human_sock} say -- \"Your message\"
   Wait reply:    {table_talk} --socket {human_sock} wait-reply <EXCHANGE_ID>
+  Retry:         {table_talk} --socket {human_sock} retry <EXCHANGE_ID>
+  Dismiss:       {table_talk} --socket {human_sock} dismiss <EXCHANGE_ID>
   Transcript:    {table_talk} --socket {human_sock} transcript
 
 Documented Return (reopen after restart):
@@ -402,18 +404,19 @@ fn run() -> Result<(), String> {
     };
     let full_market = matches!(opts.launch, Launch::GameOne | Launch::Market(_));
     let art = tabletop::Art::load(&collection, requested_review, full_market)?;
+    let active_seat = opts
+        .agent
+        .or(opts.desktop_seat)
+        .unwrap_or(Seat::SanFrancisco);
     let game = if let Some(original) = opts.recover_from.as_deref() {
-        let recovered = match opts.launch {
-            Launch::GameOne => Game::recover_game_one(original, &save),
-            Launch::Market(page) => Game::recover_market_review(original, &save, page),
-            Launch::BuyRound | Launch::Glove(_) => Game::recover(original, &save, requested_review),
-        };
-        recovered.map_err(|error| {
-            format!(
-                "Could not recover the previous committed record for {}. {error}",
-                original.display()
-            )
-        })?
+        recover_game_with_companion(
+            opts.launch,
+            requested_review,
+            original,
+            &save,
+            active_seat,
+            opts.opponent.is_some(),
+        )?
     } else {
         match opts.launch {
             Launch::GameOne => Game::open_game_one(&save, opts.seed),
@@ -428,10 +431,6 @@ fn run() -> Result<(), String> {
         })?
     };
 
-    let active_seat = opts
-        .agent
-        .or(opts.desktop_seat)
-        .unwrap_or(Seat::SanFrancisco);
     let manager_launch = if let Some(provider) = opts.opponent {
         let folders = match installed_folders {
             Some(folders) => folders,
@@ -442,9 +441,6 @@ fn run() -> Result<(), String> {
         };
         let series = game.observe(active_seat).series;
         let dest_companion = companion_path(&save);
-        if let Some(original) = opts.recover_from.as_deref() {
-            recover_companion_if_present(original, &save, &series, game.revision())?;
-        }
         let socket_dir = opts
             .socket_dir
             .clone()
@@ -493,6 +489,39 @@ fn run() -> Result<(), String> {
     }
 }
 
+fn recover_game_with_companion(
+    launch: Launch,
+    requested_review: Option<GloveReview>,
+    original: &Path,
+    save: &Path,
+    active_seat: Seat,
+    with_companion: bool,
+) -> Result<Game, String> {
+    if with_companion {
+        CompanionStore::preflight_recover(&companion_path(original), &companion_path(save))?;
+    }
+    let recovered = match launch {
+        Launch::GameOne => Game::recover_game_one(original, save),
+        Launch::Market(page) => Game::recover_market_review(original, save, page),
+        Launch::BuyRound | Launch::Glove(_) => Game::recover(original, save, requested_review),
+    };
+    let game = recovered.map_err(|error| {
+        format!(
+            "Could not recover the previous committed record for {}. {error}",
+            original.display()
+        )
+    })?;
+    if with_companion {
+        let series = game.observe(active_seat).series;
+        if let Err(error) = recover_companion_if_present(original, save, &series, game.revision()) {
+            let _ = std::fs::remove_file(save);
+            let _ = std::fs::remove_file(unfolded_record_replacement::lock_path(save));
+            return Err(error);
+        }
+    }
+    Ok(game)
+}
+
 fn recover_companion_if_present(
     original_save: &Path,
     dest_save: &Path,
@@ -501,7 +530,9 @@ fn recover_companion_if_present(
 ) -> Result<(), String> {
     let orig_companion = companion_path(original_save);
     let orig_previous = unfolded_record_replacement::previous_path(&orig_companion);
-    if !orig_companion.exists() && !orig_previous.exists() {
+    if std::fs::symlink_metadata(&orig_companion).is_err()
+        && std::fs::symlink_metadata(&orig_previous).is_err()
+    {
         return Ok(());
     }
     let dest_companion = companion_path(dest_save);
@@ -625,6 +656,12 @@ mod tests {
             )
         );
         assert!(banner.contains(
+            "/tmp/bin/baseball-table-talk --socket /tmp/socks/human-talk.sock retry <EXCHANGE_ID>"
+        ));
+        assert!(banner.contains(
+            "/tmp/bin/baseball-table-talk --socket /tmp/socks/human-talk.sock dismiss <EXCHANGE_ID>"
+        ));
+        assert!(banner.contains(
             "--assets /tmp/custom-assets --save /tmp/series-1.json --seat sf --opponent codex --socket-dir /tmp/socks --manager-dir /tmp/mgr-test"
         ));
     }
@@ -734,5 +771,116 @@ mod tests {
             CompanionStore::open(companion_path(&fresh), &series, binding.clone()).unwrap();
         assert_eq!(fresh_store.record().manager, binding);
         assert_eq!(std::fs::read(&orig_comp).unwrap(), orig_comp_bytes);
+    }
+
+    #[test]
+    fn recover_game_with_companion_leaves_no_partial_baseball_save_on_companion_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("orig.json");
+        let mut game = Game::open_game_one(&original, Some(53)).unwrap();
+        let series = game.observe(Seat::SanFrancisco).series;
+        let sf_obs = game.observe(Seat::SanFrancisco);
+        game.submit(sf_obs.submission(baseball_highlights_unfolded::Action::KeepSix))
+            .unwrap();
+        drop(game);
+
+        let orig_comp = companion_path(&original);
+        let binding = ManagerBinding {
+            club: Seat::NewYork,
+            name: "Casey Stengel".into(),
+            provider: "codex".into(),
+        };
+
+        // 1. Preflight refusal: destination companion already occupied -> no baseball save created.
+        let _valid = CompanionStore::open(&orig_comp, &series, binding.clone()).unwrap();
+        let dest_occupied = dir.path().join("dest-occupied.json");
+        std::fs::write(companion_path(&dest_occupied), b"occupied").unwrap();
+        let err = recover_game_with_companion(
+            Launch::GameOne,
+            None,
+            &original,
+            &dest_occupied,
+            Seat::SanFrancisco,
+            true,
+        )
+        .err()
+        .expect("occupied dest companion must fail preflight");
+        assert!(err.contains("unused --save"), "unexpected error: {err}");
+        assert!(
+            !dest_occupied.exists(),
+            "failed preflight must not create a partial baseball save"
+        );
+
+        // 2. Preflight refusal: destination companion .previous already occupied -> no baseball save.
+        let dest_prev_occupied = dir.path().join("dest-prev-occupied.json");
+        std::fs::write(
+            unfolded_record_replacement::previous_path(&companion_path(&dest_prev_occupied)),
+            b"occupied",
+        )
+        .unwrap();
+        let err = recover_game_with_companion(
+            Launch::GameOne,
+            None,
+            &original,
+            &dest_prev_occupied,
+            Seat::SanFrancisco,
+            true,
+        )
+        .err()
+        .expect("occupied dest companion .previous must fail preflight");
+        assert!(err.contains("unused --save"), "unexpected error: {err}");
+        assert!(
+            !dest_prev_occupied.exists(),
+            "failed preflight must not create a partial baseball save"
+        );
+
+        // 3. Post-recovery failure: companion belongs to a different valid series ->
+        //    cleans up the newly created baseball save so no partial save remains!
+        let other_series = "ffffffffffffffffffffffffffffffff";
+        assert_ne!(series, other_series);
+        std::fs::remove_file(&orig_comp).unwrap();
+        let _wrong = CompanionStore::open(&orig_comp, other_series, binding).unwrap();
+        let dest_mismatch = dir.path().join("dest-mismatch.json");
+        let err = recover_game_with_companion(
+            Launch::GameOne,
+            None,
+            &original,
+            &dest_mismatch,
+            Seat::SanFrancisco,
+            true,
+        )
+        .err()
+        .expect("series mismatch must fail companion recovery");
+        assert!(
+            err.contains("different series"),
+            "unexpected mismatch error: {err}"
+        );
+        assert!(
+            !dest_mismatch.exists(),
+            "companion failure after Game::recover must clean up the partial baseball save"
+        );
+        assert!(
+            !companion_path(&dest_mismatch).exists(),
+            "failed companion recovery must not leave a companion file behind"
+        );
+
+        // 4. Preflight refusal: corrupt companion with no .previous -> no baseball save created.
+        std::fs::write(&orig_comp, b"not valid companion json").unwrap();
+        let dest_corrupt = dir.path().join("dest-corrupt.json");
+        assert!(
+            recover_game_with_companion(
+                Launch::GameOne,
+                None,
+                &original,
+                &dest_corrupt,
+                Seat::SanFrancisco,
+                true,
+            )
+            .is_err()
+        );
+        assert!(
+            !dest_corrupt.exists(),
+            "corrupt companion preflight failure must not create a partial baseball save"
+        );
     }
 }
