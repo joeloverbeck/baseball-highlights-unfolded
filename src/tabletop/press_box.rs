@@ -217,7 +217,8 @@ pub(super) fn status_summary(
     unread_replies: usize,
 ) -> StatusSummary {
     let opponent = human_seat.opponent();
-    let human_has_decision = game.observe(human_seat).decision.is_some();
+    let human_obs = game.observe(human_seat);
+    let human_has_decision = human_obs.decision.is_some();
     let opponent_has_decision = game.observe(opponent).decision.is_some();
     let choice_connected = runtime.choice_connected();
     let talk_connected = runtime.talk_connected();
@@ -225,6 +226,8 @@ pub(super) fn status_summary(
     let has_uncertain = !runtime.uncertain_exchanges().is_empty();
     let waiting_on_play = !human_has_decision && opponent_has_decision;
     let waiting_on_talk = !record.muted && !record.pending_exchanges.is_empty();
+    let series_complete =
+        !human_has_decision && !opponent_has_decision && human_obs.results.len() >= 2;
 
     let joined_word = if choice_connected {
         "joined"
@@ -238,6 +241,14 @@ pub(super) fn status_summary(
             "Play: Waiting on {} ({joined_word})",
             opponent.abbreviation()
         )
+    } else if series_complete {
+        match human_obs.standing {
+            Some(standing) => format!(
+                "Play: Final (SF {} - NY {})",
+                standing.wins[0], standing.wins[1]
+            ),
+            None => "Play: Series complete".to_owned(),
+        }
     } else {
         format!("Play: {} ({joined_word})", opponent.abbreviation())
     };
@@ -1928,5 +1939,174 @@ mod tests {
             talk_pill_color(&make(false, false, false, 0, true)),
             TALK_READY_BG
         );
+    }
+
+    #[test]
+    fn play_status_reports_series_final_after_game_two_completes() {
+        use baseball_highlights_unfolded::{Action, Decision, OnDeckDestination, ResponseSource};
+
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("seed-61-final-status.json");
+        let mut game = Game::open_game_one(&save, Some(61)).unwrap();
+
+        let held = |game: &Game, seat: Seat, serial: u8| {
+            game.observe(seat).rosters[usize::from(seat == Seat::NewYork)]
+                .hand
+                .as_ref()
+                .unwrap()
+                .iter()
+                .copied()
+                .find(|card| card.identity.serial() == serial)
+                .unwrap()
+        };
+        let commit = |game: &mut Game, seat: Seat, action: Action| {
+            game.submit(game.observe(seat).submission(action)).unwrap();
+        };
+
+        let c11 = held(&game, Seat::SanFrancisco, 11);
+        commit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::SetOnDeck { card: c11 },
+        );
+        commit(&mut game, Seat::NewYork, Action::KeepSix);
+        for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 50)] {
+            for (seat, serial) in [(Seat::SanFrancisco, sf), (Seat::NewYork, ny)] {
+                let card = held(&game, seat, serial);
+                commit(&mut game, seat, Action::PlayCard { card });
+                match &game.observe(seat).decision {
+                    Some(Decision::Glove { targets }) => {
+                        let target = targets[0].target;
+                        commit(&mut game, seat, Action::CancelHit { target });
+                    }
+                    Some(Decision::RemoveRunners { .. }) => {
+                        commit(&mut game, seat, Action::RemoveRunners { bases: [false; 3] });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        commit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::PlayVisitorSave {
+                source: ResponseSource::Lineup,
+            },
+        );
+        let sf_x1 = held(&game, Seat::SanFrancisco, 15);
+        let ny_x1 = held(&game, Seat::NewYork, 59);
+        commit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::PlayCard { card: sf_x1 },
+        );
+        commit(&mut game, Seat::NewYork, Action::PlayCard { card: ny_x1 });
+        commit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::PlaceOnDeck {
+                destination: OnDeckDestination::Dugout,
+            },
+        );
+        commit(&mut game, Seat::NewYork, Action::OpenBuyRound);
+        commit(
+            &mut game,
+            Seat::NewYork,
+            Action::ChooseOrder {
+                first: Seat::SanFrancisco,
+            },
+        );
+        let speedo = game.observe(Seat::SanFrancisco).offers[4].player.card;
+        commit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::Sign {
+                slot: 5,
+                card: speedo,
+            },
+        );
+        let Some(Decision::Demote { eligible }) = game.observe(Seat::SanFrancisco).decision else {
+            panic!("SF demotion required");
+        };
+        commit(
+            &mut game,
+            Seat::SanFrancisco,
+            Action::Demote {
+                card: *eligible.last().unwrap(),
+            },
+        );
+        commit(&mut game, Seat::SanFrancisco, Action::Pass);
+
+        let sonic_bat = game.observe(Seat::NewYork).offers[3].player.card;
+        commit(
+            &mut game,
+            Seat::NewYork,
+            Action::Sign {
+                slot: 4,
+                card: sonic_bat,
+            },
+        );
+        let Some(Decision::Demote { eligible }) = game.observe(Seat::NewYork).decision else {
+            panic!("NY demotion required");
+        };
+        commit(
+            &mut game,
+            Seat::NewYork,
+            Action::Demote {
+                card: *eligible.last().unwrap(),
+            },
+        );
+        commit(&mut game, Seat::NewYork, Action::Pass);
+        commit(&mut game, Seat::NewYork, Action::StartGame);
+        commit(&mut game, Seat::SanFrancisco, Action::KeepSix);
+        commit(&mut game, Seat::NewYork, Action::KeepSix);
+
+        for (ny, sf) in [(49, 12), (99, 1), (55, 104), (46, 14), (58, 2), (56, 6)] {
+            for (seat, serial) in [(Seat::NewYork, ny), (Seat::SanFrancisco, sf)] {
+                let card = held(&game, seat, serial);
+                commit(&mut game, seat, Action::PlayCard { card });
+                match &game.observe(seat).decision {
+                    Some(Decision::Glove { targets }) => {
+                        let target = targets
+                            .iter()
+                            .find(|t| t.cancelled == baseball_highlights_unfolded::Hit::Double)
+                            .unwrap_or(&targets[0])
+                            .target;
+                        commit(&mut game, seat, Action::CancelHit { target });
+                    }
+                    Some(Decision::RemoveRunners { .. }) => {
+                        commit(
+                            &mut game,
+                            seat,
+                            Action::RemoveRunners {
+                                bases: [false, false, true],
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        commit(&mut game, Seat::NewYork, Action::DeclineVisitorSave);
+
+        for human in [Seat::SanFrancisco, Seat::NewYork] {
+            let sub = dir.path().join(format!("rt-{}", human.abbreviation()));
+            let config = super::super::ManagerConfig {
+                choice_socket: sub.join("choice.sock"),
+                talk_socket: sub.join("talk.sock"),
+                human_talk_socket: sub.join("human-talk.sock"),
+                companion_path: sub.join("series.manager.json"),
+                binding: baseball_highlights_unfolded::manager::ManagerBinding {
+                    club: human.opponent(),
+                    name: "Casey Stengel".into(),
+                    provider: "codex".into(),
+                },
+            };
+            let runtime = ManagerRuntime::open(&game, human, config, None).unwrap();
+            let summary = status_summary(&game, human, &runtime, 0);
+            assert!(!summary.human_turn);
+            assert!(!summary.waiting_on_play);
+            assert_eq!(summary.play_status, "Play: Final (SF 1 - NY 1)");
+        }
     }
 }
