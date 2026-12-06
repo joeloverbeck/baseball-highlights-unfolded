@@ -4,8 +4,10 @@ use super::{
     controls::Interface,
     field,
     harbor::Park,
+    manager::ManagerRuntime,
     pins::{self, PinScenes, Pins},
     play_motion,
+    press_box::{self, PressBoxUi},
     shelves::{self, ShelfAssets, Shelves},
     shuffle,
 };
@@ -157,7 +159,7 @@ pub(super) struct Navigation<'w, 's> {
 }
 
 impl Navigation<'_, '_> {
-    fn input(&self, view: Option<Rect>) -> FrameInput<'_> {
+    fn input(&self, view: Option<Rect>, composer_focused: bool) -> FrameInput<'_> {
         let over_ui = self
             .hover
             .get(&PointerId::Mouse)
@@ -176,7 +178,7 @@ impl Navigation<'_, '_> {
             capture: Capture {
                 pointer_blocked: view.is_none(),
                 over_ui: over_ui || !in_view,
-                keyboard: view.is_none(),
+                keyboard: view.is_none() || composer_focused,
                 // Keep the target on the diamond and outfield.
                 pan: Some(true),
                 wheel: view.is_none(),
@@ -185,12 +187,15 @@ impl Navigation<'_, '_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn viewport(
     input: Navigation,
     camera: Single<(&mut Camera, &mut Transform, &mut Projection), With<StageCamera>>,
     park: Res<Park>,
     session: Res<Session>,
     interface: Res<Interface>,
+    manager: Option<Res<ManagerRuntime>>,
+    press_box_ui: Option<Res<PressBoxUi>>,
     board: Query<&field::Layout>,
     mut backdrops: Query<(&Backdrop, &mut Visibility)>,
     mut orbit: ResMut<Orbit>,
@@ -200,13 +205,22 @@ pub(super) fn viewport(
     }
     let (mut camera, mut pose, mut projection) = camera.into_inner();
     let in_match = session.game.has_field();
-    let size = Vec2::new(input.window.width(), input.window.height());
+    let window_size = Vec2::new(input.window.width(), input.window.height());
+    let (stage_rect, _, _) = press_box::stage_rect(
+        window_size,
+        manager.is_some(),
+        press_box_ui.as_deref().is_some_and(|pb| pb.open),
+    );
+    let size = stage_rect.size();
     let layout = board.single().map_or_else(
         |_| field::Layout::new(size, false),
         |layout| layout.resized(size),
     );
     let field = (in_match && layout.shows_stadium(&interface)).then(|| layout.stadium());
-    orbit.step(input.input(field));
+    let composer_focused = press_box_ui
+        .as_deref()
+        .is_some_and(PressBoxUi::blocks_table_keys);
+    orbit.step(input.input(field, composer_focused));
     let show_buy_round = !in_match;
     camera.is_active = field.is_some() || show_buy_round;
     for (backdrop, mut visibility) in &mut backdrops {
@@ -243,7 +257,12 @@ pub(super) fn viewport(
             });
         }
         (
-            Rect::new(0., HEADER, size.x, HEADER + FIELD),
+            Rect::new(
+                stage_rect.min.x,
+                stage_rect.min.y + HEADER,
+                stage_rect.max.x,
+                (stage_rect.min.y + HEADER + FIELD).min(stage_rect.max.y),
+            ),
             Color::srgb(0.08, 0.18, 0.12),
         )
     };

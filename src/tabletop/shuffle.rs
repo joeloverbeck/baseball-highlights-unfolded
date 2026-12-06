@@ -328,9 +328,11 @@ pub(super) fn click_skip(event: On<PointerClick>, mut playback: ResMut<Playback>
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn advance(
     session: Res<Session>,
     mut playback: ResMut<Playback>,
+    press_box_ui: Option<Res<super::press_box::PressBoxUi>>,
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     ui: Res<Interface>,
@@ -344,7 +346,10 @@ pub(super) fn advance(
             && Entity::try_from_bits(request.target_node.0)
                 .is_some_and(|button| buttons.contains(button));
     }
-    let skip = keys.just_pressed(KeyCode::Space)
+    let composer_blocking = press_box_ui
+        .as_deref()
+        .is_some_and(super::press_box::PressBoxUi::blocks_table_keys);
+    let skip = (!composer_blocking && keys.just_pressed(KeyCode::Space))
         || accessible_skip
         || ui.selection.is_some()
         || ui.opening_card.is_some()

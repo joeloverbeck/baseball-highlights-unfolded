@@ -2,7 +2,7 @@
 use super::{
     Session,
     controls::{self, Input, Interface, Selection},
-    field, market, revenue,
+    field, market, press_box, revenue,
 };
 use baseball_highlights_unfolded::{Card, HitBox, Observation, Seat};
 use bevy::{
@@ -247,10 +247,12 @@ fn hovered_runner_pin(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn interact(
     session: ResMut<Session>,
     mut ui: ResMut<Interface>,
     mut interaction: ResMut<Interaction>,
+    press_box_ui: Option<Res<press_box::PressBoxUi>>,
     time: Res<Time>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut shifts: Local<[bool; 2]>,
@@ -338,6 +340,9 @@ pub(super) fn interact(
         interaction.keyboard = false;
     }
     let mut escape = false;
+    let composer_blocking = press_box_ui
+        .as_deref()
+        .is_some_and(press_box::PressBoxUi::blocks_table_keys);
     for event in keys.read() {
         // Read modifiers in event order. A quick Shift+Tab may press and
         // release Shift within a single rendered frame.
@@ -345,7 +350,7 @@ pub(super) fn interact(
             shifts[usize::from(event.key_code == KeyCode::ShiftRight)] = event.state.is_pressed();
             continue;
         }
-        if !active || !event.state.is_pressed() || event.repeat {
+        if composer_blocking || !active || !event.state.is_pressed() || event.repeat {
             continue;
         }
         match event.key_code {

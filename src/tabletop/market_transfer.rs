@@ -247,10 +247,12 @@ fn set_destinations(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn animate(
     mut commands: Commands,
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    press_box_ui: Option<Res<super::press_box::PressBoxUi>>,
     mut playback: ResMut<Playback>,
     prints: Res<Prints>,
     mut animations: Query<(&mut Node, &mut ImageNode)>,
@@ -260,7 +262,10 @@ pub(super) fn animate(
     if !playback.moving() {
         return;
     }
-    if keys.just_pressed(KeyCode::Space) {
+    let composer_blocking = press_box_ui
+        .as_deref()
+        .is_some_and(super::press_box::PressBoxUi::blocks_table_keys);
+    if !composer_blocking && keys.just_pressed(KeyCode::Space) {
         playback.transfers.skip();
     } else {
         playback.transfers.advance(time.delta_secs());

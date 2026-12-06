@@ -2189,6 +2189,51 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
         );
     }
 
+    // Manager-initiated remark via CLI: `--help`, `--id`, prose with `-h` after `--`, and duplicate `--id` refusal.
+    let help_remark = Command::new(talk_bin)
+        .args(["--socket", ts, "remark", "--help"])
+        .output()
+        .unwrap();
+    assert_eq!(help_remark.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&help_remark.stdout).contains("remark <SESSION>"),
+        "expected remark usage in --help output"
+    );
+
+    let (code, remarked) = run_cli(
+        talk_bin,
+        &[
+            "--socket",
+            ts,
+            "remark",
+            &talk_session,
+            "--id",
+            "opening-cli",
+            "--",
+            "-h welcome to the ballpark",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "{remarked}");
+    assert_eq!(remarked["status"], "remarked");
+    assert_eq!(remarked["remark_id"], "opening-cli");
+
+    let (code, dup_remark) = run_cli(
+        talk_bin,
+        &[
+            "--socket",
+            ts,
+            "remark",
+            &talk_session,
+            "--id",
+            "opening-cli",
+            "Repeat",
+        ],
+        None,
+    );
+    assert_eq!(code, 1);
+    assert_eq!(dup_remark["reason"], "duplicate_remark");
+
     // Mute + unmute + transcript check.
     let (code, muted) = run_cli(table_talk_bin, &["--socket", hs, "mute"], None);
     assert_eq!(code, 0);
@@ -2198,7 +2243,7 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
     assert_eq!(unmuted["muted"], false);
     let (code, tr) = run_cli(table_talk_bin, &["--socket", hs, "transcript"], None);
     assert_eq!(code, 0);
-    assert_eq!(tr["transcript"].as_array().unwrap().len(), 4);
+    assert_eq!(tr["transcript"].as_array().unwrap().len(), 5);
 
     // 5. Shutdown server (table closes) and reopen from save -> clean reconnect with --player + CODEX_THREAD_ID!
     server.shutdown();
@@ -2215,7 +2260,7 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
 
     let (code, tr2) = run_cli(table_talk_bin, &["--socket", hs, "transcript"], None);
     assert_eq!(code, 0);
-    assert_eq!(tr2["transcript"].as_array().unwrap().len(), 4);
+    assert_eq!(tr2["transcript"].as_array().unwrap().len(), 5);
 
     let (code, t_rejoined) = run_cli(talk_bin, &["--socket", ts, "join"], None);
     assert_eq!(code, 0);
@@ -2225,4 +2270,197 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
     assert_eq!(left_talk["status"], "left");
 
     server2.shutdown();
+}
+
+#[test]
+fn talk_host_remark_dedup_mute_wait_and_host_connected_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let save_path = dir.path().join("remark-series.json");
+    let (game, _sf_on_deck) = open_regulation_sf_to_act(&save_path);
+    let series_bytes_before = fs::read(&save_path).unwrap();
+    let rev0 = game.revision();
+    let mut table = DirectTable {
+        game,
+        settled: true,
+    };
+
+    let mut choice_host: ChoiceHost<usize> = ChoiceHost::new(NY);
+    assert!(
+        !choice_host.choice_connected(),
+        "choice_connected must be false before opponent joins"
+    );
+    let now = Instant::now();
+    let joined_choice = choice_host.receive(
+        &mut table,
+        1,
+        &json!({ "op": "join", "club": "new_york" }).to_string(),
+        now,
+    );
+    assert_eq!(joined_choice[0].1["status"], "joined");
+    let ny_player = joined_choice[0].1["player"].as_str().unwrap().to_owned();
+    assert!(
+        choice_host.choice_connected(),
+        "choice_connected must be true once opponent holds the seat"
+    );
+    let left_choice = choice_host.receive(
+        &mut table,
+        2,
+        &json!({ "op": "leave", "player": ny_player }).to_string(),
+        now,
+    );
+    assert_eq!(left_choice[0].1["status"], "left");
+    assert!(
+        !choice_host.choice_connected(),
+        "choice_connected must be false after opponent leaves"
+    );
+
+    let comp = companion_path(&save_path);
+    let series = table.game.observe(SF).series;
+    let binding = ManagerBinding {
+        club: NY,
+        name: "Casey Stengel".into(),
+        provider: "codex".into(),
+    };
+    let store = CompanionStore::open(&comp, &series, binding.clone()).unwrap();
+    let mut talk_host: TalkHost<usize> = TalkHost::new(store);
+    assert!(
+        !talk_host.talk_connected(),
+        "talk_connected must be false before talk client joins"
+    );
+
+    let public = PublicSnapshot::from_game(&table.game);
+    let joined = send_talk(&mut talk_host, &public, json!({ "op": "join" }));
+    assert_eq!(joined["status"], "joined");
+    let session = joined["session"].as_str().unwrap().to_owned();
+    assert!(
+        talk_host.talk_connected(),
+        "talk_connected must be true while session is active"
+    );
+
+    // 1. Opening remark without a human exchange_id succeeds, allocates fresh IDs, leaves pending empty.
+    let remark1 = send_talk(
+        &mut talk_host,
+        &public,
+        json!({
+            "op": "remark",
+            "session": &session,
+            "remark_id": "opening-g1",
+            "text": "Good evening from the NY dugout, let us play ball."
+        }),
+    );
+    assert_eq!(remark1["status"], "remarked", "{remark1}");
+    assert_eq!(remark1["message_id"], 1);
+    assert_eq!(remark1["exchange_id"], 1);
+    assert_eq!(remark1["remark_id"], "opening-g1");
+    assert_eq!(remark1["delivered_while_muted"], false);
+    assert!(talk_host.record().pending_exchanges.is_empty());
+    assert_eq!(talk_host.record().transcript.len(), 1);
+    assert_eq!(talk_host.record().transcript[0].speaker, Speaker::Manager);
+    assert_eq!(talk_host.record().transcript[0].baseball_revision, rev0);
+    assert_eq!(
+        fs::read(&save_path).unwrap(),
+        series_bytes_before,
+        "remark must never touch series.json"
+    );
+
+    // 2. Duplicate remark_id refused cleanly; empty remark_id refused as invalid_request.
+    let dup = send_talk(
+        &mut talk_host,
+        &public,
+        json!({
+            "op": "remark",
+            "session": &session,
+            "remark_id": "opening-g1",
+            "text": "Duplicate opening remark."
+        }),
+    );
+    assert_eq!(dup["status"], "refused");
+    assert_eq!(dup["reason"], "duplicate_remark");
+    assert_eq!(talk_host.record().transcript.len(), 1);
+
+    let empty_id = send_talk(
+        &mut talk_host,
+        &public,
+        json!({
+            "op": "remark",
+            "session": &session,
+            "remark_id": "   ",
+            "text": "Bad id."
+        }),
+    );
+    assert_eq!(empty_id["status"], "refused");
+    assert_eq!(empty_id["reason"], "invalid_request");
+
+    // 3. Remark while muted sets delivered_while_muted, hidden until unmuted.
+    let _ = talk_host.set_muted(&public, true, now).unwrap();
+    let muted_remark = send_talk(
+        &mut talk_host,
+        &public,
+        json!({
+            "op": "remark",
+            "session": &session,
+            "remark_id": "turn1-note",
+            "text": "Quiet note while muted."
+        }),
+    );
+    assert_eq!(muted_remark["status"], "remarked");
+    assert_eq!(muted_remark["delivered_while_muted"], true);
+    assert_eq!(talk_host.visible_transcript().len(), 1);
+    let _ = talk_host.set_muted(&public, false, now).unwrap();
+    assert_eq!(talk_host.visible_transcript().len(), 2);
+
+    // 4. Remark with wait: true holds until human speaks, then wakes with remarked meta.
+    let held = talk_host.receive(
+        &public,
+        99,
+        &json!({
+            "op": "remark",
+            "session": &session,
+            "remark_id": "wait-remark",
+            "text": "Ready when you are, skip.",
+            "wait": true,
+            "timeout_seconds": 30
+        })
+        .to_string(),
+        now,
+    );
+    assert!(
+        held.is_empty(),
+        "remark with wait:true should hold when no unread exchange exists"
+    );
+    let (human_ex, woken) = talk_host
+        .human_say(&public, "Appreciate the welcome!", now)
+        .unwrap();
+    assert_eq!(woken.len(), 1);
+    assert_eq!(woken[0].0, 99);
+    assert_eq!(woken[0].1["status"], "exchange");
+    assert_eq!(woken[0].1["exchange"]["exchange_id"], human_ex);
+    assert_eq!(woken[0].1["remarked"]["message_id"], 3);
+    assert_eq!(woken[0].1["remarked"]["delivered_while_muted"], false);
+
+    // 5. Reopen companion store preserves seen_remarks so duplicate remark_id stays refused.
+    let store2 = CompanionStore::open(&comp, &series, binding).unwrap();
+    let mut talk_host2: TalkHost<usize> = TalkHost::new(store2);
+    let joined2 = send_talk(&mut talk_host2, &public, json!({ "op": "join" }));
+    let session2 = joined2["session"].as_str().unwrap().to_owned();
+    let dup_after_reopen = send_talk(
+        &mut talk_host2,
+        &public,
+        json!({
+            "op": "remark",
+            "session": &session2,
+            "remark_id": "opening-g1",
+            "text": "Should still be refused after reopen."
+        }),
+    );
+    assert_eq!(dup_after_reopen["status"], "refused");
+    assert_eq!(dup_after_reopen["reason"], "duplicate_remark");
+
+    let left_talk = send_talk(
+        &mut talk_host2,
+        &public,
+        json!({ "op": "leave", "session": &session2 }),
+    );
+    assert_eq!(left_talk["status"], "left");
+    assert!(!talk_host2.talk_connected());
 }

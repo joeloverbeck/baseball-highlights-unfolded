@@ -23,6 +23,8 @@ Each command prints one line of JSON.
       Wait for an unread human message while unmuted.
   reply <SESSION> [--exchange ID] [--wait [--timeout SECONDS]] [--] <TEXT...>
       Reply once to pending exchange ID, optionally waiting for the next message.
+  remark <SESSION> [--id KEY] [--wait [--timeout SECONDS]] [--] <TEXT...>
+      Initiate a public remark (deduplicated by --id), optionally waiting for a message.
   leave <SESSION>
       Close the public talk session cleanly.
 
@@ -33,7 +35,7 @@ const SPEC: ClientSpec<'static> = ClientSpec {
     help: HELP,
     socket_env: "BASEBALL_MANAGER_TALK_SOCKET",
     host_label: "Baseball talk host",
-    prose_subcommands: &["reply"],
+    prose_subcommands: &["reply", "remark"],
 };
 
 fn parse_reply(rest: &[String]) -> Result<(Value, Option<Duration>), String> {
@@ -113,10 +115,82 @@ fn parse_reply(rest: &[String]) -> Result<(Value, Option<Duration>), String> {
     Ok((req, cli::wait_within(timeout)))
 }
 
+fn parse_remark(rest: &[String]) -> Result<(Value, Option<Duration>), String> {
+    let (session, tail) = rest.split_first().ok_or(
+        "remark requires <SESSION> [--id KEY] [--wait [--timeout SECONDS]] <TEXT>; see --help.",
+    )?;
+    let mut remark_id: Option<String> = None;
+    let mut wait = false;
+    let mut timeout: Option<u64> = None;
+    let mut text_parts: Vec<&str> = Vec::new();
+    let mut idx = 0usize;
+    while idx < tail.len() {
+        let arg = tail[idx].as_str();
+        if arg == "--" {
+            for part in &tail[idx + 1..] {
+                text_parts.push(part.as_str());
+            }
+            break;
+        }
+        if !text_parts.is_empty() {
+            text_parts.push(arg);
+            idx += 1;
+            continue;
+        }
+        match arg {
+            "--id" => {
+                idx += 1;
+                let value = tail
+                    .get(idx)
+                    .map(|raw| raw.trim())
+                    .filter(|raw| !raw.is_empty())
+                    .ok_or("--id requires a non-empty remark key.")?;
+                remark_id = Some(value.to_owned());
+            }
+            "--wait" => wait = true,
+            "--timeout" => {
+                idx += 1;
+                timeout = Some(cli::parse_timeout(tail.get(idx))?);
+            }
+            flag if flag.starts_with("--") => {
+                return Err(format!("remark takes no {flag}; see --help."));
+            }
+            _ => text_parts.push(arg),
+        }
+        idx += 1;
+    }
+
+    if timeout.is_some() && !wait {
+        return Err("--timeout requires --wait with remark.".into());
+    }
+    let text = text_parts.join(" ");
+    if text.trim().is_empty() {
+        return Err("remark requires non-empty message text.".into());
+    }
+    let mut req = json!({
+        "op": "remark",
+        "session": session,
+        "text": text,
+    });
+    if let Some(key) = remark_id {
+        req["remark_id"] = json!(key);
+    }
+    if wait {
+        req["wait"] = json!(true);
+    }
+    if let Some(secs) = timeout {
+        req["timeout_seconds"] = json!(secs);
+    }
+    Ok((req, cli::wait_within(timeout)))
+}
+
 fn parse_request(args: &[String]) -> Result<(Value, Option<Duration>), String> {
     let (command, rest) = args.split_first().ok_or("Name a command; see --help.")?;
     if command == "reply" {
         return parse_reply(rest);
+    }
+    if command == "remark" {
+        return parse_remark(rest);
     }
     let mut positional = Vec::new();
     let mut timeout: Option<u64> = None;
