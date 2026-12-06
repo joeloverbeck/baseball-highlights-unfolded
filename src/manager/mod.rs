@@ -5,6 +5,7 @@
 //! incumbent two-seat entry or `SeriesFormat` replay saves.
 
 mod choice;
+pub mod cli;
 mod folders;
 mod talk;
 mod view;

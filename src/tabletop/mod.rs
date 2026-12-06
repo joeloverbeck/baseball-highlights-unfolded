@@ -220,6 +220,28 @@ fn camera(mut commands: Commands) {
     ));
 }
 
+fn open_manager_launch(
+    game: &Game,
+    seat: Seat,
+    mut launch: ManagerLaunch,
+) -> Result<(manager::ManagerRuntime, manager::ManagerWakerSlot, String), String> {
+    let (runtime, waker_slot) =
+        manager::ManagerRuntime::open_deferred(game, seat, launch.config.clone())?;
+    launch.config.binding = runtime.binding().clone();
+    let banner = (launch.format_banner)(&launch.config);
+    Ok((runtime, waker_slot, banner))
+}
+
+#[cfg(test)]
+pub(crate) fn open_manager_banner_for_test(
+    game: &Game,
+    seat: Seat,
+    launch: ManagerLaunch,
+) -> Result<String, String> {
+    let (_runtime, _slot, banner) = open_manager_launch(game, seat, launch)?;
+    Ok(banner)
+}
+
 pub fn run(
     game: Game,
     seat: Seat,
@@ -228,9 +250,8 @@ pub fn run(
 ) -> Result<(), String> {
     let opened_manager = match manager_launch {
         Some(launch) => {
-            let (runtime, waker_slot) =
-                manager::ManagerRuntime::open_deferred(&game, seat, launch.config)?;
-            println!("{}", launch.banner);
+            let (runtime, waker_slot, banner) = open_manager_launch(&game, seat, launch)?;
+            println!("{banner}");
             Some((runtime, waker_slot))
         }
         None => None,
@@ -306,21 +327,11 @@ const START: Start = Start::new("BASEBALL_AGENT_SEAT_DETACHED", |_, limit| {
     )
 });
 
-pub fn serve(
-    game: Game,
-    seat: Seat,
-    art: Art,
-    manager_launch: Option<ManagerLaunch>,
-) -> Result<(), String> {
+pub fn serve(game: Game, seat: Seat, art: Art) -> Result<(), String> {
     START.run(None, || {
         let mut app = App::new();
         app.add_plugins(capture::windowless(DefaultPlugins))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
-        if let Some(launch) = manager_launch {
-            let runtime = manager::ManagerRuntime::open(&game, seat, launch.config, None)?;
-            eprintln!("{}", launch.banner);
-            app.insert_resource(runtime);
-        }
         install(&mut app, game, seat, art);
         capture::install::<Camera2d>(&mut app, UVec2::new(WIDTH, HEIGHT));
         Ok(start::Table::new(app, controls::AgentTable))

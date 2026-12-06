@@ -3,14 +3,10 @@
 //! Sends one JSON-line request to the Baseball table's choice socket and prints
 //! the table's exact JSON answer line. Links no Bevy crates.
 
+use baseball_highlights_unfolded::manager::cli::{self, ClientSpec};
 use serde_json::{Value, json};
-use std::{
-    fmt::Display,
-    path::{Path, PathBuf},
-    process::ExitCode,
-    time::{Duration, Instant},
-};
-use unfolded_agent_players::client::{self, Unanswered};
+use std::{process::ExitCode, time::Duration};
+use unfolded_agent_players::client;
 
 const HELP: &str = "\
 baseball-manager-choice --socket PATH COMMAND
@@ -32,6 +28,13 @@ Each command prints one line of JSON.
 Exit status: 0 answered, 1 refused, 3 elapsed/nothing_yet, 4 no table listening, 2 error.
 PATH may also be given via $BASEBALL_MANAGER_CHOICE_SOCKET.";
 
+const SPEC: ClientSpec<'static> = ClientSpec {
+    help: HELP,
+    socket_env: "BASEBALL_MANAGER_CHOICE_SOCKET",
+    host_label: "Baseball table",
+    prose_subcommands: &[],
+};
+
 fn parse_club(raw: &str) -> Result<&'static str, String> {
     match raw {
         "sf" | "san_francisco" => Ok("san_francisco"),
@@ -51,15 +54,7 @@ fn parse_request(args: &[String]) -> Result<(Value, Option<Duration>), String> {
         match arg.as_str() {
             "--wait" if command == "choose" => wait = true,
             "--timeout" if command == "choose" || command == "wait" => {
-                let raw = iter
-                    .next()
-                    .ok_or("--timeout requires a positive number of seconds.")?;
-                let secs = raw
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|s| *s > 0)
-                    .ok_or("--timeout requires a positive number of seconds.")?;
-                timeout = Some(secs);
+                timeout = Some(cli::parse_timeout(iter.next())?);
             }
             "--player" if command == "join" => {
                 player_opt = Some(
@@ -114,69 +109,12 @@ fn parse_request(args: &[String]) -> Result<(Value, Option<Duration>), String> {
     if let Some(secs) = timeout {
         req["timeout_seconds"] = json!(secs);
     }
-    let within = timeout.map(|secs| Duration::from_secs(secs.saturating_add(30)));
-    Ok((req, within))
-}
-
-fn unanswered(failed: Unanswered<String>, socket: &Path) -> (String, u8) {
-    let words = |what: &str, error: &dyn Display| format!("{what} {}: {error}", socket.display());
-    match failed {
-        Unanswered::NotListening(error) => (words("No Baseball table is listening on", &error), 4),
-        Unanswered::Closed => (
-            "The Baseball table closed the connection without answering.".into(),
-            2,
-        ),
-        Unanswered::Stopped(reason) => (reason, 2),
-        other => (words("Cannot contact the Baseball table on", &other), 2),
-    }
-}
-
-fn run() -> Result<u8, (String, u8)> {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("{HELP}");
-        return Ok(0);
-    }
-    let socket = if args.first().is_some_and(|arg| arg == "--socket") {
-        if args.len() < 2 {
-            return Err(("--socket requires a path.".into(), 2));
-        }
-        let path = PathBuf::from(args.remove(1));
-        args.remove(0);
-        path
-    } else if let Some(path) = std::env::var_os("BASEBALL_MANAGER_CHOICE_SOCKET") {
-        PathBuf::from(path)
-    } else {
-        return Err(("--socket PATH is required; see --help.".into(), 2));
-    };
-
-    let (req, within) = parse_request(&args).map_err(|reason| (reason, 2))?;
-    let deadline = within.and_then(|within| Instant::now().checked_add(within));
-    let answer = client::request(&socket, &req.to_string(), || {
-        if deadline.is_some_and(|limit| Instant::now() >= limit) {
-            Err("The Baseball table did not answer in time.".to_owned())
-        } else {
-            Ok(())
-        }
-    })
-    .map_err(|failed| unanswered(failed, &socket))?;
-    answer
-        .write_to(&mut std::io::stdout().lock())
-        .map_err(|error| (error.to_string(), 2))?;
-    Ok(match answer.status().as_deref() {
-        Some("refused") => 1,
-        Some("elapsed" | "nothing_yet") => 3,
-        Some(_) => 0,
-        None => 2,
-    })
+    Ok((req, cli::wait_within(timeout)))
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(code) => ExitCode::from(code),
-        Err((reason, code)) => {
-            eprintln!("baseball-manager-choice: {reason}");
-            ExitCode::from(code)
-        }
-    }
+    cli::main_exit(
+        "baseball-manager-choice",
+        cli::run_client(&SPEC, parse_request),
+    )
 }
