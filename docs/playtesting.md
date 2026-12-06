@@ -62,7 +62,7 @@ cargo run --locked -- --assets "/path/to/audited/cards" --save /path/to/series.j
 
 Then reconnect Codex's Choice and Public Talk sessions using the newly printed socket paths in the startup banner.
 
-To recover the previous committed decision into a fresh unused save path (rolling back both `original.json.previous` and its companion `original.manager.json` to the recovered revision while leaving all original files untouched):
+To recover the previous committed decision into a fresh unused save path (rolling back both `original.json.previous` and its companion `original.json.manager.json` to the recovered revision while leaving all original files untouched):
 
 ```sh
 cargo run --locked -- --assets "/path/to/audited/cards" --recover-from /path/to/original.json --save /path/to/recovered.json --seat sf --opponent codex
