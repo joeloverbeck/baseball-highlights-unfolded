@@ -5,10 +5,12 @@
 //! incumbent two-seat entry or `SeriesFormat` replay saves.
 
 mod choice;
+mod folders;
 mod talk;
 mod view;
 
 pub use choice::{Answer, ChoiceHost, Table};
+pub use folders::{CHOICE_CLIENT, ManagerFolders, TALK_CLIENT};
 pub use talk::{
     ChatMessage, CompanionStore, ConversationRecord, ConversationView, LONGEST_MESSAGE,
     ManagerBinding, PendingExchange, PublicTalkView, Speaker, TalkHost, companion_path,

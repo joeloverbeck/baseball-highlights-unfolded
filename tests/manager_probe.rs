@@ -933,3 +933,998 @@ fn talk_host_rewakes_interrupted_wait_and_separates_clean_leave_from_superseded(
     assert_eq!(after_close["status"], "refused");
     assert_eq!(after_close["reason"], "unseated");
 }
+
+#[test]
+fn choice_host_choose_wait_standing_and_reconnect_after_restart() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("choose-wait.json");
+    let (game, _sf_on_deck) = open_regulation_ny_to_act(&path);
+    let mut table = DirectTable {
+        game,
+        settled: true,
+    };
+    let mut host: ChoiceHost<usize> = ChoiceHost::new(NY);
+    let t0 = Instant::now();
+
+    let joined = host.receive(
+        &mut table,
+        1,
+        &json!({ "op": "join", "club": "new_york", "session": "codex:thread-alpha" }).to_string(),
+        t0,
+    );
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].1["status"], "joined");
+    let player = joined[0].1["player"].as_str().unwrap().to_owned();
+    let series = joined[0].1["series"].as_str().unwrap().to_owned();
+    let rev0 = joined[0].1["revision"].as_u64().unwrap();
+
+    // 1. Refused choose with wait: true returns immediately without holding.
+    let refused_wait = host.receive(
+        &mut table,
+        2,
+        &json!({
+            "op": "choose",
+            "player": &player,
+            "series": &series,
+            "revision": rev0,
+            "id": "play-ST-999",
+            "wait": true,
+            "timeout_seconds": 30
+        })
+        .to_string(),
+        t0,
+    );
+    assert_eq!(refused_wait.len(), 1);
+    assert_eq!(refused_wait[0].0, 2);
+    assert_eq!(refused_wait[0].1["status"], "refused");
+
+    // 2. Legal choose with wait: true when turn passes to SF -> applied immediately, reply held!
+    let held_wait = host.receive(
+        &mut table,
+        3,
+        &json!({
+            "op": "choose",
+            "player": &player,
+            "series": &series,
+            "revision": rev0,
+            "id": "play-ST-052",
+            "wait": true,
+            "timeout_seconds": 30
+        })
+        .to_string(),
+        t0,
+    );
+    assert!(
+        held_wait.is_empty(),
+        "choose with wait:true must hold when turn passes to opponent: {held_wait:?}"
+    );
+    assert_eq!(table.game.revision(), rev0 + 1);
+    assert_eq!(table.game.observe(SF).acting_manager, Some(SF));
+
+    // When human SF plays ST-003, NY gets Turn 2 decision -> wait 3 wakes with choice standing "applied"!
+    let sf_card = held_card(&table.game, SF, 3);
+    submit(
+        &mut table.game,
+        SF,
+        baseball_highlights_unfolded::Action::PlayCard { card: sf_card },
+    );
+    let woken = host.poll(&table, t0 + Duration::from_secs(2));
+    assert_eq!(woken.len(), 1);
+    assert_eq!(woken[0].0, 3);
+    assert_eq!(woken[0].1["status"], "decision");
+    assert_eq!(woken[0].1["revision"], rev0 + 2);
+    assert_eq!(woken[0].1["choice"]["id"], "play-ST-052");
+    assert_eq!(woken[0].1["choice"]["standing"], "applied");
+    assert!(woken[0].1["choice"]["label"].as_str().is_some());
+
+    // 3. Unsettled table + choose with wait: true -> held choice + held wait; settles to applied, then elapses on timeout!
+    table.settled = false;
+    let rev2 = table.game.revision();
+    let held_on_unsettled = host.receive(
+        &mut table,
+        4,
+        &json!({
+            "op": "choose",
+            "player": &player,
+            "series": &series,
+            "revision": rev2,
+            "id": "play-ST-047",
+            "wait": true,
+            "timeout_seconds": 5
+        })
+        .to_string(),
+        t0 + Duration::from_secs(3),
+    );
+    assert!(held_on_unsettled.is_empty());
+    assert!(host.has_held_choice());
+    assert_eq!(table.game.revision(), rev2);
+
+    // Table settles -> held choice commits, turn passes to SF, wait 4 remains held with standing "applied".
+    table.settled = true;
+    let after_settle = host.settle(&mut table, t0 + Duration::from_secs(4));
+    assert!(after_settle.is_empty());
+    assert!(!host.has_held_choice());
+    assert_eq!(table.game.revision(), rev2 + 1);
+
+    // Timeout elapses -> wait 4 wakes with status "elapsed" and choice standing "applied".
+    let elapsed = host.poll(&table, t0 + Duration::from_secs(9));
+    assert_eq!(elapsed.len(), 1);
+    assert_eq!(elapsed[0].0, 4);
+    assert_eq!(elapsed[0].1["status"], "elapsed");
+    assert_eq!(elapsed[0].1["choice"]["id"], "play-ST-047");
+    assert_eq!(elapsed[0].1["choice"]["standing"], "applied");
+
+    // 4. Held choice that becomes stale before settling -> settles as released and wakes wait with standing "released"!
+    while table.game.observe(SF).decision.is_some() {
+        let sf_action = ChoiceView::for_game(&table.game, SF).options[0].action;
+        submit(&mut table.game, SF, sf_action);
+    }
+    let rev4 = table.game.revision();
+    let ny_opt = ChoiceView::for_game(&table.game, NY).options[0].id.clone();
+    table.settled = false;
+    let held_stale = host.receive(
+        &mut table,
+        5,
+        &json!({
+            "op": "choose",
+            "player": &player,
+            "series": &series,
+            "revision": rev4,
+            "id": &ny_opt,
+            "wait": true
+        })
+        .to_string(),
+        t0 + Duration::from_secs(10),
+    );
+    assert!(held_stale.is_empty());
+    assert!(host.has_held_choice());
+    // Suppose another commit moved revision forward while unsettled (e.g. a legal table action):
+    // We simulate via Game::submit directly for NY so rev4 advances before settle.
+    let ny_obs = table.game.observe(NY);
+    let first_action = ChoiceView::for_game(&table.game, NY).options[0].action;
+    table.game.submit(ny_obs.submission(first_action)).unwrap();
+    table.settled = true;
+    let released = host.settle(&mut table, t0 + Duration::from_secs(11));
+    assert_eq!(released.len(), 1);
+    assert_eq!(released[0].0, 5);
+    assert_eq!(released[0].1["status"], "released");
+    assert_eq!(released[0].1["choice"]["id"], ny_opt);
+    assert_eq!(released[0].1["choice"]["standing"], "released");
+
+    // 5. Restart table from same save: reconnecting with prior player + CODEX_THREAD_ID succeeds without duplicating!
+    let rev_before_restart = table.game.revision();
+    let reopened = Game::open_game_one(&path, None).unwrap();
+    assert_eq!(reopened.revision(), rev_before_restart);
+    let mut restarted_table = DirectTable {
+        game: reopened,
+        settled: true,
+    };
+    let mut restarted_host: ChoiceHost<usize> = ChoiceHost::new(NY);
+    let rejoined = restarted_host.receive(
+        &mut restarted_table,
+        6,
+        &json!({
+            "op": "join",
+            "club": "new_york",
+            "player": &player,
+            "session": "codex:thread-alpha"
+        })
+        .to_string(),
+        t0 + Duration::from_secs(12),
+    );
+    assert_eq!(rejoined.len(), 1);
+    assert_eq!(rejoined[0].1["status"], "joined");
+    assert_eq!(rejoined[0].1["revision"], rev_before_restart);
+    assert_eq!(restarted_table.game.revision(), rev_before_restart);
+
+    // 6. Immediate follow-up decision for the SAME club (e.g. buy round Sign -> Demote): choose with wait:true answers immediately!
+    let buy_path = dir.path().join("buy-choose-wait.json");
+    let mut buy_game = Game::open(&buy_path).unwrap();
+    // Choose NY to buy first so NY has Sign -> Demote consecutive decisions.
+    let sf_obs = buy_game.observe(SF);
+    buy_game
+        .submit(sf_obs.submission(baseball_highlights_unfolded::Action::ChooseOrder { first: NY }))
+        .unwrap();
+    let mut buy_table = DirectTable {
+        game: buy_game,
+        settled: true,
+    };
+    let mut buy_host: ChoiceHost<usize> = ChoiceHost::new(NY);
+    let buy_joined = send_choice(
+        &mut buy_host,
+        &mut buy_table,
+        json!({ "op": "join", "club": "new_york" }),
+    );
+    let buy_player = buy_joined["player"].as_str().unwrap().to_owned();
+    let buy_series = buy_joined["series"].as_str().unwrap().to_owned();
+    let buy_rev = buy_joined["revision"].as_u64().unwrap();
+    let sign_id = buy_joined["view"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|opt| {
+            let id = opt["id"].as_str()?;
+            id.starts_with("sign-").then(|| id.to_owned())
+        })
+        .expect("NY can sign a free agent");
+    let immediate = buy_host.receive(
+        &mut buy_table,
+        7,
+        &json!({
+            "op": "choose",
+            "player": &buy_player,
+            "series": &buy_series,
+            "revision": buy_rev,
+            "id": &sign_id,
+            "wait": true,
+            "timeout_seconds": 30
+        })
+        .to_string(),
+        t0,
+    );
+    assert_eq!(
+        immediate.len(),
+        1,
+        "choose with wait:true must answer immediately when same club has another decision (Demote)"
+    );
+    assert_eq!(immediate[0].0, 7);
+    assert_eq!(immediate[0].1["status"], "chosen");
+    assert!(
+        !immediate[0].1["view"]["options"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "immediate answer must carry the follow-up Demote options"
+    );
+}
+
+#[test]
+fn talk_host_reply_wait_and_human_talk_protocol_isolation() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let save_path = dir.path().join("talk-wait.json");
+    let (game, _sf_on_deck) = open_regulation_sf_to_act(&save_path);
+    let public = PublicSnapshot::from_game(&game);
+    let comp_path = companion_path(&save_path);
+    let store = CompanionStore::open(
+        &comp_path,
+        &public.public.series,
+        ManagerBinding {
+            club: NY,
+            name: "Casey Stengel".into(),
+            provider: "codex".into(),
+        },
+    )
+    .unwrap();
+    let mut talk: TalkHost<usize> = TalkHost::new(store);
+    let t0 = Instant::now();
+
+    // 1. talk.sock refuses every human-only operation as unsupported_operation.
+    for forbidden in [
+        json!({ "op": "status" }),
+        json!({ "op": "transcript" }),
+        json!({ "op": "say", "text": "Hello" }),
+        json!({ "op": "wait_reply", "exchange_id": 1 }),
+        json!({ "op": "mute" }),
+        json!({ "op": "unmute" }),
+    ] {
+        let answers = talk.receive(&public, 1, &forbidden.to_string(), t0);
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].1["status"], "refused");
+        assert_eq!(answers[0].1["reason"], "unsupported_operation");
+    }
+
+    // 2. human-talk status before agent joins shows talk_connected = false.
+    let st0 = talk.receive_human(&public, 10, &json!({ "op": "status" }).to_string(), t0);
+    assert_eq!(st0.len(), 1);
+    assert_eq!(st0[0].1["status"], "ok");
+    assert_eq!(st0[0].1["talk_connected"], false);
+    assert_eq!(st0[0].1["muted"], false);
+    assert_eq!(st0[0].1["transcript_len"], 0);
+
+    // 3. Agent joins with optional session_id; human status shows talk_connected = true.
+    let joined = talk.receive(
+        &public,
+        2,
+        &json!({ "op": "join", "session_id": "codex:talk-thread-1" }).to_string(),
+        t0,
+    );
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].1["status"], "joined");
+    let session = joined[0].1["session"].as_str().unwrap().to_owned();
+
+    let st1 = talk.receive_human(&public, 11, &json!({ "op": "status" }).to_string(), t0);
+    assert_eq!(st1[0].1["talk_connected"], true);
+
+    // 4. Human says two messages via human-talk -> ex1, ex2; human starts wait_reply on ex1.
+    let say1 = talk.receive_human(
+        &public,
+        12,
+        &json!({ "op": "say", "text": "Ready for the first pitch?" }).to_string(),
+        t0,
+    );
+    assert_eq!(say1.len(), 1);
+    assert_eq!(say1[0].0, 12);
+    assert_eq!(say1[0].1["status"], "sent");
+    let ex1 = say1[0].1["exchange_id"].as_u64().unwrap();
+
+    let say2 = talk.receive_human(
+        &public,
+        13,
+        &json!({ "op": "say", "text": "And watch out for our leadoff hitter." }).to_string(),
+        t0,
+    );
+    let ex2 = say2[0].1["exchange_id"].as_u64().unwrap();
+
+    let wait_h1 = talk.receive_human(
+        &public,
+        14,
+        &json!({ "op": "wait_reply", "exchange_id": ex1, "timeout_seconds": 10 }).to_string(),
+        t0,
+    );
+    assert!(wait_h1.is_empty(), "wait_reply must hold until replied");
+
+    // 5. Agent replies to ex1 with wait: true -> because ex2 is STILL unread and unmuted,
+    //    reply returns IMMEDIATELY (not held) AND wakes wait_h1 with the reply!
+    let r1 = talk.receive(
+        &public,
+        3,
+        &json!({
+            "op": "reply",
+            "session": &session,
+            "exchange_id": ex1,
+            "text": "Always ready in the Bronx.",
+            "wait": true,
+            "timeout_seconds": 15
+        })
+        .to_string(),
+        t0 + Duration::from_secs(1),
+    );
+    assert_eq!(
+        r1.len(),
+        2,
+        "expected agent immediate reply + human wait_reply wake: {r1:?}"
+    );
+    let agent_r1 = r1.iter().find(|(id, _)| *id == 3).unwrap();
+    let human_w1 = r1.iter().find(|(id, _)| *id == 14).unwrap();
+    assert_eq!(agent_r1.1["status"], "replied");
+    assert_eq!(agent_r1.1["exchange_id"], ex1);
+    assert_eq!(human_w1.1["status"], "replied");
+    assert_eq!(human_w1.1["exchange_id"], ex1);
+    assert_eq!(human_w1.1["reply"]["text"], "Always ready in the Bronx.");
+
+    // 6. Calling wait_reply for already-answered ex1 returns immediately!
+    let wait_already = talk.receive_human(
+        &public,
+        15,
+        &json!({ "op": "wait_reply", "exchange_id": ex1 }).to_string(),
+        t0 + Duration::from_secs(2),
+    );
+    assert_eq!(wait_already.len(), 1);
+    assert_eq!(wait_already[0].1["status"], "replied");
+    assert_eq!(
+        wait_already[0].1["reply"]["text"],
+        "Always ready in the Bronx."
+    );
+
+    // 7. Agent replies to ex2 with wait: true -> no more unread pending exchanges, so agent wait HOLDS!
+    let r2 = talk.receive(
+        &public,
+        4,
+        &json!({
+            "op": "reply",
+            "session": &session,
+            "exchange_id": ex2,
+            "text": "We have seen plenty of leadoff hitters.",
+            "wait": true,
+            "timeout_seconds": 10
+        })
+        .to_string(),
+        t0 + Duration::from_secs(3),
+    );
+    assert!(
+        r2.is_empty(),
+        "reply with wait:true must hold when no other unread pending exchange exists: {r2:?}"
+    );
+
+    // 8. Human sends ex3 via human-talk -> immediately wakes agent's held reply--wait (id 4) with exchange ex3 and prior reply info!
+    let say3 = talk.receive_human(
+        &public,
+        16,
+        &json!({ "op": "say", "text": "Nice inning!" }).to_string(),
+        t0 + Duration::from_secs(4),
+    );
+    assert_eq!(
+        say3.len(),
+        2,
+        "say must answer human AND wake held agent wait: {say3:?}"
+    );
+    let human_say3 = say3.iter().find(|(id, _)| *id == 16).unwrap();
+    let agent_wake3 = say3.iter().find(|(id, _)| *id == 4).unwrap();
+    let ex3 = human_say3.1["exchange_id"].as_u64().unwrap();
+    assert_eq!(human_say3.1["status"], "sent");
+    assert_eq!(agent_wake3.1["status"], "exchange");
+    assert_eq!(agent_wake3.1["exchange"]["exchange_id"], ex3);
+    assert_eq!(agent_wake3.1["replied"]["exchange_id"], ex2);
+
+    // 9. Human starts wait_reply on ex3 with 3s timeout -> elapses cleanly when agent doesn't reply in time.
+    let wait_h3 = talk.receive_human(
+        &public,
+        17,
+        &json!({ "op": "wait_reply", "exchange_id": ex3, "timeout_seconds": 3 }).to_string(),
+        t0 + Duration::from_secs(5),
+    );
+    assert!(wait_h3.is_empty());
+    let elapsed_h3 = talk.poll(&public, t0 + Duration::from_secs(9));
+    assert_eq!(elapsed_h3.len(), 1);
+    assert_eq!(elapsed_h3[0].0, 17);
+    assert_eq!(elapsed_h3[0].1["status"], "elapsed");
+    assert_eq!(elapsed_h3[0].1["exchange_id"], ex3);
+
+    // 10. Human mutes and unmutes via human-talk; transcript shows visible_transcript!
+    let muted = talk.receive_human(
+        &public,
+        18,
+        &json!({ "op": "mute" }).to_string(),
+        t0 + Duration::from_secs(10),
+    );
+    assert_eq!(muted[0].1["status"], "ok");
+    assert_eq!(muted[0].1["muted"], true);
+
+    let transcript = talk.receive_human(
+        &public,
+        19,
+        &json!({ "op": "transcript" }).to_string(),
+        t0 + Duration::from_secs(10),
+    );
+    assert_eq!(transcript[0].1["status"], "ok");
+    assert_eq!(transcript[0].1["muted"], true);
+    assert_eq!(transcript[0].1["transcript"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        transcript[0].1["visible_transcript"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+
+    let unmuted = talk.receive_human(
+        &public,
+        20,
+        &json!({ "op": "unmute" }).to_string(),
+        t0 + Duration::from_secs(11),
+    );
+    assert_eq!(unmuted[0].1["status"], "ok");
+    assert_eq!(unmuted[0].1["muted"], false);
+}
+
+#[test]
+fn manager_folders_install_isolates_roles_embeds_codex_wait_and_refuses_foreign_files() {
+    use baseball_highlights_unfolded::manager::ManagerFolders;
+    use unfolded_agent_players::folder::CODEX_WAIT;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fake_choice_bin = dir.path().join("built-choice");
+    let fake_talk_bin = dir.path().join("built-talk");
+    fs::write(&fake_choice_bin, b"#!/bin/sh\necho choice\n").unwrap();
+    fs::write(&fake_talk_bin, b"#!/bin/sh\necho talk\n").unwrap();
+
+    let root = dir.path().join("manager-root");
+    let folders = ManagerFolders::at(&root);
+    folders.install(&fake_choice_bin, &fake_talk_bin).unwrap();
+
+    // Installed binaries exist in separate bin directories with nothing else beside them.
+    assert_eq!(
+        folders.choice_client(),
+        root.join("choice/bin/baseball-manager-choice")
+    );
+    assert_eq!(
+        folders.talk_client(),
+        root.join("talk/bin/baseball-manager-talk")
+    );
+    assert!(folders.choice_client().is_file());
+    assert!(folders.talk_client().is_file());
+    assert_eq!(
+        fs::read_dir(root.join("choice/bin")).unwrap().count(),
+        1,
+        "choice/bin must hold only baseball-manager-choice"
+    );
+    assert_eq!(
+        fs::read_dir(root.join("talk/bin")).unwrap().count(),
+        1,
+        "talk/bin must hold only baseball-manager-talk"
+    );
+
+    // Choice Codex folder embeds CODEX_WAIT + exact choice client path, and NEVER mentions talk!
+    let choice_agents = fs::read_to_string(folders.choice_codex().join("AGENTS.md")).unwrap();
+    let choice_rules =
+        fs::read_to_string(folders.choice_codex().join(".codex/rules/player.rules")).unwrap();
+    let choice_config =
+        fs::read_to_string(folders.choice_codex().join(".codex/config.toml")).unwrap();
+    assert!(choice_agents.contains(CODEX_WAIT));
+    assert!(choice_agents.contains(&folders.choice_client().display().to_string()));
+    assert!(choice_rules.contains(&folders.choice_client().display().to_string()));
+    assert!(choice_config.contains("background_terminal_max_timeout = 7200000"));
+    for forbidden in [
+        "baseball-manager-talk",
+        "talk.sock",
+        "human-talk.sock",
+        "baseball-table-talk",
+    ] {
+        assert!(
+            !choice_agents.contains(forbidden) && !choice_rules.contains(forbidden),
+            "choice folder must never mention {forbidden}"
+        );
+    }
+
+    // Talk Codex folder embeds CODEX_WAIT + exact talk client path, and NEVER mentions choice!
+    let talk_agents = fs::read_to_string(folders.talk_codex().join("AGENTS.md")).unwrap();
+    let talk_rules =
+        fs::read_to_string(folders.talk_codex().join(".codex/rules/player.rules")).unwrap();
+    let talk_config = fs::read_to_string(folders.talk_codex().join(".codex/config.toml")).unwrap();
+    assert!(talk_agents.contains(CODEX_WAIT));
+    assert!(talk_agents.contains(&folders.talk_client().display().to_string()));
+    assert!(talk_rules.contains(&folders.talk_client().display().to_string()));
+    assert!(talk_config.contains("background_terminal_max_timeout = 7200000"));
+    for forbidden in [
+        "baseball-manager-choice",
+        "choice.sock",
+        "human-talk.sock",
+        "baseball-table-talk",
+    ] {
+        assert!(
+            !talk_agents.contains(forbidden) && !talk_rules.contains(forbidden),
+            "talk folder must never mention {forbidden}"
+        );
+    }
+
+    // Reinstalling over existing clean folders (even with notes/plan.md) succeeds idempotently.
+    fs::create_dir_all(folders.choice_codex().join("notes")).unwrap();
+    fs::write(folders.choice_codex().join("notes/plan.md"), "my plan\n").unwrap();
+    folders.install(&fake_choice_bin, &fake_talk_bin).unwrap();
+
+    // Foreign file outside notes/ is refused!
+    fs::write(
+        folders.choice_codex().join("AGENTS.override.md"),
+        "override\n",
+    )
+    .unwrap();
+    let err = folders
+        .install(&fake_choice_bin, &fake_talk_bin)
+        .unwrap_err();
+    assert!(
+        err.contains("AGENTS.override.md"),
+        "expected foreign-file refusal naming AGENTS.override.md, got: {err}"
+    );
+}
+
+#[test]
+fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::{UnixListener, UnixStream},
+        path::Path,
+        process::Command,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        thread,
+        time::Duration,
+    };
+
+    let choice_bin = env!("CARGO_BIN_EXE_baseball-manager-choice");
+    let talk_bin = env!("CARGO_BIN_EXE_baseball-manager-talk");
+    let table_talk_bin = env!("CARGO_BIN_EXE_baseball-table-talk");
+
+    let dir = tempfile::tempdir().unwrap();
+    let missing_sock = dir.path().join("nobody.sock");
+
+    // 1. Exit code 4 (no table listening) and exit code 2 (bad usage) on all three binaries.
+    for (bin, args) in [
+        (
+            choice_bin,
+            vec!["--socket", missing_sock.to_str().unwrap(), "join", "ny"],
+        ),
+        (
+            talk_bin,
+            vec!["--socket", missing_sock.to_str().unwrap(), "join"],
+        ),
+        (
+            table_talk_bin,
+            vec!["--socket", missing_sock.to_str().unwrap(), "status"],
+        ),
+    ] {
+        let out = Command::new(bin).args(&args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(4),
+            "expected exit 4 for {bin} on missing socket, stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let bad = Command::new(bin).args(["not-a-command"]).output().unwrap();
+        assert_eq!(
+            bad.status.code(),
+            Some(2),
+            "expected exit 2 for {bin} without --socket"
+        );
+    }
+
+    // Minimal threaded three-socket server wrapping real ChoiceHost + TalkHost + Game.
+    enum Channel {
+        Choice,
+        Talk,
+        HumanTalk,
+    }
+    enum ServerMsg {
+        Request {
+            channel: Channel,
+            line: String,
+            reply: mpsc::Sender<String>,
+        },
+        HumanPlaySfCard(u8),
+        Stop,
+    }
+
+    struct MiniServer {
+        tx: mpsc::Sender<ServerMsg>,
+        stop: Arc<AtomicBool>,
+        handles: Vec<thread::JoinHandle<()>>,
+    }
+
+    impl MiniServer {
+        fn start(
+            save_path: &Path,
+            choice_sock: &Path,
+            talk_sock: &Path,
+            human_sock: &Path,
+        ) -> Self {
+            let game = Game::open_game_one(save_path, None).unwrap();
+            let comp = companion_path(save_path);
+            let series = game.observe(SF).series;
+            let store = CompanionStore::open(
+                &comp,
+                &series,
+                ManagerBinding {
+                    club: NY,
+                    name: "Casey Stengel".into(),
+                    provider: "codex".into(),
+                },
+            )
+            .unwrap();
+            let (tx, rx) = mpsc::channel::<ServerMsg>();
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut handles = Vec::new();
+
+            for (sock, ch_kind) in [(choice_sock, 0u8), (talk_sock, 1u8), (human_sock, 2u8)] {
+                let _ = fs::remove_file(sock);
+                let listener = UnixListener::bind(sock).unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let tx_c = tx.clone();
+                let stop_c = Arc::clone(&stop);
+                handles.push(thread::spawn(move || {
+                    while !stop_c.load(Ordering::Relaxed) {
+                        match listener.accept() {
+                            Ok((stream, _)) => {
+                                let tx_conn = tx_c.clone();
+                                thread::spawn(move || {
+                                    handle_conn(stream, ch_kind, tx_conn);
+                                });
+                            }
+                            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                                thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }));
+            }
+
+            let main_handle = thread::spawn(move || {
+                let mut table = DirectTable {
+                    game,
+                    settled: true,
+                };
+                let mut choice_host: ChoiceHost<mpsc::Sender<String>> = ChoiceHost::new(NY);
+                let mut talk_host: TalkHost<mpsc::Sender<String>> = TalkHost::new(store);
+                let send_all = |answers: Vec<(mpsc::Sender<String>, Value)>| {
+                    for (r, v) in answers {
+                        let _ = r.send(v.to_string());
+                    }
+                };
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(20)) {
+                        Ok(ServerMsg::Request {
+                            channel,
+                            line,
+                            reply,
+                        }) => {
+                            let now = Instant::now();
+                            match channel {
+                                Channel::Choice => {
+                                    send_all(choice_host.receive(&mut table, reply, &line, now));
+                                }
+                                Channel::Talk => {
+                                    let snap = PublicSnapshot::from_game(&table.game);
+                                    send_all(talk_host.receive(&snap, reply, &line, now));
+                                }
+                                Channel::HumanTalk => {
+                                    let snap = PublicSnapshot::from_game(&table.game);
+                                    send_all(talk_host.receive_human(&snap, reply, &line, now));
+                                }
+                            }
+                        }
+                        Ok(ServerMsg::HumanPlaySfCard(serial)) => {
+                            let card = held_card(&table.game, SF, serial);
+                            submit(
+                                &mut table.game,
+                                SF,
+                                baseball_highlights_unfolded::Action::PlayCard { card },
+                            );
+                            let now = Instant::now();
+                            send_all(choice_host.poll(&table, now));
+                        }
+                        Ok(ServerMsg::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            send_all(choice_host.close("Server stopped."));
+                            send_all(talk_host.close("Server stopped."));
+                            break;
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            let now = Instant::now();
+                            send_all(choice_host.settle(&mut table, now));
+                            send_all(choice_host.poll(&table, now));
+                            let snap = PublicSnapshot::from_game(&table.game);
+                            send_all(talk_host.poll(&snap, now));
+                        }
+                    }
+                }
+            });
+            handles.push(main_handle);
+            Self { tx, stop, handles }
+        }
+
+        fn shutdown(self) {
+            self.stop.store(true, Ordering::Relaxed);
+            let _ = self.tx.send(ServerMsg::Stop);
+            for h in self.handles {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn handle_conn(stream: UnixStream, ch_kind: u8, tx: mpsc::Sender<ServerMsg>) {
+        stream.set_nonblocking(false).unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            let trimmed = line.trim().to_owned();
+            line.clear();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (rtx, rrx) = mpsc::channel();
+            let channel = match ch_kind {
+                0 => Channel::Choice,
+                1 => Channel::Talk,
+                _ => Channel::HumanTalk,
+            };
+            if tx
+                .send(ServerMsg::Request {
+                    channel,
+                    line: trimmed,
+                    reply: rtx,
+                })
+                .is_err()
+            {
+                break;
+            }
+            if let Ok(answer) = rrx.recv_timeout(Duration::from_secs(10)) {
+                let _ = writeln!(writer, "{answer}");
+                let _ = writer.flush();
+            } else {
+                break;
+            }
+        }
+    }
+
+    let run_cli = |bin: &str, args: &[&str], env_pair: Option<(&str, &str)>| -> (i32, Value) {
+        let mut cmd = Command::new(bin);
+        cmd.args(args);
+        if let Some((k, v)) = env_pair {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().unwrap();
+        let code = out.status.code().unwrap_or(-1);
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let parsed: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
+            panic!(
+                "{bin} {args:?} exit={code} non-JSON stdout={stdout:?} stderr={:?}: {e}",
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        (code, parsed)
+    };
+
+    let save_path = dir.path().join("e2e-bins.json");
+    let (_init_game, _on_deck) = open_regulation_ny_to_act(&save_path);
+    let choice_sock = dir.path().join("choice.sock");
+    let talk_sock = dir.path().join("talk.sock");
+    let human_sock = dir.path().join("human-talk.sock");
+    let cs = choice_sock.to_str().unwrap();
+    let ts = talk_sock.to_str().unwrap();
+    let hs = human_sock.to_str().unwrap();
+
+    let server = MiniServer::start(&save_path, &choice_sock, &talk_sock, &human_sock);
+
+    // 2. Choice binary: refuse human club (exit 1), join NY with CODEX_THREAD_ID (exit 0).
+    let (code, refused_sf) = run_cli(choice_bin, &["--socket", cs, "join", "sf"], None);
+    assert_eq!(code, 1);
+    assert_eq!(refused_sf["status"], "refused");
+
+    let (code, joined) = run_cli(
+        choice_bin,
+        &["--socket", cs, "join", "ny"],
+        Some(("CODEX_THREAD_ID", "live-choice-thread")),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(joined["status"], "joined");
+    let player = joined["player"].as_str().unwrap().to_owned();
+    let series = joined["series"].as_str().unwrap().to_owned();
+    let rev0 = joined["revision"].as_u64().unwrap();
+    let rev0_s = rev0.to_string();
+
+    // 3. Choice binary: choose --wait in background thread, then human plays SF card -> exit 0 with decision & choice.standing = applied!
+    let cs_owned = cs.to_owned();
+    let player_owned = player.clone();
+    let series_owned = series.clone();
+    let choose_wait_handle = thread::spawn(move || {
+        let out = Command::new(choice_bin)
+            .args([
+                "--socket",
+                &cs_owned,
+                "choose",
+                &player_owned,
+                &series_owned,
+                &rev0_s,
+                "play-ST-052",
+                "--wait",
+                "--timeout",
+                "8",
+            ])
+            .output()
+            .unwrap();
+        let code = out.status.code().unwrap_or(-1);
+        let val: Value =
+            serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim()).unwrap();
+        (code, val)
+    });
+
+    thread::sleep(Duration::from_millis(120));
+    server.tx.send(ServerMsg::HumanPlaySfCard(3)).unwrap();
+    let (code, woken) = choose_wait_handle.join().unwrap();
+    assert_eq!(code, 0, "choose --wait failed: {woken}");
+    assert_eq!(woken["status"], "decision");
+    assert_eq!(woken["choice"]["id"], "play-ST-052");
+    assert_eq!(woken["choice"]["standing"], "applied");
+    assert_eq!(woken["revision"], rev0 + 2);
+
+    // 4. Talk + Table-Talk binaries: status -> join -> say -> wait -> reply --wait -> wait-reply -> elapsed (exit 3) -> mute/unmute!
+    let (code, st0) = run_cli(table_talk_bin, &["--socket", hs, "status"], None);
+    assert_eq!(code, 0);
+    assert_eq!(st0["talk_connected"], false);
+
+    let (code, t_joined) = run_cli(
+        talk_bin,
+        &["--socket", ts, "join"],
+        Some(("CODEX_THREAD_ID", "live-talk-thread")),
+    );
+    assert_eq!(code, 0);
+    let talk_session = t_joined["session"].as_str().unwrap().to_owned();
+
+    let (code, sent1) = run_cli(
+        table_talk_bin,
+        &["--socket", hs, "say", "--", "How about that first inning?"],
+        None,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(sent1["status"], "sent");
+    let ex1 = sent1["exchange_id"].as_u64().unwrap();
+    let ex1_s = ex1.to_string();
+
+    let (code, woke_talk) = run_cli(
+        talk_bin,
+        &["--socket", ts, "wait", &talk_session, "--timeout", "5"],
+        None,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(woke_talk["status"], "exchange");
+    assert_eq!(woke_talk["exchange"]["exchange_id"], ex1);
+
+    // Agent replies with --wait --timeout 1 -> records reply AND holds wait until 1s elapses (exit 3)!
+    let ts_owned = ts.to_owned();
+    let sess_owned = talk_session.clone();
+    let ex1_owned = ex1_s.clone();
+    let reply_wait_handle = thread::spawn(move || {
+        let out = Command::new(talk_bin)
+            .args([
+                "--socket",
+                &ts_owned,
+                "reply",
+                &sess_owned,
+                "--exchange",
+                &ex1_owned,
+                "--wait",
+                "--timeout",
+                "1",
+                "--",
+                "Tight game so far, skip.",
+            ])
+            .output()
+            .unwrap();
+        let code = out.status.code().unwrap_or(-1);
+        let val: Value =
+            serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim()).unwrap();
+        (code, val)
+    });
+
+    // Human waits for reply -> gets manager's reply immediately with exit 0!
+    let (code, got_reply) = run_cli(
+        table_talk_bin,
+        &["--socket", hs, "wait-reply", &ex1_s, "--timeout", "5"],
+        None,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(got_reply["status"], "replied");
+    assert_eq!(got_reply["reply"]["text"], "Tight game so far, skip.");
+
+    // Agent's reply --wait --timeout 1 elapses cleanly with exit 3 and confirms prior reply!
+    let (code, elapsed_talk) = reply_wait_handle.join().unwrap();
+    assert_eq!(
+        code, 3,
+        "expected exit 3 on elapsed reply --wait: {elapsed_talk}"
+    );
+    assert_eq!(elapsed_talk["status"], "elapsed");
+    assert_eq!(elapsed_talk["replied"]["exchange_id"], ex1);
+
+    // Mute + unmute + transcript check.
+    let (code, muted) = run_cli(table_talk_bin, &["--socket", hs, "mute"], None);
+    assert_eq!(code, 0);
+    assert_eq!(muted["muted"], true);
+    let (code, unmuted) = run_cli(table_talk_bin, &["--socket", hs, "unmute"], None);
+    assert_eq!(code, 0);
+    assert_eq!(unmuted["muted"], false);
+    let (code, tr) = run_cli(table_talk_bin, &["--socket", hs, "transcript"], None);
+    assert_eq!(code, 0);
+    assert_eq!(tr["transcript"].as_array().unwrap().len(), 2);
+
+    // 5. Shutdown server (table closes) and reopen from save -> clean reconnect with --player + CODEX_THREAD_ID!
+    server.shutdown();
+    let server2 = MiniServer::start(&save_path, &choice_sock, &talk_sock, &human_sock);
+
+    let (code, rejoined) = run_cli(
+        choice_bin,
+        &["--socket", cs, "join", "ny", "--player", &player],
+        Some(("CODEX_THREAD_ID", "live-choice-thread")),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(rejoined["status"], "joined");
+    assert_eq!(rejoined["revision"], rev0 + 2);
+
+    let (code, tr2) = run_cli(table_talk_bin, &["--socket", hs, "transcript"], None);
+    assert_eq!(code, 0);
+    assert_eq!(tr2["transcript"].as_array().unwrap().len(), 2);
+
+    let (code, t_rejoined) = run_cli(talk_bin, &["--socket", ts, "join"], None);
+    assert_eq!(code, 0);
+    let t_sess2 = t_rejoined["session"].as_str().unwrap().to_owned();
+    let (code, left_talk) = run_cli(talk_bin, &["--socket", ts, "leave", &t_sess2], None);
+    assert_eq!(code, 0);
+    assert_eq!(left_talk["status"], "left");
+
+    server2.shutdown();
+}

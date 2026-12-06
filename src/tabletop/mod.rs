@@ -7,7 +7,6 @@ mod field;
 mod glb_bundle;
 mod harbor;
 mod hit_route;
-#[cfg(test)]
 mod manager;
 mod market;
 mod market_transfer;
@@ -19,6 +18,8 @@ mod shuffle;
 mod stage;
 #[cfg(test)]
 mod test_support;
+
+pub use manager::{ManagerConfig, ManagerLaunch};
 
 use baseball_highlights_unfolded::{
     CardId, Game, GloveReview, Seat,
@@ -199,7 +200,6 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
                     .before(bevy::ui::UiSystems::Layout),
             ),
         );
-    #[cfg(test)]
     app.add_systems(
         Update,
         manager::poll
@@ -220,7 +220,21 @@ fn camera(mut commands: Commands) {
     ));
 }
 
-pub fn run(game: Game, seat: Seat, art: Art) -> Result<(), String> {
+pub fn run(
+    game: Game,
+    seat: Seat,
+    art: Art,
+    manager_launch: Option<ManagerLaunch>,
+) -> Result<(), String> {
+    let opened_manager = match manager_launch {
+        Some(launch) => {
+            let (runtime, waker_slot) =
+                manager::ManagerRuntime::open_deferred(&game, seat, launch.config)?;
+            println!("{}", launch.banner);
+            Some((runtime, waker_slot))
+        }
+        None => None,
+    };
     let mut app = App::new();
     let title = if game.glove_review().is_some() {
         "Baseball Highlights / Glove Review"
@@ -244,6 +258,11 @@ pub fn run(game: Game, seat: Seat, art: Art) -> Result<(), String> {
     }));
     app.insert_resource(shuffle::Playback::new(&game, seat));
     install(&mut app, game, seat, art);
+    if let Some((runtime, waker_slot)) = opened_manager {
+        app.insert_resource(runtime)
+            .insert_resource(waker_slot)
+            .add_systems(Startup, manager::attach_window_waker);
+    }
     app.add_systems(Startup, shuffle::setup);
     app.add_systems(
         Last,
@@ -287,11 +306,21 @@ const START: Start = Start::new("BASEBALL_AGENT_SEAT_DETACHED", |_, limit| {
     )
 });
 
-pub fn serve(game: Game, seat: Seat, art: Art) -> Result<(), String> {
+pub fn serve(
+    game: Game,
+    seat: Seat,
+    art: Art,
+    manager_launch: Option<ManagerLaunch>,
+) -> Result<(), String> {
     START.run(None, || {
         let mut app = App::new();
         app.add_plugins(capture::windowless(DefaultPlugins))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        if let Some(launch) = manager_launch {
+            let runtime = manager::ManagerRuntime::open(&game, seat, launch.config, None)?;
+            eprintln!("{}", launch.banner);
+            app.insert_resource(runtime);
+        }
         install(&mut app, game, seat, art);
         capture::install::<Camera2d>(&mut app, UVec2::new(WIDTH, HEIGHT));
         Ok(start::Table::new(app, controls::AgentTable))
