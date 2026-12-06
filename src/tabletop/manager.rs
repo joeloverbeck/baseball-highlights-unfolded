@@ -23,6 +23,7 @@ use std::{
 };
 use unfolded_tabletop::agent_transport::{Protocol, Reply, Transport, Waker, window_waker};
 
+#[derive(Clone)]
 pub struct ManagerConfig {
     pub choice_socket: PathBuf,
     pub talk_socket: PathBuf,
@@ -33,7 +34,7 @@ pub struct ManagerConfig {
 
 pub struct ManagerLaunch {
     pub config: ManagerConfig,
-    pub banner: String,
+    pub format_banner: Box<dyn FnOnce(&ManagerConfig) -> String>,
 }
 
 struct ChoiceProtocol;
@@ -173,6 +174,10 @@ impl ManagerRuntime {
             choice_host: ChoiceHost::new(opponent),
             talk_host: TalkHost::new(store),
         })
+    }
+
+    pub(super) fn binding(&self) -> &ManagerBinding {
+        &self.talk_host.record().manager
     }
 
     pub(super) fn waiting(&self) -> bool {

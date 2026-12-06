@@ -1499,6 +1499,253 @@ fn manager_folders_install_isolates_roles_embeds_codex_wait_and_refuses_foreign_
         err.contains("AGENTS.override.md"),
         "expected foreign-file refusal naming AGENTS.override.md, got: {err}"
     );
+
+    // Foreign file in `talk` on a fresh root MUST fail BEFORE writing `choice` (no partial install).
+    for (subdir, filename) in [
+        ("talk/codex", "AGENTS.override.md"),
+        ("talk/claude-code", "extra.txt"),
+    ] {
+        let partial_root = dir.path().join(format!("partial-{filename}"));
+        let foreign_dir = partial_root.join(subdir);
+        fs::create_dir_all(&foreign_dir).unwrap();
+        fs::write(foreign_dir.join(filename), "foreign\n").unwrap();
+        let partial_folders = ManagerFolders::at(&partial_root);
+        let err = partial_folders
+            .install(&fake_choice_bin, &fake_talk_bin)
+            .unwrap_err();
+        assert!(
+            err.contains(filename),
+            "expected foreign-file refusal naming {filename}, got: {err}"
+        );
+        assert!(
+            !partial_folders.choice_dir().exists(),
+            "foreign file in {subdir} must not leave choice/ partially written"
+        );
+    }
+}
+
+#[test]
+fn choice_host_released_notice_does_not_overwrite_choice_with_newer_applied_choice() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("released-not-overwritten.json");
+    let (game, _sf_on_deck) = open_regulation_ny_to_act(&path);
+    let mut table = DirectTable {
+        game,
+        settled: false,
+    };
+    let mut host: ChoiceHost<usize> = ChoiceHost::new(NY);
+    let t0 = Instant::now();
+
+    let joined = send_choice(
+        &mut host,
+        &mut table,
+        json!({ "op": "join", "club": "new_york" }),
+    );
+    let player = joined["player"].as_str().unwrap().to_owned();
+    let series = joined["series"].as_str().unwrap().to_owned();
+    let rev0 = joined["revision"].as_u64().unwrap();
+    let ny_opts_0 = ChoiceView::for_game(&table.game, NY).options;
+    let c1_id = ny_opts_0[0].id.clone();
+    let c1_label = ny_opts_0[0].label.clone();
+
+    // 1. Hold choice C1 without waiting (wait: false).
+    let held = send_choice(
+        &mut host,
+        &mut table,
+        json!({
+            "op": "choose",
+            "player": &player,
+            "series": &series,
+            "revision": rev0,
+            "id": &c1_id,
+            "wait": false
+        }),
+    );
+    assert_eq!(held["status"], "held");
+    assert!(host.has_held_choice());
+
+    // 2. Revision moves forward while unsettled, then table settles -> C1 is released unread.
+    let ny_obs = table.game.observe(NY);
+    table
+        .game
+        .submit(ny_obs.submission(ny_opts_0[0].action))
+        .unwrap();
+    table.settled = true;
+    let settled_answers = host.settle(&mut table, t0 + Duration::from_secs(1));
+    assert!(
+        settled_answers.is_empty(),
+        "no waiter is active when C1 is released, so C1 stays queued as an unread release"
+    );
+
+    // 3. Human plays so NY gets a fresh decision at rev2, then NY chooses a different C2 with wait: true.
+    while table.game.observe(SF).decision.is_some() {
+        let sf_action = ChoiceView::for_game(&table.game, SF).options[0].action;
+        submit(&mut table.game, SF, sf_action);
+    }
+    let rev2 = table.game.revision();
+    let ny_opts_2 = ChoiceView::for_game(&table.game, NY).options;
+    let c2_opt = ny_opts_2
+        .iter()
+        .find(|opt| opt.id != c1_id)
+        .unwrap_or(&ny_opts_2[0]);
+    let c2_id = c2_opt.id.clone();
+    assert_ne!(
+        c2_id, c1_id,
+        "need a distinct second choice ID for regression test"
+    );
+
+    let answers = host.receive(
+        &mut table,
+        77,
+        &json!({
+            "op": "choose",
+            "player": &player,
+            "series": &series,
+            "revision": rev2,
+            "id": &c2_id,
+            "wait": true,
+            "timeout_seconds": 10
+        })
+        .to_string(),
+        t0 + Duration::from_secs(2),
+    );
+    assert_eq!(
+        answers.len(),
+        1,
+        "unread release of C1 must wake the follow-up wait immediately: {answers:?}"
+    );
+    assert_eq!(answers[0].0, 77);
+    let notice = &answers[0].1;
+    assert_eq!(notice["status"], "released");
+    assert_eq!(notice["label"], c1_label);
+    assert_eq!(notice["choice"]["id"], c1_id);
+    assert_eq!(notice["choice"]["label"], c1_label);
+    assert_eq!(notice["choice"]["standing"], "released");
+    assert_ne!(
+        notice["choice"]["id"], c2_id,
+        "released payload must not overwrite choice with newer applied choice {c2_id}"
+    );
+}
+
+#[test]
+fn talk_host_wait_reply_respects_mute_and_delivers_on_unmute() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let save_path = dir.path().join("talk-mute-wait.json");
+    let (game, _sf_on_deck) = open_regulation_sf_to_act(&save_path);
+    let public = PublicSnapshot::from_game(&game);
+    let store = CompanionStore::open(
+        companion_path(&save_path),
+        &public.public.series,
+        ManagerBinding {
+            club: NY,
+            name: "Casey Stengel".into(),
+            provider: "codex".into(),
+        },
+    )
+    .unwrap();
+    let mut talk: TalkHost<usize> = TalkHost::new(store);
+    let t0 = Instant::now();
+
+    let joined = send_talk(&mut talk, &public, json!({ "op": "join" }));
+    let session = joined["session"].as_str().unwrap().to_owned();
+
+    // Human sends ex1, mutes, and starts waiting for a reply.
+    let (ex1, _) = talk.human_say(&public, "Quiet booth check.", t0).unwrap();
+    let _ = talk.set_muted(&public, true, t0).unwrap();
+
+    let held_waiter = talk.receive_human(
+        &public,
+        100,
+        &json!({ "op": "wait_reply", "exchange_id": ex1, "timeout_seconds": 10 }).to_string(),
+        t0,
+    );
+    assert!(held_waiter.is_empty());
+
+    // Manager replies while muted -> reply is recorded as delivered_while_muted,
+    // and MUST NOT wake wait_reply 100 while muted!
+    let rep = talk.receive(
+        &public,
+        1,
+        &json!({
+            "op": "reply",
+            "session": &session,
+            "exchange_id": ex1,
+            "text": "Whispered while muted."
+        })
+        .to_string(),
+        t0 + Duration::from_secs(1),
+    );
+    assert_eq!(
+        rep.len(),
+        1,
+        "reply while muted must answer only the manager, not leak to human wait_reply: {rep:?}"
+    );
+    assert_eq!(rep[0].0, 1);
+    assert_eq!(rep[0].1["status"], "replied");
+    assert_eq!(rep[0].1["delivered_while_muted"], true);
+
+    // Polling while still muted keeps waiter 100 held.
+    assert!(talk.poll(&public, t0 + Duration::from_secs(2)).is_empty());
+
+    // A new wait_reply for the already-answered delivered_while_muted exchange also holds while muted.
+    let held_second = talk.receive_human(
+        &public,
+        101,
+        &json!({ "op": "wait_reply", "exchange_id": ex1, "timeout_seconds": 10 }).to_string(),
+        t0 + Duration::from_secs(2),
+    );
+    assert!(
+        held_second.is_empty(),
+        "wait_reply while muted must hold even after reply was persisted with delivered_while_muted"
+    );
+
+    // A short-timeout wait_reply while muted elapses cleanly instead of leaking the muted reply.
+    let held_short = talk.receive_human(
+        &public,
+        102,
+        &json!({ "op": "wait_reply", "exchange_id": ex1, "timeout_seconds": 1 }).to_string(),
+        t0 + Duration::from_secs(2),
+    );
+    assert!(held_short.is_empty());
+    let timed_out = talk.poll(&public, t0 + Duration::from_secs(3));
+    assert_eq!(timed_out.len(), 1);
+    assert_eq!(timed_out[0].0, 102);
+    assert_eq!(timed_out[0].1["status"], "elapsed");
+
+    // Unmuting delivers the suppressed reply to BOTH held wait_reply callers (100 and 101)!
+    let woken = talk
+        .set_muted(&public, false, t0 + Duration::from_secs(4))
+        .unwrap();
+    assert_eq!(
+        woken.len(),
+        2,
+        "unmuting must deliver held wait_reply waiters: {woken:?}"
+    );
+    for expected_id in [100usize, 101usize] {
+        let (_, ans) = woken
+            .iter()
+            .find(|(id, _)| *id == expected_id)
+            .expect("missing woken human wait_reply");
+        assert_eq!(ans["status"], "replied");
+        assert_eq!(ans["exchange_id"], ex1);
+        assert_eq!(ans["reply"]["text"], "Whispered while muted.");
+        assert_eq!(ans["reply"]["delivered_while_muted"], true);
+    }
+
+    // After unmuting, a fresh wait_reply delivers immediately.
+    let immediate = talk.receive_human(
+        &public,
+        103,
+        &json!({ "op": "wait_reply", "exchange_id": ex1 }).to_string(),
+        t0 + Duration::from_secs(5),
+    );
+    assert_eq!(immediate.len(), 1);
+    assert_eq!(immediate[0].1["status"], "replied");
+    assert_eq!(immediate[0].1["reply"]["text"], "Whispered while muted.");
 }
 
 #[test]
@@ -1555,6 +1802,7 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
     }
 
     // Minimal threaded three-socket server wrapping real ChoiceHost + TalkHost + Game.
+    #[derive(Clone, Copy)]
     enum Channel {
         Choice,
         Talk,
@@ -1600,7 +1848,11 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
             let stop = Arc::new(AtomicBool::new(false));
             let mut handles = Vec::new();
 
-            for (sock, ch_kind) in [(choice_sock, 0u8), (talk_sock, 1u8), (human_sock, 2u8)] {
+            for (sock, channel) in [
+                (choice_sock, Channel::Choice),
+                (talk_sock, Channel::Talk),
+                (human_sock, Channel::HumanTalk),
+            ] {
                 let _ = fs::remove_file(sock);
                 let listener = UnixListener::bind(sock).unwrap();
                 listener.set_nonblocking(true).unwrap();
@@ -1612,7 +1864,7 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
                             Ok((stream, _)) => {
                                 let tx_conn = tx_c.clone();
                                 thread::spawn(move || {
-                                    handle_conn(stream, ch_kind, tx_conn);
+                                    handle_conn(stream, channel, tx_conn);
                                 });
                             }
                             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1696,7 +1948,7 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
         }
     }
 
-    fn handle_conn(stream: UnixStream, ch_kind: u8, tx: mpsc::Sender<ServerMsg>) {
+    fn handle_conn(stream: UnixStream, channel: Channel, tx: mpsc::Sender<ServerMsg>) {
         stream.set_nonblocking(false).unwrap();
         let mut writer = stream.try_clone().unwrap();
         let mut reader = BufReader::new(stream);
@@ -1708,11 +1960,6 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
                 continue;
             }
             let (rtx, rrx) = mpsc::channel();
-            let channel = match ch_kind {
-                0 => Channel::Choice,
-                1 => Channel::Talk,
-                _ => Channel::HumanTalk,
-            };
             if tx
                 .send(ServerMsg::Request {
                     channel,
@@ -1732,7 +1979,7 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
         }
     }
 
-    let run_cli = |bin: &str, args: &[&str], env_pair: Option<(&str, &str)>| -> (i32, Value) {
+    fn run_cli(bin: &str, args: &[&str], env_pair: Option<(&str, &str)>) -> (i32, Value) {
         let mut cmd = Command::new(bin);
         cmd.args(args);
         if let Some((k, v)) = env_pair {
@@ -1748,7 +1995,7 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
             )
         });
         (code, parsed)
-    };
+    }
 
     let save_path = dir.path().join("e2e-bins.json");
     let (_init_game, _on_deck) = open_regulation_ny_to_act(&save_path);
@@ -1783,8 +2030,9 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
     let player_owned = player.clone();
     let series_owned = series.clone();
     let choose_wait_handle = thread::spawn(move || {
-        let out = Command::new(choice_bin)
-            .args([
+        run_cli(
+            choice_bin,
+            &[
                 "--socket",
                 &cs_owned,
                 "choose",
@@ -1795,13 +2043,9 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
                 "--wait",
                 "--timeout",
                 "8",
-            ])
-            .output()
-            .unwrap();
-        let code = out.status.code().unwrap_or(-1);
-        let val: Value =
-            serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim()).unwrap();
-        (code, val)
+            ],
+            None,
+        )
     });
 
     thread::sleep(Duration::from_millis(120));
@@ -1850,8 +2094,9 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
     let sess_owned = talk_session.clone();
     let ex1_owned = ex1_s.clone();
     let reply_wait_handle = thread::spawn(move || {
-        let out = Command::new(talk_bin)
-            .args([
+        run_cli(
+            talk_bin,
+            &[
                 "--socket",
                 &ts_owned,
                 "reply",
@@ -1863,13 +2108,9 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
                 "1",
                 "--",
                 "Tight game so far, skip.",
-            ])
-            .output()
-            .unwrap();
-        let code = out.status.code().unwrap_or(-1);
-        let val: Value =
-            serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim()).unwrap();
-        (code, val)
+            ],
+            None,
+        )
     });
 
     // Human waits for reply -> gets manager's reply immediately with exit 0!
@@ -1891,6 +2132,63 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
     assert_eq!(elapsed_talk["status"], "elapsed");
     assert_eq!(elapsed_talk["replied"]["exchange_id"], ex1);
 
+    // Prose containing --help / -h after `--` MUST be sent as message text, never hijacked by help!
+    let (code, sent_help_prose) = run_cli(
+        table_talk_bin,
+        &["--socket", hs, "say", "--", "--help please"],
+        None,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(sent_help_prose["status"], "sent");
+    let ex_help = sent_help_prose["exchange_id"].as_u64().unwrap();
+    let ex_help_s = ex_help.to_string();
+
+    let (code, woke_help) = run_cli(
+        talk_bin,
+        &["--socket", ts, "wait", &talk_session, "--timeout", "5"],
+        None,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(woke_help["exchange"]["text"], "--help please");
+
+    let (code, replied_help_prose) = run_cli(
+        talk_bin,
+        &[
+            "--socket",
+            ts,
+            "reply",
+            &talk_session,
+            "--exchange",
+            &ex_help_s,
+            "--",
+            "-h test",
+        ],
+        None,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(replied_help_prose["status"], "replied");
+
+    let (code, got_help_reply) = run_cli(
+        table_talk_bin,
+        &["--socket", hs, "wait-reply", &ex_help_s, "--timeout", "5"],
+        None,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(got_help_reply["reply"]["text"], "-h test");
+
+    // Explicit help flags before `--` still print help text and exit 0.
+    for (bin, args) in [
+        (table_talk_bin, vec!["--socket", hs, "say", "--help"]),
+        (talk_bin, vec!["--socket", ts, "reply", "--help"]),
+    ] {
+        let out = Command::new(bin).args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("Exit status:"),
+            "expected help text for {bin} {args:?}"
+        );
+    }
+
     // Mute + unmute + transcript check.
     let (code, muted) = run_cli(table_talk_bin, &["--socket", hs, "mute"], None);
     assert_eq!(code, 0);
@@ -1900,7 +2198,7 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
     assert_eq!(unmuted["muted"], false);
     let (code, tr) = run_cli(table_talk_bin, &["--socket", hs, "transcript"], None);
     assert_eq!(code, 0);
-    assert_eq!(tr["transcript"].as_array().unwrap().len(), 2);
+    assert_eq!(tr["transcript"].as_array().unwrap().len(), 4);
 
     // 5. Shutdown server (table closes) and reopen from save -> clean reconnect with --player + CODEX_THREAD_ID!
     server.shutdown();
@@ -1917,7 +2215,7 @@ fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect()
 
     let (code, tr2) = run_cli(table_talk_bin, &["--socket", hs, "transcript"], None);
     assert_eq!(code, 0);
-    assert_eq!(tr2["transcript"].as_array().unwrap().len(), 2);
+    assert_eq!(tr2["transcript"].as_array().unwrap().len(), 4);
 
     let (code, t_rejoined) = run_cli(talk_bin, &["--socket", ts, "join"], None);
     assert_eq!(code, 0);

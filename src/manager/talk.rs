@@ -277,6 +277,14 @@ enum HumanTalkRequest {
     Unmute {},
 }
 
+struct ReplyArgs {
+    session: String,
+    exchange_id: u64,
+    text: String,
+    wait: bool,
+    timeout_seconds: Option<u64>,
+}
+
 #[derive(Clone, Copy)]
 struct RepliedMeta {
     exchange_id: u64,
@@ -466,11 +474,13 @@ impl<R> TalkHost<R> {
             } => self.reply(
                 public,
                 reply,
-                &session,
-                exchange_id,
-                &text,
-                wait,
-                timeout_seconds,
+                ReplyArgs {
+                    session,
+                    exchange_id,
+                    text,
+                    wait,
+                    timeout_seconds,
+                },
                 now,
             ),
             TalkRequest::Leave { session } => self.leave(reply, &session),
@@ -577,6 +587,20 @@ impl<R> TalkHost<R> {
         }
     }
 
+    fn manager_reply_for(&self, exchange_id: u64) -> Option<&ChatMessage> {
+        self.store
+            .record()
+            .transcript
+            .iter()
+            .find(|msg| msg.exchange_id == exchange_id && msg.speaker == Speaker::Manager)
+    }
+
+    fn visible_reply_for(&self, exchange_id: u64) -> Option<&ChatMessage> {
+        let muted = self.store.record().muted;
+        self.manager_reply_for(exchange_id)
+            .filter(|msg| !muted || !msg.delivered_while_muted)
+    }
+
     fn human_wait_reply(
         &mut self,
         reply: R,
@@ -584,30 +608,17 @@ impl<R> TalkHost<R> {
         timeout_seconds: Option<u64>,
         now: Instant,
     ) -> Vec<Answer<R>> {
-        if let Some(manager_reply) = self
-            .store
-            .record()
-            .transcript
-            .iter()
-            .find(|msg| msg.exchange_id == exchange_id && msg.speaker == Speaker::Manager)
-            .cloned()
-        {
-            return vec![(
-                reply,
-                json!({
-                    "status": "replied",
-                    "exchange_id": exchange_id,
-                    "reply": manager_reply,
-                }),
-            )];
+        if let Some(manager_reply) = self.visible_reply_for(exchange_id).cloned() {
+            return vec![(reply, human_replied_answer(exchange_id, &manager_reply))];
         }
-        let is_pending = self
-            .store
-            .record()
-            .pending_exchanges
-            .iter()
-            .any(|ex| ex.exchange_id == exchange_id);
-        if !is_pending {
+        let known = self.manager_reply_for(exchange_id).is_some()
+            || self
+                .store
+                .record()
+                .pending_exchanges
+                .iter()
+                .any(|ex| ex.exchange_id == exchange_id);
+        if !known {
             return vec![(
                 reply,
                 refused(
@@ -616,7 +627,7 @@ impl<R> TalkHost<R> {
                 ),
             )];
         }
-        let deadline = timeout_seconds.and_then(|secs| now.checked_add(Duration::from_secs(secs)));
+        let deadline = timeout_deadline(timeout_seconds, now);
         if deadline.is_some_and(|limit| now >= limit) {
             return vec![(
                 reply,
@@ -634,8 +645,34 @@ impl<R> TalkHost<R> {
         Vec::new()
     }
 
+    fn poll_human_waits(&mut self, now: Instant, check_deadlines: bool) -> Vec<Answer<R>> {
+        let mut answers = Vec::new();
+        let waits = std::mem::take(&mut self.human_waits);
+        let mut remaining = Vec::with_capacity(waits.len());
+        for wait in waits {
+            if let Some(manager_reply) = self.visible_reply_for(wait.exchange_id).cloned() {
+                answers.push((
+                    wait.reply,
+                    human_replied_answer(wait.exchange_id, &manager_reply),
+                ));
+            } else if check_deadlines && wait.deadline.is_some_and(|deadline| now >= deadline) {
+                answers.push((
+                    wait.reply,
+                    json!({
+                        "status": "elapsed",
+                        "exchange_id": wait.exchange_id,
+                    }),
+                ));
+            } else {
+                remaining.push(wait);
+            }
+        }
+        self.human_waits = remaining;
+        answers
+    }
+
     /// Wake a waiting talk client when unmuted and an unread pending exchange is ready,
-    /// or when a talk wait or human `wait_reply` timeout has elapsed.
+    /// deliver any newly visible replies to human `wait_reply` waiters, or elapse timed-out waits.
     #[must_use]
     pub fn poll(&mut self, public: &PublicSnapshot, now: Instant) -> Vec<Answer<R>> {
         let mut answers = Vec::new();
@@ -680,21 +717,7 @@ impl<R> TalkHost<R> {
                 }
             }
         }
-        let mut remaining = Vec::with_capacity(self.human_waits.len());
-        for wait in self.human_waits.drain(..) {
-            if wait.deadline.is_some_and(|deadline| now >= deadline) {
-                answers.push((
-                    wait.reply,
-                    json!({
-                        "status": "elapsed",
-                        "exchange_id": wait.exchange_id,
-                    }),
-                ));
-            } else {
-                remaining.push(wait);
-            }
-        }
-        self.human_waits = remaining;
+        answers.extend(self.poll_human_waits(now, true));
         answers
     }
 
@@ -802,25 +825,15 @@ impl<R> TalkHost<R> {
         })
     }
 
-    fn wait(
+    fn hold_talk_wait(
         &mut self,
         public: &PublicSnapshot,
-        reply: R,
-        session: &str,
-        timeout_seconds: Option<u64>,
+        wait: TalkWait<R>,
         now: Instant,
     ) -> Vec<Answer<R>> {
-        if let Err(refusal) = self.check_session(session) {
-            return vec![(reply, refusal)];
-        }
-        let deadline = timeout_seconds.and_then(|secs| now.checked_add(Duration::from_secs(secs)));
         let mut answers = Vec::new();
         if let Some(active) = self.active.as_mut()
-            && let Some(older) = active.wait.replace(TalkWait {
-                reply,
-                deadline,
-                replied: None,
-            })
+            && let Some(older) = active.wait.replace(wait)
         {
             answers.push((
                 older.reply,
@@ -834,21 +847,39 @@ impl<R> TalkHost<R> {
         answers
     }
 
-    fn reply(
+    fn wait(
         &mut self,
         public: &PublicSnapshot,
         reply: R,
         session: &str,
-        exchange_id: u64,
-        text: &str,
-        wait: bool,
         timeout_seconds: Option<u64>,
         now: Instant,
     ) -> Vec<Answer<R>> {
         if let Err(refusal) = self.check_session(session) {
             return vec![(reply, refusal)];
         }
-        let cleaned = match clean_message(text) {
+        self.hold_talk_wait(
+            public,
+            TalkWait {
+                reply,
+                deadline: timeout_deadline(timeout_seconds, now),
+                replied: None,
+            },
+            now,
+        )
+    }
+
+    fn reply(
+        &mut self,
+        public: &PublicSnapshot,
+        reply: R,
+        args: ReplyArgs,
+        now: Instant,
+    ) -> Vec<Answer<R>> {
+        if let Err(refusal) = self.check_session(&args.session) {
+            return vec![(reply, refusal)];
+        }
+        let cleaned = match clean_message(&args.text) {
             Ok(cleaned) => cleaned,
             Err(error) => return vec![(reply, refused("invalid_message", error))],
         };
@@ -856,13 +887,13 @@ impl<R> TalkHost<R> {
             .store
             .record()
             .answered_exchanges
-            .contains(&exchange_id)
+            .contains(&args.exchange_id)
         {
             return vec![(
                 reply,
                 refused(
                     "duplicate_exchange",
-                    format!("Exchange {exchange_id} already received a reply."),
+                    format!("Exchange {} already received a reply.", args.exchange_id),
                 ),
             )];
         }
@@ -871,19 +902,19 @@ impl<R> TalkHost<R> {
             .record()
             .pending_exchanges
             .iter()
-            .position(|ex| ex.exchange_id == exchange_id)
+            .position(|ex| ex.exchange_id == args.exchange_id)
         else {
             return vec![(
                 reply,
                 refused(
                     "unknown_exchange",
-                    format!("Exchange {exchange_id} is not pending."),
+                    format!("Exchange {} is not pending.", args.exchange_id),
                 ),
             )];
         };
         let mut next = self.store.record().clone();
         next.pending_exchanges.remove(pos);
-        next.answered_exchanges.push(exchange_id);
+        next.answered_exchanges.push(args.exchange_id);
         let message_id = next.next_message_id;
         next.next_message_id += 1;
         let delivered_while_muted = next.muted;
@@ -891,7 +922,7 @@ impl<R> TalkHost<R> {
         let name = next.manager.name.clone();
         let manager_message = ChatMessage {
             message_id,
-            exchange_id,
+            exchange_id: args.exchange_id,
             speaker: Speaker::Manager,
             club,
             name,
@@ -899,31 +930,15 @@ impl<R> TalkHost<R> {
             baseball_revision: public.public.revision,
             delivered_while_muted,
         };
-        next.transcript.push(manager_message.clone());
+        next.transcript.push(manager_message);
         if let Err(error) = self.store.persist(next) {
             return vec![(reply, refused("persistence_failed", error))];
         }
         if let Some(active) = self.active.as_mut() {
-            active.read_exchanges.remove(&exchange_id);
-            active.told_exchanges.remove(&exchange_id);
+            active.read_exchanges.remove(&args.exchange_id);
+            active.told_exchanges.remove(&args.exchange_id);
         }
-        let mut answers = Vec::new();
-        let mut remaining_human = Vec::with_capacity(self.human_waits.len());
-        for human_wait in self.human_waits.drain(..) {
-            if human_wait.exchange_id == exchange_id {
-                answers.push((
-                    human_wait.reply,
-                    json!({
-                        "status": "replied",
-                        "exchange_id": exchange_id,
-                        "reply": manager_message,
-                    }),
-                ));
-            } else {
-                remaining_human.push(human_wait);
-            }
-        }
-        self.human_waits = remaining_human;
+        let mut answers = self.poll_human_waits(now, false);
 
         let has_other_unread = !self.store.record().muted
             && self.active.as_ref().is_some_and(|active| {
@@ -933,30 +948,21 @@ impl<R> TalkHost<R> {
                     .iter()
                     .any(|ex| !active.read_exchanges.contains(&ex.exchange_id))
             });
-        if wait && !has_other_unread {
-            let deadline =
-                timeout_seconds.and_then(|secs| now.checked_add(Duration::from_secs(secs)));
+        if args.wait && !has_other_unread {
             let meta = RepliedMeta {
-                exchange_id,
+                exchange_id: args.exchange_id,
                 message_id,
                 delivered_while_muted,
             };
-            if let Some(active) = self.active.as_mut()
-                && let Some(older) = active.wait.replace(TalkWait {
+            answers.extend(self.hold_talk_wait(
+                public,
+                TalkWait {
                     reply,
-                    deadline,
+                    deadline: timeout_deadline(args.timeout_seconds, now),
                     replied: Some(meta),
-                })
-            {
-                answers.push((
-                    older.reply,
-                    json!({
-                        "status": "replaced",
-                        "message": "A newer talk wait replaced this wait.",
-                    }),
-                ));
-            }
-            answers.extend(self.poll(public, now));
+                },
+                now,
+            ));
             return answers;
         }
 
@@ -965,7 +971,7 @@ impl<R> TalkHost<R> {
             reply,
             json!({
                 "status": "replied",
-                "exchange_id": exchange_id,
+                "exchange_id": args.exchange_id,
                 "message_id": message_id,
                 "delivered_while_muted": delivered_while_muted,
                 "view": view,
@@ -985,6 +991,18 @@ impl<R> TalkHost<R> {
         answers.push((reply, json!({ "status": "left" })));
         answers
     }
+}
+
+fn timeout_deadline(timeout_seconds: Option<u64>, now: Instant) -> Option<Instant> {
+    timeout_seconds.and_then(|secs| now.checked_add(Duration::from_secs(secs)))
+}
+
+fn human_replied_answer(exchange_id: u64, manager_reply: &ChatMessage) -> Value {
+    json!({
+        "status": "replied",
+        "exchange_id": exchange_id,
+        "reply": manager_reply,
+    })
 }
 
 fn attach_replied_meta(answer: &mut Value, replied: Option<RepliedMeta>) {

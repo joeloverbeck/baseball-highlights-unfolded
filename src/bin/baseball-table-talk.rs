@@ -4,14 +4,9 @@
 //! baseline (#264/#266). Never disclosed to or callable by either Codex role.
 //! Links no Bevy crates.
 
+use baseball_highlights_unfolded::manager::cli::{self, ClientSpec};
 use serde_json::{Value, json};
-use std::{
-    fmt::Display,
-    path::{Path, PathBuf},
-    process::ExitCode,
-    time::{Duration, Instant},
-};
-use unfolded_agent_players::client::{self, Unanswered};
+use std::{process::ExitCode, time::Duration};
 
 const HELP: &str = "\
 baseball-table-talk --socket PATH COMMAND
@@ -34,6 +29,13 @@ Each command prints one line of JSON.
 
 Exit status: 0 answered, 1 refused, 3 elapsed/nothing_yet, 4 no table listening, 2 error.
 PATH may also be given via $BASEBALL_TABLE_TALK_SOCKET.";
+
+const SPEC: ClientSpec<'static> = ClientSpec {
+    help: HELP,
+    socket_env: "BASEBALL_TABLE_TALK_SOCKET",
+    host_label: "Baseball table talk channel",
+    prose_subcommands: &["say"],
+};
 
 fn parse_request(args: &[String]) -> Result<(Value, Option<Duration>), String> {
     let (command, rest) = args.split_first().ok_or("Name a command; see --help.")?;
@@ -63,30 +65,19 @@ fn parse_request(args: &[String]) -> Result<(Value, Option<Duration>), String> {
             while let Some(arg) = iter.next() {
                 match arg.as_str() {
                     "--timeout" => {
-                        let raw = iter
-                            .next()
-                            .ok_or("--timeout requires a positive number of seconds.")?;
-                        let secs = raw
-                            .parse::<u64>()
-                            .ok()
-                            .filter(|s| *s > 0)
-                            .ok_or("--timeout requires a positive number of seconds.")?;
-                        timeout = Some(secs);
+                        timeout = Some(cli::parse_timeout(iter.next())?);
                     }
                     flag if flag.starts_with("--") => {
                         return Err(format!("wait-reply takes no {flag}; see --help."));
                     }
-                    _ => positional.push(arg.as_str()),
+                    _ => positional.push(arg),
                 }
             }
             let [raw_id] = positional.as_slice() else {
                 return Err("Use wait-reply <EXCHANGE_ID> [--timeout SECONDS].".into());
             };
-            let exchange_id = raw_id
-                .parse::<u64>()
-                .ok()
-                .filter(|id| *id > 0)
-                .ok_or("EXCHANGE_ID must be a positive integer.")?;
+            let exchange_id =
+                cli::parse_positive_u64(Some(*raw_id), "EXCHANGE_ID must be a positive integer.")?;
             let mut req = json!({
                 "op": "wait_reply",
                 "exchange_id": exchange_id,
@@ -94,89 +85,12 @@ fn parse_request(args: &[String]) -> Result<(Value, Option<Duration>), String> {
             if let Some(secs) = timeout {
                 req["timeout_seconds"] = json!(secs);
             }
-            let within = timeout.map(|secs| Duration::from_secs(secs.saturating_add(30)));
-            Ok((req, within))
+            Ok((req, cli::wait_within(timeout)))
         }
         _ => Err("Unknown command; see --help.".into()),
     }
 }
 
-fn unanswered(failed: Unanswered<String>, socket: &Path) -> (String, u8) {
-    let words = |what: &str, error: &dyn Display| format!("{what} {}: {error}", socket.display());
-    match failed {
-        Unanswered::NotListening(error) => (
-            words("No Baseball table talk channel is listening on", &error),
-            4,
-        ),
-        Unanswered::Closed => (
-            "The Baseball table talk channel closed the connection without answering.".into(),
-            2,
-        ),
-        Unanswered::Stopped(reason) => (reason, 2),
-        other => (
-            words("Cannot contact the Baseball table talk channel on", &other),
-            2,
-        ),
-    }
-}
-
-fn run() -> Result<u8, (String, u8)> {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty()
-        || (args[0] != "say" && args.iter().any(|arg| arg == "--help" || arg == "-h"))
-        || (args.len() == 2 && args[0] == "say" && (args[1] == "--help" || args[1] == "-h"))
-    {
-        println!("{HELP}");
-        return Ok(0);
-    }
-    let socket = if args.first().is_some_and(|arg| arg == "--socket") {
-        if args.len() < 2 {
-            return Err(("--socket requires a path.".into(), 2));
-        }
-        let path = PathBuf::from(args.remove(1));
-        args.remove(0);
-        path
-    } else if let Some(path) = std::env::var_os("BASEBALL_TABLE_TALK_SOCKET") {
-        PathBuf::from(path)
-    } else {
-        return Err(("--socket PATH is required; see --help.".into(), 2));
-    };
-
-    if args.is_empty()
-        || (args[0] != "say" && args.iter().any(|arg| arg == "--help" || arg == "-h"))
-        || (args.len() == 2 && args[0] == "say" && (args[1] == "--help" || args[1] == "-h"))
-    {
-        println!("{HELP}");
-        return Ok(0);
-    }
-
-    let (req, within) = parse_request(&args).map_err(|reason| (reason, 2))?;
-    let deadline = within.and_then(|within| Instant::now().checked_add(within));
-    let answer = client::request(&socket, &req.to_string(), || {
-        if deadline.is_some_and(|limit| Instant::now() >= limit) {
-            Err("The Baseball table talk channel did not answer in time.".to_owned())
-        } else {
-            Ok(())
-        }
-    })
-    .map_err(|failed| unanswered(failed, &socket))?;
-    answer
-        .write_to(&mut std::io::stdout().lock())
-        .map_err(|error| (error.to_string(), 2))?;
-    Ok(match answer.status().as_deref() {
-        Some("refused") => 1,
-        Some("elapsed" | "nothing_yet") => 3,
-        Some(_) => 0,
-        None => 2,
-    })
-}
-
 fn main() -> ExitCode {
-    match run() {
-        Ok(code) => ExitCode::from(code),
-        Err((reason, code)) => {
-            eprintln!("baseball-table-talk: {reason}");
-            ExitCode::from(code)
-        }
-    }
+    cli::main_exit("baseball-table-talk", cli::run_client(&SPEC, parse_request))
 }

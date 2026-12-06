@@ -26,6 +26,28 @@ enum Launch {
     Market(MarketPage),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpponentProvider {
+    Codex,
+}
+
+impl OpponentProvider {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "codex" => Ok(Self::Codex),
+            other => Err(format!(
+                "Unsupported opponent provider '{other}'; supported: codex."
+            )),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct CliOptions {
     help: bool,
@@ -36,7 +58,7 @@ struct CliOptions {
     desktop_seat: Option<Seat>,
     launch: Launch,
     seed: Option<u64>,
-    opponent: Option<String>,
+    opponent: Option<OpponentProvider>,
     manager_name: Option<String>,
     socket_dir: Option<PathBuf>,
     manager_dir: Option<PathBuf>,
@@ -95,16 +117,11 @@ impl CliOptions {
                     }
                 }
                 Some("--opponent") if opts.opponent.is_none() => {
-                    let provider = args
+                    let raw = args
                         .next()
                         .and_then(|value| value.into_string().ok())
                         .ok_or("--opponent requires a provider name (supported: codex).")?;
-                    if provider != "codex" {
-                        return Err(format!(
-                            "Unsupported opponent provider '{provider}'; supported: codex."
-                        ));
-                    }
-                    opts.opponent = Some(provider);
+                    opts.opponent = Some(OpponentProvider::parse(&raw)?);
                 }
                 Some("--manager-name") if opts.manager_name.is_none() => {
                     let name = args
@@ -154,6 +171,9 @@ impl CliOptions {
         if self.recover_from.is_some() && self.save.is_none() {
             return Err("--recover-from requires --save FILE with an unused path.".into());
         }
+        if self.agent.is_some() && self.opponent.is_some() {
+            return Err("--agent-seat cannot be combined with --opponent.".into());
+        }
         if self.opponent.is_some() && !matches!(self.launch, Launch::GameOne) {
             return Err("--opponent only applies to launching Game One.".into());
         }
@@ -162,6 +182,11 @@ impl CliOptions {
         }
         if self.socket_dir.is_some() && self.opponent.is_none() {
             return Err("--socket-dir requires --opponent codex.".into());
+        }
+        if self.manager_dir.is_some() && self.opponent.is_none() && !self.install_manager_folders {
+            return Err(
+                "--manager-dir requires --opponent codex or --install-manager-folders.".into(),
+            );
         }
         Ok(())
     }
@@ -225,33 +250,38 @@ fn install_folders(manager_dir: Option<&Path>) -> Result<ManagerFolders, String>
     Ok(folders)
 }
 
-fn format_startup_banner(
-    save_path: &Path,
-    series: &str,
+struct BannerContext {
+    save_path: PathBuf,
+    series: String,
     human_seat: Seat,
-    binding: &ManagerBinding,
-    config: &tabletop::ManagerConfig,
-    folders: &ManagerFolders,
-    table_talk_bin: &Path,
-    custom_socket_dir: Option<&Path>,
-    custom_manager_name: Option<&str>,
-    custom_manager_dir: Option<&Path>,
-) -> String {
-    let human_flag = seat_flag(human_seat);
+    folders: ManagerFolders,
+    table_talk_bin: PathBuf,
+    custom_assets: Option<PathBuf>,
+    custom_socket_dir: Option<PathBuf>,
+    custom_manager_dir: Option<PathBuf>,
+}
+
+fn format_startup_banner(ctx: &BannerContext, config: &tabletop::ManagerConfig) -> String {
+    let binding = &config.binding;
+    let human_flag = seat_flag(ctx.human_seat);
     let opp_flag = seat_flag(binding.club);
-    let mut reopen = format!(
-        "baseball-highlights-unfolded --save {} --seat {} --opponent {}",
-        save_path.display(),
+    let mut reopen = String::from("baseball-highlights-unfolded");
+    if let Some(assets) = &ctx.custom_assets {
+        reopen.push_str(&format!(" --assets {}", assets.display()));
+    }
+    reopen.push_str(&format!(
+        " --save {} --seat {} --opponent {}",
+        ctx.save_path.display(),
         human_flag,
         binding.provider
-    );
-    if let Some(name) = custom_manager_name {
-        reopen.push_str(&format!(" --manager-name \"{name}\""));
+    ));
+    if binding.name != DEFAULT_MANAGER_NAME {
+        reopen.push_str(&format!(" --manager-name \"{}\"", binding.name));
     }
-    if let Some(dir) = custom_socket_dir {
+    if let Some(dir) = &ctx.custom_socket_dir {
         reopen.push_str(&format!(" --socket-dir {}", dir.display()));
     }
-    if let Some(dir) = custom_manager_dir {
+    if let Some(dir) = &ctx.custom_manager_dir {
         reopen.push_str(&format!(" --manager-dir {}", dir.display()));
     }
 
@@ -282,20 +312,20 @@ Documented Return (reopen after restart):
   {reopen}
 ==========================================",
         provider = binding.provider,
-        save = save_path.display(),
+        save = ctx.save_path.display(),
         companion = config.companion_path.display(),
-        series = series,
-        human_abbr = human_seat.abbreviation(),
+        series = ctx.series,
+        human_abbr = ctx.human_seat.abbreviation(),
         opp_abbr = binding.club.abbreviation(),
         manager_name = binding.name,
-        choice_codex = folders.choice_codex().display(),
-        choice_client = folders.choice_client().display(),
+        choice_codex = ctx.folders.choice_codex().display(),
+        choice_client = ctx.folders.choice_client().display(),
         choice_sock = config.choice_socket.display(),
         opp_flag = opp_flag,
-        talk_codex = folders.talk_codex().display(),
-        talk_client = folders.talk_client().display(),
+        talk_codex = ctx.folders.talk_codex().display(),
+        talk_client = ctx.folders.talk_client().display(),
         talk_sock = config.talk_socket.display(),
-        table_talk = table_talk_bin.display(),
+        table_talk = ctx.table_talk_bin.display(),
         human_sock = config.human_talk_socket.display(),
         reopen = reopen,
     )
@@ -337,6 +367,7 @@ fn run() -> Result<(), String> {
             .ok_or("Set HOME or supply --assets and --save.")
     };
     let staged = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("local/issue-43/assets");
+    let custom_assets = opts.assets.clone();
     let assets = match opts.assets {
         Some(path) => path,
         None if matches!(opts.launch, Launch::GameOne) && staged.is_dir() => staged,
@@ -420,36 +451,39 @@ fn run() -> Result<(), String> {
                 .manager_name
                 .clone()
                 .unwrap_or_else(|| DEFAULT_MANAGER_NAME.to_owned()),
-            provider,
+            provider: provider.as_str().to_owned(),
         };
         let config = tabletop::ManagerConfig {
             choice_socket: socket_dir.join("choice.sock"),
             talk_socket: socket_dir.join("talk.sock"),
             human_talk_socket: socket_dir.join("human-talk.sock"),
             companion_path: companion_path(&save),
-            binding: binding.clone(),
+            binding,
         };
         let table_talk_bin =
             sibling_binary(TABLE_TALK_CLIENT).unwrap_or_else(|_| PathBuf::from(TABLE_TALK_CLIENT));
-        let banner = format_startup_banner(
-            &save,
-            &series,
-            active_seat,
-            &binding,
-            &config,
-            &folders,
-            &table_talk_bin,
-            opts.socket_dir.as_deref(),
-            opts.manager_name.as_deref(),
-            opts.manager_dir.as_deref(),
-        );
-        Some(tabletop::ManagerLaunch { config, banner })
+        let banner_ctx = BannerContext {
+            save_path: save,
+            series,
+            human_seat: active_seat,
+            folders,
+            table_talk_bin,
+            custom_assets,
+            custom_socket_dir: opts.socket_dir,
+            custom_manager_dir: opts.manager_dir,
+        };
+        Some(tabletop::ManagerLaunch {
+            config,
+            format_banner: Box::new(move |effective_config| {
+                format_startup_banner(&banner_ctx, effective_config)
+            }),
+        })
     } else {
         None
     };
 
     if let Some(seat) = opts.agent {
-        tabletop::serve(game, seat, art, manager_launch)
+        tabletop::serve(game, seat, art)
     } else {
         tabletop::run(game, active_seat, art, manager_launch)
     }
@@ -496,7 +530,7 @@ mod tests {
             "--install-manager-folders",
         ])
         .unwrap();
-        assert_eq!(codex.opponent.as_deref(), Some("codex"));
+        assert_eq!(codex.opponent, Some(OpponentProvider::Codex));
         assert_eq!(codex.manager_name.as_deref(), Some("Casey Stengel"));
         assert_eq!(codex.socket_dir.as_deref(), Some(Path::new("/tmp/socks")));
         assert_eq!(codex.manager_dir.as_deref(), Some(Path::new("/tmp/mgr")));
@@ -515,6 +549,14 @@ mod tests {
         assert!(parse(&["--manager-name", "Casey"]).is_err());
         assert!(parse(&["--socket-dir", "/tmp/socks"]).is_err());
 
+        // --agent-seat cannot be combined with --opponent.
+        let agent_and_opp = parse(&["--agent-seat", "sf", "--opponent", "codex"]).unwrap_err();
+        assert!(agent_and_opp.contains("--agent-seat"));
+
+        // --manager-dir requires --opponent codex or --install-manager-folders.
+        let bare_manager_dir = parse(&["--manager-dir", "/tmp/mgr"]).unwrap_err();
+        assert!(bare_manager_dir.contains("--manager-dir"));
+
         // --opponent only applies to Game One.
         assert!(parse(&["--review-buy-round", "--opponent", "codex"]).is_err());
         assert!(parse(&["--opponent", "codex", "--manager-name", "   "]).is_err());
@@ -524,30 +566,28 @@ mod tests {
     fn startup_banner_names_both_guided_joins_terminal_talk_and_reopen_command() {
         let folders = ManagerFolders::at("/tmp/mgr-test");
         let save = PathBuf::from("/tmp/series-1.json");
-        let binding = ManagerBinding {
-            club: Seat::NewYork,
-            name: "Casey Stengel".into(),
-            provider: "codex".into(),
-        };
         let config = tabletop::ManagerConfig {
             choice_socket: PathBuf::from("/tmp/socks/choice.sock"),
             talk_socket: PathBuf::from("/tmp/socks/talk.sock"),
             human_talk_socket: PathBuf::from("/tmp/socks/human-talk.sock"),
             companion_path: companion_path(&save),
-            binding: binding.clone(),
+            binding: ManagerBinding {
+                club: Seat::NewYork,
+                name: "Casey Stengel".into(),
+                provider: "codex".into(),
+            },
         };
-        let banner = format_startup_banner(
-            &save,
-            "0123456789abcdef0123456789abcdef",
-            Seat::SanFrancisco,
-            &binding,
-            &config,
-            &folders,
-            Path::new("/tmp/bin/baseball-table-talk"),
-            Some(Path::new("/tmp/socks")),
-            None,
-            Some(Path::new("/tmp/mgr-test")),
-        );
+        let ctx = BannerContext {
+            save_path: save,
+            series: "0123456789abcdef0123456789abcdef".into(),
+            human_seat: Seat::SanFrancisco,
+            folders,
+            table_talk_bin: PathBuf::from("/tmp/bin/baseball-table-talk"),
+            custom_assets: Some(PathBuf::from("/tmp/custom-assets")),
+            custom_socket_dir: Some(PathBuf::from("/tmp/socks")),
+            custom_manager_dir: Some(PathBuf::from("/tmp/mgr-test")),
+        };
+        let banner = format_startup_banner(&ctx, &config);
         assert!(banner.contains("/tmp/mgr-test/choice/codex"));
         assert!(banner.contains("/tmp/mgr-test/choice/bin/baseball-manager-choice --socket /tmp/socks/choice.sock join ny"));
         assert!(banner.contains("/tmp/mgr-test/talk/codex"));
@@ -559,6 +599,71 @@ mod tests {
                 "/tmp/bin/baseball-table-talk --socket /tmp/socks/human-talk.sock status"
             )
         );
-        assert!(banner.contains("--save /tmp/series-1.json --seat sf --opponent codex --socket-dir /tmp/socks --manager-dir /tmp/mgr-test"));
+        assert!(banner.contains(
+            "--assets /tmp/custom-assets --save /tmp/series-1.json --seat sf --opponent codex --socket-dir /tmp/socks --manager-dir /tmp/mgr-test"
+        ));
+    }
+
+    #[test]
+    fn startup_banner_uses_restored_binding_after_companion_store_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("reopen-series.json");
+        let game = Game::open_game_one(&save, Some(61)).unwrap();
+        let series = game.observe(Seat::SanFrancisco).series;
+        let comp = companion_path(&save);
+
+        // First session binds a custom manager name into <save>.manager.json.
+        let initial_binding = ManagerBinding {
+            club: Seat::NewYork,
+            name: "Billy Martin".into(),
+            provider: "codex".into(),
+        };
+        let _store = baseball_highlights_unfolded::manager::CompanionStore::open(
+            &comp,
+            &series,
+            initial_binding,
+        )
+        .unwrap();
+
+        // Reopen without --manager-name (launch config defaults to Casey Stengel).
+        let config = tabletop::ManagerConfig {
+            choice_socket: dir.path().join("choice.sock"),
+            talk_socket: dir.path().join("talk.sock"),
+            human_talk_socket: dir.path().join("human-talk.sock"),
+            companion_path: comp,
+            binding: ManagerBinding {
+                club: Seat::NewYork,
+                name: DEFAULT_MANAGER_NAME.into(),
+                provider: "codex".into(),
+            },
+        };
+        let ctx = BannerContext {
+            save_path: save,
+            series,
+            human_seat: Seat::SanFrancisco,
+            folders: ManagerFolders::at(dir.path().join("mgr")),
+            table_talk_bin: PathBuf::from("/tmp/bin/baseball-table-talk"),
+            custom_assets: None,
+            custom_socket_dir: None,
+            custom_manager_dir: None,
+        };
+        let launch = tabletop::ManagerLaunch {
+            config,
+            format_banner: Box::new(move |effective| format_startup_banner(&ctx, effective)),
+        };
+        let banner =
+            tabletop::open_manager_banner_for_test(&game, Seat::SanFrancisco, launch).unwrap();
+        assert!(
+            banner.contains("NY (Billy Martin, provider: codex)"),
+            "expected restored Billy Martin in banner, got:\n{banner}"
+        );
+        assert!(
+            banner.contains("--manager-name \"Billy Martin\""),
+            "expected restored --manager-name in reopen command, got:\n{banner}"
+        );
+        assert!(
+            !banner.contains(DEFAULT_MANAGER_NAME),
+            "banner must not fall back to default name after restoring Billy Martin:\n{banner}"
+        );
     }
 }

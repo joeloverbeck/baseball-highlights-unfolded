@@ -7,9 +7,10 @@
 
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs,
-    io::Write,
-    path::{Path, PathBuf},
+    io::{self, Write},
+    path::{Component, Path, PathBuf},
 };
 use unfolded_agent_players::folder::{self, CODEX_WAIT, Folders};
 
@@ -18,6 +19,14 @@ pub const CHOICE_CLIENT: &str = "baseball-manager-choice";
 
 /// Installed public-talk-role client binary name.
 pub const TALK_CLIENT: &str = "baseball-manager-talk";
+
+const NOTES: &str = "notes";
+const CLAUDE_FILES: &[&str] = &["CLAUDE.md", ".claude/settings.json"];
+const CODEX_FILES: &[&str] = &[
+    "AGENTS.md",
+    ".codex/config.toml",
+    ".codex/rules/player.rules",
+];
 
 /// Paths for both isolated opposing-manager roles under one root directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,49 +111,134 @@ impl ManagerFolders {
 
     /// Install both client binaries and write both isolated role folders.
     ///
-    /// Foreign files outside `notes/` in either folder are refused before writing.
+    /// Both roles' paths, built binaries, deny rules, and foreign-file checks are
+    /// validated BEFORE either role is written or either binary is installed.
     pub fn install(&self, built_choice: &Path, built_talk: &Path) -> Result<(), String> {
         let mut common_deny = Vec::new();
         for dir in default_save_dirs() {
-            if let Ok(rule) = unreadable(&dir) {
-                common_deny.push(rule);
-            }
+            common_deny.push(unreadable(&dir)?);
         }
-        if let Ok(rule) = unreadable(&checkout()) {
-            common_deny.push(rule);
-        }
+        common_deny.push(unreadable(&checkout())?);
 
         let mut choice_deny = common_deny.clone();
         choice_deny.push(unreadable(&self.talk_dir())?);
         let mut talk_deny = common_deny;
         talk_deny.push(unreadable(&self.choice_dir())?);
 
+        let choice_claude = self.choice_claude_code();
+        let choice_codex = self.choice_codex();
+        let choice_client = self.choice_client();
+        let talk_claude = self.talk_claude_code();
+        let talk_codex = self.talk_codex();
+        let talk_client = self.talk_client();
+
+        // Preflight BOTH roles completely before writing either role.
+        preflight_role(
+            "choice",
+            &choice_claude,
+            &choice_codex,
+            &choice_client,
+            built_choice,
+        )?;
+        preflight_role("talk", &talk_claude, &talk_codex, &talk_client, built_talk)?;
+
         Folders {
-            claude_code: &self.choice_claude_code(),
-            codex: &self.choice_codex(),
-            client: &self.choice_client(),
+            claude_code: &choice_claude,
+            codex: &choice_codex,
+            client: &choice_client,
             instructions: &self.choice_instructions(),
         }
         .write()
         .map_err(|error| format!("Could not write choice manager folders: {error}"))?;
-        deny_reading(&self.choice_claude_code(), &choice_deny)?;
-        folder::install(built_choice, &self.choice_client())
+        deny_reading(&choice_claude, &choice_deny)?;
+        folder::install(built_choice, &choice_client)
             .map_err(|error| format!("Could not install {CHOICE_CLIENT}: {error}"))?;
 
         Folders {
-            claude_code: &self.talk_claude_code(),
-            codex: &self.talk_codex(),
-            client: &self.talk_client(),
+            claude_code: &talk_claude,
+            codex: &talk_codex,
+            client: &talk_client,
             instructions: &self.talk_instructions(),
         }
         .write()
         .map_err(|error| format!("Could not write talk manager folders: {error}"))?;
-        deny_reading(&self.talk_claude_code(), &talk_deny)?;
-        folder::install(built_talk, &self.talk_client())
+        deny_reading(&talk_claude, &talk_deny)?;
+        folder::install(built_talk, &talk_client)
             .map_err(|error| format!("Could not install {TALK_CLIENT}: {error}"))?;
 
         Ok(())
     }
+}
+
+fn preflight_role(
+    role: &str,
+    claude_code: &Path,
+    codex: &Path,
+    client: &Path,
+    built: &Path,
+) -> Result<(), String> {
+    check_plain_path(client)?;
+    check_plain_path(claude_code)?;
+    check_plain_path(codex)?;
+    if !built.is_file() {
+        return Err(format!(
+            "Built {role} client binary {} does not exist or is not a file.",
+            built.display()
+        ));
+    }
+    check_owned_folder(claude_code, CLAUDE_FILES)
+        .map_err(|error| format!("Could not write {role} manager folders: {error}"))?;
+    check_owned_folder(codex, CODEX_FILES)
+        .map_err(|error| format!("Could not write {role} manager folders: {error}"))?;
+    Ok(())
+}
+
+fn check_owned_folder(folder: &Path, expected: &[&str]) -> Result<(), String> {
+    match fs::symlink_metadata(folder) {
+        Ok(found) if found.is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "{} is not part of a player's folder and could change what a session may do: look at it, then remove it",
+                folder.display()
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: {error}", folder.display())),
+    }
+    let mut left = vec![PathBuf::new()];
+    while let Some(within) = left.pop() {
+        let directory = folder.join(&within);
+        for entry in
+            fs::read_dir(&directory).map_err(|error| format!("{}: {error}", directory.display()))?
+        {
+            let entry = entry.map_err(|error| format!("{}: {error}", directory.display()))?;
+            let path = within.join(entry.file_name());
+            let kind = entry
+                .file_type()
+                .map_err(|error| format!("{}: {error}", entry.path().display()))?;
+            if kind.is_dir() {
+                left.push(path);
+                continue;
+            }
+            let ours = kind.is_file()
+                && (within == Path::new(NOTES) && is_note(&entry.file_name())
+                    || expected.iter().any(|name| Path::new(name) == path));
+            if !ours {
+                return Err(format!(
+                    "{} is not part of a player's folder and could change what a session may do: look at it, then remove it",
+                    entry.path().display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_note(name: &OsStr) -> bool {
+    let lower = name.to_string_lossy().to_lowercase();
+    ![".", "claude", "agents"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
 }
 
 fn deny_reading(claude_code: &Path, rules: &[String]) -> Result<(), String> {
@@ -171,17 +265,28 @@ fn deny_reading(claude_code: &Path, rules: &[String]) -> Result<(), String> {
         .map_err(|error| format!("Could not write {}: {error}", path.display()))
 }
 
-fn unreadable(directory: &Path) -> Result<String, String> {
+fn check_plain_path(directory: &Path) -> Result<&str, String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
     match directory.to_str() {
-        Some(path) if directory.is_absolute() && path.chars().all(plain) => {
-            Ok(format!("Read(/{path}/**)"))
+        Some(path)
+            if directory.is_absolute()
+                && !directory
+                    .components()
+                    .any(|part| part == Component::ParentDir)
+                && path.chars().all(plain) =>
+        {
+            Ok(path)
         }
         _ => Err(format!(
-            "{} must be an absolute path of ASCII letters, digits, \"/\", \".\", \"_\" and \"-\" only",
+            "{} must be an absolute path of ASCII letters, digits, \"/\", \".\", \"_\" and \"-\" only, without \"..\"",
             directory.display()
         )),
     }
+}
+
+fn unreadable(directory: &Path) -> Result<String, String> {
+    let path = check_plain_path(directory)?;
+    Ok(format!("Read(/{path}/**)"))
 }
 
 fn default_save_dirs() -> Vec<PathBuf> {
@@ -203,11 +308,47 @@ fn default_save_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// The checkout this was built from or, for a worktree inside one, the checkout that holds
+/// it: saves and captures of either lie there.
 fn checkout() -> PathBuf {
     let built = Path::new(env!("CARGO_MANIFEST_DIR"));
     built
         .ancestors()
-        .find(|directory| directory.join(".git").exists())
+        .find(|directory| directory.join(".git").is_dir())
         .unwrap_or(built)
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_accepts_plain_absolute_paths_and_refuses_unsafe_ones() {
+        assert_eq!(
+            unreadable(Path::new("/home/a-b/src/baseball_1.0")).unwrap(),
+            "Read(//home/a-b/src/baseball_1.0/**)"
+        );
+        for bad in [
+            "relative/path",
+            "/home/a b",
+            "/home/*",
+            "/home/[a]",
+            "/home/a)",
+            "/home/../etc",
+            "/home/ñ",
+        ] {
+            assert!(unreadable(Path::new(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn checkout_resolves_to_existing_directory() {
+        let dir = checkout();
+        assert!(
+            dir.is_dir(),
+            "checkout {} must be a directory",
+            dir.display()
+        );
+    }
 }
