@@ -4,10 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
+    fmt,
+    io::ErrorKind,
     path::{self, Path, PathBuf},
     time::{Duration, Instant},
 };
-use unfolded_record_replacement::{previous_path, save};
+use unfolded_record_replacement::{lock_path, previous_path, save};
 
 /// Maximum length of a single public Press Box message, in characters.
 pub const LONGEST_MESSAGE: usize = 600;
@@ -40,7 +42,42 @@ pub struct ChatMessage {
     pub baseball_revision: u64,
     #[serde(default)]
     pub delivered_while_muted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remark_id: Option<String>,
 }
+
+/// Failure reason when retrying or dismissing a pending exchange.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExchangeActionError {
+    AlreadyAnswered(u64),
+    Dismissed(u64),
+    NotPending(u64),
+    PersistenceFailed(String),
+}
+
+impl ExchangeActionError {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::AlreadyAnswered(_) => "duplicate_exchange",
+            Self::Dismissed(_) => "dismissed_exchange",
+            Self::NotPending(_) => "unknown_exchange",
+            Self::PersistenceFailed(_) => "persistence_failed",
+        }
+    }
+}
+
+impl fmt::Display for ExchangeActionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyAnswered(id) => write!(f, "Exchange {id} already received a reply."),
+            Self::Dismissed(id) => write!(f, "Exchange {id} was dismissed."),
+            Self::NotPending(id) => write!(f, "Exchange {id} is not pending."),
+            Self::PersistenceFailed(error) => f.write_str(error),
+        }
+    }
+}
+
+impl std::error::Error for ExchangeActionError {}
 
 /// Delivery status of an unanswered human prompt.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -145,6 +182,11 @@ impl save::Format for CompanionFormat {
             if msg.exchange_id == 0 || msg.exchange_id >= payload.next_exchange_id {
                 return Err("Transcript exchange ID is out of range.".into());
             }
+            if let Some(key) = &msg.remark_id
+                && key.trim().is_empty()
+            {
+                return Err("Transcript remark IDs must be non-empty.".into());
+            }
             last_msg = msg.message_id;
         }
         let answered: BTreeSet<u64> = payload.answered_exchanges.iter().copied().collect();
@@ -241,64 +283,42 @@ impl CompanionStore {
         })
     }
 
-    /// Recover the companion conversation record into an unused destination path, leaving
-    /// `original_companion` and `original_companion.previous` untouched.
+    /// Preflight companion recovery before creating a recovered baseball save.
     ///
-    /// Uses `unfolded_record_replacement::save::recover` when `original_companion.previous`
-    /// exists; if the companion was not rotated on a pure baseball move, falls back to copying
-    /// and projecting `original_companion` cleanly trimmed to `baseball_revision <= max_baseball_revision`
-    /// into the unused destination with an independent write baseline.
+    /// Verifies `dest_companion` and `dest_companion.previous` are unused and distinct
+    /// from `original_companion`, and—when either `original_companion` or
+    /// `original_companion.previous` exists—verifies at least one valid companion record
+    /// can be loaded without modifying any original file.
+    pub fn preflight_recover(
+        original_companion: &Path,
+        dest_companion: &Path,
+    ) -> Result<(), String> {
+        ensure_unused_companion_destination(original_companion, dest_companion)?;
+        let orig_exists = std::fs::symlink_metadata(original_companion).is_ok();
+        let prev_exists = std::fs::symlink_metadata(previous_path(original_companion)).is_ok();
+        if orig_exists || prev_exists {
+            let _ = load_recoverable_companion(original_companion, None)?;
+        }
+        Ok(())
+    }
+
+    /// Recover the companion conversation record into an unused destination path, leaving
+    /// `original_companion` and `original_companion.previous` byte-for-byte untouched.
+    ///
+    /// Loads `original_companion` first so all entries committed at
+    /// `baseball_revision <= max_baseball_revision` survive pure-baseball rollbacks;
+    /// falls back to `original_companion.previous` only when `original_companion` is
+    /// missing or fails validation. Trims to `baseball_revision <= max_baseball_revision`
+    /// before writing once with `save::Write::Create` so no spurious
+    /// `dest_companion.previous` is created.
     pub fn recover(
         original_companion: &Path,
         dest_companion: &Path,
         expected_series: &str,
         max_baseball_revision: u64,
     ) -> Result<Self, String> {
-        let previous = previous_path(original_companion);
-        if std::fs::symlink_metadata(&previous).is_ok() {
-            struct RecoverError(String);
-            impl From<save::Error> for RecoverError {
-                fn from(error: save::Error) -> Self {
-                    Self(error.to_string())
-                }
-            }
-            let (record, baseline) = save::recover(
-                &CompanionFormat,
-                original_companion,
-                dest_companion,
-                |record| {
-                    if record.series != expected_series {
-                        return Err(RecoverError(
-                            "Manager conversation record belongs to a different series.".into(),
-                        ));
-                    }
-                    Ok(())
-                },
-            )
-            .map_err(|error| {
-                format!("Could not recover manager conversation record. {}", error.0)
-            })?;
-            let trimmed = trim_record_to_revision(&record, max_baseball_revision);
-            let mut store = Self {
-                path: dest_companion.to_path_buf(),
-                baseline,
-                record,
-            };
-            if trimmed != store.record {
-                store.persist(trimmed)?;
-            }
-            return Ok(store);
-        }
-
-        ensure_distinct_companion_paths(original_companion, dest_companion)?;
-        let Some((record, _orig_baseline)) = save::load(&CompanionFormat, original_companion)
-            .map_err(|error| format!("Could not load manager conversation record. {error}"))?
-        else {
-            return Err("No manager conversation record exists to recover.".into());
-        };
-        if record.series != expected_series {
-            return Err("Manager conversation record belongs to a different series.".into());
-        }
+        ensure_unused_companion_destination(original_companion, dest_companion)?;
+        let record = load_recoverable_companion(original_companion, Some(expected_series))?;
         let trimmed = trim_record_to_revision(&record, max_baseball_revision);
         let mut baseline = save::Baseline::default();
         save::write(
@@ -613,13 +633,13 @@ impl<R> TalkHost<R> {
         public: &PublicSnapshot,
         exchange_id: u64,
         now: Instant,
-    ) -> Result<Vec<Answer<R>>, String> {
+    ) -> Result<Vec<Answer<R>>, ExchangeActionError> {
         let record = self.store.record();
         if record.answered_exchanges.contains(&exchange_id) {
-            return Err(format!("Exchange {exchange_id} already received a reply."));
+            return Err(ExchangeActionError::AlreadyAnswered(exchange_id));
         }
         if record.dismissed_exchanges.contains(&exchange_id) {
-            return Err(format!("Exchange {exchange_id} was dismissed."));
+            return Err(ExchangeActionError::Dismissed(exchange_id));
         }
         let mut next = record.clone();
         let Some(ex) = next
@@ -627,11 +647,13 @@ impl<R> TalkHost<R> {
             .iter_mut()
             .find(|ex| ex.exchange_id == exchange_id)
         else {
-            return Err(format!("Exchange {exchange_id} is not pending."));
+            return Err(ExchangeActionError::NotPending(exchange_id));
         };
         ex.delivery_state = DeliveryState::Pending;
         ex.uncertain_reason = None;
-        self.store.persist(next)?;
+        self.store
+            .persist(next)
+            .map_err(ExchangeActionError::PersistenceFailed)?;
         if let Some(active) = self.active.as_mut() {
             active.read_exchanges.remove(&exchange_id);
             active.told_exchanges.remove(&exchange_id);
@@ -645,25 +667,27 @@ impl<R> TalkHost<R> {
         &mut self,
         _public: &PublicSnapshot,
         exchange_id: u64,
-    ) -> Result<Vec<Answer<R>>, String> {
+    ) -> Result<Vec<Answer<R>>, ExchangeActionError> {
         let record = self.store.record();
         if record.answered_exchanges.contains(&exchange_id) {
-            return Err(format!("Exchange {exchange_id} already received a reply."));
+            return Err(ExchangeActionError::AlreadyAnswered(exchange_id));
         }
         if record.dismissed_exchanges.contains(&exchange_id) {
-            return Err(format!("Exchange {exchange_id} was already dismissed."));
+            return Err(ExchangeActionError::Dismissed(exchange_id));
         }
         let Some(pos) = record
             .pending_exchanges
             .iter()
             .position(|ex| ex.exchange_id == exchange_id)
         else {
-            return Err(format!("Exchange {exchange_id} is not pending."));
+            return Err(ExchangeActionError::NotPending(exchange_id));
         };
         let mut next = record.clone();
         next.pending_exchanges.remove(pos);
         next.dismissed_exchanges.push(exchange_id);
-        self.store.persist(next)?;
+        self.store
+            .persist(next)
+            .map_err(ExchangeActionError::PersistenceFailed)?;
         if let Some(active) = self.active.as_mut() {
             active.read_exchanges.remove(&exchange_id);
             active.told_exchanges.remove(&exchange_id);
@@ -712,6 +736,7 @@ impl<R> TalkHost<R> {
             text: cleaned.clone(),
             baseball_revision: public.public.revision,
             delivered_while_muted: false,
+            remark_id: None,
         });
         next.pending_exchanges.push(PendingExchange {
             exchange_id,
@@ -936,26 +961,7 @@ impl<R> TalkHost<R> {
                         answers.extend(woken);
                         answers
                     }
-                    Err(error) => {
-                        let reason = if self
-                            .store
-                            .record()
-                            .answered_exchanges
-                            .contains(&exchange_id)
-                        {
-                            "duplicate_exchange"
-                        } else if self
-                            .store
-                            .record()
-                            .dismissed_exchanges
-                            .contains(&exchange_id)
-                        {
-                            "dismissed_exchange"
-                        } else {
-                            "unknown_exchange"
-                        };
-                        vec![(reply, refused(reason, error))]
-                    }
+                    Err(error) => vec![(reply, refused(error.reason(), error.to_string()))],
                 }
             }
             HumanTalkRequest::Dismiss { exchange_id } => {
@@ -972,26 +978,7 @@ impl<R> TalkHost<R> {
                         answers.extend(woken);
                         answers
                     }
-                    Err(error) => {
-                        let reason = if self
-                            .store
-                            .record()
-                            .answered_exchanges
-                            .contains(&exchange_id)
-                        {
-                            "duplicate_exchange"
-                        } else if self
-                            .store
-                            .record()
-                            .dismissed_exchanges
-                            .contains(&exchange_id)
-                        {
-                            "dismissed_exchange"
-                        } else {
-                            "unknown_exchange"
-                        };
-                        vec![(reply, refused(reason, error))]
-                    }
+                    Err(error) => vec![(reply, refused(error.reason(), error.to_string()))],
                 }
             }
             HumanTalkRequest::Mute {} => match self.set_muted(public, true, now) {
@@ -1384,6 +1371,7 @@ impl<R> TalkHost<R> {
             text: cleaned,
             baseball_revision: public.public.revision,
             delivered_while_muted,
+            remark_id: None,
         };
         next.transcript.push(manager_message);
         if let Err(error) = self.store.persist(next) {
@@ -1498,6 +1486,7 @@ impl<R> TalkHost<R> {
             text: cleaned,
             baseball_revision: public.public.revision,
             delivered_while_muted,
+            remark_id: remark_key.clone(),
         });
         if let Err(error) = self.store.persist(next) {
             return vec![(reply, refused("persistence_failed", error))];
@@ -1567,18 +1556,129 @@ impl<R> TalkHost<R> {
     }
 }
 
-fn ensure_distinct_companion_paths(original: &Path, destination: &Path) -> Result<(), String> {
-    let orig_abs = path::absolute(original)
-        .map_err(|error| format!("Invalid original companion path: {error}"))?;
-    let dest_abs = path::absolute(destination)
-        .map_err(|error| format!("Invalid recovery destination path: {error}"))?;
-    let orig_prev = previous_path(&orig_abs);
-    if dest_abs == orig_abs || dest_abs == orig_prev {
-        return Err(
-            "Recovery destination must be distinct from both source companion records.".into(),
-        );
+fn normalize_companion_path(path: &Path) -> Result<PathBuf, String> {
+    let abs = path::absolute(path).map_err(|error| format!("Invalid companion path: {error}"))?;
+    let Some(name) = abs.file_name() else {
+        return Err("Companion recovery requires a file path.".into());
+    };
+    let Some(parent) = abs.parent() else {
+        return Ok(abs);
+    };
+    match parent.canonicalize() {
+        Ok(resolved) => Ok(resolved.join(name)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(abs),
+        Err(error) => Err(format!(
+            "Could not resolve companion parent directory {}: {error}",
+            parent.display()
+        )),
+    }
+}
+
+fn ensure_unused_companion_destination(original: &Path, destination: &Path) -> Result<(), String> {
+    if destination.file_name().is_none() || lock_path(destination).parent() != destination.parent()
+    {
+        return Err("Companion recovery requires a destination file path.".into());
+    }
+    let orig_norm = normalize_companion_path(original)?;
+    let dest_norm = normalize_companion_path(destination)?;
+    let orig_prev = previous_path(&orig_norm);
+    let dest_prev = previous_path(&dest_norm);
+    let dest_lock = lock_path(&dest_norm);
+    for candidate in [&dest_norm, &dest_prev, &dest_lock] {
+        if *candidate == orig_norm || *candidate == orig_prev {
+            return Err(
+                "Recovery destination must be distinct from both source companion records.".into(),
+            );
+        }
+    }
+    match std::fs::symlink_metadata(destination) {
+        Ok(_) => {
+            return Err(
+                "Recovery destination already has a manager conversation record; choose an unused --save path."
+                    .into(),
+            );
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "Could not inspect recovery destination {}: {error}",
+                destination.display()
+            ));
+        }
+    }
+    let raw_dest_prev = previous_path(destination);
+    match std::fs::symlink_metadata(&raw_dest_prev) {
+        Ok(_) => {
+            return Err(
+                "Recovery destination already has a previous manager conversation backup; choose an unused --save path."
+                    .into(),
+            );
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "Could not inspect recovery destination backup {}: {error}",
+                raw_dest_prev.display()
+            ));
+        }
+    }
+    let raw_dest_lock = lock_path(destination);
+    match std::fs::symlink_metadata(&raw_dest_lock) {
+        Ok(meta) if meta.is_symlink() => {
+            return Err(
+                "The recovery companion lock path is a symbolic link; choose another --save path."
+                    .into(),
+            );
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "Could not inspect recovery companion lock {}: {error}",
+                raw_dest_lock.display()
+            ));
+        }
     }
     Ok(())
+}
+
+fn load_recoverable_companion(
+    original_companion: &Path,
+    expected_series: Option<&str>,
+) -> Result<ConversationRecord, String> {
+    let active_error = match save::load(&CompanionFormat, original_companion) {
+        Ok(Some((record, _))) => {
+            if let Some(expected) = expected_series
+                && record.series != expected
+            {
+                return Err("Manager conversation record belongs to a different series.".into());
+            }
+            return Ok(record);
+        }
+        Ok(None) => None,
+        Err(error) => Some(error),
+    };
+
+    let previous = previous_path(original_companion);
+    match save::load(&CompanionFormat, &previous) {
+        Ok(Some((record, _))) => {
+            if let Some(expected) = expected_series
+                && record.series != expected
+            {
+                return Err("Manager conversation record belongs to a different series.".into());
+            }
+            Ok(record)
+        }
+        Ok(None) => match active_error {
+            Some(error) => Err(format!(
+                "Could not load manager conversation record. {error}"
+            )),
+            None => Err("No manager conversation record exists to recover.".into()),
+        },
+        Err(error) => Err(format!(
+            "Could not recover manager conversation record from previous backup. {error}"
+        )),
+    }
 }
 
 fn trim_record_to_revision(
@@ -1655,6 +1755,19 @@ fn trim_record_to_revision(
         }
     }
 
+    let dropped_remark_ids: BTreeSet<&str> = record
+        .transcript
+        .iter()
+        .filter(|msg| msg.baseball_revision > max_baseball_revision)
+        .filter_map(|msg| msg.remark_id.as_deref())
+        .collect();
+    let seen_remarks: Vec<String> = record
+        .seen_remarks
+        .iter()
+        .filter(|key| !dropped_remark_ids.contains(key.as_str()))
+        .cloned()
+        .collect();
+
     ConversationRecord {
         series: record.series.clone(),
         manager: record.manager.clone(),
@@ -1665,7 +1778,7 @@ fn trim_record_to_revision(
         pending_exchanges,
         answered_exchanges,
         dismissed_exchanges,
-        seen_remarks: record.seen_remarks.clone(),
+        seen_remarks,
     }
 }
 

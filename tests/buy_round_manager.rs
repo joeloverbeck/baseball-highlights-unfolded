@@ -420,7 +420,7 @@ fn seed_53_earned_buy_round_to_game_two_with_same_opposing_manager() {
     );
     assert!(
         !sf_g2
-            .events
+            .current_game_events()
             .iter()
             .any(|event| matches!(event, Event::OpeningLineupRecycled { .. })),
         "Seed 53 Game 2 must deal from actual ordered Lineups without shuffling"
@@ -697,6 +697,10 @@ fn interrupt_after_signing_reopen_uncertain_delivery_retry_dismiss_and_previous_
     );
     assert_eq!(recovered_talk.record().transcript.len(), 2);
     assert!(recovered_talk.record().answered_exchanges.contains(&ex_pre));
+    assert!(
+        !previous_path(&fresh_comp).exists(),
+        "fresh companion recovery must not create a spurious .previous backup"
+    );
 
     // Re-playing the signing on the recovered path has exact single charge/refill semantics
     // and refuses duplicate reply on the earlier answered exchange!
@@ -916,4 +920,223 @@ fn seed_61_short_lineup_dugout_recycle_at_game_two_start_with_same_opposing_mana
         talk_host.record().transcript[1].text,
         "Fresh arms coming out of the Dugout."
     );
+}
+
+#[test]
+fn companion_recovery_preserves_committed_reply_trims_rolled_back_remark_and_falls_back_on_corrupt_active()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("pure-baseball-recovery.json");
+    let orig_comp = companion_path(&original);
+    let orig_comp_prev = previous_path(&orig_comp);
+
+    let mut game = seed_53_buy_order(&original);
+    game.submit(
+        game.observe(SF)
+            .submission(Action::ChooseOrder { first: NY }),
+    )
+    .unwrap();
+    let rev_n = game.revision();
+    let series = game.observe(SF).series;
+    let binding = ManagerBinding {
+        club: NY,
+        name: "Casey Stengel".into(),
+        provider: "codex".into(),
+    };
+
+    // Case (a): Reply committed at rev N -> pure baseball move at rev N+1 -> recover to rev N.
+    // Note that committing the reply rotates orig_comp.previous (which still had ex1 pending!),
+    // while active orig_comp has ex1 answered at rev N.
+    let store = CompanionStore::open(&orig_comp, &series, binding.clone()).unwrap();
+    let mut talk: TalkHost<usize> = TalkHost::new(store);
+    let pub_n = PublicSnapshot::from_game(&game);
+    let session = send_talk(&mut talk, &pub_n, json!({ "op": "join" }))["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (ex1, _) = talk
+        .human_say(&pub_n, "Ready for slot 5?", Instant::now())
+        .unwrap();
+    let rep1 = send_talk(
+        &mut talk,
+        &pub_n,
+        json!({
+            "op": "reply",
+            "session": &session,
+            "exchange_id": ex1,
+            "text": "Locked in on slot 5."
+        }),
+    );
+    assert_eq!(rep1["status"], "replied");
+    assert!(
+        orig_comp_prev.exists(),
+        "committing the reply must have rotated orig_comp.previous"
+    );
+
+    // Pure-baseball move advances game to rev N+1 without touching the companion store.
+    let slot5_card = game.observe(NY).offers[4].player.card;
+    game.submit(game.observe(NY).submission(Action::Sign {
+        slot: 5,
+        card: slot5_card,
+    }))
+    .unwrap();
+    assert_eq!(game.revision(), rev_n + 1);
+    let orig_comp_bytes = fs::read(&orig_comp).unwrap();
+    let orig_comp_prev_bytes = fs::read(&orig_comp_prev).unwrap();
+
+    // Recover to rev N -> must preserve committed reply at rev N, NOT reopen ex1 as pending/uncertain,
+    // refuse duplicate reply on ex1, and create NO spurious dest.manager.json.previous!
+    let dest_a = dir.path().join("recovered-a.json");
+    let dest_a_comp = companion_path(&dest_a);
+    let rec_game_a = Game::recover_game_one(&original, &dest_a).unwrap();
+    assert_eq!(rec_game_a.revision(), rev_n);
+    let rec_store_a =
+        CompanionStore::recover(&orig_comp, &dest_a_comp, &series, rec_game_a.revision()).unwrap();
+    assert!(
+        !previous_path(&dest_a_comp).exists(),
+        "fresh companion recovery must not create a spurious .previous sidecar"
+    );
+    assert_eq!(fs::read(&orig_comp).unwrap(), orig_comp_bytes);
+    assert_eq!(fs::read(&orig_comp_prev).unwrap(), orig_comp_prev_bytes);
+
+    let mut rec_talk_a: TalkHost<usize> = TalkHost::new(rec_store_a);
+    assert_eq!(rec_talk_a.record().transcript.len(), 2);
+    assert!(rec_talk_a.record().pending_exchanges.is_empty());
+    assert!(rec_talk_a.record().answered_exchanges.contains(&ex1));
+    assert!(rec_talk_a.uncertain_exchanges().is_empty());
+    let pub_rec_a = PublicSnapshot::from_game(&rec_game_a);
+    let rec_sess_a = send_talk(&mut rec_talk_a, &pub_rec_a, json!({ "op": "join" }))["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let dup_a = send_talk(
+        &mut rec_talk_a,
+        &pub_rec_a,
+        json!({
+            "op": "reply",
+            "session": &rec_sess_a,
+            "exchange_id": ex1,
+            "text": "Duplicate reply must stay refused after pure-baseball recovery."
+        }),
+    );
+    assert_eq!(dup_a["status"], "refused");
+    assert_eq!(dup_a["reason"], "duplicate_exchange");
+
+    // Case (b): Remark delivered at rev N stays seen, while rolled-back remark at rev N+1 has
+    // its remark_id trimmed so it can be re-issued cleanly on the recovered branch.
+    let remark_n = send_talk(
+        &mut talk,
+        &pub_n,
+        json!({
+            "op": "remark",
+            "session": &session,
+            "remark_id": "keep-at-rev-n",
+            "text": "Good inning before the buy."
+        }),
+    );
+    assert_eq!(remark_n["status"], "remarked");
+    let pub_n_plus_1 = PublicSnapshot::from_game(&game);
+    let remark_n_plus_1 = send_talk(
+        &mut talk,
+        &pub_n_plus_1,
+        json!({
+            "op": "remark",
+            "session": &session,
+            "remark_id": "drop-at-rev-n-plus-1",
+            "text": "Celebrated a rolled-back signing."
+        }),
+    );
+    assert_eq!(remark_n_plus_1["status"], "remarked");
+    assert!(
+        talk.record()
+            .seen_remarks
+            .iter()
+            .any(|id| id == "drop-at-rev-n-plus-1")
+    );
+    drop(talk);
+
+    let dest_b = dir.path().join("recovered-b.json");
+    let dest_b_comp = companion_path(&dest_b);
+    let rec_game_b = Game::recover_game_one(&original, &dest_b).unwrap();
+    assert_eq!(rec_game_b.revision(), rev_n);
+    let rec_store_b =
+        CompanionStore::recover(&orig_comp, &dest_b_comp, &series, rec_game_b.revision()).unwrap();
+    assert!(!previous_path(&dest_b_comp).exists());
+    assert!(
+        rec_store_b
+            .record()
+            .seen_remarks
+            .iter()
+            .any(|id| id == "keep-at-rev-n")
+    );
+    assert!(
+        !rec_store_b
+            .record()
+            .seen_remarks
+            .iter()
+            .any(|id| id == "drop-at-rev-n-plus-1"),
+        "rolled-back remark_id at rev N+1 must be trimmed when recovering to rev N"
+    );
+
+    let mut rec_talk_b: TalkHost<usize> = TalkHost::new(rec_store_b);
+    let pub_rec_b = PublicSnapshot::from_game(&rec_game_b);
+    let rec_sess_b = send_talk(&mut rec_talk_b, &pub_rec_b, json!({ "op": "join" }))["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let dup_kept = send_talk(
+        &mut rec_talk_b,
+        &pub_rec_b,
+        json!({
+            "op": "remark",
+            "session": &rec_sess_b,
+            "remark_id": "keep-at-rev-n",
+            "text": "Should remain deduplicated."
+        }),
+    );
+    assert_eq!(dup_kept["status"], "refused");
+    assert_eq!(dup_kept["reason"], "duplicate_remark");
+    let reissued = send_talk(
+        &mut rec_talk_b,
+        &pub_rec_b,
+        json!({
+            "op": "remark",
+            "session": &rec_sess_b,
+            "remark_id": "drop-at-rev-n-plus-1",
+            "text": "Re-issued cleanly on the recovered branch."
+        }),
+    );
+    assert_eq!(reissued["status"], "remarked");
+    assert_eq!(reissued["remark_id"], "drop-at-rev-n-plus-1");
+
+    // Case (c): Corrupt active .manager.json with valid .manager.json.previous falls back cleanly
+    // to .previous without touching either original file and without creating dest.previous!
+    let valid_prev_bytes = fs::read(&orig_comp_prev).unwrap();
+    fs::write(&orig_comp, b"{corrupt active companion").unwrap();
+    let corrupt_active_bytes = fs::read(&orig_comp).unwrap();
+
+    let dest_c = dir.path().join("recovered-c.json");
+    let dest_c_comp = companion_path(&dest_c);
+    let rec_game_c = Game::recover_game_one(&original, &dest_c).unwrap();
+    let rec_store_c =
+        CompanionStore::recover(&orig_comp, &dest_c_comp, &series, rec_game_c.revision()).unwrap();
+    assert_eq!(rec_store_c.record().manager, binding);
+    assert!(
+        rec_store_c.record().answered_exchanges.contains(&ex1),
+        "fallback to valid .previous must recover the committed rev N reply"
+    );
+    assert!(
+        rec_store_c
+            .record()
+            .seen_remarks
+            .iter()
+            .any(|id| id == "keep-at-rev-n"),
+        "fallback to valid .previous must retain rev N remark_id"
+    );
+    assert!(
+        !previous_path(&dest_c_comp).exists(),
+        "fallback recovery must not create a spurious .previous sidecar"
+    );
+    assert_eq!(fs::read(&orig_comp).unwrap(), corrupt_active_bytes);
+    assert_eq!(fs::read(&orig_comp_prev).unwrap(), valid_prev_bytes);
 }
