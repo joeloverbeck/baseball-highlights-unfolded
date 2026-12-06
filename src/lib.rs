@@ -1,6 +1,7 @@
 pub mod assets;
 mod cards;
 mod field;
+pub mod manager;
 mod series;
 
 pub use cards::{Card, CardId, Player, PlayerType};

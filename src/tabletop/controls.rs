@@ -57,7 +57,7 @@ impl Interface {
         self.error = None;
     }
 
-    fn reset_for(&mut self, view: &Observation) {
+    pub(super) fn reset_for(&mut self, view: &Observation) {
         let opening = field::opening::on_opening_screen(view) || view.extra_commitments.is_some();
         let opening_card = self.opening_card.and_then(|selected| {
             let current = card_focus::Target::new(view, selected.source);
@@ -786,6 +786,12 @@ impl seat::Game for AgentTable {
             .is_some_and(play_motion::Playback::moving)
         {
             return vec!["Base running".into()];
+        }
+        if world
+            .get_resource::<super::manager::ManagerRuntime>()
+            .is_some_and(super::manager::ManagerRuntime::waiting)
+        {
+            return vec!["Opposing manager".into()];
         }
         Vec::new()
     }

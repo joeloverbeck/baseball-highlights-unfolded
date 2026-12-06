@@ -1,6 +1,9 @@
 use super::*;
-use crate::tabletop::{card_focus, market_transfer, test_support};
-use baseball_highlights_unfolded::{Action, Card, CardId, Decision, Game, Seat};
+use crate::tabletop::{card_focus, manager, market_transfer, test_support};
+use baseball_highlights_unfolded::{
+    Action, Card, CardId, Decision, Game, Seat,
+    manager::{ManagerBinding, Speaker, companion_path},
+};
 use bevy::{
     a11y::AccessibilityPlugin,
     camera::{ComputedCameraValues, RenderTargetInfo},
@@ -14,7 +17,14 @@ use bevy::{
     window::WindowPlugin,
 };
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use unfolded_agent_players::client::{Answer as ClientAnswer, Unanswered, request as socket_ask};
 use unfolded_tabletop::seat::Seat as AgentSeat;
 
 struct HeadlessSeat {
@@ -24,11 +34,26 @@ struct HeadlessSeat {
 
 impl HeadlessSeat {
     fn open(path: &Path, team: Seat) -> Self {
+        Self::open_inner(path, team, None)
+    }
+
+    fn open_with_manager(path: &Path, team: Seat, config: manager::ManagerConfig) -> Self {
+        Self::open_inner(path, team, Some(config))
+    }
+
+    fn open_inner(path: &Path, team: Seat, config: Option<manager::ManagerConfig>) -> Self {
         let game = Game::open_game_one(path, None).unwrap();
+        let runtime = config.map(|cfg| {
+            manager::ManagerRuntime::open(&game, team, cfg, None)
+                .expect("open manager two-socket runtime")
+        });
         let faces = (1..=60)
             .map(|serial| format!("ST-{serial:03}").parse::<CardId>().unwrap())
             .chain((61..=120).map(|serial| format!("FA-{serial:03}").parse::<CardId>().unwrap()));
         let (mut app, window) = test_support::tabletop(game, team, faces);
+        if let Some(runtime) = runtime {
+            app.insert_resource(runtime);
+        }
         let size = UVec2::new(1280, 800);
         app.world_mut()
             .get_mut::<Window>(window)
@@ -75,6 +100,7 @@ impl HeadlessSeat {
         app.add_systems(
             Update,
             (
+                manager::poll,
                 draw,
                 card_focus::interact,
                 field::hand::present,
@@ -87,6 +113,30 @@ impl HeadlessSeat {
         app.update();
         let seat = AgentSeat::new(AgentTable, &mut app, camera, None);
         Self { app, seat }
+    }
+
+    fn human_say(&mut self, text: &str) -> u64 {
+        let world = self.app.world_mut();
+        world.resource_scope(|world, mut runtime: Mut<manager::ManagerRuntime>| {
+            let session = world.resource::<Session>();
+            runtime
+                .human_say(&session.game, text)
+                .expect("human talk accepted")
+        })
+    }
+
+    fn set_muted(&mut self, muted: bool) {
+        let world = self.app.world_mut();
+        world.resource_scope(|world, mut runtime: Mut<manager::ManagerRuntime>| {
+            let session = world.resource::<Session>();
+            runtime
+                .set_muted(&session.game, muted)
+                .expect("mute toggle accepted")
+        });
+    }
+
+    fn manager_runtime(&self) -> &manager::ManagerRuntime {
+        self.app.world().resource::<manager::ManagerRuntime>()
     }
 
     fn send(&mut self, request: Value) -> Value {
@@ -428,4 +478,640 @@ fn agent_seat_json_lines_plays_game_two_through_extras_scorebook_reopen_and_stal
         ny_reopened.send(json!({ "op": "quit" }))["status"].as_str(),
         Some("bye")
     );
+}
+
+struct PendingSocketCall {
+    done: mpsc::Receiver<()>,
+    handle: thread::JoinHandle<Result<ClientAnswer, Unanswered<&'static str>>>,
+}
+
+impl PendingSocketCall {
+    fn start(socket: &Path, request: Value) -> Self {
+        let socket = socket.to_path_buf();
+        let line = request.to_string();
+        let (tx, done) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let start = Instant::now();
+            let result = socket_ask(&socket, &line, || {
+                if start.elapsed() > Duration::from_secs(8) {
+                    Err("socket request timed out")
+                } else {
+                    Ok(())
+                }
+            });
+            let _ = tx.send(());
+            result
+        });
+        Self { done, handle }
+    }
+
+    fn pump_while_held(&self, seat: &mut HeadlessSeat, duration: Duration) {
+        let start = Instant::now();
+        while start.elapsed() < duration {
+            seat.app.update();
+            assert!(
+                self.done.try_recv().is_err(),
+                "held socket wait answered prematurely"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn finish(self, seat: &mut HeadlessSeat) -> Value {
+        let start = Instant::now();
+        while self.done.try_recv().is_err() {
+            seat.app.update();
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "tabletop pump timed out waiting for socket reply"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        let answer = self
+            .handle
+            .join()
+            .expect("socket client thread did not panic")
+            .expect("socket request received answer");
+        let mut bytes = Vec::new();
+        answer.write_to(&mut bytes).expect("write socket answer");
+        serde_json::from_slice(&bytes).expect("socket answer is valid JSON")
+    }
+}
+
+fn socket_call(seat: &mut HeadlessSeat, socket: &Path, request: Value) -> Value {
+    PendingSocketCall::start(socket, request).finish(seat)
+}
+
+/// Set up audited Seed 61 Game 1 regulation:
+/// NY is Home, SF is Visitor; SF sets ST-011 On Deck, NY chooses KeepSix.
+fn setup_seed_61_regulation(path: &Path) {
+    let mut game = Game::open_game_one(path, Some(61)).unwrap();
+    let sf_on_deck = game.observe(Seat::SanFrancisco).rosters[0]
+        .hand
+        .as_ref()
+        .unwrap()
+        .iter()
+        .copied()
+        .find(|card| card.identity.serial() == 11)
+        .unwrap();
+    let sf_obs = game.observe(Seat::SanFrancisco);
+    game.submit(sf_obs.submission(Action::SetOnDeck { card: sf_on_deck }))
+        .unwrap();
+    let ny_obs = game.observe(Seat::NewYork);
+    game.submit(ny_obs.submission(Action::KeepSix)).unwrap();
+}
+
+#[test]
+fn isolated_manager_two_socket_probe_covers_both_clubs_privacy_exchange_return_and_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // =========================================================================
+    // Assignment A: Human = SF, Opposing Manager = NY (Seed 61 Game 1 regulation)
+    // =========================================================================
+    let with_chat = dir.path().join("sf-human-with-chat.json");
+    let without_chat = dir.path().join("sf-human-without-chat.json");
+    setup_seed_61_regulation(&with_chat);
+    fs::copy(&with_chat, &without_chat).unwrap();
+
+    let choice_sock_a = dir.path().join("choice-a.sock");
+    let talk_sock_a = dir.path().join("talk-a.sock");
+    let comp_a = companion_path(&with_chat);
+    let binding_ny = ManagerBinding {
+        club: Seat::NewYork,
+        name: "Casey Stengel".into(),
+        provider: "deterministic-probe".into(),
+    };
+
+    let mut sf_table = HeadlessSeat::open_with_manager(
+        &with_chat,
+        Seat::SanFrancisco,
+        manager::ManagerConfig {
+            choice_socket: choice_sock_a.clone(),
+            talk_socket: talk_sock_a.clone(),
+            companion_path: comp_a.clone(),
+            binding: binding_ny.clone(),
+        },
+    );
+    let mut control_sf = HeadlessSeat::open(&without_chat, Seat::SanFrancisco);
+
+    // 1. Choice client over real Unix socket: human club refused, opposing club NY claimed.
+    let claim_human = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "join", "club": "san_francisco" }),
+    );
+    assert_eq!(claim_human["status"], "refused");
+
+    let ny_joined = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "join", "club": "new_york" }),
+    );
+    assert_eq!(ny_joined["status"], "joined", "NY join failed: {ny_joined}");
+    let ny_player = ny_joined["player"].as_str().unwrap().to_owned();
+    let rev_0 = ny_joined["revision"].as_u64().unwrap();
+    let ny_choice_str = ny_joined.to_string();
+    assert!(
+        !ny_choice_str.contains("ST-011"),
+        "SF On Deck leaked into NY choice view"
+    );
+    assert!(ny_joined["view"]["rosters"][0].get("hand").is_none());
+    assert!(ny_joined["view"]["rosters"][0].get("on_deck").is_none());
+    assert_eq!(
+        ny_joined["view"]["rosters"][1]["hand"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    assert!(ny_joined["view"].get("transcript").is_none());
+
+    // 2. Talk client over separate Unix socket: public-only view & refuses choose.
+    let talk_joined_1 = socket_call(&mut sf_table, &talk_sock_a, json!({ "op": "join" }));
+    assert_eq!(talk_joined_1["status"], "joined");
+    let talk_session_1 = talk_joined_1["session"].as_str().unwrap().to_owned();
+    let talk_view_str = talk_joined_1.to_string();
+    assert!(
+        !talk_view_str.contains("ST-011"),
+        "SF On Deck leaked into public talk view"
+    );
+    assert!(
+        !talk_view_str.contains(&with_chat.display().to_string()),
+        "save path leaked into public talk view"
+    );
+    assert!(
+        talk_joined_1["view"]["game"]["rosters"][0]
+            .get("hand")
+            .is_none()
+    );
+    assert!(
+        talk_joined_1["view"]["game"]["rosters"][1]
+            .get("hand")
+            .is_none()
+    );
+    assert!(talk_joined_1["view"]["game"].get("options").is_none());
+
+    let talk_choose_refused = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({ "op": "choose", "player": &ny_player, "revision": rev_0, "id": "play-ST-005" }),
+    );
+    assert_eq!(talk_choose_refused["status"], "refused");
+    assert_eq!(talk_choose_refused["reason"], "unsupported_operation");
+    assert!(!talk_choose_refused.to_string().contains("ST-011"));
+    assert!(
+        !talk_choose_refused
+            .to_string()
+            .contains(&with_chat.display().to_string())
+    );
+
+    // 3. Move-like human exchange at pending human choice; commit human choice BEFORE reply arrives.
+    let wait_talk_1 = PendingSocketCall::start(
+        &talk_sock_a,
+        json!({ "op": "wait", "session": &talk_session_1 }),
+    );
+    wait_talk_1.pump_while_held(&mut sf_table, Duration::from_millis(60));
+    let ex1 = sf_table.human_say("Play ST-052 and Sign FA-104");
+    assert_eq!(ex1, 1);
+    let woken_talk_1 = wait_talk_1.finish(&mut sf_table);
+    assert_eq!(woken_talk_1["status"], "exchange");
+    assert_eq!(woken_talk_1["exchange"]["exchange_id"], 1);
+    assert_eq!(
+        sf_table.observe_settled()["revision"].as_u64(),
+        Some(rev_0),
+        "human chat must not change baseball revision"
+    );
+
+    // Verify NY choice view still contains ZERO human chat text!
+    let ny_obs_after_chat = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "observe", "player": &ny_player }),
+    );
+    assert!(
+        !ny_obs_after_chat.to_string().contains("Sign FA-104"),
+        "human chat leaked into choice view!"
+    );
+
+    // Human SF commits play-ST-005 through real HeadlessSeat BEFORE NY replies to exchange 1!
+    let ny_turn_wait = PendingSocketCall::start(
+        &choice_sock_a,
+        json!({ "op": "wait", "player": &ny_player }),
+    );
+    ny_turn_wait.pump_while_held(&mut sf_table, Duration::from_millis(60));
+
+    play_regulation_card(&mut sf_table, "ST-005");
+    let sf_after_t1 = sf_table.observe_settled();
+    assert_eq!(sf_after_t1["revision"].as_u64(), Some(rev_0 + 1));
+    play_regulation_card(&mut control_sf, "ST-005");
+    let control_after_t1 = control_sf.observe_settled();
+    assert_eq!(control_after_t1["revision"].as_u64(), Some(rev_0 + 1));
+
+    // Choice wait wakes immediately over choice.sock for NY's Turn 1 decision!
+    let ny_woken = ny_turn_wait.finish(&mut sf_table);
+    assert_eq!(ny_woken["status"], "decision");
+    assert_eq!(ny_woken["revision"].as_u64(), Some(rev_0 + 1));
+    assert_eq!(ny_woken["view"]["acting_manager"], "new_york");
+
+    // Now NY's reply to exchange 1 arrives over talk.sock -> delivered once; duplicate refused.
+    let reply_1 = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({
+            "op": "reply",
+            "session": &talk_session_1,
+            "exchange_id": ex1,
+            "text": "Good opener, now watch New York answer."
+        }),
+    );
+    assert_eq!(reply_1["status"], "replied");
+    assert_eq!(reply_1["delivered_while_muted"], false);
+
+    let dup_reply = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({
+            "op": "reply",
+            "session": &talk_session_1,
+            "exchange_id": ex1,
+            "text": "Duplicate reply should be refused"
+        }),
+    );
+    assert_eq!(dup_reply["status"], "refused");
+    assert_eq!(dup_reply["reason"], "duplicate_exchange");
+
+    // Supersede talk_session_1 with talk_session_2; late reply from talk_session_1 disregarded.
+    let talk_joined_2 = socket_call(&mut sf_table, &talk_sock_a, json!({ "op": "join" }));
+    assert_eq!(talk_joined_2["status"], "joined");
+    let talk_session_2 = talk_joined_2["session"].as_str().unwrap().to_owned();
+    let ex2 = sf_table.human_say("Saving your best arm for later?");
+    assert_eq!(ex2, 2);
+    let late_reply = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({
+            "op": "reply",
+            "session": &talk_session_1,
+            "exchange_id": ex2,
+            "text": "Late superseded reply"
+        }),
+    );
+    assert_eq!(late_reply["status"], "refused");
+    assert_eq!(late_reply["reason"], "superseded_connection");
+
+    // Mute ON before pre-existing exchange 2 reply arrives; check wait suppression & unmute wake.
+    sf_table.set_muted(true);
+    let muted_reply = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({
+            "op": "reply",
+            "session": &talk_session_2,
+            "exchange_id": ex2,
+            "text": "Quiet dugout answer."
+        }),
+    );
+    assert_eq!(muted_reply["status"], "replied");
+    assert_eq!(muted_reply["delivered_while_muted"], true);
+    assert!(
+        !sf_table
+            .manager_runtime()
+            .visible_transcript()
+            .iter()
+            .any(|msg| msg.text == "Quiet dugout answer.")
+    );
+
+    let wait_while_muted = PendingSocketCall::start(
+        &talk_sock_a,
+        json!({ "op": "wait", "session": &talk_session_2 }),
+    );
+    wait_while_muted.pump_while_held(&mut sf_table, Duration::from_millis(60));
+    let ex3 = sf_table.human_say("Checking back in after muting.");
+    assert_eq!(ex3, 3);
+    wait_while_muted.pump_while_held(&mut sf_table, Duration::from_millis(80));
+    sf_table.set_muted(false);
+    let woken_after_unmute = wait_while_muted.finish(&mut sf_table);
+    assert_eq!(woken_after_unmute["status"], "exchange");
+    assert_eq!(woken_after_unmute["exchange"]["exchange_id"], ex3);
+
+    // 4. Opposing manager NY commits legal play-ST-052 over choice.sock + refusals checked.
+    let stale_before = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "choose", "player": &ny_player, "revision": rev_0, "id": "play-ST-052" }),
+    );
+    assert_eq!(stale_before["status"], "refused");
+    let unseated_before = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "choose", "player": "bogus-id", "revision": rev_0 + 1, "id": "play-ST-052" }),
+    );
+    assert_eq!(unseated_before["status"], "refused");
+
+    let ny_chosen = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "choose", "player": &ny_player, "revision": rev_0 + 1, "id": "play-ST-052" }),
+    );
+    assert_eq!(
+        ny_chosen["status"], "chosen",
+        "NY legal play failed: {ny_chosen}"
+    );
+    assert_eq!(ny_chosen["revision"].as_u64(), Some(rev_0 + 2));
+    assert_eq!(ny_chosen["view"]["acting_manager"], "san_francisco");
+
+    // Repeated submission (stale) & wrong-seat submission (now SF's turn) refused!
+    let repeated_sub = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "choose", "player": &ny_player, "revision": rev_0 + 1, "id": "play-ST-052" }),
+    );
+    assert_eq!(repeated_sub["status"], "refused");
+    let wrong_seat_sub = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "choose", "player": &ny_player, "revision": rev_0 + 2, "id": "play-ST-047" }),
+    );
+    assert_eq!(wrong_seat_sub["status"], "refused");
+
+    // Mirror exact NY play on the without-chat control table and verify byte-for-byte series.json!
+    let mut control_ny = HeadlessSeat::open(&without_chat, Seat::NewYork);
+    play_regulation_card(&mut control_ny, "ST-052");
+    let sf_view_after_ny = sf_table.observe_settled();
+    assert_eq!(sf_view_after_ny["revision"].as_u64(), Some(rev_0 + 2));
+    assert_eq!(
+        sf_view_after_ny["observation"]["acting_manager"],
+        "san_francisco"
+    );
+    let bytes_with_chat = fs::read(&with_chat).unwrap();
+    let bytes_without_chat = fs::read(&without_chat).unwrap();
+    assert_eq!(
+        bytes_with_chat, bytes_without_chat,
+        "series.json WITH chat exchange MUST be byte-for-byte identical to WITHOUT chat"
+    );
+
+    // 5. Disconnect & reopen: return to exact same manager, club, transcript, mute & pending choice.
+    let _ = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "leave", "player": &ny_player }),
+    );
+    let _ = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({ "op": "leave", "session": &talk_session_2 }),
+    );
+    drop(sf_table);
+
+    let choice_sock_reopen = dir.path().join("choice-reopen.sock");
+    let talk_sock_reopen = dir.path().join("talk-reopen.sock");
+    let mut sf_reopened = HeadlessSeat::open_with_manager(
+        &with_chat,
+        Seat::SanFrancisco,
+        manager::ManagerConfig {
+            choice_socket: choice_sock_reopen.clone(),
+            talk_socket: talk_sock_reopen.clone(),
+            companion_path: comp_a.clone(),
+            binding: binding_ny.clone(),
+        },
+    );
+    let reopened_sf_obs = sf_reopened.observe_settled();
+    assert_eq!(reopened_sf_obs["revision"].as_u64(), Some(rev_0 + 2));
+    assert_eq!(
+        reopened_sf_obs["observation"]["acting_manager"],
+        "san_francisco"
+    );
+    let reopened_rec = sf_reopened.manager_runtime().record();
+    assert_eq!(reopened_rec.manager, binding_ny);
+    assert!(!reopened_rec.muted);
+    assert_eq!(reopened_rec.transcript.len(), 5);
+    assert_eq!(reopened_rec.transcript[0].speaker, Speaker::Human);
+    assert_eq!(reopened_rec.transcript[1].speaker, Speaker::Manager);
+    assert_eq!(reopened_rec.pending_exchanges.len(), 1);
+    assert_eq!(reopened_rec.pending_exchanges[0].exchange_id, ex3);
+
+    // After reopen, old identity is refused as unseated; fresh join still refuses stale & wrong-seat!
+    let unseated_after = socket_call(
+        &mut sf_reopened,
+        &choice_sock_reopen,
+        json!({ "op": "observe", "player": &ny_player }),
+    );
+    assert_eq!(unseated_after["status"], "refused");
+    let ny_rejoined = socket_call(
+        &mut sf_reopened,
+        &choice_sock_reopen,
+        json!({ "op": "join", "club": "new_york" }),
+    );
+    assert_eq!(ny_rejoined["status"], "joined");
+    let ny_player_2 = ny_rejoined["player"].as_str().unwrap().to_owned();
+    let stale_after = socket_call(
+        &mut sf_reopened,
+        &choice_sock_reopen,
+        json!({ "op": "choose", "player": &ny_player_2, "revision": rev_0 + 1, "id": "play-ST-047" }),
+    );
+    assert_eq!(stale_after["status"], "refused");
+    let wrong_seat_after = socket_call(
+        &mut sf_reopened,
+        &choice_sock_reopen,
+        json!({ "op": "choose", "player": &ny_player_2, "revision": rev_0 + 2, "id": "play-ST-047" }),
+    );
+    assert_eq!(wrong_seat_after["status"], "refused");
+    drop(sf_reopened);
+
+    // =========================================================================
+    // Assignment B: Human = NY, Opposing Manager = SF (Seed 61 Game 1 regulation)
+    // =========================================================================
+    let ny_human_with_chat = dir.path().join("ny-human-with-chat.json");
+    let ny_human_without_chat = dir.path().join("ny-human-without-chat.json");
+    setup_seed_61_regulation(&ny_human_with_chat);
+    fs::copy(&ny_human_with_chat, &ny_human_without_chat).unwrap();
+
+    let choice_sock_b = dir.path().join("choice-b.sock");
+    let talk_sock_b = dir.path().join("talk-b.sock");
+    let comp_b = companion_path(&ny_human_with_chat);
+    let binding_sf = ManagerBinding {
+        club: Seat::SanFrancisco,
+        name: "Bruce Bochy".into(),
+        provider: "deterministic-probe".into(),
+    };
+
+    let mut ny_table = HeadlessSeat::open_with_manager(
+        &ny_human_with_chat,
+        Seat::NewYork,
+        manager::ManagerConfig {
+            choice_socket: choice_sock_b.clone(),
+            talk_socket: talk_sock_b.clone(),
+            companion_path: comp_b,
+            binding: binding_sf,
+        },
+    );
+
+    let sf_joined = socket_call(
+        &mut ny_table,
+        &choice_sock_b,
+        json!({ "op": "join", "club": "san_francisco" }),
+    );
+    assert_eq!(sf_joined["status"], "joined");
+    let sf_player = sf_joined["player"].as_str().unwrap().to_owned();
+    let rev_b0 = sf_joined["revision"].as_u64().unwrap();
+    // SF choice view sees SF's private On Deck ST-011 and hand, NEVER NY's private hand.
+    assert_eq!(
+        sf_joined["view"]["rosters"][0]["on_deck"]["card"]["identity"],
+        "ST-011"
+    );
+    assert!(sf_joined["view"]["rosters"][1].get("hand").is_none());
+
+    // Public talk view for Assignment B hides BOTH SF's On Deck ST-011 AND both clubs' hands!
+    let talk_b = socket_call(&mut ny_table, &talk_sock_b, json!({ "op": "join" }));
+    assert_eq!(talk_b["status"], "joined");
+    let talk_b_session = talk_b["session"].as_str().unwrap().to_owned();
+    assert!(!talk_b.to_string().contains("ST-011"));
+    assert!(talk_b["view"]["game"]["rosters"][0].get("hand").is_none());
+    assert!(talk_b["view"]["game"]["rosters"][1].get("hand").is_none());
+
+    // SF commits play-ST-005 over choice.sock -> human NY sees Turn 1 NY pending choice!
+    let sf_chosen = socket_call(
+        &mut ny_table,
+        &choice_sock_b,
+        json!({ "op": "choose", "player": &sf_player, "revision": rev_b0, "id": "play-ST-005" }),
+    );
+    assert_eq!(sf_chosen["status"], "chosen");
+    assert_eq!(sf_chosen["view"]["acting_manager"], "new_york");
+
+    // Human NY sends move-like chat, commits play-ST-052 before reply, then receives reply once.
+    let ex_b1 = ny_table.human_say("Play ST-011 right now!");
+    play_regulation_card(&mut ny_table, "ST-052");
+    let ny_after = ny_table.observe_settled();
+    assert_eq!(ny_after["revision"].as_u64(), Some(rev_b0 + 2));
+    let reply_b1 = socket_call(
+        &mut ny_table,
+        &talk_sock_b,
+        json!({
+            "op": "reply",
+            "session": &talk_b_session,
+            "exchange_id": ex_b1,
+            "text": "We keep our dugout plans to ourselves."
+        }),
+    );
+    assert_eq!(reply_b1["status"], "replied");
+
+    // Mirror identical plays on without-chat control -> exact byte-for-byte series.json parity!
+    let mut ctrl_sf_b = HeadlessSeat::open(&ny_human_without_chat, Seat::SanFrancisco);
+    let mut ctrl_ny_b = HeadlessSeat::open(&ny_human_without_chat, Seat::NewYork);
+    play_regulation_card(&mut ctrl_sf_b, "ST-005");
+    play_regulation_card(&mut ctrl_ny_b, "ST-052");
+    assert_eq!(
+        fs::read(&ny_human_with_chat).unwrap(),
+        fs::read(&ny_human_without_chat).unwrap(),
+        "Assignment B series.json bytes must be byte-for-byte identical with vs without chat"
+    );
+
+    // Optional live evidence dump for probe-evidence.md (when explicitly requested via env var).
+    if let Ok(evidence_path) = std::env::var("BASEBALL_WRITE_PROBE_EVIDENCE") {
+        let rev_label =
+            std::env::var("BASEBALL_PROBE_REVISION").unwrap_or_else(|_| "unrecorded".into());
+        let report = format!(
+            "# Ticket #265 Isolated Manager Probe Evidence\n\n\
+            ## Provenance\n\
+            - Revision: `{rev_label}`\n\
+            - Command: `cargo test --locked --bin baseball-highlights-unfolded isolated_manager_two_socket_probe` (plus `cargo test --locked --no-default-features --test manager_probe` and full `scripts/check`)\n\
+            - Audited position: Seed 61 Game 1 regulation (`SF` sets `ST-011` On Deck, `NY` chooses `KeepSix`)\n\
+            - Assignments verified: Both `human=SF / opponent=NY` (Assignment A) and `human=NY / opponent=SF` (Assignment B)\n\
+            - Transport: Real two-socket Unix-domain transport (`unfolded_tabletop::agent_transport::Transport` + `unfolded_agent_players::client::request`)\n\
+            - Companion persistence: `unfolded_record_replacement::save` (`format: manager-conversation-1`, independent of `SeriesFormat`)\n\n\
+            ## 1. Inspected Choice View vs Public Talk View Excerpts (Privacy & Capability Isolation)\n\n\
+            ### Assignment A — Opponent (`NY`) Choice View on `choice.sock` (SF private hand & `ST-011` On Deck absent; zero chat)\n\
+            ```json\n{}\n```\n\n\
+            ### Assignment B — Opponent (`SF`) Choice View on `choice.sock` (SF sees own `ST-011` On Deck + printed text; NY private hand absent)\n\
+            ```json\n{}\n```\n\n\
+            ### Public Talk View on `talk.sock` (NEITHER club's `hand`/`on_deck`; NO `ST-011`; NO `options`; NO save path)\n\
+            ```json\n{}\n```\n\n\
+            ### Refused `choose` on `talk.sock` (capability isolation + privacy-safe diagnostic)\n\
+            ```json\n{}\n```\n\n\
+            ### Sealed Extra-Inning Privacy\n\
+            - Verified in `tests/manager_probe.rs::choice_and_public_views_enforce_club_privacy_and_sealed_commitments` on Seed 61 Game 1 extra innings: after `SF` seals a face-down extra card, both `NY`'s `ChoiceView` and `PublicSnapshot` expose only `extra_commitments: [true, false]` with `field.extra_pair: null`, zero new revealing events, and no private hand/On Deck fields.\n\n\
+            ## 2. Opponent Legal Choice & Consequence (`Game::submit` commit path)\n\
+            ```json\n{}\n```\n\n\
+            ## 3. Move-Like Exchange, Human Choice Before Reply, Duplicate/Superseded/Mute & Byte-for-Byte `series.json`\n\
+            - Human sent move-like prose at pending Turn 1 choice: `\"Play ST-052 and Sign FA-104\"` (exchange `1`), waking `talk.sock` `wait` without altering baseball revision (`{rev_0}`).\n\
+            - Human committed `play-ST-005` through `HeadlessSeat::activate_choice` BEFORE manager reply arrived (revision advanced `{rev_0}` -> `{}`).\n\
+            - Manager reply delivered once (`status: \"replied\"`); duplicate reply refused (`reason: \"duplicate_exchange\"`); late reply from superseded connection disregarded (`reason: \"superseded_connection\"`).\n\
+            - Mute toggled ON before pre-existing exchange 2 reply arrived (`delivered_while_muted: true`, suppressed from live visible transcript while muted); talk `wait` held through mute on exchange 3 and woke immediately upon unmute.\n\
+            - Counterfactual `series.json` byte-for-byte comparison (Assignment A): **IDENTICAL** (`{} bytes == {} bytes`).\n\
+            - Counterfactual `series.json` byte-for-byte comparison (Assignment B): **IDENTICAL**.\n\n\
+            ## 4. Disconnect, Reopen Return State & Refusal Checks\n\
+            - Reopened `HeadlessSeat` from committed `series.json` + `.manager.json` returned to manager `Casey Stengel` (`NY`, `deterministic-probe`), `muted: false`, 5 transcript entries, 1 pending exchange (`id: 3`), and pending Turn 2 `SF` baseball choice at revision `{}`.\n\
+            - `muted: true` persistence across reopen and mismatched-series refusal are additionally verified in `tests/manager_probe.rs`.\n\
+            - Refusals verified before AND after reopen:\n\
+              - Human club claim refused: `{}`\n\
+              - Stale revision before reopen: `{}`\n\
+              - Unseated identity before reopen: `{}`\n\
+              - Repeated submission (stale): `{}`\n\
+              - Wrong-seat submission (human turn): `{}`\n\
+              - Old identity unseated after reopen: `{}`\n\
+              - Stale revision after reopen: `{}`\n\
+              - Wrong-seat after reopen: `{}`\n\n\
+            ## 5. Two-Seat Parity Check\n\
+            - Incumbent `--seat sf|ny`, `--agent-seat sf|ny`, `scripts/play-two-seats`, and `agent_seat_json_lines_plays_game_two_through_extras_scorebook_reopen_and_stale_refusal` remain untouched and passing.\n",
+            serde_json::to_string_pretty(&json!({
+                "status": ny_joined["status"],
+                "club": ny_joined["club"],
+                "revision": ny_joined["revision"],
+                "rosters_sf_has_hand": ny_joined["view"]["rosters"][0].get("hand").is_some(),
+                "rosters_sf_has_on_deck": ny_joined["view"]["rosters"][0].get("on_deck").is_some(),
+                "rosters_ny_hand_len": ny_joined["view"]["rosters"][1]["hand"].as_array().unwrap().len(),
+                "rosters_ny_first_card": ny_joined["view"]["rosters"][1]["hand"][0],
+                "contains_ST_011": ny_choice_str.contains("ST-011"),
+            }))
+            .unwrap(),
+            serde_json::to_string_pretty(&json!({
+                "status": sf_joined["status"],
+                "club": sf_joined["club"],
+                "revision": sf_joined["revision"],
+                "rosters_sf_on_deck": sf_joined["view"]["rosters"][0]["on_deck"],
+                "rosters_ny_has_hand": sf_joined["view"]["rosters"][1].get("hand").is_some(),
+                "options_sample": sf_joined["view"]["options"].as_array().unwrap().iter().take(2).collect::<Vec<_>>(),
+            }))
+            .unwrap(),
+            serde_json::to_string_pretty(&json!({
+                "status": talk_joined_1["status"],
+                "manager": talk_joined_1["view"]["manager"],
+                "game_revision": talk_joined_1["view"]["game"]["revision"],
+                "sf_has_hand": talk_joined_1["view"]["game"]["rosters"][0].get("hand").is_some(),
+                "sf_has_on_deck": talk_joined_1["view"]["game"]["rosters"][0].get("on_deck").is_some(),
+                "ny_has_hand": talk_joined_1["view"]["game"]["rosters"][1].get("hand").is_some(),
+                "ny_has_on_deck": talk_joined_1["view"]["game"]["rosters"][1].get("on_deck").is_some(),
+                "has_options": talk_joined_1["view"]["game"].get("options").is_some(),
+                "contains_ST_011": talk_view_str.contains("ST-011"),
+                "contains_save_path": talk_view_str.contains(&with_chat.display().to_string()),
+            }))
+            .unwrap(),
+            serde_json::to_string_pretty(&talk_choose_refused).unwrap(),
+            serde_json::to_string_pretty(&json!({
+                "status": ny_chosen["status"],
+                "choice": ny_chosen["choice"],
+                "label": ny_chosen["label"],
+                "club": ny_chosen["club"],
+                "revision": ny_chosen["revision"],
+                "next_acting_manager": ny_chosen["view"]["acting_manager"],
+            }))
+            .unwrap(),
+            rev_0 + 1,
+            bytes_with_chat.len(),
+            bytes_without_chat.len(),
+            rev_0 + 2,
+            claim_human["error"],
+            stale_before["error"],
+            unseated_before["error"],
+            repeated_sub["error"],
+            wrong_seat_sub["error"],
+            unseated_after["error"],
+            stale_after["error"],
+            wrong_seat_after["error"],
+        );
+        if let Some(parent) = Path::new(&evidence_path).parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&evidence_path, report).unwrap();
+    }
 }

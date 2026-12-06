@@ -1,0 +1,722 @@
+use super::{choice::Answer, view::PublicSnapshot};
+use crate::Seat;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use unfolded_record_replacement::save;
+
+/// Maximum length of a single public Press Box message, in characters.
+pub const LONGEST_MESSAGE: usize = 600;
+
+/// Identity of the opposing manager bound to a series.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ManagerBinding {
+    pub club: Seat,
+    pub name: String,
+    pub provider: String,
+}
+
+/// Speaker of one public conversation entry.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speaker {
+    Human,
+    Manager,
+}
+
+/// One persisted public conversation message.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ChatMessage {
+    pub message_id: u64,
+    pub exchange_id: u64,
+    pub speaker: Speaker,
+    pub club: Seat,
+    pub name: String,
+    pub text: String,
+    pub baseball_revision: u64,
+    #[serde(default)]
+    pub delivered_while_muted: bool,
+}
+
+/// One unanswered human prompt waiting for at most one manager reply.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PendingExchange {
+    pub exchange_id: u64,
+    pub prompt_message_id: u64,
+    pub baseball_revision: u64,
+    pub text: String,
+}
+
+/// Companion conversation record persisted independently of `SeriesFormat`'s baseball replay.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ConversationRecord {
+    pub series: String,
+    pub manager: ManagerBinding,
+    pub muted: bool,
+    pub next_message_id: u64,
+    pub next_exchange_id: u64,
+    pub transcript: Vec<ChatMessage>,
+    pub pending_exchanges: Vec<PendingExchange>,
+    pub answered_exchanges: Vec<u64>,
+}
+
+impl ConversationRecord {
+    fn new(series: String, manager: ManagerBinding) -> Self {
+        Self {
+            series,
+            manager,
+            muted: false,
+            next_message_id: 1,
+            next_exchange_id: 1,
+            transcript: Vec::new(),
+            pending_exchanges: Vec::new(),
+            answered_exchanges: Vec::new(),
+        }
+    }
+}
+
+/// Adjacent companion file path for a series save, leaving `series.json` and its sidecars untouched.
+pub fn companion_path(series_path: &Path) -> PathBuf {
+    let mut name = series_path.as_os_str().to_os_string();
+    name.push(".manager.json");
+    PathBuf::from(name)
+}
+
+struct CompanionFormat;
+
+impl save::Format for CompanionFormat {
+    type Payload = ConversationRecord;
+    const LIMIT: u64 = 256 * 1024;
+
+    fn identity(&self, _: &ConversationRecord) -> save::Identity {
+        [
+            ("game", "baseball-highlights-unfolded"),
+            ("format", "manager-conversation-1"),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    fn accepts(&self, identity: &save::Identity) -> bool {
+        identity.get("game") == Some("baseball-highlights-unfolded")
+            && identity.get("format") == Some("manager-conversation-1")
+    }
+
+    fn validate(&self, payload: &ConversationRecord) -> Result<(), String> {
+        if payload.series.len() != 32
+            || !payload.series.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err("Invalid series identity in manager conversation record.".into());
+        }
+        if payload.manager.name.trim().is_empty() || payload.manager.provider.trim().is_empty() {
+            return Err("Manager binding requires non-empty name and provider.".into());
+        }
+        if payload.next_message_id == 0 || payload.next_exchange_id == 0 {
+            return Err("Conversation ID counters must start at 1.".into());
+        }
+        let mut last_msg = 0u64;
+        for msg in &payload.transcript {
+            if msg.message_id <= last_msg || msg.message_id >= payload.next_message_id {
+                return Err("Transcript message IDs must be strictly increasing.".into());
+            }
+            if msg.exchange_id == 0 || msg.exchange_id >= payload.next_exchange_id {
+                return Err("Transcript exchange ID is out of range.".into());
+            }
+            last_msg = msg.message_id;
+        }
+        let answered: BTreeSet<u64> = payload.answered_exchanges.iter().copied().collect();
+        if answered.len() != payload.answered_exchanges.len() {
+            return Err("Answered exchange IDs must be unique.".into());
+        }
+        let mut pending = BTreeSet::new();
+        for ex in &payload.pending_exchanges {
+            if ex.exchange_id == 0 || ex.exchange_id >= payload.next_exchange_id {
+                return Err("Pending exchange ID is out of range.".into());
+            }
+            if !pending.insert(ex.exchange_id) {
+                return Err("Pending exchange IDs must be unique.".into());
+            }
+            if answered.contains(&ex.exchange_id) {
+                return Err("An exchange cannot be both pending and answered.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Persistence handle for the companion conversation record via `unfolded_record_replacement::save`.
+pub struct CompanionStore {
+    path: PathBuf,
+    baseline: save::Baseline,
+    record: ConversationRecord,
+}
+
+impl CompanionStore {
+    /// Open an existing companion record bound to `series`, or create one with `binding`.
+    pub fn open(
+        path: impl AsRef<Path>,
+        series: &str,
+        binding: ManagerBinding,
+    ) -> Result<Self, String> {
+        let path = path.as_ref().to_path_buf();
+        let (record, baseline) = match save::load(&CompanionFormat, &path)
+            .map_err(|error| format!("Could not load manager conversation record. {error}"))?
+        {
+            Some((record, baseline)) => {
+                if record.series != series {
+                    return Err("Manager conversation record belongs to a different series.".into());
+                }
+                if record.manager.club != binding.club {
+                    return Err("Manager conversation record belongs to the other club.".into());
+                }
+                (record, baseline)
+            }
+            None => {
+                let record = ConversationRecord::new(series.to_owned(), binding);
+                let mut baseline = save::Baseline::default();
+                save::write(
+                    &CompanionFormat,
+                    &path,
+                    &mut baseline,
+                    &record,
+                    save::Write::Create,
+                )
+                .map_err(|error| {
+                    format!("Could not create manager conversation record. {error}")
+                })?;
+                (record, baseline)
+            }
+        };
+        Ok(Self {
+            path,
+            baseline,
+            record,
+        })
+    }
+
+    pub fn record(&self) -> &ConversationRecord {
+        &self.record
+    }
+
+    fn persist(&mut self, next: ConversationRecord) -> Result<(), String> {
+        save::write(
+            &CompanionFormat,
+            &self.path,
+            &mut self.baseline,
+            &next,
+            save::Write::Replace,
+        )
+        .map_err(|error| format!("Could not save manager conversation record. {error}"))?;
+        self.record = next;
+        Ok(())
+    }
+}
+
+/// Public-only view served by the isolated conversation authority.
+#[derive(Clone, Debug, Serialize)]
+pub struct PublicTalkView<'a> {
+    pub manager: &'a ManagerBinding,
+    pub game: &'a PublicSnapshot,
+    pub conversation: ConversationView<'a>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ConversationView<'a> {
+    pub muted: bool,
+    pub transcript: &'a [ChatMessage],
+    pub pending_exchanges: &'a [PendingExchange],
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum TalkRequest {
+    Join {},
+    Observe {
+        session: String,
+    },
+    Wait {
+        session: String,
+        #[serde(default)]
+        timeout_seconds: Option<u64>,
+    },
+    Reply {
+        session: String,
+        exchange_id: u64,
+        text: String,
+    },
+    Leave {
+        session: String,
+    },
+}
+
+struct TalkWait<R> {
+    reply: R,
+    deadline: Option<Instant>,
+}
+
+struct ActiveSession<R> {
+    id: String,
+    wait: Option<TalkWait<R>>,
+    last_told_exchange: Option<u64>,
+}
+
+/// Isolated public conversation authority for one opposing manager.
+///
+/// Structurally carries NO `Game`, NO `Table`, NO `ChoiceHost`, NO save path to `series.json`,
+/// and NO private club state. Every operation receives only `&PublicSnapshot`.
+pub struct TalkHost<R> {
+    store: CompanionStore,
+    active: Option<ActiveSession<R>>,
+    superseded: Vec<String>,
+}
+
+impl<R> TalkHost<R> {
+    pub fn new(store: CompanionStore) -> Self {
+        Self {
+            store,
+            active: None,
+            superseded: Vec::new(),
+        }
+    }
+
+    pub fn record(&self) -> &ConversationRecord {
+        self.store.record()
+    }
+
+    /// Messages currently visible in the live feed: while muted, replies that arrived
+    /// while muted stay suppressed until unmuted.
+    pub fn visible_transcript(&self) -> Vec<&ChatMessage> {
+        let muted = self.store.record().muted;
+        self.store
+            .record()
+            .transcript
+            .iter()
+            .filter(|msg| !muted || !msg.delivered_while_muted)
+            .collect()
+    }
+
+    pub fn end_hung_up(&mut self, hung_up: impl Fn(&R) -> bool) {
+        if let Some(session) = &mut self.active
+            && session
+                .wait
+                .as_ref()
+                .is_some_and(|wait| hung_up(&wait.reply))
+        {
+            session.wait = None;
+        }
+    }
+
+    /// Record a human message in the public conversation (never altering baseball state)
+    /// and wake a waiting talk client when unmuted.
+    pub fn human_say(
+        &mut self,
+        public: &PublicSnapshot,
+        text: &str,
+        now: Instant,
+    ) -> Result<(u64, Vec<Answer<R>>), String> {
+        let cleaned = clean_message(text)?;
+        let mut next = self.store.record().clone();
+        let message_id = next.next_message_id;
+        let exchange_id = next.next_exchange_id;
+        next.next_message_id += 1;
+        next.next_exchange_id += 1;
+        let human_club = next.manager.club.opponent();
+        next.transcript.push(ChatMessage {
+            message_id,
+            exchange_id,
+            speaker: Speaker::Human,
+            club: human_club,
+            name: format!("{} Manager", human_club.abbreviation()),
+            text: cleaned.clone(),
+            baseball_revision: public.revision,
+            delivered_while_muted: false,
+        });
+        next.pending_exchanges.push(PendingExchange {
+            exchange_id,
+            prompt_message_id: message_id,
+            baseball_revision: public.revision,
+            text: cleaned,
+        });
+        self.store.persist(next)?;
+        let woken = self.poll(public, now);
+        Ok((exchange_id, woken))
+    }
+
+    /// Toggle the persistent mute setting. Unmuting wakes a waiting talk client if an
+    /// unanswered exchange is pending.
+    pub fn set_muted(
+        &mut self,
+        public: &PublicSnapshot,
+        muted: bool,
+        now: Instant,
+    ) -> Result<Vec<Answer<R>>, String> {
+        if self.store.record().muted != muted {
+            let mut next = self.store.record().clone();
+            next.muted = muted;
+            self.store.persist(next)?;
+        }
+        Ok(self.poll(public, now))
+    }
+
+    /// Receive one JSON-line request on the isolated public talk authority.
+    #[must_use]
+    pub fn receive(
+        &mut self,
+        public: &PublicSnapshot,
+        reply: R,
+        line: &str,
+        now: Instant,
+    ) -> Vec<Answer<R>> {
+        let raw: Value = match serde_json::from_str(line) {
+            Ok(value) => value,
+            Err(_) => {
+                return vec![(
+                    reply,
+                    refused(
+                        "invalid_json",
+                        "Public talk request must be valid JSON with op: join, observe, wait, reply, or leave.",
+                    ),
+                )];
+            }
+        };
+        let op = raw.get("op").and_then(Value::as_str);
+        if !matches!(op, Some("join" | "observe" | "wait" | "reply" | "leave")) {
+            return vec![(
+                reply,
+                refused(
+                    "unsupported_operation",
+                    "Public talk authority only supports join, observe, wait, reply, and leave; game actions are unavailable here.",
+                ),
+            )];
+        }
+        let request: TalkRequest = match serde_json::from_value(raw) {
+            Ok(request) => request,
+            Err(error) => {
+                return vec![(
+                    reply,
+                    refused(
+                        "invalid_request",
+                        format!("Invalid public talk request: {error}"),
+                    ),
+                )];
+            }
+        };
+        match request {
+            TalkRequest::Join {} => self.join(public, reply),
+            TalkRequest::Observe { session } => vec![(reply, self.observe(public, &session))],
+            TalkRequest::Wait {
+                session,
+                timeout_seconds,
+            } => self.wait(public, reply, &session, timeout_seconds, now),
+            TalkRequest::Reply {
+                session,
+                exchange_id,
+                text,
+            } => vec![(reply, self.reply(public, &session, exchange_id, &text))],
+            TalkRequest::Leave { session } => self.leave(reply, &session),
+        }
+    }
+
+    /// Wake a waiting talk client when unmuted and an unanswered exchange is ready,
+    /// or when the wait's timeout has elapsed.
+    #[must_use]
+    pub fn poll(&mut self, public: &PublicSnapshot, now: Instant) -> Vec<Answer<R>> {
+        let muted = self.store.record().muted;
+        let next_exchange = (!muted).then(|| {
+            let last_told = self
+                .active
+                .as_ref()
+                .and_then(|session| session.last_told_exchange);
+            self.store
+                .record()
+                .pending_exchanges
+                .iter()
+                .find(|ex| last_told.is_none_or(|told| ex.exchange_id > told))
+                .cloned()
+        });
+        let Some(session) = self.active.as_mut() else {
+            return Vec::new();
+        };
+        if let Some(Some(exchange)) = next_exchange {
+            if let Some(wait) = session.wait.take() {
+                session.last_told_exchange = Some(exchange.exchange_id);
+                let view = public_view(self.store.record(), public);
+                return vec![(
+                    wait.reply,
+                    json!({
+                        "status": "exchange",
+                        "exchange": exchange,
+                        "view": view,
+                    }),
+                )];
+            }
+            return Vec::new();
+        }
+        let elapsed = session
+            .wait
+            .as_ref()
+            .and_then(|wait| wait.deadline)
+            .is_some_and(|deadline| now >= deadline);
+        if elapsed && let Some(wait) = session.wait.take() {
+            let view = public_view(self.store.record(), public);
+            return vec![(
+                wait.reply,
+                json!({
+                    "status": "elapsed",
+                    "view": view,
+                }),
+            )];
+        }
+        Vec::new()
+    }
+
+    /// Close the active talk session and answer any held wait.
+    #[must_use]
+    pub fn close(&mut self, reason: &str) -> Vec<Answer<R>> {
+        let Some(session) = self.active.take() else {
+            return Vec::new();
+        };
+        self.superseded.push(session.id);
+        session
+            .wait
+            .map(|wait| {
+                (
+                    wait.reply,
+                    json!({
+                        "status": "ended",
+                        "reason": reason,
+                    }),
+                )
+            })
+            .into_iter()
+            .collect()
+    }
+
+    fn join(&mut self, public: &PublicSnapshot, reply: R) -> Vec<Answer<R>> {
+        let mut answers = Vec::new();
+        if let Some(previous) = self.active.take() {
+            self.superseded.push(previous.id);
+            if let Some(wait) = previous.wait {
+                answers.push((
+                    wait.reply,
+                    json!({
+                        "status": "superseded",
+                        "reason": "A newer public talk connection superseded this session.",
+                    }),
+                ));
+            }
+        }
+        let id = fresh_token();
+        self.active = Some(ActiveSession {
+            id: id.clone(),
+            wait: None,
+            last_told_exchange: None,
+        });
+        let view = public_view(self.store.record(), public);
+        answers.push((
+            reply,
+            json!({
+                "status": "joined",
+                "session": id,
+                "view": view,
+            }),
+        ));
+        answers
+    }
+
+    fn check_session(&self, session: &str) -> Result<(), Value> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.id == session)
+        {
+            return Ok(());
+        }
+        if self.superseded.iter().any(|old| old == session) {
+            return Err(refused(
+                "superseded_connection",
+                "Late request disregarded: this talk connection was superseded by a newer session.",
+            ));
+        }
+        Err(refused(
+            "unknown_session",
+            "Unauthenticated talk session: join the public conversation first.",
+        ))
+    }
+
+    fn observe(&self, public: &PublicSnapshot, session: &str) -> Value {
+        if let Err(refusal) = self.check_session(session) {
+            return refusal;
+        }
+        let view = public_view(self.store.record(), public);
+        json!({
+            "status": "observed",
+            "view": view,
+        })
+    }
+
+    fn wait(
+        &mut self,
+        public: &PublicSnapshot,
+        reply: R,
+        session: &str,
+        timeout_seconds: Option<u64>,
+        now: Instant,
+    ) -> Vec<Answer<R>> {
+        if let Err(refusal) = self.check_session(session) {
+            return vec![(reply, refusal)];
+        }
+        let deadline = timeout_seconds.and_then(|secs| now.checked_add(Duration::from_secs(secs)));
+        let mut answers = Vec::new();
+        if let Some(active) = self.active.as_mut()
+            && let Some(older) = active.wait.replace(TalkWait { reply, deadline })
+        {
+            answers.push((
+                older.reply,
+                json!({
+                    "status": "replaced",
+                    "message": "A newer talk wait replaced this wait.",
+                }),
+            ));
+        }
+        answers.extend(self.poll(public, now));
+        answers
+    }
+
+    fn reply(
+        &mut self,
+        public: &PublicSnapshot,
+        session: &str,
+        exchange_id: u64,
+        text: &str,
+    ) -> Value {
+        if let Err(refusal) = self.check_session(session) {
+            return refusal;
+        }
+        let cleaned = match clean_message(text) {
+            Ok(cleaned) => cleaned,
+            Err(error) => return refused("invalid_message", error),
+        };
+        if self
+            .store
+            .record()
+            .answered_exchanges
+            .contains(&exchange_id)
+        {
+            return refused(
+                "duplicate_exchange",
+                format!("Exchange {exchange_id} already received a reply."),
+            );
+        }
+        let Some(pos) = self
+            .store
+            .record()
+            .pending_exchanges
+            .iter()
+            .position(|ex| ex.exchange_id == exchange_id)
+        else {
+            return refused(
+                "unknown_exchange",
+                format!("Exchange {exchange_id} is not pending."),
+            );
+        };
+        let mut next = self.store.record().clone();
+        next.pending_exchanges.remove(pos);
+        next.answered_exchanges.push(exchange_id);
+        let message_id = next.next_message_id;
+        next.next_message_id += 1;
+        let delivered_while_muted = next.muted;
+        let club = next.manager.club;
+        let name = next.manager.name.clone();
+        next.transcript.push(ChatMessage {
+            message_id,
+            exchange_id,
+            speaker: Speaker::Manager,
+            club,
+            name,
+            text: cleaned,
+            baseball_revision: public.revision,
+            delivered_while_muted,
+        });
+        if let Err(error) = self.store.persist(next) {
+            return refused("persistence_failed", error);
+        }
+        let view = public_view(self.store.record(), public);
+        json!({
+            "status": "replied",
+            "exchange_id": exchange_id,
+            "message_id": message_id,
+            "delivered_while_muted": delivered_while_muted,
+            "view": view,
+        })
+    }
+
+    fn leave(&mut self, reply: R, session: &str) -> Vec<Answer<R>> {
+        if let Err(refusal) = self.check_session(session) {
+            return vec![(reply, refusal)];
+        }
+        let mut answers = Vec::new();
+        if let Some(ended) = self.active.take() {
+            self.superseded.push(ended.id);
+            if let Some(wait) = ended.wait {
+                answers.push((
+                    wait.reply,
+                    json!({
+                        "status": "ended",
+                        "reason": "Talk session left.",
+                    }),
+                ));
+            }
+        }
+        answers.push((reply, json!({ "status": "left" })));
+        answers
+    }
+}
+
+fn public_view<'a>(
+    record: &'a ConversationRecord,
+    public: &'a PublicSnapshot,
+) -> PublicTalkView<'a> {
+    PublicTalkView {
+        manager: &record.manager,
+        game: public,
+        conversation: ConversationView {
+            muted: record.muted,
+            transcript: &record.transcript,
+            pending_exchanges: &record.pending_exchanges,
+        },
+    }
+}
+
+fn clean_message(text: &str) -> Result<String, String> {
+    let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        return Err("Say something: the message is empty.".into());
+    }
+    let count = cleaned.chars().count();
+    if count > LONGEST_MESSAGE {
+        return Err(format!(
+            "A message holds at most {LONGEST_MESSAGE} characters; this one has {count}."
+        ));
+    }
+    Ok(cleaned)
+}
+
+fn fresh_token() -> String {
+    let hi = getrandom::u64().expect("OS entropy available for talk session token");
+    let lo = getrandom::u64().expect("OS entropy available for talk session token");
+    format!("talk-{hi:016x}{lo:016x}")
+}
+
+fn refused(reason: &'static str, error: impl Into<String>) -> Value {
+    json!({
+        "status": "refused",
+        "ok": false,
+        "reason": reason,
+        "error": error.into(),
+    })
+}
