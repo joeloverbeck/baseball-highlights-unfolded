@@ -1042,3 +1042,5 @@ mod extra_press_box_tests;
 mod runner_tests;
 #[cfg(test)]
 mod seat_tests;
+#[cfg(test)]
+mod two_games_press_box_tests;

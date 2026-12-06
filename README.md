@@ -1,10 +1,12 @@
 # Baseball Highlights: 2045 Unfolded
 
-An Ubuntu-first tabletop baseball game built in Rust. Play two San Francisco–New York Expert mini-games in a 3D ballpark. Manage both teams in separate windows, with an earned Buy Round and the resulting rosters carrying into Game 2. See the [product plan](docs/foundation/product.md) for the goal of playing against Codex or Claude Code.
+An Ubuntu-first tabletop baseball game built in Rust. Play two San Francisco–New York Expert mini-games in a 3D ballpark, with an earned Buy Round and the resulting rosters carrying into Game 2. Play both clubs in two local windows, or play one club in a single window against a talking Codex opposing manager in the Press Box. See the [product plan](docs/foundation/product.md) for the broader roadmap.
 
 ## Play on Ubuntu
 
-You need Rust 1.100, a Vulkan-capable graphics adapter, X11 access, and `xdotool`. You also need an authorized copy of the [complete audited card collection](docs/foundation/content.md#set-up-the-card-collection-for-ordinary-play). Card artwork is kept outside Git. Without the pack, the game stops before opening a save.
+You need Rust 1.100, a Vulkan-capable graphics adapter, X11 access, and `xdotool` (for the two-window launcher). You also need an authorized copy of the [complete audited card collection](docs/foundation/content.md#set-up-the-card-collection-for-ordinary-play). Card artwork is kept outside Git. Without the pack, the game stops before opening a save.
+
+### Two-window local match
 
 From the checkout, replace the path with the folder containing the collection's `SHA256SUMS` file and run:
 
@@ -14,7 +16,21 @@ scripts/play-two-seats --game-one --assets "/path/to/audited/cards"
 
 Keep the terminal open. Switch between **Baseball Highlights / SF** and **Baseball Highlights / NY** as each club acts. In each window, choose **Keep six** or select a player and choose **Set On Deck**. The Visitor makes the first play.
 
-The launcher prints the shared scratch save path and a `Resume:` command. Use that command while the save is available to reopen both windows on the same position with the current build. Run the launch command above again for a fresh series. See [playtest instructions](docs/playtesting.md) for save recovery, controls, and a short guided Game 1. The [seed-61 walkthrough](docs/specs/two-expert-games.md#play-the-earned-two-game-seed-61-route) goes through both mini-games.
+The launcher prints the shared scratch save path and a `Resume:` command. Use that command while the save is available to reopen both windows on the same position with the current build. Run the launch command above again for a fresh series.
+
+### Single-window match against a talking Codex manager
+
+Build the helper binaries and install the isolated opposing-manager folders once, then launch your seat (`sf` or `ny`):
+
+```sh
+cargo build --locked --bins
+cargo run --locked -- --install-manager-folders
+cargo run --locked -- --assets "/path/to/audited/cards" --seat sf --opponent codex
+```
+
+The startup banner prints the exact Guided Join 1 (Choice) and Guided Join 2 (Public Talk) folders and commands for Codex, plus the exact reopen command (`--save FILE --seat sf --opponent codex`) to resume the same save and Press Box transcript after a restart.
+
+See [playtest instructions](docs/playtesting.md) for controls, save recovery, Press Box usage, and the guided Codex owner checkpoint. The [seed-61 walkthrough](docs/specs/two-expert-games.md#play-the-earned-two-game-seed-61-route) goes through both mini-games.
 
 ## Repository checks
 
