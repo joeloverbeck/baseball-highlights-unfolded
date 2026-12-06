@@ -575,6 +575,7 @@ fn isolated_manager_two_socket_probe_covers_both_clubs_privacy_exchange_return_a
 
     let choice_sock_a = dir.path().join("choice-a.sock");
     let talk_sock_a = dir.path().join("talk-a.sock");
+    let human_sock_a = dir.path().join("human-a.sock");
     let comp_a = companion_path(&with_chat);
     let binding_ny = ManagerBinding {
         club: Seat::NewYork,
@@ -588,6 +589,7 @@ fn isolated_manager_two_socket_probe_covers_both_clubs_privacy_exchange_return_a
         manager::ManagerConfig {
             choice_socket: choice_sock_a.clone(),
             talk_socket: talk_sock_a.clone(),
+            human_talk_socket: human_sock_a.clone(),
             companion_path: comp_a.clone(),
             binding: binding_ny.clone(),
         },
@@ -890,12 +892,14 @@ fn isolated_manager_two_socket_probe_covers_both_clubs_privacy_exchange_return_a
 
     let choice_sock_reopen = dir.path().join("choice-reopen.sock");
     let talk_sock_reopen = dir.path().join("talk-reopen.sock");
+    let human_sock_reopen = dir.path().join("human-reopen.sock");
     let mut sf_reopened = HeadlessSeat::open_with_manager(
         &with_chat,
         Seat::SanFrancisco,
         manager::ManagerConfig {
             choice_socket: choice_sock_reopen.clone(),
             talk_socket: talk_sock_reopen.clone(),
+            human_talk_socket: human_sock_reopen.clone(),
             companion_path: comp_a.clone(),
             binding: binding_ny.clone(),
         },
@@ -1073,6 +1077,7 @@ fn isolated_manager_two_socket_probe_covers_both_clubs_privacy_exchange_return_a
 
     let choice_sock_b = dir.path().join("choice-b.sock");
     let talk_sock_b = dir.path().join("talk-b.sock");
+    let human_sock_b = dir.path().join("human-b.sock");
     let comp_b = companion_path(&ny_human_with_chat);
     let binding_sf = ManagerBinding {
         club: Seat::SanFrancisco,
@@ -1086,6 +1091,7 @@ fn isolated_manager_two_socket_probe_covers_both_clubs_privacy_exchange_return_a
         manager::ManagerConfig {
             choice_socket: choice_sock_b.clone(),
             talk_socket: talk_sock_b.clone(),
+            human_talk_socket: human_sock_b.clone(),
             companion_path: comp_b,
             binding: binding_sf,
         },
@@ -1157,4 +1163,131 @@ fn isolated_manager_two_socket_probe_covers_both_clubs_privacy_exchange_return_a
         fs::read(&ny_human_without_chat).unwrap(),
         "Assignment B series.json bytes must be byte-for-byte identical with vs without chat"
     );
+}
+
+#[test]
+fn manager_runtime_three_sockets_choose_wait_reply_wait_and_human_talk_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let save_path = dir.path().join("three-sockets.json");
+    setup_seed_61_regulation(&save_path);
+
+    let choice_sock = dir.path().join("choice.sock");
+    let talk_sock = dir.path().join("talk.sock");
+    let human_sock = dir.path().join("human-talk.sock");
+    let comp = companion_path(&save_path);
+    let binding = ManagerBinding {
+        club: Seat::NewYork,
+        name: "Casey Stengel".into(),
+        provider: "codex".into(),
+    };
+
+    let mut sf_table = HeadlessSeat::open_with_manager(
+        &save_path,
+        Seat::SanFrancisco,
+        manager::ManagerConfig {
+            choice_socket: choice_sock.clone(),
+            talk_socket: talk_sock.clone(),
+            human_talk_socket: human_sock.clone(),
+            companion_path: comp,
+            binding,
+        },
+    );
+
+    // 1. talk.sock refuses human-only ops; human-talk.sock serves status & say.
+    let refused_on_talk = socket_call(
+        &mut sf_table,
+        &talk_sock,
+        json!({ "op": "say", "text": "Sneaky injection" }),
+    );
+    assert_eq!(refused_on_talk["status"], "refused");
+    assert_eq!(refused_on_talk["reason"], "unsupported_operation");
+
+    let st0 = socket_call(&mut sf_table, &human_sock, json!({ "op": "status" }));
+    assert_eq!(st0["status"], "ok");
+    assert_eq!(st0["talk_connected"], false);
+
+    // 2. Join choice & talk sockets; human plays SF Turn 1 card -> NY uses choose with wait:true!
+    let ny_joined = socket_call(
+        &mut sf_table,
+        &choice_sock,
+        json!({ "op": "join", "club": "new_york", "session": "codex:t-choice" }),
+    );
+    assert_eq!(ny_joined["status"], "joined");
+    let ny_player = ny_joined["player"].as_str().unwrap().to_owned();
+    let series = ny_joined["series"].as_str().unwrap().to_owned();
+
+    play_regulation_card(&mut sf_table, "ST-005");
+    let rev1 = sf_table.observe_settled()["revision"].as_u64().unwrap();
+
+    let ny_choose_wait = PendingSocketCall::start(
+        &choice_sock,
+        json!({
+            "op": "choose",
+            "player": &ny_player,
+            "series": &series,
+            "revision": rev1,
+            "id": "play-ST-052",
+            "wait": true,
+            "timeout_seconds": 10
+        }),
+    );
+    ny_choose_wait.pump_while_held(&mut sf_table, Duration::from_millis(80));
+
+    // Human plays Turn 2 SF card -> wakes NY's held choose--wait with decision + standing: applied!
+    play_regulation_card(&mut sf_table, "ST-003");
+    let woke_ny = ny_choose_wait.finish(&mut sf_table);
+    assert_eq!(woke_ny["status"], "decision");
+    assert_eq!(woke_ny["choice"]["id"], "play-ST-052");
+    assert_eq!(woke_ny["choice"]["standing"], "applied");
+
+    // 3. Human terminal talk: say -> agent talk join + wait -> reply with wait:true -> human wait_reply!
+    let talk_joined = socket_call(
+        &mut sf_table,
+        &talk_sock,
+        json!({ "op": "join", "session_id": "codex:t-talk" }),
+    );
+    let talk_session = talk_joined["session"].as_str().unwrap().to_owned();
+
+    let st1 = socket_call(&mut sf_table, &human_sock, json!({ "op": "status" }));
+    assert_eq!(st1["talk_connected"], true);
+
+    let sent = socket_call(
+        &mut sf_table,
+        &human_sock,
+        json!({ "op": "say", "text": "Good start to the game!" }),
+    );
+    assert_eq!(sent["status"], "sent");
+    let ex1 = sent["exchange_id"].as_u64().unwrap();
+
+    let human_wait = PendingSocketCall::start(
+        &human_sock,
+        json!({ "op": "wait_reply", "exchange_id": ex1, "timeout_seconds": 10 }),
+    );
+    let agent_reply_wait = PendingSocketCall::start(
+        &talk_sock,
+        json!({
+            "op": "reply",
+            "session": &talk_session,
+            "exchange_id": ex1,
+            "text": "Plenty of innings left, skip.",
+            "wait": true,
+            "timeout_seconds": 10
+        }),
+    );
+
+    let got_reply = human_wait.finish(&mut sf_table);
+    assert_eq!(got_reply["status"], "replied");
+    assert_eq!(got_reply["reply"]["text"], "Plenty of innings left, skip.");
+
+    // Second human say wakes agent's held reply--wait!
+    let sent2 = socket_call(
+        &mut sf_table,
+        &human_sock,
+        json!({ "op": "say", "text": "Watch the bottom of the second." }),
+    );
+    let ex2 = sent2["exchange_id"].as_u64().unwrap();
+    let agent_woke2 = agent_reply_wait.finish(&mut sf_table);
+    assert_eq!(agent_woke2["status"], "exchange");
+    assert_eq!(agent_woke2["exchange"]["exchange_id"], ex2);
+    assert_eq!(agent_woke2["replied"]["exchange_id"], ex1);
 }

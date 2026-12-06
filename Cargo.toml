@@ -57,6 +57,18 @@ name = "baseball-highlights-unfolded"
 path = "src/main.rs"
 required-features = ["tabletop"]
 
+[[bin]]
+name = "baseball-manager-choice"
+path = "src/bin/baseball-manager-choice.rs"
+
+[[bin]]
+name = "baseball-manager-talk"
+path = "src/bin/baseball-manager-talk.rs"
+
+[[bin]]
+name = "baseball-table-talk"
+path = "src/bin/baseball-table-talk.rs"
+
 [[example]]
 name = "required_card_fronts"
 path = "examples/required_card_fronts/main.rs"

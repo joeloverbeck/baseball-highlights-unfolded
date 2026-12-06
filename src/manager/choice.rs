@@ -28,6 +28,23 @@ struct Chosen {
     label: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    Applied,
+    Held,
+    Released,
+}
+
+impl Standing {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Held => "held",
+            Self::Released => "released",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum ChoiceRequest {
@@ -51,6 +68,10 @@ enum ChoiceRequest {
         series: String,
         revision: u64,
         id: String,
+        #[serde(default)]
+        wait: bool,
+        #[serde(default)]
+        timeout_seconds: Option<u64>,
     },
     Leave {
         player: String,
@@ -116,12 +137,12 @@ impl<T: Table> seats::Game for Rules<'_, T> {
 /// Structurally carries NO conversation state, NO human chat text, and NO talk capabilities.
 pub struct ChoiceHost<R> {
     opponent: Seat,
-    seats: Seats<Seat, Chosen, R, ()>,
+    seats: Seats<Seat, Chosen, R, (Chosen, Standing)>,
 }
 
 impl<R> ChoiceHost<R> {
     pub fn new(opponent: Seat) -> Self {
-        let mut seats = Seats::new([Seat::SanFrancisco, Seat::NewYork]);
+        let mut seats = Seats::with_following([Seat::SanFrancisco, Seat::NewYork]);
         seats.hand_over(&opponent);
         Self { opponent, seats }
     }
@@ -191,25 +212,45 @@ impl<R> ChoiceHost<R> {
                 series,
                 revision,
                 id,
-            } => {
-                let answer = self.choose(table, &player, &series, revision, &id, now);
-                let mut answers = vec![(reply, answer)];
-                answers.extend(self.poll(table, now));
-                answers
-            }
+                wait,
+                timeout_seconds,
+            } => self.choose(
+                table,
+                reply,
+                &player,
+                &series,
+                revision,
+                &id,
+                wait,
+                timeout_seconds,
+                now,
+            ),
             ChoiceRequest::Leave { player } => self.leave(reply, &player),
+        }
+    }
+
+    fn settle_inner<T: Table>(&mut self, table: &mut T) {
+        let revision = table.game().revision();
+        if !self.seats.settle_due(revision, table.settled()) {
+            return;
+        }
+        let mut rules = Rules { table };
+        let settled = self.seats.settle(&mut rules);
+        for item in settled {
+            if let Some((_, standing)) = self.seats.following_mut(&item.identity) {
+                *standing = if item.applied {
+                    Standing::Applied
+                } else {
+                    Standing::Released
+                };
+            }
         }
     }
 
     /// Apply held choices once the table settles, or release stale ones.
     #[must_use]
     pub fn settle<T: Table>(&mut self, table: &mut T, now: Instant) -> Vec<Answer<R>> {
-        let revision = table.game().revision();
-        if !self.seats.settle_due(revision, table.settled()) {
-            return Vec::new();
-        }
-        let mut rules = Rules { table };
-        let _settled = self.seats.settle(&mut rules);
+        self.settle_inner(table);
         self.poll(table, now)
     }
 
@@ -227,9 +268,9 @@ impl<R> ChoiceHost<R> {
             } else {
                 Vec::new()
             };
-            if let Some((reply, told)) = self.seats.tell(&id, events, now) {
+            if let Some((reply, told, following)) = self.seats.tell_following(&id, events, now) {
                 let view = ChoiceView::for_game(table.game(), seat);
-                let answer = match told {
+                let mut answer = match told {
                     Told::Decision { again } => json!({
                         "status": "decision",
                         "again": again,
@@ -241,7 +282,11 @@ impl<R> ChoiceHost<R> {
                     Told::Released { released, again } => json!({
                         "status": "released",
                         "again": again,
-                        "choice": released.choice.id,
+                        "choice": {
+                            "id": released.choice.id,
+                            "label": released.choice.label,
+                            "standing": Standing::Released.word(),
+                        },
                         "label": released.choice.label,
                         "reason": format_seat_refusal(&released.why),
                         "series": view.public.series,
@@ -257,6 +302,13 @@ impl<R> ChoiceHost<R> {
                     }),
                     Told::News(()) => unreachable!("choice host emits no auxiliary news"),
                 };
+                if let Some((chosen, standing)) = following {
+                    answer["choice"] = json!({
+                        "id": chosen.id,
+                        "label": chosen.label,
+                        "standing": standing.word(),
+                    });
+                }
                 answers.push((reply, answer));
             }
         }
@@ -370,19 +422,25 @@ impl<R> ChoiceHost<R> {
     fn choose<T: Table>(
         &mut self,
         table: &mut T,
+        mut reply: R,
         player: &str,
         series: &str,
         revision: u64,
         id: &str,
+        wait: bool,
+        timeout_seconds: Option<u64>,
         now: Instant,
-    ) -> Value {
+    ) -> Vec<Answer<R>> {
+        self.settle_inner(table);
         let Some(&seat) = self.seats.seat(player) else {
-            return unseated_or_ended(&self.seats, player);
+            return vec![(reply, unseated_or_ended(&self.seats, player))];
         };
         self.seats.heard(player, now);
         let obs = table.game().observe(seat);
         if series != obs.series {
-            return refused(Refusal::WrongSeries.to_string());
+            let mut answers = vec![(reply, refused(Refusal::WrongSeries.to_string()))];
+            answers.extend(self.poll(table, now));
+            return answers;
         }
         let label = find_legal_option(&obs, id).map_or_else(|_| id.to_owned(), |opt| opt.label);
         let choice = Chosen {
@@ -391,35 +449,104 @@ impl<R> ChoiceHost<R> {
             label: label.clone(),
         };
         let mut rules = Rules { table };
-        match self.seats.submit(player, revision, choice, &mut rules) {
+        let submitted = self
+            .seats
+            .submit(player, revision, choice.clone(), &mut rules);
+        let mut answers = Vec::new();
+        match submitted {
             Submitted::Applied => {
+                let following = (choice, Standing::Applied);
+                self.seats.accepted_submission(player, &following);
+                let has_next = has_decision(table.game(), seat);
+                if wait && !has_next {
+                    let period = timeout_seconds.map(Duration::from_secs);
+                    match self.seats.wait_following(
+                        player,
+                        (reply, following),
+                        period,
+                        Pending::Nothing,
+                        now,
+                    ) {
+                        Waiting::Held { replaced } => {
+                            if let Some(older) = replaced {
+                                answers.push((
+                                    older,
+                                    json!({
+                                        "status": "replaced",
+                                        "message": "A newer wait replaced this wait.",
+                                    }),
+                                ));
+                            }
+                            answers.extend(self.poll(table, now));
+                            return answers;
+                        }
+                        Waiting::Refused(returned) => reply = returned,
+                    }
+                }
                 let view = ChoiceView::for_game(table.game(), seat);
                 if !view.options.is_empty() {
                     self.seats.told_in_answer(player, view.public.revision);
                 }
-                json!({
-                    "status": "chosen",
-                    "choice": id,
-                    "label": label,
-                    "club": seat.abbreviation(),
-                    "series": view.public.series,
-                    "revision": view.public.revision,
-                    "view": view,
-                })
+                answers.push((
+                    reply,
+                    json!({
+                        "status": "chosen",
+                        "choice": id,
+                        "label": label,
+                        "club": seat.abbreviation(),
+                        "series": view.public.series,
+                        "revision": view.public.revision,
+                        "view": view,
+                    }),
+                ));
             }
             Submitted::Held => {
+                let following = (choice, Standing::Held);
+                self.seats.accepted_submission(player, &following);
+                if wait {
+                    let period = timeout_seconds.map(Duration::from_secs);
+                    match self.seats.wait_following(
+                        player,
+                        (reply, following),
+                        period,
+                        Pending::Nothing,
+                        now,
+                    ) {
+                        Waiting::Held { replaced } => {
+                            if let Some(older) = replaced {
+                                answers.push((
+                                    older,
+                                    json!({
+                                        "status": "replaced",
+                                        "message": "A newer wait replaced this wait.",
+                                    }),
+                                ));
+                            }
+                            answers.extend(self.poll(table, now));
+                            return answers;
+                        }
+                        Waiting::Refused(returned) => reply = returned,
+                    }
+                }
                 let view = ChoiceView::for_game(table.game(), seat);
-                json!({
-                    "status": "held",
-                    "choice": id,
-                    "label": label,
-                    "club": seat.abbreviation(),
-                    "series": view.public.series,
-                    "revision": view.public.revision,
-                })
+                answers.push((
+                    reply,
+                    json!({
+                        "status": "held",
+                        "choice": id,
+                        "label": label,
+                        "club": seat.abbreviation(),
+                        "series": view.public.series,
+                        "revision": view.public.revision,
+                    }),
+                ));
             }
-            Submitted::Refused(why) => refused(format_seat_refusal(&why)),
+            Submitted::Refused(why) => {
+                answers.push((reply, refused(format_seat_refusal(&why))));
+            }
         }
+        answers.extend(self.poll(table, now));
+        answers
     }
 
     fn leave(&mut self, reply: R, player: &str) -> Vec<Answer<R>> {
@@ -456,7 +583,7 @@ fn ended_answers<C, R>(
         .collect()
 }
 
-fn unseated_or_ended<C: Clone, R>(seats: &Seats<Seat, C, R, ()>, player: &str) -> Value {
+fn unseated_or_ended<C: Clone, R, F>(seats: &Seats<Seat, C, R, F>, player: &str) -> Value {
     if let Some(reason) = seats.ended(player) {
         json!({
             "status": "ended",
