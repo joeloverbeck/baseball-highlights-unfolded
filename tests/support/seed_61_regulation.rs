@@ -1,4 +1,4 @@
-use baseball_highlights_unfolded::{Action, Card, Decision, Game, Seat};
+use baseball_highlights_unfolded::{Action, Card, Decision, Game, Seat, current_game_events};
 use std::path::Path;
 
 pub(crate) const SF: Seat = Seat::SanFrancisco;
@@ -43,11 +43,10 @@ pub(crate) fn open_regulation_ny_to_act(path: &Path) -> (Game, Card) {
     (game, sf_on_deck)
 }
 
-/// Reach Seed 61 Game 1 extra innings where SF has sealed one face-down extra card
-/// and NY has not yet committed (so SF's sealed card MUST stay hidden from NY and talk).
-/// Returns `(game, sf_sealed_card, events_before_seal)`.
+/// Reach Seed 61 Game 1 extra innings right after Visitor Save is declined, before either
+/// club seals its face-down extra card.
 #[allow(dead_code)]
-pub(crate) fn open_extra_inning_sf_sealed(path: &Path) -> (Game, Card, usize) {
+fn open_extra_inning_unsealed(path: &Path) -> Game {
     let (mut game, _sf_on_deck) = open_regulation_sf_to_act(path);
     for (sf_serial, ny_serial) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 50)] {
         for (seat, serial) in [(SF, sf_serial), (NY, ny_serial)] {
@@ -69,12 +68,37 @@ pub(crate) fn open_extra_inning_sf_sealed(path: &Path) -> (Game, Card, usize) {
         }
     }
     submit(&mut game, SF, Action::DeclineVisitorSave);
-    let events_before_seal = game.observe(NY).events.len();
+    game
+}
+
+/// Reach Seed 61 Game 1 extra innings where SF has sealed one face-down extra card
+/// and NY has not yet committed (so SF's sealed card MUST stay hidden from NY and talk).
+/// Returns `(game, sf_sealed_card, current_game_events_before_seal)`.
+#[allow(dead_code)]
+pub(crate) fn open_extra_inning_sf_sealed(path: &Path) -> (Game, Card, usize) {
+    let mut game = open_extra_inning_unsealed(path);
+    let current_events_before_seal = current_game_events(&game.observe(NY).events).len();
     let sf_extra_hand = game.observe(SF).rosters[0]
         .hand
         .clone()
         .expect("SF sees extra hand");
     let sf_sealed = sf_extra_hand[0];
     submit(&mut game, SF, Action::PlayCard { card: sf_sealed });
-    (game, sf_sealed, events_before_seal)
+    (game, sf_sealed, current_events_before_seal)
+}
+
+/// Reach Seed 61 Game 1 extra innings where NY has sealed one face-down extra card
+/// and SF has not yet committed (so NY's sealed card MUST stay hidden from SF and talk).
+/// Returns `(game, ny_sealed_card, current_game_events_before_seal)`.
+#[allow(dead_code)]
+pub(crate) fn open_extra_inning_ny_sealed(path: &Path) -> (Game, Card, usize) {
+    let mut game = open_extra_inning_unsealed(path);
+    let current_events_before_seal = current_game_events(&game.observe(SF).events).len();
+    let ny_extra_hand = game.observe(NY).rosters[1]
+        .hand
+        .clone()
+        .expect("NY sees extra hand");
+    let ny_sealed = ny_extra_hand[0];
+    submit(&mut game, NY, Action::PlayCard { card: ny_sealed });
+    (game, ny_sealed, current_events_before_seal)
 }

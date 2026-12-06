@@ -7,6 +7,7 @@ mod field;
 mod glb_bundle;
 mod harbor;
 mod hit_route;
+#[cfg(test)]
 mod manager;
 mod market;
 mod market_transfer;
@@ -167,7 +168,6 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
             Update,
             (
                 stage::ignore_backdrop_picking,
-                manager::poll,
                 play_motion::advance,
                 controls::draw,
                 stage::draw,
@@ -199,6 +199,14 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
                     .before(bevy::ui::UiSystems::Layout),
             ),
         );
+    #[cfg(test)]
+    app.add_systems(
+        Update,
+        manager::poll
+            .after(stage::ignore_backdrop_picking)
+            .before(play_motion::advance)
+            .run_if(assets_ready),
+    );
 }
 
 fn camera(mut commands: Commands) {
