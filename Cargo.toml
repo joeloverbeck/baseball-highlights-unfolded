@@ -30,6 +30,7 @@ getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+unfolded-agent-players = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "95ea0695bd787d85e90f3049b899f6bc47dae2b4" }
 unfolded-assets = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "95ea0695bd787d85e90f3049b899f6bc47dae2b4" }
 unfolded-hover = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "95ea0695bd787d85e90f3049b899f6bc47dae2b4", optional = true }
 unfolded-random = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "95ea0695bd787d85e90f3049b899f6bc47dae2b4" }

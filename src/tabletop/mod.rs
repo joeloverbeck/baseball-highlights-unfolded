@@ -7,6 +7,7 @@ mod field;
 mod glb_bundle;
 mod harbor;
 mod hit_route;
+mod manager;
 mod market;
 mod market_transfer;
 mod pins;
@@ -166,6 +167,7 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
             Update,
             (
                 stage::ignore_backdrop_picking,
+                manager::poll,
                 play_motion::advance,
                 controls::draw,
                 stage::draw,

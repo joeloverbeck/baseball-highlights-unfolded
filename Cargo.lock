@@ -506,6 +506,7 @@ dependencies = [
  "sha2",
  "skrifa",
  "tempfile",
+ "unfolded-agent-players",
  "unfolded-assets",
  "unfolded-hover",
  "unfolded-random",
@@ -5063,6 +5064,15 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "unfolded-agent-players"
+version = "0.1.0"
+source = "git+https://github.com/joeloverbeck/unfolded-tabletop?rev=95ea0695bd787d85e90f3049b899f6bc47dae2b4#95ea0695bd787d85e90f3049b899f6bc47dae2b4"
+dependencies = [
+ "serde_json",
+ "unfolded-seat-client",
 ]
 
 [[package]]
