@@ -22,6 +22,10 @@ Each command prints one line of JSON.
       Send one public message to the opposing manager.
   wait-reply <EXCHANGE_ID> [--timeout SECONDS]
       Wait until EXCHANGE_ID receives the manager's reply.
+  retry <EXCHANGE_ID>
+      Retry an uncertain/unanswered exchange under the same EXCHANGE_ID.
+  dismiss <EXCHANGE_ID>
+      Dismiss a pending/uncertain exchange and refuse any late reply.
   mute
       Mute incoming manager replies persistently until unmuted.
   unmute
@@ -87,10 +91,45 @@ fn parse_request(args: &[String]) -> Result<(Value, Option<Duration>), String> {
             }
             Ok((req, cli::wait_within(timeout)))
         }
+        "retry" | "dismiss" => {
+            let [raw_id] = rest else {
+                return Err(format!("Use {command} <EXCHANGE_ID>."));
+            };
+            let exchange_id =
+                cli::parse_positive_u64(Some(raw_id), "EXCHANGE_ID must be a positive integer.")?;
+            Ok((
+                json!({
+                    "op": command,
+                    "exchange_id": exchange_id,
+                }),
+                None,
+            ))
+        }
         _ => Err("Unknown command; see --help.".into()),
     }
 }
 
 fn main() -> ExitCode {
     cli::main_exit("baseball-table-talk", cli::run_client(&SPEC, parse_request))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_retry_and_dismiss_commands() {
+        let retry = parse_request(&["retry".into(), "7".into()]).unwrap();
+        assert_eq!(retry.0, json!({ "op": "retry", "exchange_id": 7 }));
+        assert_eq!(retry.1, None);
+
+        let dismiss = parse_request(&["dismiss".into(), "12".into()]).unwrap();
+        assert_eq!(dismiss.0, json!({ "op": "dismiss", "exchange_id": 12 }));
+        assert_eq!(dismiss.1, None);
+
+        assert!(parse_request(&["retry".into()]).is_err());
+        assert!(parse_request(&["retry".into(), "0".into()]).is_err());
+        assert!(parse_request(&["dismiss".into(), "abc".into()]).is_err());
+        assert!(parse_request(&["dismiss".into(), "1".into(), "extra".into()]).is_err());
+    }
 }

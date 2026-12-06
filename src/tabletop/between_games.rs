@@ -36,6 +36,38 @@ pub(super) fn inspection(
     })
 }
 
+#[derive(Clone, Copy)]
+struct Metrics {
+    w: f32,
+    h: f32,
+    font_h: f32,
+}
+
+impl Metrics {
+    fn for_stage(stage_size: Vec2) -> Self {
+        let w = stage_size.x.max(1.0);
+        let h = stage_size.y.max(1.0);
+        let font_h = h.min(w * (720.0 / 1080.0));
+        Self { w, h, font_h }
+    }
+
+    fn vw(self, percent: f32) -> Val {
+        px(percent * self.w / 100.)
+    }
+
+    fn vh(self, percent: f32) -> Val {
+        px(percent * self.h / 100.)
+    }
+
+    fn font_px(self, percent: f32) -> Val {
+        px(percent * self.font_h / 100.)
+    }
+
+    fn font(self, percent: f32) -> FontSize {
+        FontSize::Px(percent * self.font_h / 100.)
+    }
+}
+
 fn club(seat: Seat) -> &'static str {
     match seat {
         Seat::SanFrancisco => "San Francisco",
@@ -43,11 +75,17 @@ fn club(seat: Seat) -> &'static str {
     }
 }
 
-fn text(parent: &mut ChildSpawnerCommands, words: impl Into<String>, size: f32, color: Color) {
+fn text(
+    parent: &mut ChildSpawnerCommands,
+    m: Metrics,
+    words: impl Into<String>,
+    size: f32,
+    color: Color,
+) {
     parent.spawn((
         Text::new(words),
         TextFont {
-            font_size: FontSize::Vh(size),
+            font_size: m.font(size),
             ..default()
         },
         TextColor(color),
@@ -57,6 +95,7 @@ fn text(parent: &mut ChildSpawnerCommands, words: impl Into<String>, size: f32, 
 
 fn face(
     parent: &mut ChildSpawnerCommands,
+    m: Metrics,
     player: Player,
     prints: &Prints,
     height: f32,
@@ -65,8 +104,8 @@ fn face(
     parent.spawn((
         ImageNode::new(prints.front(player.card.identity)),
         Node {
-            height: vh(height),
-            max_width: vw(width),
+            height: m.vh(height),
+            max_width: m.vw(width),
             flex_shrink: 0.,
             ..default()
         },
@@ -87,6 +126,7 @@ fn region(left: f32, top: f32, width: f32, height: f32) -> Node {
 
 fn button(
     parent: &mut ChildSpawnerCommands,
+    m: Metrics,
     name: SeatName,
     label: impl Into<String>,
     input: Input,
@@ -101,7 +141,7 @@ fn button(
         input,
         if pennant.is_some() { GOLD } else { CREAM },
         Node {
-            column_gap: vh(1.2),
+            column_gap: m.font_px(1.2),
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
             ..node
@@ -112,19 +152,21 @@ fn button(
             button.spawn((
                 ImageNode::new(pennant.clone()),
                 Node {
-                    width: vh(5.5),
-                    height: vh(5.5),
+                    width: m.font_px(5.5),
+                    height: m.font_px(5.5),
                     ..default()
                 },
                 Pickable::IGNORE,
             ));
         }
-        text(button, label, 2.25, INK);
+        text(button, m, label, 2.25, INK);
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn roster(
     root: &mut ChildSpawnerCommands,
+    m: Metrics,
     roster: &Roster,
     view: &Observation,
     prints: &Prints,
@@ -163,18 +205,19 @@ fn roster(
     root.spawn((
         Node {
             flex_direction: FlexDirection::Column,
-            row_gap: vh(0.75),
-            border_radius: BorderRadius::all(vh(0.8)),
-            padding: UiRect::axes(vw(1.2), vh(1.6)),
+            row_gap: m.vh(0.75),
+            border_radius: BorderRadius::all(m.vh(0.8)),
+            padding: UiRect::axes(m.vw(1.2), m.vh(1.6)),
             ..region(left, 25., 31., 53.)
         },
         BackgroundColor(CLUB_PANEL),
         Pickable::IGNORE,
     ))
     .with_children(|panel| {
-        text(panel, club(seat), 3.2, CREAM);
+        text(panel, m, club(seat), 3.2, CREAM);
         text(
             panel,
+            m,
             if seat == home { "Home" } else { "Visitor" },
             2.05,
             GOLD,
@@ -182,29 +225,30 @@ fn roster(
         panel
             .spawn(Node {
                 align_items: AlignItems::Center,
-                column_gap: vw(1.25),
-                height: vh(25.),
+                column_gap: m.vw(1.25),
+                height: m.vh(25.),
                 ..default()
             })
             .with_children(|buying| {
                 if let Some(player) = latest {
-                    face(buying, player, prints, 23.5, 10.);
+                    face(buying, m, player, prints, 23.5, 10.);
                 }
                 buying
                     .spawn(Node {
                         flex_direction: FlexDirection::Column,
-                        row_gap: vh(0.65),
+                        row_gap: m.vh(0.65),
                         min_width: px(0.),
                         ..default()
                     })
                     .with_children(|record| {
                         if let Some(player) = latest {
-                            text(record, format!("Signed {}", player.name), 2.4, CREAM);
+                            text(record, m, format!("Signed {}", player.name), 2.4, CREAM);
                         } else {
-                            text(record, "No signings", 2.4, CREAM);
+                            text(record, m, "No signings", 2.4, CREAM);
                         }
                         text(
                             record,
+                            m,
                             format!("${earned} earned, ${spent} spent"),
                             1.95,
                             CREAM,
@@ -212,6 +256,7 @@ fn roster(
                         if earned > spent {
                             text(
                                 record,
+                                m,
                                 format!("${} expired", earned - spent),
                                 1.85,
                                 FIELD_LABEL,
@@ -220,6 +265,7 @@ fn roster(
                         match demotions.as_slice() {
                             [player] => text(
                                 record,
+                                m,
                                 format!("{} to Minor Leagues", player.name),
                                 1.75,
                                 FIELD_LABEL,
@@ -227,6 +273,7 @@ fn roster(
                             several if !several.is_empty() => {
                                 text(
                                     record,
+                                    m,
                                     format!("{} to Minor Leagues", several.len()),
                                     1.75,
                                     FIELD_LABEL,
@@ -238,6 +285,7 @@ fn roster(
             });
         text(
             panel,
+            m,
             format!(
                 "{} in Lineup + {dugout} in Dugout = {} active",
                 roster.lineup, roster.active
@@ -247,6 +295,7 @@ fn roster(
         );
         button(
             panel,
+            m,
             SeatName::Component(format!(
                 "open-dugout-{}",
                 seat.abbreviation().to_ascii_lowercase()
@@ -259,35 +308,55 @@ fn roster(
     });
 }
 
-fn matchup(root: &mut ChildSpawnerCommands, view: &Observation, next: NextGame, prints: &Prints) {
+fn matchup(
+    root: &mut ChildSpawnerCommands,
+    m: Metrics,
+    view: &Observation,
+    next: NextGame,
+    prints: &Prints,
+) {
     let home = next.standing.home;
     for (team, left) in view.rosters.iter().zip([2., 67.]) {
-        roster(root, team, view, prints, home, left);
+        roster(root, m, team, view, prints, home, left);
     }
     root.spawn((
         Node {
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
-            row_gap: vh(1.),
+            row_gap: m.vh(1.),
             ..region(34., 34., 32., 27.)
         },
         Pickable::IGNORE,
     ))
     .with_children(|center| {
         let [sf, ny] = next.standing.wins;
-        text(center, format!("Game {}", next.standing.game), 7.2, CREAM);
-        text(center, format!("{} hosts", club(home)), 3.45, CREAM);
         text(
             center,
+            m,
+            format!("Game {}", next.standing.game),
+            7.2,
+            CREAM,
+        );
+        text(center, m, format!("{} hosts", club(home)), 3.45, CREAM);
+        text(
+            center,
+            m,
             format!("Series wins  SF {sf} | NY {ny}"),
             2.3,
             FIELD_LABEL,
         );
         if let Some(runs) = view.final_runs {
-            text(center, super::revenue::final_score(runs), 2.3, FIELD_LABEL);
+            text(
+                center,
+                m,
+                super::revenue::final_score(runs),
+                2.3,
+                FIELD_LABEL,
+            );
         }
         text(
             center,
+            m,
             format!("{} plays first", club(next.first_player)),
             2.3,
             FIELD_LABEL,
@@ -296,6 +365,7 @@ fn matchup(root: &mut ChildSpawnerCommands, view: &Observation, next: NextGame, 
     if view.decision == Some(Decision::StartGame) {
         button(
             root,
+            m,
             SeatName::Choice("start-game-two".into()),
             "Start Game 2",
             Input::Submit(view.submission(Action::StartGame)),
@@ -314,6 +384,7 @@ fn matchup(root: &mut ChildSpawnerCommands, view: &Observation, next: NextGame, 
         .with_children(|wait| {
             text(
                 wait,
+                m,
                 format!("Waiting for {} to start", club(manager)),
                 2.25,
                 GOLD,
@@ -322,7 +393,7 @@ fn matchup(root: &mut ChildSpawnerCommands, view: &Observation, next: NextGame, 
     }
 }
 
-fn dugout(root: &mut ChildSpawnerCommands, reading: Inspection<'_>, prints: &Prints) {
+fn dugout(root: &mut ChildSpawnerCommands, m: Metrics, reading: Inspection<'_>, prints: &Prints) {
     root.spawn((
         Node {
             justify_content: JustifyContent::Center,
@@ -333,6 +404,7 @@ fn dugout(root: &mut ChildSpawnerCommands, reading: Inspection<'_>, prints: &Pri
     .with_children(|title| {
         text(
             title,
+            m,
             format!(
                 "{} Dugout ({} face up)",
                 club(reading.seat),
@@ -356,25 +428,26 @@ fn dugout(root: &mut ChildSpawnerCommands, reading: Inspection<'_>, prints: &Pri
             faces
                 .spawn((
                     Node {
-                        width: vw(width),
+                        width: m.vw(width),
                         min_width: px(0.),
-                        padding: UiRect::all(vh(0.75)),
+                        padding: UiRect::all(m.vh(0.75)),
                         flex_direction: FlexDirection::Column,
                         align_items: AlignItems::Center,
-                        row_gap: vh(0.85),
+                        row_gap: m.vh(0.85),
                         ..default()
                     },
                     BackgroundColor(CLUB_PANEL),
                     Pickable::IGNORE,
                 ))
                 .with_children(|tile| {
-                    face(tile, player, prints, 43., width - 1.5);
-                    text(tile, player.name, 1.95, CREAM);
+                    face(tile, m, player, prints, 43., width - 1.5);
+                    text(tile, m, player.name, 1.95, CREAM);
                 });
         }
     });
     button(
         root,
+        m,
         SeatName::Component("close-dugout".into()),
         "Close Dugout",
         Input::Close,
@@ -383,14 +456,17 @@ fn dugout(root: &mut ChildSpawnerCommands, reading: Inspection<'_>, prints: &Pri
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
+    stage_size: Vec2,
     view: &Observation,
     next: NextGame,
     prints: &Prints,
     selection: Option<Selection>,
     error: Option<&str>,
 ) {
+    let m = Metrics::for_stage(stage_size);
     root.spawn((
         Node {
             width: percent(100.),
@@ -410,7 +486,7 @@ pub(super) fn draw(
             .spawn((
                 Node {
                     flex_direction: FlexDirection::Column,
-                    row_gap: vh(0.8),
+                    row_gap: m.vh(0.8),
                     ..region(2., 3., 60., 11.)
                 },
                 Pickable::IGNORE,
@@ -418,31 +494,33 @@ pub(super) fn draw(
             .with_children(|heading| {
                 text(
                     heading,
+                    m,
                     format!("Expert Series | {} manager", view.seat.abbreviation()),
                     1.9,
                     FIELD_LABEL,
                 );
-                text(heading, "Buy Round complete", 4.5, CREAM);
+                text(heading, m, "Buy Round complete", 4.5, CREAM);
             });
         if let Some(reading) = inspection(view, selection) {
-            dugout(screen, reading, prints);
+            dugout(screen, m, reading, prints);
         } else if selection == Some(Selection::History) {
             screen
                 .spawn((
                     Node {
                         flex_direction: FlexDirection::Column,
-                        row_gap: vh(1.3),
+                        row_gap: m.vh(1.3),
                         ..region(4., 20., 92., 60.)
                     },
                     Pickable::IGNORE,
                 ))
                 .with_children(|history| {
                     for event in controls::buy_events(view) {
-                        text(history, controls::event_text(event), 2.4, CREAM);
+                        text(history, m, controls::event_text(event), 2.4, CREAM);
                     }
                 });
             button(
                 screen,
+                m,
                 SeatName::Component("close-history".into()),
                 "Close history",
                 Input::Close,
@@ -450,16 +528,18 @@ pub(super) fn draw(
                 None,
             );
         } else {
-            matchup(screen, view, next, prints);
+            matchup(screen, m, view, next, prints);
             screen.spawn((region(2., 84., 96., 5.), Pickable::IGNORE))
                 .with_children(|note| text(
                     note,
+                    m,
                     "The remaining In Play cards move to each club's face-up Dugout at the end of buying.",
                     1.95,
                     FIELD_LABEL,
                 ));
             button(
                 screen,
+                m,
                 SeatName::Component("round-history".into()),
                 "Round history",
                 Input::Inspect(Selection::History),
@@ -470,7 +550,7 @@ pub(super) fn draw(
         if let Some(error) = error {
             screen
                 .spawn((region(2., 93., 96., 5.), Pickable::IGNORE))
-                .with_children(|notice| text(notice, error, 2.05, GOLD));
+                .with_children(|notice| text(notice, m, error, 2.05, GOLD));
         }
     });
 }

@@ -13,7 +13,8 @@ mod view;
 pub use choice::{Answer, ChoiceHost, Table};
 pub use folders::{CHOICE_CLIENT, ManagerFolders, TALK_CLIENT};
 pub use talk::{
-    ChatMessage, CompanionStore, ConversationRecord, ConversationView, LONGEST_MESSAGE,
-    ManagerBinding, PendingExchange, PublicTalkView, Speaker, TalkHost, companion_path,
+    ChatMessage, CompanionStore, ConversationRecord, ConversationView, DeliveryState,
+    LONGEST_MESSAGE, ManagerBinding, PendingExchange, PublicTalkView, Speaker, TalkHost,
+    companion_path,
 };
 pub use view::{ChoiceRoster, ChoiceView, LegalOption, PublicRoster, PublicSnapshot, PublicTable};

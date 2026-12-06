@@ -11,7 +11,7 @@ use baseball_highlights_unfolded::{
     Game, Refusal, Seat, Submission,
     manager::{
         ChatMessage, ChoiceHost, CompanionStore, ConversationRecord, ManagerBinding,
-        PublicSnapshot, Table, TalkHost,
+        PendingExchange, PublicSnapshot, Table, TalkHost,
     },
 };
 use bevy::prelude::*;
@@ -213,6 +213,26 @@ impl ManagerRuntime {
         let answers = self.talk_host.set_muted(&snapshot, muted, Instant::now())?;
         send_answers(answers);
         Ok(())
+    }
+
+    pub(super) fn retry_exchange(&mut self, game: &Game, exchange_id: u64) -> Result<(), String> {
+        let snapshot = PublicSnapshot::from_game(game);
+        let answers = self
+            .talk_host
+            .retry_exchange(&snapshot, exchange_id, Instant::now())?;
+        send_answers(answers);
+        Ok(())
+    }
+
+    pub(super) fn dismiss_exchange(&mut self, game: &Game, exchange_id: u64) -> Result<(), String> {
+        let snapshot = PublicSnapshot::from_game(game);
+        let answers = self.talk_host.dismiss_exchange(&snapshot, exchange_id)?;
+        send_answers(answers);
+        Ok(())
+    }
+
+    pub(super) fn uncertain_exchanges(&self) -> Vec<&PendingExchange> {
+        self.talk_host.uncertain_exchanges()
     }
 
     pub(super) fn record(&self) -> &ConversationRecord {
