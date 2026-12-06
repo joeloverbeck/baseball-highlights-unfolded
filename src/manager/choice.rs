@@ -170,6 +170,10 @@ impl<R> ChoiceHost<R> {
         self.seats.holder(&seat)
     }
 
+    pub fn choice_connected(&self) -> bool {
+        matches!(self.holder(self.opponent), Holder::Session(_))
+    }
+
     pub fn has_held_choice(&self) -> bool {
         self.seats
             .sessions()

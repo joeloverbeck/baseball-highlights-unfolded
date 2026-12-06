@@ -969,10 +969,12 @@ pub(super) fn click_skip(event: On<PointerClick>, mut playback: ResMut<Playback>
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn advance(
     session: Res<Session>,
     mut playback: ResMut<Playback>,
     shuffle: Option<Res<shuffle::Playback>>,
+    press_box_ui: Option<Res<super::press_box::PressBoxUi>>,
     time: Res<Time>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Query<(), With<Skip>>,
@@ -987,9 +989,13 @@ pub(super) fn advance(
                     .is_some_and(|button| buttons.contains(button));
         }
     }
-    let skip = keys
+    let composer_blocking = press_box_ui
         .as_deref()
-        .is_some_and(|keys| keys.just_pressed(KeyCode::Space))
+        .is_some_and(super::press_box::PressBoxUi::blocks_table_keys);
+    let skip = (!composer_blocking
+        && keys
+            .as_deref()
+            .is_some_and(|keys| keys.just_pressed(KeyCode::Space)))
         || accessible_skip;
     let shuffle_holding = shuffle
         .as_deref()

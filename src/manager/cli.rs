@@ -41,7 +41,7 @@ fn wants_help(args: &[String], prose_subcommands: &[&str]) -> bool {
     if command == "say" {
         return matches!(rest, [only] if is_help_flag(only));
     }
-    // Prose-bearing subcommands with flags before prose (e.g. `reply`):
+    // Prose-bearing subcommands with flags before prose (e.g. `reply`, `remark`):
     // trigger help only when `--help`/`-h` appears before `--` and before prose begins.
     let Some((first, tail)) = rest.split_first() else {
         return false;
@@ -49,7 +49,8 @@ fn wants_help(args: &[String], prose_subcommands: &[&str]) -> bool {
     if is_help_flag(first) {
         return true;
     }
-    let mut seen_exchange = false;
+    let accepts_positional_exchange = command == "reply";
+    let mut seen_exchange = !accepts_positional_exchange;
     let mut idx = 0usize;
     while idx < tail.len() {
         let arg = tail[idx].as_str();
@@ -60,8 +61,11 @@ fn wants_help(args: &[String], prose_subcommands: &[&str]) -> bool {
             return true;
         }
         match arg {
-            "--exchange" => {
+            "--exchange" if command == "reply" => {
                 seen_exchange = true;
+                idx += 2;
+            }
+            "--id" if command == "remark" => {
                 idx += 2;
             }
             "--timeout" => {
@@ -366,6 +370,69 @@ mod tests {
             Ok(Invocation::Command {
                 socket: PathBuf::from("/tmp/t.sock"),
                 args: vec_s(&["reply", "sess-1", "--exchange", "1", "Hello", "--help"]),
+            })
+        );
+
+        assert_eq!(
+            extract_socket_and_check_help(
+                vec_s(&["--socket", "/tmp/t.sock", "remark", "--help"]),
+                env,
+                &["reply", "remark"],
+            ),
+            Ok(Invocation::Help)
+        );
+        assert_eq!(
+            extract_socket_and_check_help(
+                vec_s(&[
+                    "--socket",
+                    "/tmp/t.sock",
+                    "remark",
+                    "sess-1",
+                    "--id",
+                    "open-1",
+                    "-h",
+                ]),
+                env,
+                &["reply", "remark"],
+            ),
+            Ok(Invocation::Help)
+        );
+        assert_eq!(
+            extract_socket_and_check_help(
+                vec_s(&[
+                    "--socket",
+                    "/tmp/t.sock",
+                    "remark",
+                    "sess-1",
+                    "--id",
+                    "open-1",
+                    "--",
+                    "-h test",
+                ]),
+                env,
+                &["reply", "remark"],
+            ),
+            Ok(Invocation::Command {
+                socket: PathBuf::from("/tmp/t.sock"),
+                args: vec_s(&["remark", "sess-1", "--id", "open-1", "--", "-h test"]),
+            })
+        );
+        assert_eq!(
+            extract_socket_and_check_help(
+                vec_s(&[
+                    "--socket",
+                    "/tmp/t.sock",
+                    "remark",
+                    "sess-1",
+                    "42",
+                    "--help",
+                ]),
+                env,
+                &["reply", "remark"],
+            ),
+            Ok(Invocation::Command {
+                socket: PathBuf::from("/tmp/t.sock"),
+                args: vec_s(&["remark", "sess-1", "42", "--help"]),
             })
         );
 

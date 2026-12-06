@@ -62,6 +62,8 @@ pub struct ConversationRecord {
     pub transcript: Vec<ChatMessage>,
     pub pending_exchanges: Vec<PendingExchange>,
     pub answered_exchanges: Vec<u64>,
+    #[serde(default)]
+    pub seen_remarks: Vec<String>,
 }
 
 impl ConversationRecord {
@@ -75,6 +77,7 @@ impl ConversationRecord {
             transcript: Vec::new(),
             pending_exchanges: Vec::new(),
             answered_exchanges: Vec::new(),
+            seen_remarks: Vec::new(),
         }
     }
 }
@@ -142,6 +145,15 @@ impl save::Format for CompanionFormat {
             }
             if answered.contains(&ex.exchange_id) {
                 return Err("An exchange cannot be both pending and answered.".into());
+            }
+        }
+        let mut seen_remarks = BTreeSet::new();
+        for key in &payload.seen_remarks {
+            if key.trim().is_empty() {
+                return Err("Seen remark IDs must be non-empty.".into());
+            }
+            if !seen_remarks.insert(key.as_str()) {
+                return Err("Seen remark IDs must be unique.".into());
             }
         }
         Ok(())
@@ -255,6 +267,16 @@ enum TalkRequest {
         #[serde(default)]
         timeout_seconds: Option<u64>,
     },
+    Remark {
+        session: String,
+        #[serde(default)]
+        remark_id: Option<String>,
+        text: String,
+        #[serde(default)]
+        wait: bool,
+        #[serde(default)]
+        timeout_seconds: Option<u64>,
+    },
     Leave {
         session: String,
     },
@@ -285,8 +307,23 @@ struct ReplyArgs {
     timeout_seconds: Option<u64>,
 }
 
+struct RemarkArgs {
+    session: String,
+    remark_id: Option<String>,
+    text: String,
+    wait: bool,
+    timeout_seconds: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+enum TalkMetaKind {
+    Replied,
+    Remarked,
+}
+
 #[derive(Clone, Copy)]
 struct RepliedMeta {
+    kind: TalkMetaKind,
     exchange_id: u64,
     message_id: u64,
     delivered_while_muted: bool,
@@ -337,6 +374,10 @@ impl<R> TalkHost<R> {
 
     pub fn record(&self) -> &ConversationRecord {
         self.store.record()
+    }
+
+    pub fn talk_connected(&self) -> bool {
+        self.active.is_some()
     }
 
     /// Messages currently visible in the live feed: while muted, replies that arrived
@@ -431,18 +472,21 @@ impl<R> TalkHost<R> {
                     reply,
                     refused(
                         "invalid_json",
-                        "Public talk request must be valid JSON with op: join, observe, wait, reply, or leave.",
+                        "Public talk request must be valid JSON with op: join, observe, wait, reply, remark, or leave.",
                     ),
                 )];
             }
         };
         let op = raw.get("op").and_then(Value::as_str);
-        if !matches!(op, Some("join" | "observe" | "wait" | "reply" | "leave")) {
+        if !matches!(
+            op,
+            Some("join" | "observe" | "wait" | "reply" | "remark" | "leave")
+        ) {
             return vec![(
                 reply,
                 refused(
                     "unsupported_operation",
-                    "Public talk authority only supports join, observe, wait, reply, and leave; game actions are unavailable here.",
+                    "Public talk authority only supports join, observe, wait, reply, remark, and leave; game actions are unavailable here.",
                 ),
             )];
         }
@@ -477,6 +521,24 @@ impl<R> TalkHost<R> {
                 ReplyArgs {
                     session,
                     exchange_id,
+                    text,
+                    wait,
+                    timeout_seconds,
+                },
+                now,
+            ),
+            TalkRequest::Remark {
+                session,
+                remark_id,
+                text,
+                wait,
+                timeout_seconds,
+            } => self.remark(
+                public,
+                reply,
+                RemarkArgs {
+                    session,
+                    remark_id,
                     text,
                     wait,
                     timeout_seconds,
@@ -950,6 +1012,7 @@ impl<R> TalkHost<R> {
             });
         if args.wait && !has_other_unread {
             let meta = RepliedMeta {
+                kind: TalkMetaKind::Replied,
                 exchange_id: args.exchange_id,
                 message_id,
                 delivered_while_muted,
@@ -980,6 +1043,113 @@ impl<R> TalkHost<R> {
         answers
     }
 
+    fn remark(
+        &mut self,
+        public: &PublicSnapshot,
+        reply: R,
+        args: RemarkArgs,
+        now: Instant,
+    ) -> Vec<Answer<R>> {
+        if let Err(refusal) = self.check_session(&args.session) {
+            return vec![(reply, refusal)];
+        }
+        let cleaned = match clean_message(&args.text) {
+            Ok(cleaned) => cleaned,
+            Err(error) => return vec![(reply, refused("invalid_message", error))],
+        };
+        let remark_key = match args.remark_id {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return vec![(
+                        reply,
+                        refused("invalid_request", "remark_id must not be empty."),
+                    )];
+                }
+                if self
+                    .store
+                    .record()
+                    .seen_remarks
+                    .iter()
+                    .any(|seen| seen == trimmed)
+                {
+                    return vec![(
+                        reply,
+                        refused(
+                            "duplicate_remark",
+                            format!("Remark '{trimmed}' was already delivered."),
+                        ),
+                    )];
+                }
+                Some(trimmed.to_owned())
+            }
+            None => None,
+        };
+        let mut next = self.store.record().clone();
+        let message_id = next.next_message_id;
+        let exchange_id = next.next_exchange_id;
+        next.next_message_id += 1;
+        next.next_exchange_id += 1;
+        let delivered_while_muted = next.muted;
+        let club = next.manager.club;
+        let name = next.manager.name.clone();
+        if let Some(key) = &remark_key {
+            next.seen_remarks.push(key.clone());
+        }
+        next.transcript.push(ChatMessage {
+            message_id,
+            exchange_id,
+            speaker: Speaker::Manager,
+            club,
+            name,
+            text: cleaned,
+            baseball_revision: public.public.revision,
+            delivered_while_muted,
+        });
+        if let Err(error) = self.store.persist(next) {
+            return vec![(reply, refused("persistence_failed", error))];
+        }
+
+        let has_unread = !self.store.record().muted
+            && self.active.as_ref().is_some_and(|active| {
+                self.store
+                    .record()
+                    .pending_exchanges
+                    .iter()
+                    .any(|ex| !active.read_exchanges.contains(&ex.exchange_id))
+            });
+        if args.wait && !has_unread {
+            let meta = RepliedMeta {
+                kind: TalkMetaKind::Remarked,
+                exchange_id,
+                message_id,
+                delivered_while_muted,
+            };
+            return self.hold_talk_wait(
+                public,
+                TalkWait {
+                    reply,
+                    deadline: timeout_deadline(args.timeout_seconds, now),
+                    replied: Some(meta),
+                },
+                now,
+            );
+        }
+
+        let view = public_view(self.store.record(), public);
+        let mut answer = json!({
+            "status": "remarked",
+            "exchange_id": exchange_id,
+            "message_id": message_id,
+            "delivered_while_muted": delivered_while_muted,
+            "view": view,
+        });
+        if let Some(key) = remark_key {
+            answer["remark_id"] = json!(key);
+        }
+        vec![(reply, answer)]
+    }
+
     fn leave(&mut self, reply: R, session: &str) -> Vec<Answer<R>> {
         if let Err(refusal) = self.check_session(session) {
             return vec![(reply, refusal)];
@@ -1007,7 +1177,11 @@ fn human_replied_answer(exchange_id: u64, manager_reply: &ChatMessage) -> Value 
 
 fn attach_replied_meta(answer: &mut Value, replied: Option<RepliedMeta>) {
     if let Some(meta) = replied {
-        answer["replied"] = json!({
+        let field = match meta.kind {
+            TalkMetaKind::Replied => "replied",
+            TalkMetaKind::Remarked => "remarked",
+        };
+        answer[field] = json!({
             "exchange_id": meta.exchange_id,
             "message_id": meta.message_id,
             "delivered_while_muted": meta.delivered_while_muted,

@@ -1536,11 +1536,12 @@ pub fn draw(
         .spawn((
             Board {
                 revision: view.revision,
+                stage_size: layout.size,
             },
             layout,
             Node {
-                width: percent(100.),
-                height: percent(100.),
+                width: px(layout.size.x),
+                height: px(layout.size.y),
                 ..default()
             },
             Pickable::IGNORE,

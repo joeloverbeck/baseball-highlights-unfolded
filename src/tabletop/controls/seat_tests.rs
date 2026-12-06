@@ -8,12 +8,15 @@ use bevy::{
     a11y::AccessibilityPlugin,
     camera::{ComputedCameraValues, RenderTargetInfo},
     image::TextureAtlasPlugin,
-    input::InputPlugin,
-    input_focus::InputFocusPlugin,
+    input::{
+        ButtonState, InputPlugin, InputSystems,
+        keyboard::{Key, KeyboardInput},
+    },
+    input_focus::{InputFocusPlugin, InputFocusSystems},
     picking::DefaultPickingPlugins,
     text::TextPlugin,
     time::TimeUpdateStrategy,
-    ui::UiPlugin,
+    ui::{UiPlugin, UiSystems},
     window::WindowPlugin,
 };
 use serde_json::{Value, json};
@@ -30,18 +33,34 @@ use unfolded_tabletop::seat::Seat as AgentSeat;
 struct HeadlessSeat {
     app: App,
     seat: AgentSeat<AgentTable>,
+    window: Entity,
+    camera: Entity,
 }
 
 impl HeadlessSeat {
     fn open(path: &Path, team: Seat) -> Self {
-        Self::open_inner(path, team, None)
+        Self::open_inner(path, team, None, UVec2::new(1280, 800))
     }
 
     fn open_with_manager(path: &Path, team: Seat, config: manager::ManagerConfig) -> Self {
-        Self::open_inner(path, team, Some(config))
+        Self::open_inner(path, team, Some(config), UVec2::new(1280, 800))
     }
 
-    fn open_inner(path: &Path, team: Seat, config: Option<manager::ManagerConfig>) -> Self {
+    fn open_with_manager_sized(
+        path: &Path,
+        team: Seat,
+        config: manager::ManagerConfig,
+        size: UVec2,
+    ) -> Self {
+        Self::open_inner(path, team, Some(config), size)
+    }
+
+    fn open_inner(
+        path: &Path,
+        team: Seat,
+        config: Option<manager::ManagerConfig>,
+        size: UVec2,
+    ) -> Self {
         let game = Game::open_game_one(path, None).unwrap();
         let runtime = config.map(|cfg| {
             manager::ManagerRuntime::open(&game, team, cfg, None)
@@ -54,7 +73,6 @@ impl HeadlessSeat {
         if let Some(runtime) = runtime {
             app.insert_resource(runtime);
         }
-        let size = UVec2::new(1280, 800);
         app.world_mut()
             .get_mut::<Window>(window)
             .unwrap()
@@ -80,7 +98,8 @@ impl HeadlessSeat {
             UiPlugin,
         ));
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
-            .init_resource::<market_transfer::Playback>();
+            .init_resource::<market_transfer::Playback>()
+            .init_resource::<super::super::press_box::PressBoxUi>();
         let camera = app
             .world_mut()
             .spawn((
@@ -98,21 +117,99 @@ impl HeadlessSeat {
             ))
             .id();
         app.add_systems(
+            PreUpdate,
+            super::super::press_box::keyboard
+                .after(InputSystems)
+                .before(InputFocusSystems::Dispatch),
+        );
+        app.add_systems(
             Update,
             (
                 manager::poll,
+                super::super::press_box::sync,
                 draw,
+                super::super::press_box::draw,
                 card_focus::interact,
                 field::hand::present,
                 field::glove::present,
             )
                 .chain(),
         );
+        app.add_systems(
+            PostUpdate,
+            super::super::press_box::sync_scroll.after(UiSystems::Layout),
+        );
         app.finish();
         app.cleanup();
         app.update();
         let seat = AgentSeat::new(AgentTable, &mut app, camera, None);
-        Self { app, seat }
+        Self {
+            app,
+            seat,
+            window,
+            camera,
+        }
+    }
+
+    fn resize(&mut self, size: UVec2) {
+        self.app
+            .world_mut()
+            .get_mut::<Window>(self.window)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(size.x, size.y);
+        if let Some(mut camera) = self.app.world_mut().get_mut::<Camera>(self.camera) {
+            camera.computed.target_info = Some(RenderTargetInfo {
+                physical_size: size,
+                scale_factor: 1.,
+            });
+        }
+        self.app.update();
+        self.app.update();
+    }
+
+    fn type_text(&mut self, text: &str) {
+        let window = self.window;
+        for ch in text.chars() {
+            let (key_code, logical_key, raw_text) = if ch == ' ' {
+                (KeyCode::Space, Key::Space, Some(" ".into()))
+            } else {
+                let s = ch.to_string();
+                (
+                    KeyCode::KeyA,
+                    Key::Character(s.clone().into()),
+                    Some(s.into()),
+                )
+            };
+            self.app
+                .world_mut()
+                .write_message(KeyboardInput {
+                    key_code,
+                    logical_key,
+                    state: ButtonState::Pressed,
+                    text: raw_text,
+                    repeat: false,
+                    window,
+                })
+                .unwrap();
+        }
+        self.app.update();
+    }
+
+    fn press_key(&mut self, key: &str) -> Value {
+        let view = self.observe_settled();
+        let revision = view["revision"].as_u64().unwrap();
+        let reply = self.send(json!({
+            "op": "key",
+            "revision": revision,
+            "key": key,
+        }));
+        assert_eq!(
+            reply["status"].as_str(),
+            Some("pressed"),
+            "pressing key {key:?} failed: {reply}"
+        );
+        self.observe_settled()
     }
 
     fn human_say(&mut self, text: &str) -> u64 {
@@ -1290,4 +1387,849 @@ fn manager_runtime_three_sockets_choose_wait_reply_wait_and_human_talk_socket() 
     assert_eq!(agent_woke2["status"], "exchange");
     assert_eq!(agent_woke2["exchange"]["exchange_id"], ex2);
     assert_eq!(agent_woke2["replied"]["exchange_id"], ex1);
+}
+
+fn rect_from_json(value: &Value) -> Rect {
+    let arr = value.as_array().expect("rect json is [x, y, w, h]");
+    let x = arr[0].as_f64().unwrap() as f32;
+    let y = arr[1].as_f64().unwrap() as f32;
+    let w = arr[2].as_f64().unwrap() as f32;
+    let h = arr[3].as_f64().unwrap() as f32;
+    Rect::new(x, y, x + w, y + h)
+}
+
+fn assert_stage_and_dock_clear_and_choices_inside_stage(obs: &Value, context: &str) {
+    let pb = &obs["table"]["press_box"];
+    assert!(
+        pb.is_object(),
+        "expected press_box in observe payload ({context}): {obs}"
+    );
+    let stage = rect_from_json(&pb["stage_rect"]);
+    let dock = rect_from_json(&pb["dock_rect"]);
+    let overlap_x = stage.min.x.max(dock.min.x) < stage.max.x.min(dock.max.x) - 0.5;
+    let overlap_y = stage.min.y.max(dock.min.y) < stage.max.y.min(dock.max.y) - 0.5;
+    assert!(
+        !(overlap_x && overlap_y),
+        "stage_rect {stage:?} and dock_rect {dock:?} must not overlap ({context})"
+    );
+    let controls = obs["table"]["controls"].as_array().unwrap();
+    for control in controls {
+        if control["choice"].is_string() {
+            assert_eq!(
+                control["on_screen"].as_bool(),
+                Some(true),
+                "legal choice {} must be on_screen ({context}): {control}",
+                control["choice"]
+            );
+            let pos = control["position"].as_array().unwrap();
+            let x = pos[0].as_f64().unwrap() as f32;
+            let y = pos[1].as_f64().unwrap() as f32;
+            assert!(
+                x >= stage.min.x - 1.0
+                    && x <= stage.max.x + 1.0
+                    && y >= stage.min.y - 1.0
+                    && y <= stage.max.y + 1.0,
+                "legal choice {} at ({x}, {y}) must stay inside stage_rect {stage:?} ({context})",
+                control["choice"]
+            );
+        }
+    }
+}
+
+fn choice_positions(obs: &Value) -> Vec<(String, [f64; 2])> {
+    let mut out: Vec<_> = obs["table"]["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|control| {
+            let name = control["choice"].as_str()?.to_owned();
+            let pos = control["position"].as_array()?;
+            Some((name, [pos[0].as_f64().unwrap(), pos[1].as_f64().unwrap()]))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[test]
+fn press_box_ui_layout_focus_scroll_remarks_mute_and_non_shift_at_both_window_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 0. When ManagerRuntime is absent, press_box MUST be completely absent from observe!
+    let solo_path = dir.path().join("solo-no-manager.json");
+    let _ = Game::open_game_one(&solo_path, Some(53)).unwrap();
+    let mut solo = HeadlessSeat::open(&solo_path, Seat::SanFrancisco);
+    let solo_obs = solo.observe_settled();
+    assert!(
+        solo_obs["table"].get("press_box").is_none(),
+        "press_box must be absent when ManagerRuntime is not installed"
+    );
+    drop(solo);
+
+    // 1. Opening + Regulation + Visitor Save geometry, focus, composer, remarks, scroll, mute, reopen!
+    let save_path = dir.path().join("seed-53-press-box.json");
+    let _ = Game::open_game_one(&save_path, Some(53)).unwrap();
+    let choice_sock = dir.path().join("pb-choice.sock");
+    let talk_sock = dir.path().join("pb-talk.sock");
+    let human_sock = dir.path().join("pb-human.sock");
+    let comp_path = companion_path(&save_path);
+    let binding = ManagerBinding {
+        club: Seat::NewYork,
+        name: "Casey Stengel".into(),
+        provider: "codex".into(),
+    };
+
+    let mut table = HeadlessSeat::open_with_manager_sized(
+        &save_path,
+        Seat::SanFrancisco,
+        manager::ManagerConfig {
+            choice_socket: choice_sock.clone(),
+            talk_socket: talk_sock.clone(),
+            human_talk_socket: human_sock.clone(),
+            companion_path: comp_path.clone(),
+            binding: binding.clone(),
+        },
+        UVec2::new(1080, 720),
+    );
+
+    // Check Opening at 1080x720 (closed strip -> open dock) and 3756x2074 (closed -> open),
+    // including card help and Buy Row inspection with dock open!
+    for &(w, h) in &[(1080u32, 720u32), (3756u32, 2074u32)] {
+        table.resize(UVec2::new(w, h));
+        let closed = table.observe_settled();
+        assert_eq!(closed["table"]["press_box"]["open"], false);
+        assert_eq!(closed["table"]["press_box"]["compact_only"], false);
+        assert_eq!(closed["table"]["press_box"]["choice_connected"], false);
+        assert_eq!(closed["table"]["press_box"]["talk_connected"], false);
+        assert_stage_and_dock_clear_and_choices_inside_stage(
+            &closed,
+            &format!("opening closed {w}x{h}"),
+        );
+
+        let opened = table.activate_component("press-box-toggle");
+        assert_eq!(opened["table"]["press_box"]["open"], true);
+        assert_eq!(opened["table"]["press_box"]["compact_only"], false);
+        assert_stage_and_dock_clear_and_choices_inside_stage(
+            &opened,
+            &format!("opening open {w}x{h}"),
+        );
+
+        // With dock open and composer_focused == false, Tab card focus + help + Buy Row inspection work!
+        let tabbed = table.press_key("Tab");
+        assert!(
+            tabbed["table"]["focus"].is_object(),
+            "Tab must focus a card while dock is open and composer is unfocused ({w}x{h})"
+        );
+        assert!(
+            tabbed["table"]["hand_inspection"].is_object(),
+            "card help must open via keyboard while dock is open ({w}x{h}), focus={}",
+            tabbed["table"]["focus"]
+        );
+        let buy_row = table.activate_component("inspect-buy-row");
+        assert!(
+            buy_row["table"]["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["component"].as_str() == Some("close-inspection")),
+            "Buy Row inspection must open with dock open ({w}x{h})"
+        );
+        // Pressing Escape with dock open and composer unfocused closes Buy Row inspection cleanly!
+        let back = table.press_key("Escape");
+        assert!(
+            back["table"]["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["component"].as_str() == Some("inspect-buy-row")),
+            "Escape must close Buy Row inspection when dock is open and composer is unfocused ({w}x{h})"
+        );
+        assert_stage_and_dock_clear_and_choices_inside_stage(
+            &back,
+            &format!("opening back {w}x{h}"),
+        );
+
+        // Close dock back for next size iteration.
+        let closed_again = table.activate_component("press-box-toggle");
+        assert_eq!(closed_again["table"]["press_box"]["open"], false);
+    }
+
+    // Back to 1080x720: test opening card selection + composer draft + keyboard isolation + toggle survival!
+    table.resize(UVec2::new(1080, 720));
+    let opened = table.activate_component("press-box-toggle");
+    assert_eq!(opened["table"]["press_box"]["open"], true);
+
+    // Select an opening hand card (opening_card) before focusing composer.
+    let first_hand_component = opened["table"]["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|c| {
+            let name = c["component"].as_str()?;
+            name.starts_with("inspect-ST-").then(|| name.to_owned())
+        })
+        .expect("opening hand card selection component exists");
+    let selected_obs = table.activate_component(&first_hand_component);
+    let selected_before = table.app.world().resource::<Interface>().opening_card;
+    assert!(selected_before.is_some(), "opening card must be selected");
+    let focus_before_typing = selected_obs["table"]["focus"].clone();
+
+    // Focus composer, type draft + Backspace + Tab + Space (proving gameplay hotkeys & Tab do NOT fire!).
+    let focused_comp = table.activate_component("press-box-composer");
+    assert_eq!(focused_comp["table"]["press_box"]["composer_focused"], true);
+    table.type_text("Good luck!");
+    // Backspace pops the trailing '!'
+    {
+        let window = table.window;
+        table
+            .app
+            .world_mut()
+            .write_message(KeyboardInput {
+                key_code: KeyCode::Backspace,
+                logical_key: Key::Backspace,
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window,
+            })
+            .unwrap();
+        table.app.update();
+    }
+    let after_tab_while_typing = table.press_key("Tab");
+    assert_eq!(
+        after_tab_while_typing["table"]["press_box"]["composer_focused"], true,
+        "Tab must not blur composer"
+    );
+    assert_eq!(
+        after_tab_while_typing["table"]["focus"], focus_before_typing,
+        "Tab while composer_focused must not move card_focus"
+    );
+    table.type_text(" tonight");
+    let typed = table.observe_settled();
+    assert_eq!(typed["table"]["press_box"]["draft"], "Good luck tonight");
+    assert_eq!(
+        table.app.world().resource::<Interface>().opening_card,
+        selected_before,
+        "typing in composer must preserve selected opening card"
+    );
+
+    // Escape blurs composer (preserving draft and keeping dock open).
+    let blurred = table.press_key("Escape");
+    assert_eq!(blurred["table"]["press_box"]["composer_focused"], false);
+    assert_eq!(blurred["table"]["press_box"]["open"], true);
+    assert_eq!(blurred["table"]["press_box"]["draft"], "Good luck tonight");
+
+    // Closing dock preserves BOTH draft AND selected opening_card!
+    let closed_with_draft = table.activate_component("press-box-toggle");
+    assert_eq!(closed_with_draft["table"]["press_box"]["open"], false);
+    assert_eq!(
+        closed_with_draft["table"]["press_box"]["draft"],
+        "Good luck tonight"
+    );
+    assert_eq!(
+        table.app.world().resource::<Interface>().opening_card,
+        selected_before,
+        "closing dock must preserve selected opening card"
+    );
+
+    // Reopen dock -> draft and selected opening_card still intact!
+    let reopened = table.activate_component("press-box-toggle");
+    assert_eq!(reopened["table"]["press_box"]["open"], true);
+    assert_eq!(reopened["table"]["press_box"]["draft"], "Good luck tonight");
+    assert_eq!(
+        table.app.world().resource::<Interface>().opening_card,
+        selected_before
+    );
+
+    // Join choice.sock and talk.sock -> opponent delivers an opening remark via op: "remark"!
+    let ny_choice = socket_call(
+        &mut table,
+        &choice_sock,
+        json!({ "op": "join", "club": "new_york" }),
+    );
+    let ny_player = ny_choice["player"].as_str().unwrap().to_owned();
+    let series = ny_choice["series"].as_str().unwrap().to_owned();
+    let talk_joined = socket_call(&mut table, &talk_sock, json!({ "op": "join" }));
+    let talk_session = talk_joined["session"].as_str().unwrap().to_owned();
+
+    let opening_remark = socket_call(
+        &mut table,
+        &talk_sock,
+        json!({
+            "op": "remark",
+            "session": &talk_session,
+            "remark_id": "g1-opening",
+            "text": "Casey here from the New York dugout. Ready for first pitch?"
+        }),
+    );
+    assert_eq!(opening_remark["status"], "remarked");
+
+    // Observe: connected flags true, remark rendered in visible_transcript!
+    let with_remark = table.observe_settled();
+    assert_eq!(with_remark["table"]["press_box"]["choice_connected"], true);
+    assert_eq!(with_remark["table"]["press_box"]["talk_connected"], true);
+    assert_eq!(
+        with_remark["table"]["press_box"]["visible_transcript"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        with_remark["table"]["press_box"]["visible_transcript"][0]["text"],
+        "Casey here from the New York dugout. Ready for first pitch?"
+    );
+
+    // Send human draft via press-box-send -> waiting_on_talk == true while waiting_on_play == false (human turn)!
+    let after_send = table.activate_component("press-box-send");
+    assert_eq!(after_send["table"]["press_box"]["draft"], "");
+    assert_eq!(after_send["table"]["press_box"]["waiting_on_talk"], true);
+    assert_eq!(after_send["table"]["press_box"]["waiting_on_play"], false);
+    assert_eq!(
+        after_send["table"]["press_box"]["play_status"],
+        "Play: Your turn"
+    );
+    assert_eq!(
+        after_send["table"]["press_box"]["talk_status"],
+        "Talk: Waiting on reply"
+    );
+
+    // Commit human opening choice (KeepSix) WHILE reply is outstanding!
+    // Then waiting_on_play == true AND waiting_on_talk == true simultaneously (distinct indicators!).
+    let after_keep = table.activate_choice("keep-six");
+    assert_eq!(after_keep["table"]["press_box"]["waiting_on_play"], true);
+    assert_eq!(after_keep["table"]["press_box"]["waiting_on_talk"], true);
+    assert_eq!(
+        after_keep["table"]["press_box"]["play_status"],
+        "Play: Waiting on NY (joined)"
+    );
+    assert_eq!(
+        after_keep["table"]["press_box"]["talk_status"],
+        "Talk: Waiting on reply"
+    );
+
+    // NY commits KeepSix + Turn 1 play-ST-059 -> now human SF has a regulation decision!
+    let ny_rev = after_keep["revision"].as_u64().unwrap();
+    let ny_keep = socket_call(
+        &mut table,
+        &choice_sock,
+        json!({
+            "op": "choose",
+            "player": &ny_player,
+            "series": &series,
+            "revision": ny_rev,
+            "id": "keep-six"
+        }),
+    );
+    assert_eq!(ny_keep["status"], "chosen");
+    let rev_t1 = ny_keep["revision"].as_u64().unwrap();
+    let ny_t1 = socket_call(
+        &mut table,
+        &choice_sock,
+        json!({
+            "op": "choose",
+            "player": &ny_player,
+            "series": &series,
+            "revision": rev_t1,
+            "id": "play-ST-059"
+        }),
+    );
+    assert_eq!(ny_t1["status"], "chosen");
+
+    // Regulation screen at 1080x720 and 3756x2074: verify zero overlap and legal controls inside stage_rect.
+    for &(w, h) in &[(3756u32, 2074u32), (1080u32, 720u32)] {
+        table.resize(UVec2::new(w, h));
+        let reg = table.observe_settled();
+        assert_stage_and_dock_clear_and_choices_inside_stage(
+            &reg,
+            &format!("regulation open {w}x{h}"),
+        );
+    }
+
+    // Record exact legal baseball control [x, y] positions AND active card_focus BEFORE incoming reply!
+    let before_reply = table.press_key("Tab");
+    let positions_before = choice_positions(&before_reply);
+    let focus_before_reply = before_reply["table"]["focus"].clone();
+    assert!(!positions_before.is_empty());
+    assert!(focus_before_reply.is_object());
+
+    // Deliver manager reply while SF's regulation choice and card_focus are active!
+    let ex1 = before_reply["table"]["press_box"]["pending_exchanges"][0]["exchange_id"]
+        .as_u64()
+        .unwrap();
+    let rep1 = socket_call(
+        &mut table,
+        &talk_sock,
+        json!({
+            "op": "reply",
+            "session": &talk_session,
+            "exchange_id": ex1,
+            "text": "Good luck to you too, skip. Watch the fastball."
+        }),
+    );
+    assert_eq!(rep1["status"], "replied");
+
+    let after_reply = table.observe_settled();
+    assert_eq!(
+        choice_positions(&after_reply),
+        positions_before,
+        "incoming manager reply MUST NOT shift any legal baseball control position!"
+    );
+    assert_eq!(
+        after_reply["table"]["focus"], focus_before_reply,
+        "incoming manager reply MUST NOT steal or disturb card_focus!"
+    );
+    assert_eq!(after_reply["table"]["press_box"]["waiting_on_talk"], false);
+
+    // Populate enough messages to overflow transcript viewport, scroll up (pinned_to_bottom == false),
+    // deliver a new incoming reply -> verify scroll_offset stays preserved and unread_replies increments!
+    for i in 1..=14 {
+        let ex = table.human_say(&format!(
+            "Inning chatter line #{i} from San Francisco dugout."
+        ));
+        let rep = socket_call(
+            &mut table,
+            &talk_sock,
+            json!({
+                "op": "reply",
+                "session": &talk_session,
+                "exchange_id": ex,
+                "text": format!("Reply #{i}: Casey Stengel keeping an eye on the corners and bullpen.")
+            }),
+        );
+        assert_eq!(rep["status"], "replied");
+    }
+    let full = table.observe_settled();
+    let max_scroll = full["table"]["press_box"]["max_scroll"].as_f64().unwrap();
+    assert!(
+        max_scroll > 50.0,
+        "overflowing transcript must have positive max_scroll, got {max_scroll}"
+    );
+    assert_eq!(full["table"]["press_box"]["pinned_to_bottom"], true);
+
+    // Scroll up twice so we are clearly reading earlier messages (pinned_to_bottom == false).
+    let _ = table.activate_component("press-box-scroll-up");
+    let scrolled_up = table.activate_component("press-box-scroll-up");
+    assert_eq!(scrolled_up["table"]["press_box"]["pinned_to_bottom"], false);
+    let saved_scroll = scrolled_up["table"]["press_box"]["scroll_offset"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        saved_scroll < max_scroll - 10.0,
+        "scroll_offset {saved_scroll} should move up from {max_scroll}"
+    );
+
+    // Deliver a new opponent remark while user is scrolled up -> scroll_offset preserved, unread_replies == 1!
+    let unread_remark = socket_call(
+        &mut table,
+        &talk_sock,
+        json!({
+            "op": "remark",
+            "session": &talk_session,
+            "remark_id": "mid-t1-note",
+            "text": "Still reading the old notes, skip? We are ready when you are."
+        }),
+    );
+    assert_eq!(unread_remark["status"], "remarked");
+    let after_scroll_arrival = table.observe_settled();
+    assert_eq!(
+        after_scroll_arrival["table"]["press_box"]["pinned_to_bottom"],
+        false
+    );
+    assert!(
+        (after_scroll_arrival["table"]["press_box"]["scroll_offset"]
+            .as_f64()
+            .unwrap()
+            - saved_scroll)
+            .abs()
+            < 0.5,
+        "incoming message must preserve scroll_offset when scrolled up"
+    );
+    assert_eq!(
+        after_scroll_arrival["table"]["press_box"]["unread_replies"],
+        1
+    );
+
+    // Scrolling back to the bottom restores pinned_to_bottom == true and clears unread_replies!
+    let mut back_to_bottom = after_scroll_arrival;
+    for _ in 0..8 {
+        if back_to_bottom["table"]["press_box"]["pinned_to_bottom"] == true {
+            break;
+        }
+        back_to_bottom = table.activate_component("press-box-scroll-down");
+    }
+    assert_eq!(
+        back_to_bottom["table"]["press_box"]["pinned_to_bottom"],
+        true
+    );
+    assert_eq!(back_to_bottom["table"]["press_box"]["unread_replies"], 0);
+
+    // Toggle mute ON via press-box-mute while a reply is outstanding -> reply arrives muted -> reopen preserves mute!
+    let muted_ex = table.human_say("Can you hear me if I mute the booth?");
+    let muted_obs = table.activate_component("press-box-mute");
+    assert_eq!(muted_obs["table"]["press_box"]["muted"], true);
+    assert_eq!(
+        muted_obs["table"]["press_box"]["talk_status"],
+        "Talk: Muted"
+    );
+    let muted_rep = socket_call(
+        &mut table,
+        &talk_sock,
+        json!({
+            "op": "reply",
+            "session": &talk_session,
+            "exchange_id": muted_ex,
+            "text": "Whispered while muted — hidden until unmuted."
+        }),
+    );
+    assert_eq!(muted_rep["status"], "replied");
+    assert_eq!(muted_rep["delivered_while_muted"], true);
+    let hidden_obs = table.observe_settled();
+    let hidden_count = hidden_obs["table"]["press_box"]["visible_transcript"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(
+        !hidden_obs["table"]["press_box"]["visible_transcript"]
+            .to_string()
+            .contains("Whispered while muted"),
+        "muted reply must stay hidden while muted"
+    );
+    let rev_before_reopen = hidden_obs["revision"].as_u64().unwrap();
+    drop(table);
+
+    // Reopen save -> muted == true, transcript, manager binding, and pending SF decision all persist!
+    let choice_sock_2 = dir.path().join("pb-choice-2.sock");
+    let talk_sock_2 = dir.path().join("pb-talk-2.sock");
+    let human_sock_2 = dir.path().join("pb-human-2.sock");
+    let mut reopened_table = HeadlessSeat::open_with_manager_sized(
+        &save_path,
+        Seat::SanFrancisco,
+        manager::ManagerConfig {
+            choice_socket: choice_sock_2,
+            talk_socket: talk_sock_2,
+            human_talk_socket: human_sock_2,
+            companion_path: comp_path,
+            binding: binding.clone(),
+        },
+        UVec2::new(1080, 720),
+    );
+    let reopened_obs = reopened_table.observe_settled();
+    assert_eq!(reopened_obs["revision"].as_u64(), Some(rev_before_reopen));
+    assert_eq!(reopened_obs["table"]["press_box"]["muted"], true);
+    assert_eq!(
+        reopened_obs["table"]["press_box"]["manager"]["name"],
+        binding.name
+    );
+    assert_eq!(
+        reopened_obs["table"]["press_box"]["visible_transcript"]
+            .as_array()
+            .unwrap()
+            .len(),
+        hidden_count
+    );
+
+    // Unmute via press-box-mute -> reveals the muted reply!
+    let unmuted_obs = reopened_table.activate_component("press-box-mute");
+    assert_eq!(unmuted_obs["table"]["press_box"]["muted"], false);
+    assert_eq!(
+        unmuted_obs["table"]["press_box"]["visible_transcript"]
+            .as_array()
+            .unwrap()
+            .len(),
+        hidden_count + 1
+    );
+    assert!(
+        unmuted_obs["table"]["press_box"]["visible_transcript"]
+            .to_string()
+            .contains("Whispered while muted"),
+        "unmuting must reveal reply delivered while muted"
+    );
+}
+
+#[test]
+fn regulation_and_visitor_save_with_press_box_both_human_seats_to_sf_4_3_ny() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Helper for the opposing manager playing one regulation turn (+ Glove if prompted) over choice.sock.
+    let agent_play =
+        |table: &mut HeadlessSeat, sock: &Path, player: &str, series: &str, serial: u8| {
+            let obs = socket_call(table, sock, json!({ "op": "observe", "player": player }));
+            let rev = obs["revision"].as_u64().unwrap();
+            let chosen = socket_call(
+                table,
+                sock,
+                json!({
+                    "op": "choose",
+                    "player": player,
+                    "series": series,
+                    "revision": rev,
+                    "id": format!("play-ST-{serial:03}")
+                }),
+            );
+            assert_eq!(
+                chosen["status"], "chosen",
+                "opponent play ST-{serial:03} failed: {chosen}"
+            );
+            if let Some(options) = chosen["view"]["options"].as_array()
+                && let Some(cancel) = options.iter().find_map(|opt| {
+                    let id = opt["id"].as_str()?;
+                    id.starts_with("cancel-hit-").then(|| id.to_owned())
+                })
+            {
+                let glove_rev = chosen["revision"].as_u64().unwrap();
+                let gloved = socket_call(
+                    table,
+                    sock,
+                    json!({
+                        "op": "choose",
+                        "player": player,
+                        "series": series,
+                        "revision": glove_rev,
+                        "id": cancel
+                    }),
+                );
+                assert_eq!(
+                    gloved["status"], "chosen",
+                    "opponent glove failed: {gloved}"
+                );
+            }
+        };
+
+    let turns: [(u8, u8); 6] = [(59, 1), (53, 4), (49, 3), (52, 12), (58, 5), (55, 14)];
+
+    // =========================================================================
+    // Assignment A: Human = SF, Opposing Manager = NY (full Seed 53 Game 1 -> SF 4-3 NY)
+    // =========================================================================
+    {
+        let save = dir.path().join("seed-53-human-sf.json");
+        let _ = Game::open_game_one(&save, Some(53)).unwrap();
+        let choice_sock = dir.path().join("sf-choice.sock");
+        let talk_sock = dir.path().join("sf-talk.sock");
+        let human_sock = dir.path().join("sf-human.sock");
+        let comp = companion_path(&save);
+        let mut table = HeadlessSeat::open_with_manager_sized(
+            &save,
+            Seat::SanFrancisco,
+            manager::ManagerConfig {
+                choice_socket: choice_sock.clone(),
+                talk_socket: talk_sock.clone(),
+                human_talk_socket: human_sock,
+                companion_path: comp,
+                binding: ManagerBinding {
+                    club: Seat::NewYork,
+                    name: "Casey Stengel".into(),
+                    provider: "codex".into(),
+                },
+            },
+            UVec2::new(1080, 720),
+        );
+
+        // Before NY joins: human commits KeepSix -> Press Box shows Waiting on NY (not joined).
+        let after_sf_open = table.activate_choice("keep-six");
+        assert_eq!(
+            after_sf_open["table"]["press_box"]["play_status"],
+            "Play: Waiting on NY (not joined)"
+        );
+
+        // NY joins choice.sock (cannot claim human SF!).
+        let wrong_claim = socket_call(
+            &mut table,
+            &choice_sock,
+            json!({ "op": "join", "club": "san_francisco" }),
+        );
+        assert_eq!(wrong_claim["status"], "refused");
+        let ny_join = socket_call(
+            &mut table,
+            &choice_sock,
+            json!({ "op": "join", "club": "new_york" }),
+        );
+        let ny_player = ny_join["player"].as_str().unwrap().to_owned();
+        let series = ny_join["series"].as_str().unwrap().to_owned();
+        assert_eq!(
+            table.observe_settled()["table"]["press_box"]["play_status"],
+            "Play: Waiting on NY (joined)"
+        );
+
+        // NY commits KeepSix.
+        let rev = table.observe_settled()["revision"].as_u64().unwrap();
+        assert_eq!(
+            socket_call(
+                &mut table,
+                &choice_sock,
+                json!({ "op": "choose", "player": &ny_player, "series": &series, "revision": rev, "id": "keep-six" })
+            )["status"],
+            "chosen"
+        );
+
+        // All 6 regulation turns (+ Glove): NY acts first, then SF acts.
+        for (ny_card, sf_card) in turns {
+            // While NY acts, human SF cannot play out of turn.
+            let waiting_obs = table.observe_settled();
+            assert_eq!(waiting_obs["table"]["press_box"]["waiting_on_play"], true);
+            agent_play(&mut table, &choice_sock, &ny_player, &series, ny_card);
+
+            // While SF acts, NY choice.sock is refused for wrong seat!
+            let sf_turn = table.observe_settled();
+            assert_eq!(sf_turn["table"]["press_box"]["waiting_on_play"], false);
+            assert_eq!(
+                sf_turn["table"]["press_box"]["play_status"],
+                "Play: Your turn"
+            );
+            let wrong_seat = socket_call(
+                &mut table,
+                &choice_sock,
+                json!({
+                    "op": "choose",
+                    "player": &ny_player,
+                    "series": &series,
+                    "revision": sf_turn["revision"].as_u64().unwrap(),
+                    "id": "decline-visitor-save"
+                }),
+            );
+            assert_eq!(wrong_seat["status"], "refused");
+            play_regulation_card(&mut table, &format!("ST-{sf_card:03}"));
+        }
+
+        // Visitor Save belongs to NY!
+        let vs_obs = table.observe_settled();
+        assert_eq!(vs_obs["table"]["press_box"]["waiting_on_play"], true);
+        let vs_rev = vs_obs["revision"].as_u64().unwrap();
+        let declined = socket_call(
+            &mut table,
+            &choice_sock,
+            json!({
+                "op": "choose",
+                "player": &ny_player,
+                "series": &series,
+                "revision": vs_rev,
+                "id": "decline-visitor-save"
+            }),
+        );
+        assert_eq!(declined["status"], "chosen");
+
+        let final_obs = table.observe_settled();
+        assert_eq!(final_obs["observation"]["field"]["diamonds"][0]["score"], 4);
+        assert_eq!(final_obs["observation"]["field"]["diamonds"][1]["score"], 3);
+        assert!(has_choice(&final_obs, "open-buy-round"));
+        assert_eq!(
+            final_obs["table"]["press_box"]["play_status"],
+            "Play: Your turn"
+        );
+    }
+
+    // =========================================================================
+    // Assignment B: Human = NY, Opposing Manager = SF (full Seed 53 Game 1 -> SF 4-3 NY,
+    // including Human Visitor Save with Press Box open at 1080x720 and 3756x2074!)
+    // =========================================================================
+    {
+        let save = dir.path().join("seed-53-human-ny.json");
+        let _ = Game::open_game_one(&save, Some(53)).unwrap();
+        let choice_sock = dir.path().join("ny-choice.sock");
+        let talk_sock = dir.path().join("ny-talk.sock");
+        let human_sock = dir.path().join("ny-human.sock");
+        let comp = companion_path(&save);
+        let mut table = HeadlessSeat::open_with_manager_sized(
+            &save,
+            Seat::NewYork,
+            manager::ManagerConfig {
+                choice_socket: choice_sock.clone(),
+                talk_socket: talk_sock,
+                human_talk_socket: human_sock,
+                companion_path: comp,
+                binding: ManagerBinding {
+                    club: Seat::SanFrancisco,
+                    name: "Bruce Bochy".into(),
+                    provider: "codex".into(),
+                },
+            },
+            UVec2::new(1080, 720),
+        );
+
+        let wrong_claim = socket_call(
+            &mut table,
+            &choice_sock,
+            json!({ "op": "join", "club": "new_york" }),
+        );
+        assert_eq!(wrong_claim["status"], "refused");
+        let sf_join = socket_call(
+            &mut table,
+            &choice_sock,
+            json!({ "op": "join", "club": "san_francisco" }),
+        );
+        let sf_player = sf_join["player"].as_str().unwrap().to_owned();
+        let series = sf_join["series"].as_str().unwrap().to_owned();
+
+        // Both commit KeepSix.
+        let _ = table.activate_choice("keep-six");
+        let rev = table.observe_settled()["revision"].as_u64().unwrap();
+        assert_eq!(
+            socket_call(
+                &mut table,
+                &choice_sock,
+                json!({ "op": "choose", "player": &sf_player, "series": &series, "revision": rev, "id": "keep-six" })
+            )["status"],
+            "chosen"
+        );
+
+        // Open Press Box for regulation & Visitor Save!
+        let _ = table.activate_component("press-box-toggle");
+
+        for (ny_card, sf_card) in turns {
+            let ny_turn = table.observe_settled();
+            assert_eq!(ny_turn["table"]["press_box"]["waiting_on_play"], false);
+            let wrong_seat = socket_call(
+                &mut table,
+                &choice_sock,
+                json!({
+                    "op": "choose",
+                    "player": &sf_player,
+                    "series": &series,
+                    "revision": ny_turn["revision"].as_u64().unwrap(),
+                    "id": format!("play-ST-{sf_card:03}")
+                }),
+            );
+            assert_eq!(wrong_seat["status"], "refused");
+            play_regulation_card(&mut table, &format!("ST-{ny_card:03}"));
+
+            let wait_sf = table.observe_settled();
+            assert_eq!(
+                wait_sf["table"]["press_box"]["play_status"],
+                "Play: Waiting on SF (joined)"
+            );
+            agent_play(&mut table, &choice_sock, &sf_player, &series, sf_card);
+        }
+
+        // Visitor Save belongs to Human NY! Verify layout at BOTH 1080x720 and 3756x2074 with dock open!
+        for &(w, h) in &[(1080u32, 720u32), (3756u32, 2074u32)] {
+            table.resize(UVec2::new(w, h));
+            let vs = table.observe_settled();
+            assert!(has_choice(&vs, "decline-visitor-save"));
+            assert_stage_and_dock_clear_and_choices_inside_stage(
+                &vs,
+                &format!("visitor save open {w}x{h}"),
+            );
+        }
+        let final_obs = table.activate_choice("decline-visitor-save");
+        assert_eq!(final_obs["observation"]["field"]["diamonds"][0]["score"], 4);
+        assert_eq!(final_obs["observation"]["field"]["diamonds"][1]["score"], 3);
+        assert_eq!(
+            final_obs["table"]["press_box"]["play_status"],
+            "Play: Waiting on SF (joined)"
+        );
+        // SF's next decision on choice.sock is open-buy-round!
+        let sf_final = socket_call(
+            &mut table,
+            &choice_sock,
+            json!({ "op": "observe", "player": &sf_player }),
+        );
+        assert!(
+            sf_final["view"]["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|opt| opt["id"].as_str() == Some("open-buy-round")),
+            "SF must receive open-buy-round after NY declines Visitor Save: {sf_final}"
+        );
+    }
 }

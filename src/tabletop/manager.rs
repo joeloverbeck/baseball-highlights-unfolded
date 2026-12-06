@@ -7,11 +7,12 @@
 //! - `human-talk.sock` -> `TalkHost<Reply>::receive_human` (owner-only terminal conversation baseline)
 
 use super::{Session, card_focus, controls, market_transfer, play_motion};
-#[cfg(test)]
-use baseball_highlights_unfolded::manager::{ChatMessage, ConversationRecord};
 use baseball_highlights_unfolded::{
     Game, Refusal, Seat, Submission,
-    manager::{ChoiceHost, CompanionStore, ManagerBinding, PublicSnapshot, Table, TalkHost},
+    manager::{
+        ChatMessage, ChoiceHost, CompanionStore, ConversationRecord, ManagerBinding,
+        PublicSnapshot, Table, TalkHost,
+    },
 };
 use bevy::prelude::*;
 use serde_json::json;
@@ -192,7 +193,14 @@ impl ManagerRuntime {
             || self.choice_host.has_held_choice()
     }
 
-    #[cfg(test)]
+    pub(super) fn choice_connected(&self) -> bool {
+        self.choice_host.choice_connected()
+    }
+
+    pub(super) fn talk_connected(&self) -> bool {
+        self.talk_host.talk_connected()
+    }
+
     pub(super) fn human_say(&mut self, game: &Game, text: &str) -> Result<u64, String> {
         let snapshot = PublicSnapshot::from_game(game);
         let (exchange_id, answers) = self.talk_host.human_say(&snapshot, text, Instant::now())?;
@@ -200,7 +208,6 @@ impl ManagerRuntime {
         Ok(exchange_id)
     }
 
-    #[cfg(test)]
     pub(super) fn set_muted(&mut self, game: &Game, muted: bool) -> Result<(), String> {
         let snapshot = PublicSnapshot::from_game(game);
         let answers = self.talk_host.set_muted(&snapshot, muted, Instant::now())?;
@@ -208,12 +215,10 @@ impl ManagerRuntime {
         Ok(())
     }
 
-    #[cfg(test)]
     pub(super) fn record(&self) -> &ConversationRecord {
         self.talk_host.record()
     }
 
-    #[cfg(test)]
     pub(super) fn visible_transcript(&self) -> Vec<&ChatMessage> {
         self.talk_host.visible_transcript()
     }

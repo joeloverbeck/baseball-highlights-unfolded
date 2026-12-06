@@ -41,6 +41,16 @@ baseball-manager-talk --socket SOCKET reply SESSION --exchange EXCHANGE_ID --wai
 | `refused` | Nothing changed (`reason` and `error` explain why). | Inspect `view` via `observe` or fix the request. |
 | `superseded` / `ended` | A newer session took over or the table closed. | Stop. |
 
+## Remark (manager-initiated)
+
+You may open the conversation or offer a brief, grounded public remark about the matchup or play without waiting for a human prompt first. Pass `--id KEY` so reconnects never duplicate a remark, and combine with `--wait` when you want to stay listening for a reply:
+
+```sh
+baseball-manager-talk --socket SOCKET remark SESSION --id opening-g1 --wait -- "YOUR PUBLIC REMARK"
+```
+
+Duplicate `--id` keys are refused with `duplicate_remark`. Keep remarks brief, grounded in `view.game`, and strictly public-only.
+
 ## Wait
 
 When no unread pending exchange is waiting:
