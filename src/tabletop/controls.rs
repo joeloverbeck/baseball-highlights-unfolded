@@ -1006,6 +1006,8 @@ impl seat::Game for AgentTable {
 }
 
 #[cfg(test)]
+mod extra_press_box_tests;
+#[cfg(test)]
 mod runner_tests;
 #[cfg(test)]
 mod seat_tests;

@@ -1,4 +1,6 @@
-use baseball_highlights_unfolded::{Action, Card, Decision, Game, Seat, current_game_events};
+use baseball_highlights_unfolded::{
+    Action, Card, Decision, Game, ResponseSource, Seat, current_game_events,
+};
 use std::path::Path;
 
 pub(crate) const SF: Seat = Seat::SanFrancisco;
@@ -46,7 +48,7 @@ pub(crate) fn open_regulation_ny_to_act(path: &Path) -> (Game, Card) {
 /// Reach Seed 61 Game 1 extra innings right after Visitor Save is declined, before either
 /// club seals its face-down extra card.
 #[allow(dead_code)]
-fn open_extra_inning_unsealed(path: &Path) -> Game {
+fn open_tied_visitor_save(path: &Path) -> Game {
     let (mut game, _sf_on_deck) = open_regulation_sf_to_act(path);
     for (sf_serial, ny_serial) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 50)] {
         for (seat, serial) in [(SF, sf_serial), (NY, ny_serial)] {
@@ -67,7 +69,29 @@ fn open_extra_inning_unsealed(path: &Path) -> Game {
             }
         }
     }
+    game
+}
+
+#[allow(dead_code)]
+fn open_extra_inning_unsealed(path: &Path) -> Game {
+    let mut game = open_tied_visitor_save(path);
     submit(&mut game, SF, Action::DeclineVisitorSave);
+    game
+}
+
+/// Reach Seed 61 Game 1 extra innings after SF takes Visitor Save (`Draw from Lineup`),
+/// staying tied 2-2 with SF still holding ST-011 On Deck and both clubs holding 3-card
+/// extra hands (SF includes ST-015, NY includes ST-059 -> NY 6-4 SF on joint reveal).
+#[allow(dead_code)]
+pub(crate) fn open_extra_inning_after_lineup_save(path: &Path) -> Game {
+    let mut game = open_tied_visitor_save(path);
+    submit(
+        &mut game,
+        SF,
+        Action::PlayVisitorSave {
+            source: ResponseSource::Lineup,
+        },
+    );
     game
 }
 
