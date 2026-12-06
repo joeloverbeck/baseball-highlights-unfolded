@@ -7,26 +7,17 @@
 
 use super::{Session, card_focus, controls, market_transfer, play_motion};
 use baseball_highlights_unfolded::{
-    Game, Refusal, Submission,
-    manager::{ChoiceHost, PublicSnapshot, Table, TalkHost},
+    Game, Refusal, Seat, Submission,
+    manager::{
+        ChatMessage, ChoiceHost, CompanionStore, ConversationRecord, ManagerBinding,
+        PublicSnapshot, Table, TalkHost,
+    },
 };
 use bevy::prelude::*;
-use std::time::Instant;
-use unfolded_tabletop::agent_transport::{Reply, Transport};
-
-#[cfg(test)]
-use baseball_highlights_unfolded::{
-    Seat,
-    manager::{ChatMessage, CompanionStore, ConversationRecord, ManagerBinding},
-};
-#[cfg(test)]
 use serde_json::json;
-#[cfg(test)]
-use std::path::PathBuf;
-#[cfg(test)]
-use unfolded_tabletop::agent_transport::{Protocol, Waker};
+use std::{path::PathBuf, time::Instant};
+use unfolded_tabletop::agent_transport::{Protocol, Reply, Transport, Waker};
 
-#[cfg(test)]
 pub(super) struct ManagerConfig {
     pub(super) choice_socket: PathBuf,
     pub(super) talk_socket: PathBuf,
@@ -34,10 +25,8 @@ pub(super) struct ManagerConfig {
     pub(super) binding: ManagerBinding,
 }
 
-#[cfg(test)]
 struct ChoiceProtocol;
 
-#[cfg(test)]
 impl Protocol for ChoiceProtocol {
     fn players(&self) -> &str {
         "Opposing manager choice"
@@ -52,10 +41,8 @@ impl Protocol for ChoiceProtocol {
     }
 }
 
-#[cfg(test)]
 struct TalkProtocol;
 
-#[cfg(test)]
 impl Protocol for TalkProtocol {
     fn players(&self) -> &str {
         "Opposing manager talk"
@@ -80,7 +67,6 @@ pub(super) struct ManagerRuntime {
 }
 
 impl ManagerRuntime {
-    #[cfg(test)]
     pub(super) fn open(
         game: &Game,
         human_seat: Seat,
@@ -121,7 +107,6 @@ impl ManagerRuntime {
             || self.choice_host.has_held_choice()
     }
 
-    #[cfg(test)]
     pub(super) fn human_say(&mut self, game: &Game, text: &str) -> Result<u64, String> {
         let snapshot = PublicSnapshot::from_game(game);
         let (exchange_id, answers) = self.talk_host.human_say(&snapshot, text, Instant::now())?;
@@ -129,7 +114,6 @@ impl ManagerRuntime {
         Ok(exchange_id)
     }
 
-    #[cfg(test)]
     pub(super) fn set_muted(&mut self, game: &Game, muted: bool) -> Result<(), String> {
         let snapshot = PublicSnapshot::from_game(game);
         let answers = self.talk_host.set_muted(&snapshot, muted, Instant::now())?;
@@ -137,12 +121,10 @@ impl ManagerRuntime {
         Ok(())
     }
 
-    #[cfg(test)]
     pub(super) fn record(&self) -> &ConversationRecord {
         self.talk_host.record()
     }
 
-    #[cfg(test)]
     pub(super) fn visible_transcript(&self) -> Vec<&ChatMessage> {
         self.talk_host.visible_transcript()
     }

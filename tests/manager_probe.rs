@@ -3,7 +3,7 @@ mod support {
 }
 
 use baseball_highlights_unfolded::{
-    Game, Refusal, Submission,
+    Event, Game, Refusal, Submission, current_game_events,
     manager::{
         ChoiceHost, ChoiceView, CompanionStore, ManagerBinding, PublicSnapshot, Speaker, Table,
         TalkHost, companion_path,
@@ -12,8 +12,8 @@ use baseball_highlights_unfolded::{
 use serde_json::{Value, json};
 use std::{fs, time::Instant};
 use support::seed_61_regulation::{
-    NY, SF, held_card, open_extra_inning_sf_sealed, open_regulation_ny_to_act,
-    open_regulation_sf_to_act, submit,
+    NY, SF, held_card, open_extra_inning_ny_sealed, open_extra_inning_sf_sealed,
+    open_regulation_ny_to_act, open_regulation_sf_to_act, submit,
 };
 
 #[test]
@@ -43,6 +43,12 @@ fn choice_and_public_views_enforce_club_privacy_and_sealed_commitments() {
 
     // SF choice view sees SF hand + SF on_deck + printed text + legal options, NEVER NY private cards.
     let sf_choice = ChoiceView::for_game(&game, SF);
+    let sf_wire = serde_json::to_string(&sf_choice).unwrap();
+    assert_eq!(
+        sf_wire.matches("\"rosters\":").count(),
+        1,
+        "ChoiceView must serialize exactly one rosters field"
+    );
     let sf_json: Value = serde_json::to_value(&sf_choice).unwrap();
     let sf_text = sf_json.to_string();
     assert_eq!(sf_json["seat"], "san_francisco");
@@ -126,42 +132,159 @@ fn choice_and_public_views_enforce_club_privacy_and_sealed_commitments() {
         );
     }
 
-    // Extra-inning sealed commitment privacy: SF sealed card is absent from NY ChoiceView and PublicSnapshot.
-    let extra_path = dir.path().join("seed-61-extra.json");
-    let (extra_game, _sf_sealed, events_before_seal) = open_extra_inning_sf_sealed(&extra_path);
-    let ny_extra_choice = serde_json::to_value(ChoiceView::for_game(&extra_game, NY)).unwrap();
-    let extra_public = serde_json::to_value(PublicSnapshot::from_game(&extra_game)).unwrap();
+    // Extra-inning sealed commitment privacy (both sealing orders before joint reveal):
+    // 1) SF seals first -> extra_commitments [true, false]; SF's sealed card stays absent
+    //    from NY ChoiceView, PublicSnapshot, field.extra_pair, and current-game events.
+    let extra_sf_path = dir.path().join("seed-61-extra-sf.json");
+    let (extra_sf_game, sf_sealed, sf_current_events_before_seal) =
+        open_extra_inning_sf_sealed(&extra_sf_path);
+    let sf_view_sf_sealed = ChoiceView::for_game(&extra_sf_game, SF);
+    let ny_view_sf_sealed = ChoiceView::for_game(&extra_sf_game, NY);
+    let pub_view_sf_sealed = PublicSnapshot::from_game(&extra_sf_game);
+    assert!(
+        sf_view_sf_sealed.rosters[0]
+            .hand
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|p| p.card == sf_sealed),
+        "SF's own sealed card remains visible only in SF's private hand until joint reveal"
+    );
+    assert!(
+        sf_view_sf_sealed.options.is_empty(),
+        "SF has no pending extra choice after sealing"
+    );
+    assert!(sf_view_sf_sealed.rosters[1].hand.is_none());
+    assert!(sf_view_sf_sealed.rosters[1].on_deck.is_none());
+    assert!(
+        !ny_view_sf_sealed.options.is_empty(),
+        "NY still has legal extra choices before sealing"
+    );
+    let ny_extra_choice = serde_json::to_value(&ny_view_sf_sealed).unwrap();
+    let extra_public = serde_json::to_value(&pub_view_sf_sealed).unwrap();
     assert_eq!(
         ny_extra_choice["extra_commitments"],
         serde_json::json!([true, false])
     );
     assert!(ny_extra_choice["field"]["extra_pair"].is_null());
+    assert!(
+        !ny_extra_choice["field"]
+            .to_string()
+            .contains(&sf_sealed.identity.to_string())
+            && !ny_extra_choice["rosters"][0]
+                .to_string()
+                .contains(&sf_sealed.identity.to_string()),
+        "SF sealed card {} leaked into NY field or SF roster view",
+        sf_sealed.identity
+    );
     assert_eq!(ny_extra_choice["rosters"][0].get("hand"), None);
     assert_eq!(ny_extra_choice["rosters"][0].get("on_deck"), None);
     assert_eq!(
-        ny_extra_choice["events"].as_array().unwrap().len(),
-        events_before_seal,
-        "sealing SF extra card must not add a revealing event to NY ChoiceView"
+        current_game_events(&ny_view_sf_sealed.public.events).len(),
+        sf_current_events_before_seal,
+        "sealing SF extra card must not add a revealing current-game event to NY ChoiceView"
     );
     assert_eq!(
         extra_public["extra_commitments"],
         serde_json::json!([true, false])
     );
     assert!(extra_public["field"]["extra_pair"].is_null());
+    assert!(
+        !extra_public["field"]
+            .to_string()
+            .contains(&sf_sealed.identity.to_string()),
+        "SF sealed card {} leaked into PublicSnapshot field",
+        sf_sealed.identity
+    );
     assert!(extra_public["rosters"][0].get("hand").is_none());
     assert!(extra_public["rosters"][1].get("hand").is_none());
     assert_eq!(
-        extra_public["events"].as_array().unwrap().len(),
-        events_before_seal,
-        "sealing SF extra card must not add a revealing event to PublicSnapshot"
+        current_game_events(&pub_view_sf_sealed.public.events).len(),
+        sf_current_events_before_seal,
+        "sealing SF extra card must not add a revealing current-game event to PublicSnapshot"
     );
     assert!(
-        !extra_public["events"]
-            .as_array()
+        !current_game_events(&pub_view_sf_sealed.public.events)
+            .iter()
+            .any(|event| matches!(event, Event::ExtraPairRevealed { .. })),
+        "current-game events must not contain ExtraPairRevealed before both clubs seal"
+    );
+
+    // 2) NY seals first -> extra_commitments [false, true]; NY's sealed card stays absent
+    //    from SF ChoiceView, PublicSnapshot, field.extra_pair, and current-game events.
+    let extra_ny_path = dir.path().join("seed-61-extra-ny.json");
+    let (extra_ny_game, ny_sealed, ny_current_events_before_seal) =
+        open_extra_inning_ny_sealed(&extra_ny_path);
+    let sf_view_ny_sealed = ChoiceView::for_game(&extra_ny_game, SF);
+    let ny_view_ny_sealed = ChoiceView::for_game(&extra_ny_game, NY);
+    let pub_view_ny_sealed = PublicSnapshot::from_game(&extra_ny_game);
+    assert!(
+        ny_view_ny_sealed.rosters[1]
+            .hand
+            .as_ref()
             .unwrap()
             .iter()
-            .any(|e| e["event"] == "extra_pair_revealed"),
-        "extra_pair_revealed must not appear before both clubs seal"
+            .any(|p| p.card == ny_sealed),
+        "NY's own sealed card remains visible only in NY's private hand until joint reveal"
+    );
+    assert!(
+        ny_view_ny_sealed.options.is_empty(),
+        "NY has no pending extra choice after sealing"
+    );
+    assert!(ny_view_ny_sealed.rosters[0].hand.is_none());
+    assert!(ny_view_ny_sealed.rosters[0].on_deck.is_none());
+    assert!(
+        !sf_view_ny_sealed.options.is_empty(),
+        "SF still has legal extra choices before sealing"
+    );
+    let sf_extra_choice = serde_json::to_value(&sf_view_ny_sealed).unwrap();
+    let extra_public_ny = serde_json::to_value(&pub_view_ny_sealed).unwrap();
+    assert_eq!(
+        sf_extra_choice["extra_commitments"],
+        serde_json::json!([false, true])
+    );
+    assert!(sf_extra_choice["field"]["extra_pair"].is_null());
+    assert!(
+        !sf_extra_choice["field"]
+            .to_string()
+            .contains(&ny_sealed.identity.to_string())
+            && !sf_extra_choice["rosters"][1]
+                .to_string()
+                .contains(&ny_sealed.identity.to_string()),
+        "NY sealed card {} leaked into SF field or NY roster view",
+        ny_sealed.identity
+    );
+    assert_eq!(sf_extra_choice["rosters"][1].get("hand"), None);
+    assert_eq!(sf_extra_choice["rosters"][1].get("on_deck"), None);
+    assert_eq!(
+        current_game_events(&sf_view_ny_sealed.public.events).len(),
+        ny_current_events_before_seal,
+        "sealing NY extra card must not add a revealing current-game event to SF ChoiceView"
+    );
+    assert_eq!(
+        extra_public_ny["extra_commitments"],
+        serde_json::json!([false, true])
+    );
+    assert!(extra_public_ny["field"]["extra_pair"].is_null());
+    assert!(
+        !extra_public_ny["field"]
+            .to_string()
+            .contains(&ny_sealed.identity.to_string()),
+        "NY sealed card {} leaked into PublicSnapshot field",
+        ny_sealed.identity
+    );
+    assert!(extra_public_ny["rosters"][0].get("hand").is_none());
+    assert!(extra_public_ny["rosters"][1].get("hand").is_none());
+    assert_eq!(
+        current_game_events(&pub_view_ny_sealed.public.events).len(),
+        ny_current_events_before_seal,
+        "sealing NY extra card must not add a revealing current-game event to PublicSnapshot"
+    );
+    assert!(
+        !current_game_events(&pub_view_ny_sealed.public.events)
+            .iter()
+            .any(|event| matches!(event, Event::ExtraPairRevealed { .. })),
+        "current-game events must not contain ExtraPairRevealed before both clubs seal"
     );
 }
 
@@ -224,7 +347,9 @@ fn choice_host_claims_commits_wakes_and_refuses_for_both_club_assignments() {
         );
         assert_eq!(joined["status"], "joined", "join failed: {joined}");
         let player = joined["player"].as_str().unwrap().to_owned();
+        let series = joined["series"].as_str().unwrap().to_owned();
         let rev = joined["revision"].as_u64().unwrap();
+        let bytes_before_refusals = fs::read(&path).unwrap();
         assert_eq!(
             joined["view"]["seat"],
             serde_json::to_value(opponent).unwrap()
@@ -248,15 +373,63 @@ fn choice_host_claims_commits_wakes_and_refuses_for_both_club_assignments() {
         let unseated_choose = send_choice(
             &mut host,
             &mut table,
-            json!({ "op": "choose", "player": "no-such-session", "revision": rev, "id": opponent_play_id }),
+            json!({ "op": "choose", "player": "no-such-session", "series": &series, "revision": rev, "id": opponent_play_id }),
         );
         assert_eq!(unseated_choose["status"], "refused");
+
+        // Missing series field is refused without mutating game or series.json.
+        let missing_series = send_choice(
+            &mut host,
+            &mut table,
+            json!({ "op": "choose", "player": &player, "revision": rev, "id": opponent_play_id }),
+        );
+        assert_eq!(missing_series["status"], "refused");
+        assert_eq!(table.game.revision(), rev);
+
+        // Mismatched series is refused explicitly as WrongSeries without mutating game or series.json.
+        let wrong_series = send_choice(
+            &mut host,
+            &mut table,
+            json!({
+                "op": "choose",
+                "player": &player,
+                "series": "00000000000000000000000000000000",
+                "revision": rev,
+                "id": opponent_play_id
+            }),
+        );
+        assert_eq!(wrong_series["status"], "refused");
+        assert_eq!(
+            wrong_series["error"].as_str(),
+            Some(Refusal::WrongSeries.to_string().as_str())
+        );
+        assert_eq!(table.game.revision(), rev);
+        assert_eq!(fs::read(&path).unwrap(), bytes_before_refusals);
+
+        // Mismatched series with an unrelated revision is still refused as WrongSeries.
+        let wrong_series_other_rev = send_choice(
+            &mut host,
+            &mut table,
+            json!({
+                "op": "choose",
+                "player": &player,
+                "series": "00000000000000000000000000000000",
+                "revision": rev + 99,
+                "id": opponent_play_id
+            }),
+        );
+        assert_eq!(wrong_series_other_rev["status"], "refused");
+        assert_eq!(
+            wrong_series_other_rev["error"].as_str(),
+            Some(Refusal::WrongSeries.to_string().as_str())
+        );
+        assert_eq!(table.game.revision(), rev);
 
         // Stale revision is refused without mutating the game.
         let stale = send_choice(
             &mut host,
             &mut table,
-            json!({ "op": "choose", "player": &player, "revision": rev - 1, "id": opponent_play_id }),
+            json!({ "op": "choose", "player": &player, "series": &series, "revision": rev - 1, "id": opponent_play_id }),
         );
         assert_eq!(stale["status"], "refused");
         assert_eq!(table.game.revision(), rev);
@@ -265,16 +438,17 @@ fn choice_host_claims_commits_wakes_and_refuses_for_both_club_assignments() {
         let illegal = send_choice(
             &mut host,
             &mut table,
-            json!({ "op": "choose", "player": &player, "revision": rev, "id": "play-FA-104" }),
+            json!({ "op": "choose", "player": &player, "series": &series, "revision": rev, "id": "play-FA-104" }),
         );
         assert_eq!(illegal["status"], "refused");
         assert_eq!(table.game.revision(), rev);
+        assert_eq!(fs::read(&path).unwrap(), bytes_before_refusals);
 
         // Legal opponent choice commits via Game::submit and advances revision & turn.
         let chosen = send_choice(
             &mut host,
             &mut table,
-            json!({ "op": "choose", "player": &player, "revision": rev, "id": opponent_play_id }),
+            json!({ "op": "choose", "player": &player, "series": &series, "revision": rev, "id": opponent_play_id }),
         );
         assert_eq!(chosen["status"], "chosen", "legal choose failed: {chosen}");
         assert_eq!(chosen["revision"], rev + 1);
@@ -292,7 +466,7 @@ fn choice_host_claims_commits_wakes_and_refuses_for_both_club_assignments() {
         let repeated = send_choice(
             &mut host,
             &mut table,
-            json!({ "op": "choose", "player": &player, "revision": rev, "id": opponent_play_id }),
+            json!({ "op": "choose", "player": &player, "series": &series, "revision": rev, "id": opponent_play_id }),
         );
         assert_eq!(repeated["status"], "refused");
 
@@ -300,7 +474,7 @@ fn choice_host_claims_commits_wakes_and_refuses_for_both_club_assignments() {
         let wrong_seat = send_choice(
             &mut host,
             &mut table,
-            json!({ "op": "choose", "player": &player, "revision": rev + 1, "id": opponent_play_id }),
+            json!({ "op": "choose", "player": &player, "series": &series, "revision": rev + 1, "id": opponent_play_id }),
         );
         assert_eq!(wrong_seat["status"], "refused");
 
@@ -594,4 +768,168 @@ fn talk_host_isolates_public_conversation_persists_independently_and_preserves_s
         fs::read(&without_chat_path).unwrap(),
         "series.json bytes WITH chat exchange must be byte-for-byte identical to WITHOUT chat"
     );
+}
+
+#[test]
+fn talk_host_rewakes_interrupted_wait_and_separates_clean_leave_from_superseded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("talk-wait-leave.json");
+    let (game, _sf_on_deck) = open_regulation_sf_to_act(&path);
+    let series_id = game.observe(SF).series;
+    let binding = ManagerBinding {
+        club: NY,
+        name: "Casey Stengel".into(),
+        provider: "deterministic-probe".into(),
+    };
+    let store = CompanionStore::open(companion_path(&path), &series_id, binding).unwrap();
+    let mut talk: TalkHost<usize> = TalkHost::new(store);
+    let public = PublicSnapshot::from_game(&game);
+
+    // 1. Interrupted wait on the same talk session re-wakes on the next wait until read via observe/reply.
+    let joined_1 = send_talk(&mut talk, &public, json!({ "op": "join" }));
+    let s1 = joined_1["session"].as_str().unwrap().to_owned();
+    let (ex1, _) = talk
+        .human_say(&public, "Ready for the first pitch?", Instant::now())
+        .unwrap();
+    assert_eq!(ex1, 1);
+
+    // First wait wakes with ex1 (again: false).
+    let wake_1 = talk.receive(
+        &public,
+        1usize,
+        &json!({ "op": "wait", "session": &s1 }).to_string(),
+        Instant::now(),
+    );
+    assert_eq!(wake_1.len(), 1);
+    assert_eq!(wake_1[0].1["status"], "exchange");
+    assert_eq!(wake_1[0].1["again"], false);
+    assert_eq!(wake_1[0].1["exchange"]["exchange_id"], ex1);
+
+    // Client never called observe/reply (wait answer lost/interrupted): next wait on SAME session re-wakes!
+    let wake_again = talk.receive(
+        &public,
+        2usize,
+        &json!({ "op": "wait", "session": &s1 }).to_string(),
+        Instant::now(),
+    );
+    assert_eq!(wake_again.len(), 1);
+    assert_eq!(wake_again[0].1["status"], "exchange");
+    assert_eq!(wake_again[0].1["again"], true);
+    assert_eq!(wake_again[0].1["exchange"]["exchange_id"], ex1);
+
+    // Once the session calls observe (reading the pending exchange), wait holds instead of spuriously re-waking.
+    let observed = send_talk(
+        &mut talk,
+        &public,
+        json!({ "op": "observe", "session": &s1 }),
+    );
+    assert_eq!(observed["status"], "observed");
+    let held_after_observe = talk.receive(
+        &public,
+        3usize,
+        &json!({ "op": "wait", "session": &s1 }).to_string(),
+        Instant::now(),
+    );
+    assert!(
+        held_after_observe.is_empty(),
+        "wait must not spuriously re-wake after observe already read ex1"
+    );
+
+    // A new human prompt wakes that held wait with again: false.
+    let (ex2, woken_ex2) = talk
+        .human_say(&public, "Second pitch incoming.", Instant::now())
+        .unwrap();
+    assert_eq!(ex2, 2);
+    assert_eq!(woken_ex2.len(), 1);
+    assert_eq!(woken_ex2[0].0, 3usize);
+    assert_eq!(woken_ex2[0].1["status"], "exchange");
+    assert_eq!(woken_ex2[0].1["again"], false);
+    assert_eq!(woken_ex2[0].1["exchange"]["exchange_id"], ex2);
+
+    // Replying to both exchanges leaves no pending exchange, so wait holds cleanly.
+    let r1 = send_talk(
+        &mut talk,
+        &public,
+        json!({ "op": "reply", "session": &s1, "exchange_id": ex1, "text": "Always ready." }),
+    );
+    assert_eq!(r1["status"], "replied");
+    let r2 = send_talk(
+        &mut talk,
+        &public,
+        json!({ "op": "reply", "session": &s1, "exchange_id": ex2, "text": "Bring it on." }),
+    );
+    assert_eq!(r2["status"], "replied");
+    let held_after_reply = talk.receive(
+        &public,
+        4usize,
+        &json!({ "op": "wait", "session": &s1 }).to_string(),
+        Instant::now(),
+    );
+    assert!(
+        held_after_reply.is_empty(),
+        "wait must hold once all pending exchanges have been replied to"
+    );
+
+    // 2. Clean leave retires the session without marking it superseded -> later requests are "unseated".
+    let leave_answers = talk.receive(
+        &public,
+        5usize,
+        &json!({ "op": "leave", "session": &s1 }).to_string(),
+        Instant::now(),
+    );
+    assert_eq!(leave_answers.len(), 2);
+    assert_eq!(leave_answers[0].0, 4usize);
+    assert_eq!(leave_answers[0].1["status"], "ended");
+    assert_eq!(leave_answers[1].0, 5usize);
+    assert_eq!(leave_answers[1].1["status"], "left");
+
+    let after_clean_leave = send_talk(
+        &mut talk,
+        &public,
+        json!({ "op": "observe", "session": &s1 }),
+    );
+    assert_eq!(after_clean_leave["status"], "refused");
+    assert_eq!(after_clean_leave["reason"], "unseated");
+
+    // 3. Replacing an active session with a newer join marks the old identity superseded -> "superseded_connection".
+    let joined_2 = send_talk(&mut talk, &public, json!({ "op": "join" }));
+    let s2 = joined_2["session"].as_str().unwrap().to_owned();
+    let held_s2 = talk.receive(
+        &public,
+        6usize,
+        &json!({ "op": "wait", "session": &s2 }).to_string(),
+        Instant::now(),
+    );
+    assert!(held_s2.is_empty());
+
+    let join_3_answers = talk.receive(
+        &public,
+        7usize,
+        &json!({ "op": "join" }).to_string(),
+        Instant::now(),
+    );
+    assert_eq!(join_3_answers.len(), 2);
+    assert_eq!(join_3_answers[0].0, 6usize);
+    assert_eq!(join_3_answers[0].1["status"], "superseded");
+    assert_eq!(join_3_answers[1].0, 7usize);
+    assert_eq!(join_3_answers[1].1["status"], "joined");
+    let s3 = join_3_answers[1].1["session"].as_str().unwrap().to_owned();
+
+    let after_supersede = send_talk(
+        &mut talk,
+        &public,
+        json!({ "op": "observe", "session": &s2 }),
+    );
+    assert_eq!(after_supersede["status"], "refused");
+    assert_eq!(after_supersede["reason"], "superseded_connection");
+
+    // 4. Clean close also retires s3 without marking it superseded -> "unseated".
+    let _ = talk.close("Table closing");
+    let after_close = send_talk(
+        &mut talk,
+        &public,
+        json!({ "op": "observe", "session": &s3 }),
+    );
+    assert_eq!(after_close["status"], "refused");
+    assert_eq!(after_close["reason"], "unseated");
 }

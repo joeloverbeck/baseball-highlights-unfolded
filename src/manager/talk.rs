@@ -261,7 +261,10 @@ struct TalkWait<R> {
 struct ActiveSession<R> {
     id: String,
     wait: Option<TalkWait<R>>,
-    last_told_exchange: Option<u64>,
+    /// Pending exchange IDs the client has demonstrably read via `observe`.
+    read_exchanges: BTreeSet<u64>,
+    /// Pending exchange IDs already told in a `wait` answer (may be unread if interrupted).
+    told_exchanges: BTreeSet<u64>,
 }
 
 /// Isolated public conversation authority for one opposing manager.
@@ -332,13 +335,13 @@ impl<R> TalkHost<R> {
             club: human_club,
             name: format!("{} Manager", human_club.abbreviation()),
             text: cleaned.clone(),
-            baseball_revision: public.revision,
+            baseball_revision: public.public.revision,
             delivered_while_muted: false,
         });
         next.pending_exchanges.push(PendingExchange {
             exchange_id,
             prompt_message_id: message_id,
-            baseball_revision: public.revision,
+            baseball_revision: public.public.revision,
             text: cleaned,
         });
         self.store.persist(next)?;
@@ -421,21 +424,18 @@ impl<R> TalkHost<R> {
         }
     }
 
-    /// Wake a waiting talk client when unmuted and an unanswered exchange is ready,
+    /// Wake a waiting talk client when unmuted and an unread pending exchange is ready,
     /// or when the wait's timeout has elapsed.
     #[must_use]
     pub fn poll(&mut self, public: &PublicSnapshot, now: Instant) -> Vec<Answer<R>> {
         let muted = self.store.record().muted;
         let next_exchange = (!muted).then(|| {
-            let last_told = self
-                .active
-                .as_ref()
-                .and_then(|session| session.last_told_exchange);
+            let active = self.active.as_ref()?;
             self.store
                 .record()
                 .pending_exchanges
                 .iter()
-                .find(|ex| last_told.is_none_or(|told| ex.exchange_id > told))
+                .find(|ex| !active.read_exchanges.contains(&ex.exchange_id))
                 .cloned()
         });
         let Some(session) = self.active.as_mut() else {
@@ -443,12 +443,13 @@ impl<R> TalkHost<R> {
         };
         if let Some(Some(exchange)) = next_exchange {
             if let Some(wait) = session.wait.take() {
-                session.last_told_exchange = Some(exchange.exchange_id);
+                let again = !session.told_exchanges.insert(exchange.exchange_id);
                 let view = public_view(self.store.record(), public);
                 return vec![(
                     wait.reply,
                     json!({
                         "status": "exchange",
+                        "again": again,
                         "exchange": exchange,
                         "view": view,
                     }),
@@ -477,44 +478,40 @@ impl<R> TalkHost<R> {
     /// Close the active talk session and answer any held wait.
     #[must_use]
     pub fn close(&mut self, reason: &str) -> Vec<Answer<R>> {
-        let Some(session) = self.active.take() else {
-            return Vec::new();
-        };
-        self.superseded.push(session.id);
-        session
-            .wait
-            .map(|wait| {
-                (
-                    wait.reply,
-                    json!({
-                        "status": "ended",
-                        "reason": reason,
-                    }),
-                )
-            })
-            .into_iter()
-            .collect()
+        self.retire_active(false, reason).into_iter().collect()
+    }
+
+    fn retire_active(&mut self, supersede: bool, reason: &str) -> Option<Answer<R>> {
+        let previous = self.active.take()?;
+        if supersede {
+            self.superseded.push(previous.id);
+        }
+        previous.wait.map(|wait| {
+            let status = if supersede { "superseded" } else { "ended" };
+            (
+                wait.reply,
+                json!({
+                    "status": status,
+                    "reason": reason,
+                }),
+            )
+        })
     }
 
     fn join(&mut self, public: &PublicSnapshot, reply: R) -> Vec<Answer<R>> {
-        let mut answers = Vec::new();
-        if let Some(previous) = self.active.take() {
-            self.superseded.push(previous.id);
-            if let Some(wait) = previous.wait {
-                answers.push((
-                    wait.reply,
-                    json!({
-                        "status": "superseded",
-                        "reason": "A newer public talk connection superseded this session.",
-                    }),
-                ));
-            }
-        }
+        let mut answers: Vec<Answer<R>> = self
+            .retire_active(
+                true,
+                "A newer public talk connection superseded this session.",
+            )
+            .into_iter()
+            .collect();
         let id = fresh_token();
         self.active = Some(ActiveSession {
             id: id.clone(),
             wait: None,
-            last_told_exchange: None,
+            read_exchanges: BTreeSet::new(),
+            told_exchanges: BTreeSet::new(),
         });
         let view = public_view(self.store.record(), public);
         answers.push((
@@ -543,14 +540,21 @@ impl<R> TalkHost<R> {
             ));
         }
         Err(refused(
-            "unknown_session",
+            "unseated",
             "Unauthenticated talk session: join the public conversation first.",
         ))
     }
 
-    fn observe(&self, public: &PublicSnapshot, session: &str) -> Value {
+    fn observe(&mut self, public: &PublicSnapshot, session: &str) -> Value {
         if let Err(refusal) = self.check_session(session) {
             return refusal;
+        }
+        if !self.store.record().muted
+            && let Some(active) = self.active.as_mut()
+        {
+            for ex in &self.store.record().pending_exchanges {
+                active.read_exchanges.insert(ex.exchange_id);
+            }
         }
         let view = public_view(self.store.record(), public);
         json!({
@@ -639,11 +643,15 @@ impl<R> TalkHost<R> {
             club,
             name,
             text: cleaned,
-            baseball_revision: public.revision,
+            baseball_revision: public.public.revision,
             delivered_while_muted,
         });
         if let Err(error) = self.store.persist(next) {
             return refused("persistence_failed", error);
+        }
+        if let Some(active) = self.active.as_mut() {
+            active.read_exchanges.remove(&exchange_id);
+            active.told_exchanges.remove(&exchange_id);
         }
         let view = public_view(self.store.record(), public);
         json!({
@@ -659,19 +667,10 @@ impl<R> TalkHost<R> {
         if let Err(refusal) = self.check_session(session) {
             return vec![(reply, refusal)];
         }
-        let mut answers = Vec::new();
-        if let Some(ended) = self.active.take() {
-            self.superseded.push(ended.id);
-            if let Some(wait) = ended.wait {
-                answers.push((
-                    wait.reply,
-                    json!({
-                        "status": "ended",
-                        "reason": "Talk session left.",
-                    }),
-                ));
-            }
-        }
+        let mut answers: Vec<Answer<R>> = self
+            .retire_active(false, "Talk session left.")
+            .into_iter()
+            .collect();
         answers.push((reply, json!({ "status": "left" })));
         answers
     }

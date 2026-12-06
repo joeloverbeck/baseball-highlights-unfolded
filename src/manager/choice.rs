@@ -1,5 +1,5 @@
-use super::view::{ChoiceView, legal_options};
-use crate::{Game, Refusal, Seat, Submission};
+use super::view::{ChoiceView, LegalOption, legal_options};
+use crate::{Game, Observation, Refusal, Seat, Submission};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -23,6 +23,7 @@ pub type Answer<R> = (R, Value);
 
 #[derive(Clone, Debug)]
 struct Chosen {
+    series: String,
     id: String,
     label: String,
 }
@@ -47,12 +48,29 @@ enum ChoiceRequest {
     },
     Choose {
         player: String,
+        series: String,
         revision: u64,
         id: String,
     },
     Leave {
         player: String,
     },
+}
+
+fn find_legal_option(obs: &Observation, id: &str) -> Result<LegalOption, String> {
+    if obs.decision.is_none() {
+        return Err(Refusal::WrongSeat.to_string());
+    }
+    legal_options(obs)
+        .into_iter()
+        .find(|opt| opt.id == id)
+        .ok_or_else(|| {
+            format!(
+                "Choice '{id}' is not legal for {} at revision {}.",
+                obs.seat.abbreviation(),
+                obs.revision
+            )
+        })
 }
 
 struct Rules<'a, T> {
@@ -73,41 +91,22 @@ impl<T: Table> seats::Game for Rules<'_, T> {
 
     fn check(&self, seat: &Seat, choice: &Chosen) -> Result<(), String> {
         let obs = self.table.game().observe(*seat);
-        if obs.decision.is_none() {
-            return Err(Refusal::WrongSeat.to_string());
+        if choice.series != obs.series {
+            return Err(Refusal::WrongSeries.to_string());
         }
-        let options = legal_options(&obs);
-        if options.iter().any(|opt| opt.id == choice.id) {
-            Ok(())
-        } else {
-            Err(format!(
-                "Choice '{}' is not legal for {} at revision {}.",
-                choice.id,
-                seat.abbreviation(),
-                obs.revision
-            ))
-        }
+        find_legal_option(&obs, &choice.id).map(|_| ())
     }
 
     fn commit(&mut self, seat: &Seat, choice: &Chosen) -> Result<(), String> {
         let obs = self.table.game().observe(*seat);
-        let option = legal_options(&obs)
-            .into_iter()
-            .find(|opt| opt.id == choice.id)
-            .ok_or_else(|| {
-                if obs.decision.is_none() {
-                    Refusal::WrongSeat.to_string()
-                } else {
-                    format!(
-                        "Choice '{}' is not legal for {} at revision {}.",
-                        choice.id,
-                        seat.abbreviation(),
-                        obs.revision
-                    )
-                }
-            })?;
+        if choice.series != obs.series {
+            return Err(Refusal::WrongSeries.to_string());
+        }
+        let option = find_legal_option(&obs, &choice.id)?;
+        let mut submission = obs.submission(option.action);
+        submission.series = choice.series.clone();
         self.table
-            .commit(obs.submission(option.action))
+            .commit(submission)
             .map_err(|error| error.to_string())
     }
 }
@@ -189,10 +188,11 @@ impl<R> ChoiceHost<R> {
             } => self.wait(table, reply, &player, timeout_seconds, now),
             ChoiceRequest::Choose {
                 player,
+                series,
                 revision,
                 id,
             } => {
-                let answer = self.choose(table, &player, revision, &id, now);
+                let answer = self.choose(table, &player, &series, revision, &id, now);
                 let mut answers = vec![(reply, answer)];
                 answers.extend(self.poll(table, now));
                 answers
@@ -234,8 +234,8 @@ impl<R> ChoiceHost<R> {
                         "status": "decision",
                         "again": again,
                         "club": seat.abbreviation(),
-                        "series": view.series,
-                        "revision": view.revision,
+                        "series": view.public.series,
+                        "revision": view.public.revision,
                         "view": view,
                     }),
                     Told::Released { released, again } => json!({
@@ -244,15 +244,15 @@ impl<R> ChoiceHost<R> {
                         "choice": released.choice.id,
                         "label": released.choice.label,
                         "reason": format_seat_refusal(&released.why),
-                        "series": view.series,
-                        "revision": view.revision,
+                        "series": view.public.series,
+                        "revision": view.public.revision,
                         "view": view,
                     }),
                     Told::Elapsed => json!({
                         "status": "elapsed",
                         "club": seat.abbreviation(),
-                        "series": view.series,
-                        "revision": view.revision,
+                        "series": view.public.series,
+                        "revision": view.public.revision,
                         "view": view,
                     }),
                     Told::News(()) => unreachable!("choice host emits no auxiliary news"),
@@ -275,14 +275,14 @@ impl<R> ChoiceHost<R> {
             Ok(id) => {
                 let view = ChoiceView::for_game(table.game(), club);
                 if !view.options.is_empty() {
-                    self.seats.told_in_answer(&id, view.revision);
+                    self.seats.told_in_answer(&id, view.public.revision);
                 }
                 json!({
                     "status": "joined",
                     "player": id,
                     "club": club.abbreviation(),
-                    "series": view.series,
-                    "revision": view.revision,
+                    "series": view.public.series,
+                    "revision": view.public.revision,
                     "view": view,
                 })
             }
@@ -300,8 +300,8 @@ impl<R> ChoiceHost<R> {
         let mut answer = json!({
             "status": "observed",
             "club": seat.abbreviation(),
-            "series": view.series,
-            "revision": view.revision,
+            "series": view.public.series,
+            "revision": view.public.revision,
             "view": view,
         });
         if !releases.is_empty() {
@@ -357,8 +357,8 @@ impl<R> ChoiceHost<R> {
                     json!({
                         "status": "refused",
                         "error": "Your club already has a pending decision that was shown to you; choose or observe instead of waiting.",
-                        "series": view.series,
-                        "revision": view.revision,
+                        "series": view.public.series,
+                        "revision": view.public.revision,
                         "view": view,
                     }),
                 ));
@@ -371,6 +371,7 @@ impl<R> ChoiceHost<R> {
         &mut self,
         table: &mut T,
         player: &str,
+        series: &str,
         revision: u64,
         id: &str,
         now: Instant,
@@ -379,14 +380,13 @@ impl<R> ChoiceHost<R> {
             return unseated_or_ended(&self.seats, player);
         };
         self.seats.heard(player, now);
-        let label = {
-            let obs = table.game().observe(seat);
-            legal_options(&obs)
-                .into_iter()
-                .find(|opt| opt.id == id)
-                .map_or_else(|| id.to_owned(), |opt| opt.label)
-        };
+        let obs = table.game().observe(seat);
+        if series != obs.series {
+            return refused(Refusal::WrongSeries.to_string());
+        }
+        let label = find_legal_option(&obs, id).map_or_else(|_| id.to_owned(), |opt| opt.label);
         let choice = Chosen {
+            series: series.to_owned(),
             id: id.to_owned(),
             label: label.clone(),
         };
@@ -395,15 +395,15 @@ impl<R> ChoiceHost<R> {
             Submitted::Applied => {
                 let view = ChoiceView::for_game(table.game(), seat);
                 if !view.options.is_empty() {
-                    self.seats.told_in_answer(player, view.revision);
+                    self.seats.told_in_answer(player, view.public.revision);
                 }
                 json!({
                     "status": "chosen",
                     "choice": id,
                     "label": label,
                     "club": seat.abbreviation(),
-                    "series": view.series,
-                    "revision": view.revision,
+                    "series": view.public.series,
+                    "revision": view.public.revision,
                     "view": view,
                 })
             }
@@ -414,8 +414,8 @@ impl<R> ChoiceHost<R> {
                     "choice": id,
                     "label": label,
                     "club": seat.abbreviation(),
-                    "series": view.series,
-                    "revision": view.revision,
+                    "series": view.public.series,
+                    "revision": view.public.revision,
                 })
             }
             Submitted::Refused(why) => refused(format_seat_refusal(&why)),

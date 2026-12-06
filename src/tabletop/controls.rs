@@ -787,6 +787,7 @@ impl seat::Game for AgentTable {
         {
             return vec!["Base running".into()];
         }
+        #[cfg(test)]
         if world
             .get_resource::<super::manager::ManagerRuntime>()
             .is_some_and(super::manager::ManagerRuntime::waiting)

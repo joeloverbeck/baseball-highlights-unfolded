@@ -13,4 +13,4 @@ pub use talk::{
     ChatMessage, CompanionStore, ConversationRecord, ConversationView, LONGEST_MESSAGE,
     ManagerBinding, PendingExchange, PublicTalkView, Speaker, TalkHost, companion_path,
 };
-pub use view::{ChoiceRoster, ChoiceView, LegalOption, PublicRoster, PublicSnapshot};
+pub use view::{ChoiceRoster, ChoiceView, LegalOption, PublicRoster, PublicSnapshot, PublicTable};
