@@ -101,6 +101,8 @@ pub(super) enum Input {
     PressBoxFocusComposer,
     PressBoxSend,
     PressBoxScroll(f32),
+    PressBoxRetry(u64),
+    PressBoxDismiss(u64),
 }
 
 #[derive(Component, Clone)]
@@ -283,6 +285,24 @@ fn activate(
             }
             return;
         }
+        Input::PressBoxRetry(exchange_id) => {
+            if let Some(pb) = press_box_ui {
+                press_box::blur_composer(pb);
+                if let Some(rt) = runtime {
+                    press_box::retry_exchange(&session.as_ref().game, rt, pb, *exchange_id);
+                }
+            }
+            return;
+        }
+        Input::PressBoxDismiss(exchange_id) => {
+            if let Some(pb) = press_box_ui {
+                press_box::blur_composer(pb);
+                if let Some(rt) = runtime {
+                    press_box::dismiss_exchange(&session.as_ref().game, rt, pb, *exchange_id);
+                }
+            }
+            return;
+        }
         _ => {
             if let Some(pb) = press_box_ui {
                 press_box::blur_composer(pb);
@@ -313,7 +333,9 @@ fn activate(
         | Input::PressBoxMute
         | Input::PressBoxFocusComposer
         | Input::PressBoxSend
-        | Input::PressBoxScroll(_) => unreachable!("handled above"),
+        | Input::PressBoxScroll(_)
+        | Input::PressBoxRetry(_)
+        | Input::PressBoxDismiss(_) => unreachable!("handled above"),
     }
 }
 
@@ -670,6 +692,7 @@ pub fn draw(
         board.with_children(|root| {
             between_games::draw(
                 root,
+                size,
                 &view,
                 next_game,
                 &prints,
@@ -681,9 +704,9 @@ pub fn draw(
         if view.final_runs.is_some() {
             board.insert(revenue::OrderPage);
         }
-        board.with_children(|root| revenue::draw(root, &view, &prints, ui.error.as_deref()));
+        board.with_children(|root| revenue::draw(root, size, &view, &prints, ui.error.as_deref()));
     } else {
-        let layout = market::Layout::for_view(size, &view);
+        let layout = market::Layout::for_stage(size, &view, manager_active);
         board.insert((layout, market::background()));
         board.with_children(|root| market::draw(root, layout, &view, &prints, &ui));
     }
@@ -1005,6 +1028,8 @@ impl seat::Game for AgentTable {
     }
 }
 
+#[cfg(test)]
+mod buy_round_press_box_tests;
 #[cfg(test)]
 mod runner_tests;
 #[cfg(test)]

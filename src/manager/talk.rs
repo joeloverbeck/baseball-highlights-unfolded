@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     time::{Duration, Instant},
 };
-use unfolded_record_replacement::save;
+use unfolded_record_replacement::{previous_path, save};
 
 /// Maximum length of a single public Press Box message, in characters.
 pub const LONGEST_MESSAGE: usize = 600;
@@ -42,6 +42,15 @@ pub struct ChatMessage {
     pub delivered_while_muted: bool,
 }
 
+/// Delivery status of an unanswered human prompt.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryState {
+    #[default]
+    Pending,
+    Uncertain,
+}
+
 /// One unanswered human prompt waiting for at most one manager reply.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PendingExchange {
@@ -49,6 +58,10 @@ pub struct PendingExchange {
     pub prompt_message_id: u64,
     pub baseball_revision: u64,
     pub text: String,
+    #[serde(default)]
+    pub delivery_state: DeliveryState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertain_reason: Option<String>,
 }
 
 /// Companion conversation record persisted independently of `SeriesFormat`'s baseball replay.
@@ -62,6 +75,8 @@ pub struct ConversationRecord {
     pub transcript: Vec<ChatMessage>,
     pub pending_exchanges: Vec<PendingExchange>,
     pub answered_exchanges: Vec<u64>,
+    #[serde(default)]
+    pub dismissed_exchanges: Vec<u64>,
     #[serde(default)]
     pub seen_remarks: Vec<String>,
 }
@@ -77,6 +92,7 @@ impl ConversationRecord {
             transcript: Vec::new(),
             pending_exchanges: Vec::new(),
             answered_exchanges: Vec::new(),
+            dismissed_exchanges: Vec::new(),
             seen_remarks: Vec::new(),
         }
     }
@@ -135,6 +151,18 @@ impl save::Format for CompanionFormat {
         if answered.len() != payload.answered_exchanges.len() {
             return Err("Answered exchange IDs must be unique.".into());
         }
+        let mut dismissed = BTreeSet::new();
+        for &exchange_id in &payload.dismissed_exchanges {
+            if exchange_id == 0 || exchange_id >= payload.next_exchange_id {
+                return Err("Dismissed exchange ID is out of range.".into());
+            }
+            if !dismissed.insert(exchange_id) {
+                return Err("Dismissed exchange IDs must be unique.".into());
+            }
+            if answered.contains(&exchange_id) {
+                return Err("An exchange cannot be both answered and dismissed.".into());
+            }
+        }
         let mut pending = BTreeSet::new();
         for ex in &payload.pending_exchanges {
             if ex.exchange_id == 0 || ex.exchange_id >= payload.next_exchange_id {
@@ -145,6 +173,9 @@ impl save::Format for CompanionFormat {
             }
             if answered.contains(&ex.exchange_id) {
                 return Err("An exchange cannot be both pending and answered.".into());
+            }
+            if dismissed.contains(&ex.exchange_id) {
+                return Err("An exchange cannot be both pending and dismissed.".into());
             }
         }
         let mut seen_remarks = BTreeSet::new();
@@ -207,6 +238,83 @@ impl CompanionStore {
             path,
             baseline,
             record,
+        })
+    }
+
+    /// Recover the companion conversation record into an unused destination path, leaving
+    /// `original_companion` and `original_companion.previous` untouched.
+    ///
+    /// Uses `unfolded_record_replacement::save::recover` when `original_companion.previous`
+    /// exists; if the companion was not rotated on a pure baseball move, falls back to copying
+    /// and projecting `original_companion` cleanly trimmed to `baseball_revision <= max_baseball_revision`
+    /// into the unused destination with an independent write baseline.
+    pub fn recover(
+        original_companion: &Path,
+        dest_companion: &Path,
+        expected_series: &str,
+        max_baseball_revision: u64,
+    ) -> Result<Self, String> {
+        let previous = previous_path(original_companion);
+        if std::fs::symlink_metadata(&previous).is_ok() {
+            struct RecoverError(String);
+            impl From<save::Error> for RecoverError {
+                fn from(error: save::Error) -> Self {
+                    Self(error.to_string())
+                }
+            }
+            let (record, baseline) = save::recover(
+                &CompanionFormat,
+                original_companion,
+                dest_companion,
+                |record| {
+                    if record.series != expected_series {
+                        return Err(RecoverError(
+                            "Manager conversation record belongs to a different series.".into(),
+                        ));
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|error| {
+                format!("Could not recover manager conversation record. {}", error.0)
+            })?;
+            let trimmed = trim_record_to_revision(&record, max_baseball_revision);
+            let mut store = Self {
+                path: dest_companion.to_path_buf(),
+                baseline,
+                record,
+            };
+            if trimmed != store.record {
+                store.persist(trimmed)?;
+            }
+            return Ok(store);
+        }
+
+        ensure_distinct_companion_paths(original_companion, dest_companion)?;
+        let Some((record, _orig_baseline)) = save::load(&CompanionFormat, original_companion)
+            .map_err(|error| format!("Could not load manager conversation record. {error}"))?
+        else {
+            return Err("No manager conversation record exists to recover.".into());
+        };
+        if record.series != expected_series {
+            return Err("Manager conversation record belongs to a different series.".into());
+        }
+        let trimmed = trim_record_to_revision(&record, max_baseball_revision);
+        let mut baseline = save::Baseline::default();
+        save::write(
+            &CompanionFormat,
+            dest_companion,
+            &mut baseline,
+            &trimmed,
+            save::Write::Create,
+        )
+        .map_err(|error| {
+            format!("Could not create recovered manager conversation record. {error}")
+        })?;
+        Ok(Self {
+            path: dest_companion.to_path_buf(),
+            baseline,
+            record: trimmed,
         })
     }
 
@@ -295,6 +403,12 @@ enum HumanTalkRequest {
         #[serde(default)]
         timeout_seconds: Option<u64>,
     },
+    Retry {
+        exchange_id: u64,
+    },
+    Dismiss {
+        exchange_id: u64,
+    },
     Mute {},
     Unmute {},
 }
@@ -363,7 +477,26 @@ pub struct TalkHost<R> {
 }
 
 impl<R> TalkHost<R> {
-    pub fn new(store: CompanionStore) -> Self {
+    pub fn new(mut store: CompanionStore) -> Self {
+        // Any persisted Pending exchange surviving a restart/interruption has uncertain delivery.
+        if store
+            .record()
+            .pending_exchanges
+            .iter()
+            .any(|ex| ex.delivery_state == DeliveryState::Pending)
+        {
+            let mut next = store.record().clone();
+            for ex in &mut next.pending_exchanges {
+                if ex.delivery_state == DeliveryState::Pending {
+                    ex.delivery_state = DeliveryState::Uncertain;
+                    ex.uncertain_reason =
+                        Some("Table reopened with an unanswered message; retry or dismiss.".into());
+                }
+            }
+            if store.persist(next.clone()).is_err() {
+                store.record = next;
+            }
+        }
         Self {
             store,
             active: None,
@@ -380,6 +513,16 @@ impl<R> TalkHost<R> {
         self.active.is_some()
     }
 
+    /// Pending exchanges currently marked as uncertain delivery.
+    pub fn uncertain_exchanges(&self) -> Vec<&PendingExchange> {
+        self.store
+            .record()
+            .pending_exchanges
+            .iter()
+            .filter(|ex| ex.delivery_state == DeliveryState::Uncertain)
+            .collect()
+    }
+
     /// Messages currently visible in the live feed: while muted, replies that arrived
     /// while muted stay suppressed until unmuted.
     pub fn visible_transcript(&self) -> Vec<&ChatMessage> {
@@ -392,7 +535,58 @@ impl<R> TalkHost<R> {
             .collect()
     }
 
+    /// Explicitly mark one pending exchange as having uncertain delivery.
+    pub fn mark_uncertain(
+        &mut self,
+        exchange_id: u64,
+        reason: impl Into<String>,
+    ) -> Result<(), String> {
+        let reason = reason.into();
+        let mut next = self.store.record().clone();
+        let Some(ex) = next
+            .pending_exchanges
+            .iter_mut()
+            .find(|ex| ex.exchange_id == exchange_id)
+        else {
+            return Err(format!("Exchange {exchange_id} is not pending."));
+        };
+        ex.delivery_state = DeliveryState::Uncertain;
+        ex.uncertain_reason = Some(reason);
+        self.store.persist(next)
+    }
+
+    fn mark_exchanges_uncertain(&mut self, ids: &BTreeSet<u64>, reason: &str) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut next = self.store.record().clone();
+        let mut changed = false;
+        for ex in &mut next.pending_exchanges {
+            if ids.contains(&ex.exchange_id) && ex.delivery_state == DeliveryState::Pending {
+                ex.delivery_state = DeliveryState::Uncertain;
+                ex.uncertain_reason = Some(reason.to_owned());
+                changed = true;
+            }
+        }
+        if changed && self.store.persist(next.clone()).is_err() {
+            self.store.record = next;
+        }
+    }
+
+    fn mark_all_pending_uncertain(&mut self, reason: &str) {
+        let ids: BTreeSet<u64> = self
+            .store
+            .record()
+            .pending_exchanges
+            .iter()
+            .filter(|ex| ex.delivery_state == DeliveryState::Pending)
+            .map(|ex| ex.exchange_id)
+            .collect();
+        self.mark_exchanges_uncertain(&ids, reason);
+    }
+
     pub fn end_hung_up(&mut self, hung_up: impl Fn(&R) -> bool) {
+        let mut dropped_ids = BTreeSet::new();
         if let Some(session) = &mut self.active
             && session
                 .wait
@@ -400,8 +594,98 @@ impl<R> TalkHost<R> {
                 .is_some_and(|wait| hung_up(&wait.reply))
         {
             session.wait = None;
+            dropped_ids.extend(session.told_exchanges.iter().copied());
+            dropped_ids.extend(session.read_exchanges.iter().copied());
+        }
+        if !dropped_ids.is_empty() {
+            self.mark_exchanges_uncertain(
+                &dropped_ids,
+                "The opposing manager talk connection dropped before replying.",
+            );
         }
         self.human_waits.retain(|wait| !hung_up(&wait.reply));
+    }
+
+    /// Reset an uncertain/pending exchange back to `Pending` under the SAME `exchange_id`
+    /// and wake a waiting talk client so duplicate replies stay structurally impossible.
+    pub fn retry_exchange(
+        &mut self,
+        public: &PublicSnapshot,
+        exchange_id: u64,
+        now: Instant,
+    ) -> Result<Vec<Answer<R>>, String> {
+        let record = self.store.record();
+        if record.answered_exchanges.contains(&exchange_id) {
+            return Err(format!("Exchange {exchange_id} already received a reply."));
+        }
+        if record.dismissed_exchanges.contains(&exchange_id) {
+            return Err(format!("Exchange {exchange_id} was dismissed."));
+        }
+        let mut next = record.clone();
+        let Some(ex) = next
+            .pending_exchanges
+            .iter_mut()
+            .find(|ex| ex.exchange_id == exchange_id)
+        else {
+            return Err(format!("Exchange {exchange_id} is not pending."));
+        };
+        ex.delivery_state = DeliveryState::Pending;
+        ex.uncertain_reason = None;
+        self.store.persist(next)?;
+        if let Some(active) = self.active.as_mut() {
+            active.read_exchanges.remove(&exchange_id);
+            active.told_exchanges.remove(&exchange_id);
+        }
+        Ok(self.poll(public, now))
+    }
+
+    /// Dismiss a pending/uncertain exchange so it is removed from pending exchanges and any
+    /// late reply to `exchange_id` is refused with `reason: "dismissed_exchange"`.
+    pub fn dismiss_exchange(
+        &mut self,
+        _public: &PublicSnapshot,
+        exchange_id: u64,
+    ) -> Result<Vec<Answer<R>>, String> {
+        let record = self.store.record();
+        if record.answered_exchanges.contains(&exchange_id) {
+            return Err(format!("Exchange {exchange_id} already received a reply."));
+        }
+        if record.dismissed_exchanges.contains(&exchange_id) {
+            return Err(format!("Exchange {exchange_id} was already dismissed."));
+        }
+        let Some(pos) = record
+            .pending_exchanges
+            .iter()
+            .position(|ex| ex.exchange_id == exchange_id)
+        else {
+            return Err(format!("Exchange {exchange_id} is not pending."));
+        };
+        let mut next = record.clone();
+        next.pending_exchanges.remove(pos);
+        next.dismissed_exchanges.push(exchange_id);
+        self.store.persist(next)?;
+        if let Some(active) = self.active.as_mut() {
+            active.read_exchanges.remove(&exchange_id);
+            active.told_exchanges.remove(&exchange_id);
+        }
+        let mut answers = Vec::new();
+        let waits = std::mem::take(&mut self.human_waits);
+        let mut remaining = Vec::with_capacity(waits.len());
+        for wait in waits {
+            if wait.exchange_id == exchange_id {
+                answers.push((
+                    wait.reply,
+                    refused(
+                        "dismissed_exchange",
+                        format!("Exchange {exchange_id} was dismissed."),
+                    ),
+                ));
+            } else {
+                remaining.push(wait);
+            }
+        }
+        self.human_waits = remaining;
+        Ok(answers)
     }
 
     /// Record a human message in the public conversation (never altering baseball state)
@@ -434,6 +718,8 @@ impl<R> TalkHost<R> {
             prompt_message_id: message_id,
             baseball_revision: public.public.revision,
             text: cleaned,
+            delivery_state: DeliveryState::Pending,
+            uncertain_reason: None,
         });
         self.store.persist(next)?;
         let woken = self.poll(public, now);
@@ -568,7 +854,7 @@ impl<R> TalkHost<R> {
                     refused(
                         "invalid_request",
                         format!(
-                            "Invalid human talk request: {error}. Allowed ops: status, transcript, say, wait_reply, mute, unmute."
+                            "Invalid human talk request: {error}. Allowed ops: status, transcript, say, wait_reply, retry, dismiss, mute, unmute."
                         ),
                     ),
                 )];
@@ -582,6 +868,7 @@ impl<R> TalkHost<R> {
                     .active
                     .as_ref()
                     .and_then(|active| active.tool_session.as_deref());
+                let uncertain = self.uncertain_exchanges();
                 vec![(
                     reply,
                     json!({
@@ -591,6 +878,8 @@ impl<R> TalkHost<R> {
                         "baseball_revision": public.public.revision,
                         "muted": record.muted,
                         "pending_exchanges": record.pending_exchanges,
+                        "uncertain_exchanges": uncertain,
+                        "dismissed_exchanges": record.dismissed_exchanges,
                         "talk_connected": talk_connected,
                         "talk_tool_session": talk_tool_session,
                         "transcript_len": record.transcript.len(),
@@ -600,6 +889,7 @@ impl<R> TalkHost<R> {
             HumanTalkRequest::Transcript {} => {
                 let record = self.store.record();
                 let visible = self.visible_transcript();
+                let uncertain = self.uncertain_exchanges();
                 vec![(
                     reply,
                     json!({
@@ -608,6 +898,8 @@ impl<R> TalkHost<R> {
                         "transcript": record.transcript,
                         "visible_transcript": visible,
                         "pending_exchanges": record.pending_exchanges,
+                        "uncertain_exchanges": uncertain,
+                        "dismissed_exchanges": record.dismissed_exchanges,
                     }),
                 )]
             }
@@ -630,6 +922,78 @@ impl<R> TalkHost<R> {
                 exchange_id,
                 timeout_seconds,
             } => self.human_wait_reply(reply, exchange_id, timeout_seconds, now),
+            HumanTalkRequest::Retry { exchange_id } => {
+                match self.retry_exchange(public, exchange_id, now) {
+                    Ok(woken) => {
+                        let mut answers = vec![(
+                            reply,
+                            json!({
+                                "status": "retried",
+                                "exchange_id": exchange_id,
+                                "baseball_revision": public.public.revision,
+                            }),
+                        )];
+                        answers.extend(woken);
+                        answers
+                    }
+                    Err(error) => {
+                        let reason = if self
+                            .store
+                            .record()
+                            .answered_exchanges
+                            .contains(&exchange_id)
+                        {
+                            "duplicate_exchange"
+                        } else if self
+                            .store
+                            .record()
+                            .dismissed_exchanges
+                            .contains(&exchange_id)
+                        {
+                            "dismissed_exchange"
+                        } else {
+                            "unknown_exchange"
+                        };
+                        vec![(reply, refused(reason, error))]
+                    }
+                }
+            }
+            HumanTalkRequest::Dismiss { exchange_id } => {
+                match self.dismiss_exchange(public, exchange_id) {
+                    Ok(woken) => {
+                        let mut answers = vec![(
+                            reply,
+                            json!({
+                                "status": "dismissed",
+                                "exchange_id": exchange_id,
+                                "baseball_revision": public.public.revision,
+                            }),
+                        )];
+                        answers.extend(woken);
+                        answers
+                    }
+                    Err(error) => {
+                        let reason = if self
+                            .store
+                            .record()
+                            .answered_exchanges
+                            .contains(&exchange_id)
+                        {
+                            "duplicate_exchange"
+                        } else if self
+                            .store
+                            .record()
+                            .dismissed_exchanges
+                            .contains(&exchange_id)
+                        {
+                            "dismissed_exchange"
+                        } else {
+                            "unknown_exchange"
+                        };
+                        vec![(reply, refused(reason, error))]
+                    }
+                }
+            }
             HumanTalkRequest::Mute {} => match self.set_muted(public, true, now) {
                 Ok(woken) => {
                     let mut answers = vec![(reply, json!({ "status": "ok", "muted": true }))];
@@ -672,6 +1036,20 @@ impl<R> TalkHost<R> {
     ) -> Vec<Answer<R>> {
         if let Some(manager_reply) = self.visible_reply_for(exchange_id).cloned() {
             return vec![(reply, human_replied_answer(exchange_id, &manager_reply))];
+        }
+        if self
+            .store
+            .record()
+            .dismissed_exchanges
+            .contains(&exchange_id)
+        {
+            return vec![(
+                reply,
+                refused(
+                    "dismissed_exchange",
+                    format!("Exchange {exchange_id} was dismissed."),
+                ),
+            )];
         }
         let known = self.manager_reply_for(exchange_id).is_some()
             || self
@@ -745,7 +1123,10 @@ impl<R> TalkHost<R> {
                 .record()
                 .pending_exchanges
                 .iter()
-                .find(|ex| !active.read_exchanges.contains(&ex.exchange_id))
+                .find(|ex| {
+                    ex.delivery_state == DeliveryState::Pending
+                        && !active.read_exchanges.contains(&ex.exchange_id)
+                })
                 .cloned()
         });
         if let Some(session) = self.active.as_mut() {
@@ -786,6 +1167,7 @@ impl<R> TalkHost<R> {
     /// Close the active talk session and answer any held waits.
     #[must_use]
     pub fn close(&mut self, reason: &str) -> Vec<Answer<R>> {
+        self.mark_all_pending_uncertain("The table closed before a reply arrived.");
         let mut answers: Vec<Answer<R>> = self.retire_active(false, reason).into_iter().collect();
         for wait in self.human_waits.drain(..) {
             answers.push((
@@ -959,6 +1341,20 @@ impl<R> TalkHost<R> {
                 ),
             )];
         }
+        if self
+            .store
+            .record()
+            .dismissed_exchanges
+            .contains(&args.exchange_id)
+        {
+            return vec![(
+                reply,
+                refused(
+                    "dismissed_exchange",
+                    format!("Exchange {} was dismissed.", args.exchange_id),
+                ),
+            )];
+        }
         let Some(pos) = self
             .store
             .record()
@@ -1004,11 +1400,10 @@ impl<R> TalkHost<R> {
 
         let has_other_unread = !self.store.record().muted
             && self.active.as_ref().is_some_and(|active| {
-                self.store
-                    .record()
-                    .pending_exchanges
-                    .iter()
-                    .any(|ex| !active.read_exchanges.contains(&ex.exchange_id))
+                self.store.record().pending_exchanges.iter().any(|ex| {
+                    ex.delivery_state == DeliveryState::Pending
+                        && !active.read_exchanges.contains(&ex.exchange_id)
+                })
             });
         if args.wait && !has_other_unread {
             let meta = RepliedMeta {
@@ -1112,11 +1507,10 @@ impl<R> TalkHost<R> {
 
         let has_unread = !self.store.record().muted
             && self.active.as_ref().is_some_and(|active| {
-                self.store
-                    .record()
-                    .pending_exchanges
-                    .iter()
-                    .any(|ex| !active.read_exchanges.contains(&ex.exchange_id))
+                self.store.record().pending_exchanges.iter().any(|ex| {
+                    ex.delivery_state == DeliveryState::Pending
+                        && !active.read_exchanges.contains(&ex.exchange_id)
+                })
             });
         if args.wait && !has_unread {
             let meta = RepliedMeta {
@@ -1154,12 +1548,125 @@ impl<R> TalkHost<R> {
         if let Err(refusal) = self.check_session(session) {
             return vec![(reply, refusal)];
         }
+        let mut dropped_ids = BTreeSet::new();
+        if let Some(active) = &self.active {
+            dropped_ids.extend(active.told_exchanges.iter().copied());
+            dropped_ids.extend(active.read_exchanges.iter().copied());
+        }
+        if !dropped_ids.is_empty() {
+            self.mark_exchanges_uncertain(
+                &dropped_ids,
+                "The opposing manager talk session left before replying.",
+            );
+        }
         let mut answers: Vec<Answer<R>> = self
             .retire_active(false, "Talk session left.")
             .into_iter()
             .collect();
         answers.push((reply, json!({ "status": "left" })));
         answers
+    }
+}
+
+fn ensure_distinct_companion_paths(original: &Path, destination: &Path) -> Result<(), String> {
+    let orig_abs = path::absolute(original)
+        .map_err(|error| format!("Invalid original companion path: {error}"))?;
+    let dest_abs = path::absolute(destination)
+        .map_err(|error| format!("Invalid recovery destination path: {error}"))?;
+    let orig_prev = previous_path(&orig_abs);
+    if dest_abs == orig_abs || dest_abs == orig_prev {
+        return Err(
+            "Recovery destination must be distinct from both source companion records.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn trim_record_to_revision(
+    record: &ConversationRecord,
+    max_baseball_revision: u64,
+) -> ConversationRecord {
+    let transcript: Vec<ChatMessage> = record
+        .transcript
+        .iter()
+        .filter(|msg| msg.baseball_revision <= max_baseball_revision)
+        .cloned()
+        .collect();
+    let retained_human_prompts: Vec<&ChatMessage> = transcript
+        .iter()
+        .filter(|msg| msg.speaker == Speaker::Human)
+        .collect();
+    let retained_human_ids: BTreeSet<u64> = retained_human_prompts
+        .iter()
+        .map(|msg| msg.exchange_id)
+        .collect();
+    let retained_manager_reply_ids: BTreeSet<u64> = transcript
+        .iter()
+        .filter(|msg| msg.speaker == Speaker::Manager)
+        .map(|msg| msg.exchange_id)
+        .collect();
+
+    let answered_exchanges: Vec<u64> = record
+        .answered_exchanges
+        .iter()
+        .copied()
+        .filter(|id| retained_manager_reply_ids.contains(id))
+        .collect();
+    let answered_set: BTreeSet<u64> = answered_exchanges.iter().copied().collect();
+
+    let dismissed_exchanges: Vec<u64> = record
+        .dismissed_exchanges
+        .iter()
+        .copied()
+        .filter(|id| retained_human_ids.contains(id) && !answered_set.contains(id))
+        .collect();
+    let dismissed_set: BTreeSet<u64> = dismissed_exchanges.iter().copied().collect();
+
+    let mut pending_exchanges: Vec<PendingExchange> = record
+        .pending_exchanges
+        .iter()
+        .filter(|ex| {
+            ex.baseball_revision <= max_baseball_revision
+                && !answered_set.contains(&ex.exchange_id)
+                && !dismissed_set.contains(&ex.exchange_id)
+        })
+        .cloned()
+        .collect();
+    let mut pending_set: BTreeSet<u64> =
+        pending_exchanges.iter().map(|ex| ex.exchange_id).collect();
+
+    // If a human prompt was committed <= max_baseball_revision but its manager reply was
+    // dropped because it arrived at a later revision, keep it pending (Uncertain) so the
+    // recovered transcript remains coherent.
+    for prompt in retained_human_prompts {
+        if !answered_set.contains(&prompt.exchange_id)
+            && !dismissed_set.contains(&prompt.exchange_id)
+            && pending_set.insert(prompt.exchange_id)
+        {
+            pending_exchanges.push(PendingExchange {
+                exchange_id: prompt.exchange_id,
+                prompt_message_id: prompt.message_id,
+                baseball_revision: prompt.baseball_revision,
+                text: prompt.text.clone(),
+                delivery_state: DeliveryState::Uncertain,
+                uncertain_reason: Some(
+                    "Recovered before the manager's reply was committed; retry or dismiss.".into(),
+                ),
+            });
+        }
+    }
+
+    ConversationRecord {
+        series: record.series.clone(),
+        manager: record.manager.clone(),
+        muted: record.muted,
+        next_message_id: record.next_message_id,
+        next_exchange_id: record.next_exchange_id,
+        transcript,
+        pending_exchanges,
+        answered_exchanges,
+        dismissed_exchanges,
+        seen_remarks: record.seen_remarks.clone(),
     }
 }
 

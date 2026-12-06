@@ -11,9 +11,10 @@ use super::{
 };
 use baseball_highlights_unfolded::{
     Game, Seat,
-    manager::{ChatMessage, LONGEST_MESSAGE, Speaker},
+    manager::{ChatMessage, LONGEST_MESSAGE, PendingExchange, Speaker},
 };
 use bevy::{
+    ecs::system::SystemParam,
     input::{
         ButtonState,
         keyboard::{Key, KeyboardInput},
@@ -38,7 +39,9 @@ const PLAY_TURN_BG: Color = Color::srgb_u8(198, 152, 74);
 const WAIT_PILL_BG: Color = Color::srgb_u8(54, 78, 84);
 const TALK_READY_BG: Color = Color::srgb_u8(49, 98, 79);
 const TALK_WAIT_BG: Color = Color::srgb_u8(146, 108, 44);
+const TALK_UNCERTAIN_BG: Color = Color::srgb_u8(158, 74, 52);
 const TALK_MUTED_BG: Color = Color::srgb_u8(86, 86, 84);
+const UNCERTAIN_BANNER_BG: Color = Color::srgb_u8(74, 42, 36);
 const NOTICE_COLOR: Color = Color::srgb_u8(244, 180, 122);
 const PRESS_BOX_LAYER: i32 = 20;
 const SCROLL_STEP: f32 = 96.0;
@@ -49,19 +52,25 @@ struct ShellKey {
     min_y: i32,
     width: i32,
     height: i32,
+    scale_hundredths: i32,
     expanded: bool,
 }
 
 impl ShellKey {
-    fn from_rect(rect: Rect, expanded: bool) -> Self {
+    fn from_rect(rect: Rect, scale: f32, expanded: bool) -> Self {
         Self {
             min_x: rect.min.x.round() as i32,
             min_y: rect.min.y.round() as i32,
             width: rect.width().round() as i32,
             height: rect.height().round() as i32,
+            scale_hundredths: (scale * 100.0).round() as i32,
             expanded,
         }
     }
+}
+
+pub(super) fn ui_scale(window_size: Vec2) -> f32 {
+    (window_size.x / 1080.0).min(window_size.y / 720.0).max(1.0)
 }
 
 /// Separate UI state for the Combined Press Box so `Board` respawns and baseball commits
@@ -82,6 +91,7 @@ pub(super) struct PressBoxUi {
     seen_manager_messages: BTreeSet<u64>,
     rendered_shell: Option<ShellKey>,
     rendered_transcript_ids: Vec<u64>,
+    rendered_uncertain_ids: Vec<u64>,
 }
 
 impl Default for PressBoxUi {
@@ -101,6 +111,7 @@ impl Default for PressBoxUi {
             seen_manager_messages: BTreeSet::new(),
             rendered_shell: None,
             rendered_transcript_ids: Vec::new(),
+            rendered_uncertain_ids: Vec::new(),
         }
     }
 }
@@ -153,6 +164,9 @@ pub(super) struct ComposerHintText;
 #[derive(Component)]
 pub(super) struct NoticeText;
 
+#[derive(Component)]
+pub(super) struct UncertainBanner;
+
 /// Reserve stage and Press Box dock rectangles before placing cameras, cards, and pointer targets.
 ///
 /// Returns `(stage_rect, dock_rect, compact_only)`.
@@ -166,13 +180,14 @@ pub(super) fn stage_rect(
     if !manager_active {
         return (Rect::new(0.0, 0.0, w, h), None, false);
     }
-    let strip_h = (h * 0.052).clamp(38.0, 54.0).min(h);
+    let scale = ui_scale(window_size);
+    let strip_h = (38.0 * scale).min(h);
     let compact_stage = Rect::new(0.0, 0.0, w, (h - strip_h).max(0.0));
     let compact_dock = Rect::new(0.0, (h - strip_h).max(0.0), w, h);
     if !open {
         return (compact_stage, Some(compact_dock), false);
     }
-    let dock_w = (w * 0.25).clamp(280.0, 440.0);
+    let dock_w = (280.0 * scale).min(w * 0.28);
     if w - dock_w < 760.0 {
         return (compact_stage, Some(compact_dock), true);
     }
@@ -186,6 +201,7 @@ pub(super) struct StatusSummary {
     pub(super) talk_connected: bool,
     pub(super) waiting_on_play: bool,
     pub(super) waiting_on_talk: bool,
+    pub(super) has_uncertain: bool,
     pub(super) play_status: String,
     pub(super) talk_status: String,
     pub(super) human_turn: bool,
@@ -203,6 +219,7 @@ pub(super) fn status_summary(
     let choice_connected = runtime.choice_connected();
     let talk_connected = runtime.talk_connected();
     let record = runtime.record();
+    let has_uncertain = !runtime.uncertain_exchanges().is_empty();
     let waiting_on_play = !human_has_decision && opponent_has_decision;
     let waiting_on_talk = !record.muted && !record.pending_exchanges.is_empty();
 
@@ -224,6 +241,8 @@ pub(super) fn status_summary(
 
     let talk_status = if record.muted {
         "Talk: Muted".to_owned()
+    } else if has_uncertain {
+        "Talk: Delivery uncertain".to_owned()
     } else if waiting_on_talk {
         "Talk: Waiting on reply".to_owned()
     } else if !talk_connected {
@@ -239,6 +258,7 @@ pub(super) fn status_summary(
         talk_connected,
         waiting_on_play,
         waiting_on_talk,
+        has_uncertain,
         play_status,
         talk_status,
         human_turn: human_has_decision,
@@ -268,6 +288,7 @@ pub(super) fn observe_json(
     let summary = status_summary(game, human_seat, runtime, ui.unread_replies);
     let record = runtime.record();
     let visible = runtime.visible_transcript();
+    let uncertain = runtime.uncertain_exchanges();
     json!({
         "open": ui.open,
         "compact_only": compact_only,
@@ -288,13 +309,14 @@ pub(super) fn observe_json(
         "talk_status": summary.talk_status,
         "visible_transcript": visible,
         "pending_exchanges": record.pending_exchanges,
+        "uncertain_exchanges": uncertain,
         "manager": record.manager,
         "notice": ui.notice,
     })
 }
 
 pub(super) fn shell_ready(world: &World, window_size: Vec2) -> bool {
-    let Some(_) = world.get_resource::<ManagerRuntime>() else {
+    let Some(runtime) = world.get_resource::<ManagerRuntime>() else {
         return true;
     };
     let Some(ui) = world.get_resource::<PressBoxUi>() else {
@@ -303,8 +325,14 @@ pub(super) fn shell_ready(world: &World, window_size: Vec2) -> bool {
     let (_, Some(dock), compact_only) = stage_rect(window_size, true, ui.open) else {
         return false;
     };
-    let expected = ShellKey::from_rect(dock, ui.open && !compact_only);
-    ui.rendered_shell == Some(expected)
+    let scale = ui_scale(window_size);
+    let expected = ShellKey::from_rect(dock, scale, ui.open && !compact_only);
+    let uncertain_ids: Vec<u64> = runtime
+        .uncertain_exchanges()
+        .into_iter()
+        .map(|ex| ex.exchange_id)
+        .collect();
+    ui.rendered_shell == Some(expected) && ui.rendered_uncertain_ids == uncertain_ids
 }
 
 pub(super) fn toggle_open(ui: &mut PressBoxUi) {
@@ -348,6 +376,30 @@ pub(super) fn send_draft(game: &Game, runtime: &mut ManagerRuntime, ui: &mut Pre
             ui.pinned_to_bottom = true;
             ui.unread_replies = 0;
         }
+        Err(error) => ui.notice = Some(error),
+    }
+}
+
+pub(super) fn retry_exchange(
+    game: &Game,
+    runtime: &mut ManagerRuntime,
+    ui: &mut PressBoxUi,
+    exchange_id: u64,
+) {
+    match runtime.retry_exchange(game, exchange_id) {
+        Ok(()) => ui.notice = None,
+        Err(error) => ui.notice = Some(error),
+    }
+}
+
+pub(super) fn dismiss_exchange(
+    game: &Game,
+    runtime: &mut ManagerRuntime,
+    ui: &mut PressBoxUi,
+    exchange_id: u64,
+) {
+    match runtime.dismiss_exchange(game, exchange_id) {
+        Ok(()) => ui.notice = None,
         Err(error) => ui.notice = Some(error),
     }
 }
@@ -542,7 +594,7 @@ pub(super) fn sync_scroll(
     }
 }
 
-fn spawn_message_bubble(parent: &mut ChildSpawnerCommands, msg: &ChatMessage) {
+fn spawn_message_bubble(parent: &mut ChildSpawnerCommands, msg: &ChatMessage, s: f32) {
     let is_manager = msg.speaker == Speaker::Manager;
     let (bg, header_color, body_color, accent) = if is_manager {
         (MANAGER_BUBBLE_BG, DARK, INK, GOLD)
@@ -553,13 +605,13 @@ fn spawn_message_bubble(parent: &mut ChildSpawnerCommands, msg: &ChatMessage) {
         .spawn((
             Node {
                 width: percent(100.),
-                min_height: px(46.),
+                min_height: px(46. * s),
                 flex_shrink: 0.,
                 flex_direction: FlexDirection::Column,
-                row_gap: px(3.),
-                padding: UiRect::all(px(8.)),
-                border: UiRect::left(px(3.)),
-                border_radius: BorderRadius::all(px(5.)),
+                row_gap: px(3. * s),
+                padding: UiRect::all(px(8. * s)),
+                border: UiRect::left(px(3. * s)),
+                border_radius: BorderRadius::all(px(5. * s)),
                 ..default()
             },
             BackgroundColor(bg),
@@ -569,13 +621,13 @@ fn spawn_message_bubble(parent: &mut ChildSpawnerCommands, msg: &ChatMessage) {
         .with_children(|bubble| {
             bubble.spawn((
                 Text::new(format!(
-                    "{} ({}) · Rev {}",
+                    "{} ({}) | Rev {}",
                     msg.name,
                     msg.club.abbreviation(),
                     msg.baseball_revision
                 )),
                 TextFont {
-                    font_size: FontSize::Px(11.),
+                    font_size: FontSize::Px(11. * s),
                     ..default()
                 },
                 TextColor(header_color),
@@ -585,7 +637,7 @@ fn spawn_message_bubble(parent: &mut ChildSpawnerCommands, msg: &ChatMessage) {
                 Text::new(msg.text.clone()),
                 TextLayout::linebreak(LineBreak::WordOrCharacter),
                 TextFont {
-                    font_size: FontSize::Px(13.),
+                    font_size: FontSize::Px(13. * s),
                     ..default()
                 },
                 TextColor(body_color),
@@ -594,13 +646,108 @@ fn spawn_message_bubble(parent: &mut ChildSpawnerCommands, msg: &ChatMessage) {
         });
 }
 
+fn populate_uncertain_banner(
+    banner: &mut ChildSpawnerCommands,
+    uncertain: &[&PendingExchange],
+    s: f32,
+) {
+    let Some(first) = uncertain.first() else {
+        return;
+    };
+    let reason = first
+        .uncertain_reason
+        .as_deref()
+        .unwrap_or("Delivery uncertain after interruption.");
+    let label = if uncertain.len() > 1 {
+        format!(
+            "Uncertain delivery (Ex #{}, +{} more): {reason}",
+            first.exchange_id,
+            uncertain.len() - 1
+        )
+    } else {
+        format!("Uncertain delivery (Ex #{}): {reason}", first.exchange_id)
+    };
+    banner
+        .spawn((
+            Node {
+                width: percent(100.),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(5. * s),
+                padding: UiRect::all(px(7. * s)),
+                border: UiRect::all(px(1.5 * s)),
+                border_radius: BorderRadius::all(px(5. * s)),
+                ..default()
+            },
+            BackgroundColor(UNCERTAIN_BANNER_BG),
+            BorderColor::all(NOTICE_COLOR),
+            Pickable::IGNORE,
+        ))
+        .with_children(|card| {
+            card.spawn((
+                Text::new(label),
+                TextLayout::linebreak(LineBreak::WordOrCharacter),
+                TextFont {
+                    font_size: FontSize::Px(11.5 * s),
+                    ..default()
+                },
+                TextColor(CREAM),
+                Pickable::IGNORE,
+            ));
+            card.spawn((
+                Node {
+                    width: percent(100.),
+                    column_gap: px(6. * s),
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .with_children(|actions| {
+                let retry_id = controls::button(
+                    actions,
+                    SeatName::Component("press-box-retry".into()),
+                    "Retry",
+                    Input::PressBoxRetry(first.exchange_id),
+                    GOLD,
+                    Node {
+                        padding: UiRect::axes(px(10. * s), px(4. * s)),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                );
+                actions.commands().entity(retry_id).with_children(|btn| {
+                    controls::text(btn, "Retry", 12. * s, INK);
+                });
+
+                let dismiss_id = controls::button(
+                    actions,
+                    SeatName::Component("press-box-dismiss".into()),
+                    "Dismiss",
+                    Input::PressBoxDismiss(first.exchange_id),
+                    PAPER,
+                    Node {
+                        padding: UiRect::axes(px(10. * s), px(4. * s)),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                );
+                actions.commands().entity(dismiss_id).with_children(|btn| {
+                    controls::text(btn, "Dismiss", 12. * s, INK);
+                });
+            });
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_compact_strip(
     commands: &mut Commands,
     dock: Rect,
+    s: f32,
     identity: &str,
     summary: &StatusSummary,
     muted: bool,
     compact_only: bool,
+    uncertain: &[&PendingExchange],
 ) {
     let mute_label = if muted { "Unmute" } else { "Mute" };
     let toggle_label = if compact_only {
@@ -618,11 +765,11 @@ fn spawn_compact_strip(
                 top: px(dock.min.y),
                 width: px(dock.width()),
                 height: px(dock.height()),
-                padding: UiRect::axes(px(12.), px(4.)),
-                border: UiRect::top(px(2.)),
+                padding: UiRect::axes(px(12. * s), px(4. * s)),
+                border: UiRect::top(px(2. * s)),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::SpaceBetween,
-                column_gap: px(10.),
+                column_gap: px(10. * s),
                 ..default()
             },
             BackgroundColor(DOCK_BG),
@@ -634,7 +781,7 @@ fn spawn_compact_strip(
                 .spawn((
                     Node {
                         align_items: AlignItems::Center,
-                        column_gap: px(10.),
+                        column_gap: px(10. * s),
                         overflow: Overflow::clip(),
                         flex_shrink: 1.,
                         ..default()
@@ -644,8 +791,8 @@ fn spawn_compact_strip(
                 .with_children(|left| {
                     left.spawn((
                         Node {
-                            padding: UiRect::axes(px(8.), px(3.)),
-                            border_radius: BorderRadius::all(px(4.)),
+                            padding: UiRect::axes(px(8. * s), px(3. * s)),
+                            border_radius: BorderRadius::all(px(4. * s)),
                             flex_shrink: 0.,
                             ..default()
                         },
@@ -653,16 +800,16 @@ fn spawn_compact_strip(
                         Pickable::IGNORE,
                     ))
                     .with_children(|badge| {
-                        controls::text(badge, "PRESS BOX", 12., GOLD);
+                        controls::text(badge, "PRESS BOX", 12. * s, GOLD);
                     });
 
-                    controls::text(left, identity, 13., CREAM);
+                    controls::text(left, identity, 13. * s, CREAM);
 
                     left.spawn((
                         PlayStatusPill,
                         Node {
-                            padding: UiRect::axes(px(8.), px(3.)),
-                            border_radius: BorderRadius::all(px(4.)),
+                            padding: UiRect::axes(px(8. * s), px(3. * s)),
+                            border_radius: BorderRadius::all(px(4. * s)),
                             flex_shrink: 0.,
                             ..default()
                         },
@@ -678,7 +825,7 @@ fn spawn_compact_strip(
                             PlayStatusText,
                             Text::new(summary.play_status.clone()),
                             TextFont {
-                                font_size: FontSize::Px(12.),
+                                font_size: FontSize::Px(12. * s),
                                 ..default()
                             },
                             TextColor(if summary.human_turn { INK } else { CREAM }),
@@ -689,8 +836,8 @@ fn spawn_compact_strip(
                     left.spawn((
                         TalkStatusPill,
                         Node {
-                            padding: UiRect::axes(px(8.), px(3.)),
-                            border_radius: BorderRadius::all(px(4.)),
+                            padding: UiRect::axes(px(8. * s), px(3. * s)),
+                            border_radius: BorderRadius::all(px(4. * s)),
                             flex_shrink: 0.,
                             ..default()
                         },
@@ -702,7 +849,7 @@ fn spawn_compact_strip(
                             TalkStatusText,
                             Text::new(summary.talk_status.clone()),
                             TextFont {
-                                font_size: FontSize::Px(12.),
+                                font_size: FontSize::Px(12. * s),
                                 ..default()
                             },
                             TextColor(CREAM),
@@ -715,13 +862,49 @@ fn spawn_compact_strip(
                 .spawn((
                     Node {
                         align_items: AlignItems::Center,
-                        column_gap: px(8.),
+                        column_gap: px(8. * s),
                         flex_shrink: 0.,
                         ..default()
                     },
                     Pickable::IGNORE,
                 ))
                 .with_children(|right| {
+                    if let Some(first) = uncertain.first() {
+                        let retry_id = controls::button(
+                            right,
+                            SeatName::Component("press-box-retry".into()),
+                            "Retry",
+                            Input::PressBoxRetry(first.exchange_id),
+                            GOLD,
+                            Node {
+                                padding: UiRect::axes(px(10. * s), px(5. * s)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                        );
+                        right.commands().entity(retry_id).with_children(|btn| {
+                            controls::text(btn, "Retry", 13. * s, INK);
+                        });
+
+                        let dismiss_id = controls::button(
+                            right,
+                            SeatName::Component("press-box-dismiss".into()),
+                            "Dismiss",
+                            Input::PressBoxDismiss(first.exchange_id),
+                            PAPER,
+                            Node {
+                                padding: UiRect::axes(px(10. * s), px(5. * s)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                        );
+                        right.commands().entity(dismiss_id).with_children(|btn| {
+                            controls::text(btn, "Dismiss", 13. * s, INK);
+                        });
+                    }
+
                     let mute_id = controls::button(
                         right,
                         SeatName::Component("press-box-mute".into()),
@@ -729,7 +912,7 @@ fn spawn_compact_strip(
                         Input::PressBoxMute,
                         PAPER,
                         Node {
-                            padding: UiRect::axes(px(10.), px(5.)),
+                            padding: UiRect::axes(px(10. * s), px(5. * s)),
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
                             ..default()
@@ -740,7 +923,7 @@ fn spawn_compact_strip(
                             MuteButtonLabel,
                             Text::new(mute_label),
                             TextFont {
-                                font_size: FontSize::Px(13.),
+                                font_size: FontSize::Px(13. * s),
                                 ..default()
                             },
                             TextColor(INK),
@@ -755,7 +938,7 @@ fn spawn_compact_strip(
                         Input::PressBoxToggle,
                         GOLD,
                         Node {
-                            padding: UiRect::axes(px(12.), px(5.)),
+                            padding: UiRect::axes(px(12. * s), px(5. * s)),
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
                             ..default()
@@ -766,7 +949,7 @@ fn spawn_compact_strip(
                             ToggleButtonLabel,
                             Text::new(toggle_label),
                             TextFont {
-                                font_size: FontSize::Px(13.),
+                                font_size: FontSize::Px(13. * s),
                                 ..default()
                             },
                             TextColor(INK),
@@ -777,14 +960,17 @@ fn spawn_compact_strip(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_expanded_dock(
     commands: &mut Commands,
     dock: Rect,
+    s: f32,
     identity: &str,
     summary: &StatusSummary,
     muted: bool,
     ui: &PressBoxUi,
     visible: &[&ChatMessage],
+    uncertain: &[&PendingExchange],
 ) {
     let mute_label = if muted { "Unmute" } else { "Mute" };
     commands
@@ -798,9 +984,9 @@ fn spawn_expanded_dock(
                 width: px(dock.width()),
                 height: px(dock.height()),
                 flex_direction: FlexDirection::Column,
-                row_gap: px(8.),
-                padding: UiRect::all(px(10.)),
-                border: UiRect::left(px(2.)),
+                row_gap: px(8. * s),
+                padding: UiRect::all(px(10. * s)),
+                border: UiRect::left(px(2. * s)),
                 ..default()
             },
             BackgroundColor(DOCK_BG),
@@ -814,9 +1000,9 @@ fn spawn_expanded_dock(
                     width: percent(100.),
                     flex_shrink: 0.,
                     flex_direction: FlexDirection::Column,
-                    row_gap: px(6.),
-                    padding: UiRect::all(px(8.)),
-                    border_radius: BorderRadius::all(px(6.)),
+                    row_gap: px(6. * s),
+                    padding: UiRect::all(px(8. * s)),
+                    border_radius: BorderRadius::all(px(6. * s)),
                     ..default()
                 },
                 BackgroundColor(DOCK_HEADER_BG),
@@ -829,16 +1015,16 @@ fn spawn_expanded_dock(
                             width: percent(100.),
                             justify_content: JustifyContent::SpaceBetween,
                             align_items: AlignItems::Center,
-                            column_gap: px(6.),
+                            column_gap: px(6. * s),
                             ..default()
                         },
                         Pickable::IGNORE,
                     ))
                     .with_children(|top| {
-                        controls::text(top, "PRESS BOX", 14., GOLD);
+                        controls::text(top, "PRESS BOX", 14. * s, GOLD);
                         top.spawn((
                             Node {
-                                column_gap: px(6.),
+                                column_gap: px(6. * s),
                                 align_items: AlignItems::Center,
                                 ..default()
                             },
@@ -852,7 +1038,7 @@ fn spawn_expanded_dock(
                                 Input::PressBoxMute,
                                 PAPER,
                                 Node {
-                                    padding: UiRect::axes(px(8.), px(4.)),
+                                    padding: UiRect::axes(px(8. * s), px(4. * s)),
                                     justify_content: JustifyContent::Center,
                                     ..default()
                                 },
@@ -862,7 +1048,7 @@ fn spawn_expanded_dock(
                                     MuteButtonLabel,
                                     Text::new(mute_label),
                                     TextFont {
-                                        font_size: FontSize::Px(12.),
+                                        font_size: FontSize::Px(12. * s),
                                         ..default()
                                     },
                                     TextColor(INK),
@@ -877,7 +1063,7 @@ fn spawn_expanded_dock(
                                 Input::PressBoxToggle,
                                 CREAM,
                                 Node {
-                                    padding: UiRect::axes(px(8.), px(4.)),
+                                    padding: UiRect::axes(px(8. * s), px(4. * s)),
                                     justify_content: JustifyContent::Center,
                                     ..default()
                                 },
@@ -887,7 +1073,7 @@ fn spawn_expanded_dock(
                                     ToggleButtonLabel,
                                     Text::new("Close"),
                                     TextFont {
-                                        font_size: FontSize::Px(12.),
+                                        font_size: FontSize::Px(12. * s),
                                         ..default()
                                     },
                                     TextColor(INK),
@@ -901,7 +1087,7 @@ fn spawn_expanded_dock(
                     Text::new(identity.to_owned()),
                     TextLayout::linebreak(LineBreak::WordOrCharacter),
                     TextFont {
-                        font_size: FontSize::Px(13.),
+                        font_size: FontSize::Px(13. * s),
                         ..default()
                     },
                     TextColor(CREAM),
@@ -913,8 +1099,8 @@ fn spawn_expanded_dock(
                         Node {
                             width: percent(100.),
                             flex_wrap: FlexWrap::Wrap,
-                            column_gap: px(6.),
-                            row_gap: px(4.),
+                            column_gap: px(6. * s),
+                            row_gap: px(4. * s),
                             ..default()
                         },
                         Pickable::IGNORE,
@@ -924,8 +1110,8 @@ fn spawn_expanded_dock(
                             .spawn((
                                 PlayStatusPill,
                                 Node {
-                                    padding: UiRect::axes(px(7.), px(3.)),
-                                    border_radius: BorderRadius::all(px(4.)),
+                                    padding: UiRect::axes(px(7. * s), px(3. * s)),
+                                    border_radius: BorderRadius::all(px(4. * s)),
                                     ..default()
                                 },
                                 BackgroundColor(if summary.human_turn {
@@ -940,7 +1126,7 @@ fn spawn_expanded_dock(
                                     PlayStatusText,
                                     Text::new(summary.play_status.clone()),
                                     TextFont {
-                                        font_size: FontSize::Px(11.5),
+                                        font_size: FontSize::Px(12. * s),
                                         ..default()
                                     },
                                     TextColor(if summary.human_turn { INK } else { CREAM }),
@@ -952,8 +1138,8 @@ fn spawn_expanded_dock(
                             .spawn((
                                 TalkStatusPill,
                                 Node {
-                                    padding: UiRect::axes(px(7.), px(3.)),
-                                    border_radius: BorderRadius::all(px(4.)),
+                                    padding: UiRect::axes(px(7. * s), px(3. * s)),
+                                    border_radius: BorderRadius::all(px(4. * s)),
                                     ..default()
                                 },
                                 BackgroundColor(talk_pill_color(muted, summary)),
@@ -964,7 +1150,7 @@ fn spawn_expanded_dock(
                                     TalkStatusText,
                                     Text::new(summary.talk_status.clone()),
                                     TextFont {
-                                        font_size: FontSize::Px(11.5),
+                                        font_size: FontSize::Px(12. * s),
                                         ..default()
                                     },
                                     TextColor(CREAM),
@@ -972,6 +1158,21 @@ fn spawn_expanded_dock(
                                 ));
                             });
                     });
+            });
+
+            // 1b. Uncertain delivery banner (updated in place without respawning Board/dock)
+            root.spawn((
+                UncertainBanner,
+                Node {
+                    width: percent(100.),
+                    flex_shrink: 0.,
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .with_children(|banner| {
+                populate_uncertain_banner(banner, uncertain, s);
             });
 
             // 2. Transcript toolbar with explicit Up / Down controls
@@ -986,10 +1187,10 @@ fn spawn_expanded_dock(
                 Pickable::IGNORE,
             ))
             .with_children(|bar| {
-                controls::text(bar, "Public transcript", 12., FIELD_LABEL);
+                controls::text(bar, "Public transcript", 12. * s, FIELD_LABEL);
                 bar.spawn((
                     Node {
-                        column_gap: px(6.),
+                        column_gap: px(6. * s),
                         ..default()
                     },
                     Pickable::IGNORE,
@@ -999,31 +1200,31 @@ fn spawn_expanded_dock(
                         scroll_btns,
                         SeatName::Component("press-box-scroll-up".into()),
                         "Up",
-                        Input::PressBoxScroll(-SCROLL_STEP),
+                        Input::PressBoxScroll(-SCROLL_STEP * s),
                         PAPER,
                         Node {
-                            padding: UiRect::axes(px(8.), px(3.)),
+                            padding: UiRect::axes(px(8. * s), px(3. * s)),
                             justify_content: JustifyContent::Center,
                             ..default()
                         },
                     );
                     scroll_btns.commands().entity(up_id).with_children(|btn| {
-                        controls::text(btn, "Up", 11.5, INK);
+                        controls::text(btn, "Up", 12. * s, INK);
                     });
                     let down_id = controls::button(
                         scroll_btns,
                         SeatName::Component("press-box-scroll-down".into()),
                         "Down",
-                        Input::PressBoxScroll(SCROLL_STEP),
+                        Input::PressBoxScroll(SCROLL_STEP * s),
                         PAPER,
                         Node {
-                            padding: UiRect::axes(px(8.), px(3.)),
+                            padding: UiRect::axes(px(8. * s), px(3. * s)),
                             justify_content: JustifyContent::Center,
                             ..default()
                         },
                     );
                     scroll_btns.commands().entity(down_id).with_children(|btn| {
-                        controls::text(btn, "Down", 11.5, INK);
+                        controls::text(btn, "Down", 12. * s, INK);
                     });
                 });
             });
@@ -1036,7 +1237,7 @@ fn spawn_expanded_dock(
                     flex_grow: 1.,
                     min_height: px(0.),
                     overflow: Overflow::scroll_y(),
-                    border_radius: BorderRadius::all(px(6.)),
+                    border_radius: BorderRadius::all(px(6. * s)),
                     ..default()
                 },
                 BackgroundColor(Color::srgb_u8(18, 32, 37)),
@@ -1051,14 +1252,14 @@ fn spawn_expanded_dock(
                         Node {
                             width: percent(100.),
                             flex_direction: FlexDirection::Column,
-                            row_gap: px(6.),
-                            padding: UiRect::all(px(6.)),
+                            row_gap: px(6. * s),
+                            padding: UiRect::all(px(6. * s)),
                             ..default()
                         },
                         Pickable::IGNORE,
                     ))
                     .with_children(|list| {
-                        populate_transcript_list(list, visible, muted);
+                        populate_transcript_list(list, visible, muted, s);
                     });
             });
 
@@ -1068,9 +1269,9 @@ fn spawn_expanded_dock(
                     width: percent(100.),
                     flex_shrink: 0.,
                     flex_direction: FlexDirection::Column,
-                    row_gap: px(6.),
-                    padding: UiRect::top(px(6.)),
-                    border: UiRect::top(px(1.)),
+                    row_gap: px(6. * s),
+                    padding: UiRect::top(px(6. * s)),
+                    border: UiRect::top(px(1. * s)),
                     ..default()
                 },
                 BorderColor::all(COMPOSER_UNFOCUSED_BORDER),
@@ -1082,7 +1283,7 @@ fn spawn_expanded_dock(
                     Text::new(ui.notice.clone().unwrap_or_default()),
                     TextLayout::linebreak(LineBreak::WordOrCharacter),
                     TextFont {
-                        font_size: FontSize::Px(11.5),
+                        font_size: FontSize::Px(12. * s),
                         ..default()
                     },
                     TextColor(NOTICE_COLOR),
@@ -1097,10 +1298,10 @@ fn spawn_expanded_dock(
                     INK,
                     Node {
                         width: percent(100.),
-                        min_height: px(54.),
-                        max_height: px(96.),
-                        padding: UiRect::all(px(8.)),
-                        border: UiRect::all(px(2.)),
+                        min_height: px(54. * s),
+                        max_height: px(96. * s),
+                        padding: UiRect::all(px(8. * s)),
+                        border: UiRect::all(px(2. * s)),
                         overflow: Overflow::clip_y(),
                         ..default()
                     },
@@ -1123,7 +1324,7 @@ fn spawn_expanded_dock(
                             Text::new(draft_display),
                             TextLayout::linebreak(LineBreak::WordOrCharacter),
                             TextFont {
-                                font_size: FontSize::Px(13.),
+                                font_size: FontSize::Px(13. * s),
                                 ..default()
                             },
                             TextColor(draft_color),
@@ -1146,7 +1347,7 @@ fn spawn_expanded_dock(
                             ComposerHintText,
                             Text::new(composer_hint(ui)),
                             TextFont {
-                                font_size: FontSize::Px(11.),
+                                font_size: FontSize::Px(11.5 * s),
                                 ..default()
                             },
                             TextColor(FIELD_LABEL),
@@ -1160,13 +1361,13 @@ fn spawn_expanded_dock(
                             Input::PressBoxSend,
                             GOLD,
                             Node {
-                                padding: UiRect::axes(px(14.), px(5.)),
+                                padding: UiRect::axes(px(14. * s), px(5. * s)),
                                 justify_content: JustifyContent::Center,
                                 ..default()
                             },
                         );
                         footer.commands().entity(send_id).with_children(|btn| {
-                            controls::text(btn, "Send", 13., INK);
+                            controls::text(btn, "Send", 13. * s, INK);
                         });
                     });
             });
@@ -1177,6 +1378,7 @@ fn populate_transcript_list(
     list: &mut ChildSpawnerCommands,
     visible: &[&ChatMessage],
     muted: bool,
+    s: f32,
 ) {
     if visible.is_empty() {
         let placeholder = if muted {
@@ -1188,7 +1390,7 @@ fn populate_transcript_list(
             Text::new(placeholder),
             TextLayout::linebreak(LineBreak::WordOrCharacter),
             TextFont {
-                font_size: FontSize::Px(12.5),
+                font_size: FontSize::Px(12.5 * s),
                 ..default()
             },
             TextColor(FIELD_LABEL),
@@ -1196,7 +1398,7 @@ fn populate_transcript_list(
         ));
     } else {
         for msg in visible {
-            spawn_message_bubble(list, msg);
+            spawn_message_bubble(list, msg, s);
         }
     }
 }
@@ -1204,6 +1406,8 @@ fn populate_transcript_list(
 fn talk_pill_color(muted: bool, summary: &StatusSummary) -> Color {
     if muted || !summary.talk_connected {
         TALK_MUTED_BG
+    } else if summary.has_uncertain {
+        TALK_UNCERTAIN_BG
     } else if summary.waiting_on_talk {
         TALK_WAIT_BG
     } else {
@@ -1224,13 +1428,115 @@ fn composer_display(ui: &PressBoxUi) -> (String, Color) {
 fn composer_hint(ui: &PressBoxUi) -> String {
     if ui.composer_focused {
         format!(
-            "Enter sends · Esc blurs ({}/{})",
+            "Enter sends | Esc blurs ({}/{})",
             ui.draft.chars().count(),
             LONGEST_MESSAGE
         )
     } else {
         format!("{}/{}", ui.draft.chars().count(), LONGEST_MESSAGE)
     }
+}
+
+#[allow(clippy::type_complexity)]
+#[derive(SystemParam)]
+pub(super) struct PressBoxWidgets<'w, 's> {
+    play_texts: Query<
+        'w,
+        's,
+        (&'static mut Text, &'static mut TextColor),
+        (
+            With<PlayStatusText>,
+            Without<TalkStatusText>,
+            Without<MuteButtonLabel>,
+            Without<ToggleButtonLabel>,
+            Without<ComposerDraftText>,
+            Without<ComposerHintText>,
+            Without<NoticeText>,
+        ),
+    >,
+    play_pills: Query<
+        'w,
+        's,
+        &'static mut BackgroundColor,
+        (With<PlayStatusPill>, Without<TalkStatusPill>),
+    >,
+    talk_texts: Query<
+        'w,
+        's,
+        &'static mut Text,
+        (
+            With<TalkStatusText>,
+            Without<PlayStatusText>,
+            Without<MuteButtonLabel>,
+            Without<ToggleButtonLabel>,
+            Without<ComposerDraftText>,
+            Without<ComposerHintText>,
+            Without<NoticeText>,
+        ),
+    >,
+    talk_pills: Query<
+        'w,
+        's,
+        &'static mut BackgroundColor,
+        (With<TalkStatusPill>, Without<PlayStatusPill>),
+    >,
+    mute_labels: Query<
+        'w,
+        's,
+        &'static mut Text,
+        (
+            With<MuteButtonLabel>,
+            Without<PlayStatusText>,
+            Without<TalkStatusText>,
+            Without<ToggleButtonLabel>,
+            Without<ComposerDraftText>,
+            Without<ComposerHintText>,
+            Without<NoticeText>,
+        ),
+    >,
+    draft_texts: Query<
+        'w,
+        's,
+        (&'static mut Text, &'static mut TextColor),
+        (
+            With<ComposerDraftText>,
+            Without<PlayStatusText>,
+            Without<TalkStatusText>,
+            Without<MuteButtonLabel>,
+            Without<ToggleButtonLabel>,
+            Without<ComposerHintText>,
+            Without<NoticeText>,
+        ),
+    >,
+    hint_texts: Query<
+        'w,
+        's,
+        &'static mut Text,
+        (
+            With<ComposerHintText>,
+            Without<PlayStatusText>,
+            Without<TalkStatusText>,
+            Without<MuteButtonLabel>,
+            Without<ToggleButtonLabel>,
+            Without<ComposerDraftText>,
+            Without<NoticeText>,
+        ),
+    >,
+    notice_texts: Query<
+        'w,
+        's,
+        &'static mut Text,
+        (
+            With<NoticeText>,
+            Without<PlayStatusText>,
+            Without<TalkStatusText>,
+            Without<MuteButtonLabel>,
+            Without<ToggleButtonLabel>,
+            Without<ComposerDraftText>,
+            Without<ComposerHintText>,
+        ),
+    >,
+    composer_boxes: Query<'w, 's, &'static mut BorderColor, With<ComposerBox>>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1242,81 +1548,8 @@ pub(super) fn draw(
     window: Single<&Window, With<PrimaryWindow>>,
     existing: Query<Entity, With<PressBoxRoot>>,
     transcript_lists: Query<(Entity, Option<&Children>), With<TranscriptList>>,
-    mut play_texts: Query<
-        (&mut Text, &mut TextColor),
-        (
-            With<PlayStatusText>,
-            Without<TalkStatusText>,
-            Without<MuteButtonLabel>,
-            Without<ToggleButtonLabel>,
-            Without<ComposerDraftText>,
-            Without<ComposerHintText>,
-            Without<NoticeText>,
-        ),
-    >,
-    mut play_pills: Query<&mut BackgroundColor, (With<PlayStatusPill>, Without<TalkStatusPill>)>,
-    mut talk_texts: Query<
-        &mut Text,
-        (
-            With<TalkStatusText>,
-            Without<PlayStatusText>,
-            Without<MuteButtonLabel>,
-            Without<ToggleButtonLabel>,
-            Without<ComposerDraftText>,
-            Without<ComposerHintText>,
-            Without<NoticeText>,
-        ),
-    >,
-    mut talk_pills: Query<&mut BackgroundColor, (With<TalkStatusPill>, Without<PlayStatusPill>)>,
-    mut mute_labels: Query<
-        &mut Text,
-        (
-            With<MuteButtonLabel>,
-            Without<PlayStatusText>,
-            Without<TalkStatusText>,
-            Without<ToggleButtonLabel>,
-            Without<ComposerDraftText>,
-            Without<ComposerHintText>,
-            Without<NoticeText>,
-        ),
-    >,
-    mut draft_texts: Query<
-        (&mut Text, &mut TextColor),
-        (
-            With<ComposerDraftText>,
-            Without<PlayStatusText>,
-            Without<TalkStatusText>,
-            Without<MuteButtonLabel>,
-            Without<ToggleButtonLabel>,
-            Without<ComposerHintText>,
-            Without<NoticeText>,
-        ),
-    >,
-    mut hint_texts: Query<
-        &mut Text,
-        (
-            With<ComposerHintText>,
-            Without<PlayStatusText>,
-            Without<TalkStatusText>,
-            Without<MuteButtonLabel>,
-            Without<ToggleButtonLabel>,
-            Without<ComposerDraftText>,
-            Without<NoticeText>,
-        ),
-    >,
-    mut notice_texts: Query<
-        &mut Text,
-        (
-            With<NoticeText>,
-            Without<PlayStatusText>,
-            Without<TalkStatusText>,
-            Without<MuteButtonLabel>,
-            Without<ToggleButtonLabel>,
-            Without<ComposerDraftText>,
-            Without<ComposerHintText>,
-        ),
-    >,
-    mut composer_boxes: Query<&mut BorderColor, With<ComposerBox>>,
+    uncertain_banners: Query<(Entity, Option<&Children>), With<UncertainBanner>>,
+    mut widgets: PressBoxWidgets,
 ) {
     let Some(mut ui) = press_box else {
         for entity in &existing {
@@ -1330,6 +1563,7 @@ pub(super) fn draw(
         }
         ui.rendered_shell = None;
         ui.rendered_transcript_ids.clear();
+        ui.rendered_uncertain_ids.clear();
         return;
     };
 
@@ -1337,13 +1571,14 @@ pub(super) fn draw(
     let (_, Some(dock), compact_only) = stage_rect(size, true, ui.open) else {
         return;
     };
+    let s = ui_scale(size);
     let expanded = ui.open && !compact_only;
-    let key = ShellKey::from_rect(dock, expanded);
+    let key = ShellKey::from_rect(dock, s, expanded);
     let summary = status_summary(&session.game, session.seat, &runtime, ui.unread_replies);
     let record = runtime.record();
     let muted = record.muted;
     let identity = format!(
-        "{} · {} · {}",
+        "{} | {} | {}",
         record.manager.name,
         record.manager.club.abbreviation(),
         provider_label(&record.manager.provider)
@@ -1351,7 +1586,10 @@ pub(super) fn draw(
 
     let visible = runtime.visible_transcript();
     let visible_ids: Vec<u64> = visible.iter().map(|msg| msg.message_id).collect();
-    if ui.rendered_shell != Some(key) || existing.is_empty() {
+    let uncertain = runtime.uncertain_exchanges();
+    let uncertain_ids: Vec<u64> = uncertain.iter().map(|ex| ex.exchange_id).collect();
+    let compact_uncertain_changed = !expanded && ui.rendered_uncertain_ids != uncertain_ids;
+    if ui.rendered_shell != Some(key) || existing.is_empty() || compact_uncertain_changed {
         for entity in &existing {
             commands.entity(entity).despawn();
         }
@@ -1359,30 +1597,35 @@ pub(super) fn draw(
             spawn_expanded_dock(
                 &mut commands,
                 dock,
+                s,
                 &identity,
                 &summary,
                 muted,
                 &ui,
                 &visible,
+                &uncertain,
             );
             ui.rendered_transcript_ids = visible_ids;
         } else {
             spawn_compact_strip(
                 &mut commands,
                 dock,
+                s,
                 &identity,
                 &summary,
                 muted,
                 compact_only,
+                &uncertain,
             );
             ui.rendered_transcript_ids.clear();
         }
+        ui.rendered_uncertain_ids = uncertain_ids;
         ui.rendered_shell = Some(key);
         return;
     }
 
     // Update live text/badges in-place without despawning PressBoxRoot or Board.
-    for (mut text, mut color) in &mut play_texts {
+    for (mut text, mut color) in &mut widgets.play_texts {
         if text.0 != summary.play_status {
             text.0 = summary.play_status.clone();
         }
@@ -1396,24 +1639,24 @@ pub(super) fn draw(
     } else {
         WAIT_PILL_BG
     };
-    for mut bg in &mut play_pills {
+    for mut bg in &mut widgets.play_pills {
         if bg.0 != play_bg {
             bg.0 = play_bg;
         }
     }
-    for mut text in &mut talk_texts {
+    for mut text in &mut widgets.talk_texts {
         if text.0 != summary.talk_status {
             text.0 = summary.talk_status.clone();
         }
     }
     let talk_bg = talk_pill_color(muted, &summary);
-    for mut bg in &mut talk_pills {
+    for mut bg in &mut widgets.talk_pills {
         if bg.0 != talk_bg {
             bg.0 = talk_bg;
         }
     }
     let mute_word = if muted { "Unmute" } else { "Mute" };
-    for mut label in &mut mute_labels {
+    for mut label in &mut widgets.mute_labels {
         if label.0 != mute_word {
             label.0 = mute_word.to_owned();
         }
@@ -1424,7 +1667,7 @@ pub(super) fn draw(
     }
 
     let (draft_display, draft_color) = composer_display(&ui);
-    for (mut text, mut color) in &mut draft_texts {
+    for (mut text, mut color) in &mut widgets.draft_texts {
         if text.0 != draft_display {
             text.0 = draft_display.clone();
         }
@@ -1433,13 +1676,13 @@ pub(super) fn draw(
         }
     }
     let hint = composer_hint(&ui);
-    for mut text in &mut hint_texts {
+    for mut text in &mut widgets.hint_texts {
         if text.0 != hint {
             text.0 = hint.clone();
         }
     }
     let notice = ui.notice.clone().unwrap_or_default();
-    for mut text in &mut notice_texts {
+    for mut text in &mut widgets.notice_texts {
         if text.0 != notice {
             text.0 = notice.clone();
         }
@@ -1449,10 +1692,24 @@ pub(super) fn draw(
     } else {
         COMPOSER_UNFOCUSED_BORDER
     });
-    for mut border in &mut composer_boxes {
+    for mut border in &mut widgets.composer_boxes {
         if *border != target_border {
             *border = target_border;
         }
+    }
+
+    if ui.rendered_uncertain_ids != uncertain_ids
+        && let Ok((banner_entity, children)) = uncertain_banners.single()
+    {
+        if let Some(children) = children {
+            for child in children.iter() {
+                commands.entity(child).despawn();
+            }
+        }
+        commands.entity(banner_entity).with_children(|banner| {
+            populate_uncertain_banner(banner, &uncertain, s);
+        });
+        ui.rendered_uncertain_ids = uncertain_ids;
     }
 
     if let Ok((list_entity, children)) = transcript_lists.single() {
@@ -1465,7 +1722,7 @@ pub(super) fn draw(
                 }
             }
             commands.entity(list_entity).with_children(|list| {
-                populate_transcript_list(list, &visible, muted);
+                populate_transcript_list(list, &visible, muted, s);
             });
             ui.rendered_transcript_ids = visible_ids;
         }
@@ -1494,9 +1751,11 @@ mod tests {
         assert_eq!(dock_open, Some(Rect::new(800., 0., 1080., 720.)));
         assert!(!compact_open);
 
+        let wide_scale = ui_scale(Vec2::new(3756., 2074.));
+        let expected_dock_w = (280.0 * wide_scale).min(3756.0 * 0.28);
         let (stage_wide, dock_wide, compact_wide) = stage_rect(Vec2::new(3756., 2074.), true, true);
-        assert_eq!(stage_wide, Rect::new(0., 0., 3316., 2074.));
-        assert_eq!(dock_wide, Some(Rect::new(3316., 0., 3756., 2074.)));
+        assert!((stage_wide.width() - (3756.0 - expected_dock_w)).abs() < 0.5);
+        assert!((dock_wide.unwrap().width() - expected_dock_w).abs() < 0.5);
         assert!(!compact_wide);
 
         let (stage_narrow, dock_narrow, compact_narrow) =

@@ -3,7 +3,9 @@ mod tabletop;
 use baseball_highlights_unfolded::{
     BuyRoundFixture, Game, GloveReview, MarketPage, Seat,
     assets::Collection,
-    manager::{CHOICE_CLIENT, ManagerBinding, ManagerFolders, TALK_CLIENT, companion_path},
+    manager::{
+        CHOICE_CLIENT, CompanionStore, ManagerBinding, ManagerFolders, TALK_CLIENT, companion_path,
+    },
 };
 use std::{
     env,
@@ -400,13 +402,11 @@ fn run() -> Result<(), String> {
     };
     let full_market = matches!(opts.launch, Launch::GameOne | Launch::Market(_));
     let art = tabletop::Art::load(&collection, requested_review, full_market)?;
-    let game = if let Some(original) = opts.recover_from {
+    let game = if let Some(original) = opts.recover_from.as_deref() {
         let recovered = match opts.launch {
-            Launch::GameOne => Game::recover_game_one(&original, &save),
-            Launch::Market(page) => Game::recover_market_review(&original, &save, page),
-            Launch::BuyRound | Launch::Glove(_) => {
-                Game::recover(&original, &save, requested_review)
-            }
+            Launch::GameOne => Game::recover_game_one(original, &save),
+            Launch::Market(page) => Game::recover_market_review(original, &save, page),
+            Launch::BuyRound | Launch::Glove(_) => Game::recover(original, &save, requested_review),
         };
         recovered.map_err(|error| {
             format!(
@@ -441,6 +441,10 @@ fn run() -> Result<(), String> {
             },
         };
         let series = game.observe(active_seat).series;
+        let dest_companion = companion_path(&save);
+        if let Some(original) = opts.recover_from.as_deref() {
+            recover_companion_if_present(original, &save, &series, game.revision())?;
+        }
         let socket_dir = opts
             .socket_dir
             .clone()
@@ -457,7 +461,7 @@ fn run() -> Result<(), String> {
             choice_socket: socket_dir.join("choice.sock"),
             talk_socket: socket_dir.join("talk.sock"),
             human_talk_socket: socket_dir.join("human-talk.sock"),
-            companion_path: companion_path(&save),
+            companion_path: dest_companion,
             binding,
         };
         let table_talk_bin =
@@ -487,6 +491,27 @@ fn run() -> Result<(), String> {
     } else {
         tabletop::run(game, active_seat, art, manager_launch)
     }
+}
+
+fn recover_companion_if_present(
+    original_save: &Path,
+    dest_save: &Path,
+    expected_series: &str,
+    max_baseball_revision: u64,
+) -> Result<(), String> {
+    let orig_companion = companion_path(original_save);
+    let orig_previous = unfolded_record_replacement::previous_path(&orig_companion);
+    if !orig_companion.exists() && !orig_previous.exists() {
+        return Ok(());
+    }
+    let dest_companion = companion_path(dest_save);
+    CompanionStore::recover(
+        &orig_companion,
+        &dest_companion,
+        expected_series,
+        max_baseball_revision,
+    )?;
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -665,5 +690,49 @@ mod tests {
             !banner.contains(DEFAULT_MANAGER_NAME),
             "banner must not fall back to default name after restoring Billy Martin:\n{banner}"
         );
+    }
+
+    #[test]
+    fn cli_accepts_recover_from_with_opponent_codex_and_recovers_companion() {
+        let opts = parse(&[
+            "--recover-from",
+            "/tmp/original.json",
+            "--save",
+            "/tmp/fresh.json",
+            "--seat",
+            "sf",
+            "--opponent",
+            "codex",
+        ])
+        .unwrap();
+        assert_eq!(
+            opts.recover_from.as_deref(),
+            Some(Path::new("/tmp/original.json"))
+        );
+        assert_eq!(opts.save.as_deref(), Some(Path::new("/tmp/fresh.json")));
+        assert_eq!(opts.opponent, Some(OpponentProvider::Codex));
+
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("orig.json");
+        let fresh = dir.path().join("fresh.json");
+        let mut game = Game::open_game_one(&original, Some(53)).unwrap();
+        let series = game.observe(Seat::SanFrancisco).series;
+        let orig_comp = companion_path(&original);
+        let binding = ManagerBinding {
+            club: Seat::NewYork,
+            name: "Billy Martin".into(),
+            provider: "codex".into(),
+        };
+        let _store = CompanionStore::open(&orig_comp, &series, binding.clone()).unwrap();
+        let orig_comp_bytes = std::fs::read(&orig_comp).unwrap();
+        let sf_obs = game.observe(Seat::SanFrancisco);
+        game.submit(sf_obs.submission(baseball_highlights_unfolded::Action::KeepSix))
+            .unwrap();
+        let recovered = Game::recover_game_one(&original, &fresh).unwrap();
+        recover_companion_if_present(&original, &fresh, &series, recovered.revision()).unwrap();
+        let fresh_store =
+            CompanionStore::open(companion_path(&fresh), &series, binding.clone()).unwrap();
+        assert_eq!(fresh_store.record().manager, binding);
+        assert_eq!(std::fs::read(&orig_comp).unwrap(), orig_comp_bytes);
     }
 }
