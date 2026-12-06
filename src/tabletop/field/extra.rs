@@ -30,7 +30,10 @@ pub(super) struct Desk {
 
 impl Desk {
     pub(super) fn new(size: Vec2) -> Self {
-        let width = (size.x / size.y * 720.).clamp(1080., 1280.);
+        // Stages narrower than 3:2 (e.g., 800x720 with the Press Box dock open at 1080x720)
+        // compact down to 960 design units so full printed faces and controls stay legible;
+        // non-manager 1080x720 and 3756x2074 stages keep their exact 1080..=1280 geometry.
+        let width = (size.x / size.y * 720.).clamp(960., 1280.);
         let field_width = 328. + ((width - 1080.) * 0.53).round();
         let hand_left = FIELD_LEFT + field_width + 26.;
         let hand_width = width - hand_left - 22.;
@@ -319,4 +322,156 @@ fn line(
 ) {
     root.spawn((node, Pickable::IGNORE))
         .with_children(|line| text(line, label, size, color));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect_inside(inner: Rect, outer: Rect) -> bool {
+        inner.min.x >= outer.min.x - 0.5
+            && inner.min.y >= outer.min.y - 0.5
+            && inner.max.x <= outer.max.x + 0.5
+            && inner.max.y <= outer.max.y + 0.5
+    }
+
+    fn rects_disjoint(a: Rect, b: Rect) -> bool {
+        a.max.x <= b.min.x + 0.5
+            || b.max.x <= a.min.x + 0.5
+            || a.max.y <= b.min.y + 0.5
+            || b.max.y <= a.min.y + 0.5
+    }
+
+    #[test]
+    fn non_manager_extra_desk_geometry_is_unchanged_at_both_canonical_sizes() {
+        let desk_1080 = Desk::new(Vec2::new(1080., 720.));
+        assert_eq!(desk_1080.width, 1080.);
+        assert_eq!(desk_1080.field_width, 328.);
+        assert_eq!(desk_1080.hand_left, 384.);
+        assert_eq!(desk_1080.hand_width, 674.);
+        assert_eq!(desk_1080.face_width, 216.);
+        assert_eq!(desk_1080.face_height, 301.);
+        assert!((desk_1080.layout.scale - 1.0).abs() < 1e-5);
+        assert!(desk_1080.layout.origin.length() < 1e-5);
+
+        let desk_wide = Desk::new(Vec2::new(3756., 2074.));
+        assert_eq!(desk_wide.width, 1280.);
+        assert_eq!(desk_wide.field_width, 434.);
+        assert_eq!(desk_wide.hand_left, 490.);
+        assert_eq!(desk_wide.hand_width, 768.);
+        assert_eq!(desk_wide.face_width, 248.);
+        assert_eq!(desk_wide.face_height, 345.);
+    }
+
+    #[test]
+    fn press_box_extra_desk_compacts_docked_stage_and_keeps_all_controls_clear() {
+        // 1080x720 with Press Box open -> stage is 800x720.
+        // Compacts the design width below 1080 so card faces and controls avoid excessive
+        // letterboxing while staying strictly clear inside stage_rect.
+        let docked_1080 = Desk::new(Vec2::new(800., 720.));
+        assert!(
+            docked_1080.width < 1080.,
+            "docked 800x720 stage should compact extra desk width below 1080, got {}",
+            docked_1080.width
+        );
+        assert!(
+            docked_1080.layout.scale >= 0.83,
+            "docked 800x720 stage should preserve legible scale >= 0.83, got {}",
+            docked_1080.layout.scale
+        );
+        assert!(
+            docked_1080.face(0).width() >= 164.,
+            "docked 800x720 card faces should remain >= 164 px wide, got {}",
+            docked_1080.face(0).width()
+        );
+
+        // Verify all four Press Box stage sizes (1080x720 closed/open, 3756x2074 closed/open).
+        for (label, stage_size) in [
+            ("1080x720 closed", Vec2::new(1080., 682.)),
+            ("1080x720 open", Vec2::new(800., 720.)),
+            ("3756x2074 closed", Vec2::new(3756., 2020.)),
+            ("3756x2074 open", Vec2::new(3316., 2074.)),
+        ] {
+            let stage = Rect::from_corners(Vec2::ZERO, stage_size);
+            let desk = Desk::new(stage_size);
+            let header = desk.header().rect(0., 0., desk.header().design.x, 96.);
+            let stadium = desk.stadium();
+            let (prev_layout, prev_top, prev_w) = desk.previous_pair();
+            let prev_rect = prev_layout.rect(18., prev_top, prev_w, 153.);
+            let hand_panel =
+                desk.layout
+                    .rect(desk.hand_left - 12., 75., desk.hand_width + 23., 557.);
+            let help_rect = desk.layout.rect(
+                desk.hand_left,
+                CARD_TOP + desk.face_height + 13.,
+                desk.hand_width,
+                2. * card_help::COMPACT_ROW_HEIGHT,
+            );
+            let footer = desk
+                .layout
+                .rect(0., FOOTER_TOP, desk.width, 720. - FOOTER_TOP);
+            let pinch_btn = desk.layout.rect(desk.width - 423., 656., 170., 45.);
+            let commit_btn = desk.layout.rect(desk.width - 239., 656., 217., 45.);
+
+            assert!(rect_inside(header, stage), "{label}: header outside stage");
+            assert!(
+                rect_inside(stadium, stage),
+                "{label}: stadium outside stage"
+            );
+            assert!(
+                rect_inside(prev_rect, stage),
+                "{label}: previous_pair outside stage"
+            );
+            assert!(
+                rect_inside(hand_panel, stage),
+                "{label}: hand_panel outside stage"
+            );
+            assert!(
+                rect_inside(help_rect, hand_panel),
+                "{label}: help_rect outside hand_panel"
+            );
+            assert!(rect_inside(footer, stage), "{label}: footer outside stage");
+            assert!(
+                rect_inside(pinch_btn, stage),
+                "{label}: pinch_btn outside stage"
+            );
+            assert!(
+                rect_inside(commit_btn, stage),
+                "{label}: commit_btn outside stage"
+            );
+            assert!(
+                rects_disjoint(header, hand_panel),
+                "{label}: header overlaps hand_panel"
+            );
+            assert!(
+                rects_disjoint(prev_rect, hand_panel),
+                "{label}: previous_pair overlaps hand_panel"
+            );
+            assert!(
+                rects_disjoint(prev_rect, footer),
+                "{label}: previous_pair overlaps footer"
+            );
+            assert!(
+                rects_disjoint(pinch_btn, commit_btn),
+                "{label}: pinch_btn overlaps commit_btn"
+            );
+            for slot in 0..3 {
+                let face = desk.face(slot);
+                assert!(
+                    rect_inside(face, hand_panel),
+                    "{label}: face {slot} outside hand_panel"
+                );
+                assert!(
+                    rects_disjoint(face, help_rect),
+                    "{label}: face {slot} overlaps help_rect"
+                );
+                if slot > 0 {
+                    assert!(
+                        rects_disjoint(desk.face(slot - 1), face),
+                        "{label}: face {slot} overlaps previous face"
+                    );
+                }
+            }
+        }
+    }
 }
