@@ -386,7 +386,8 @@ fn press_box_ui_scale_ascii_separators_and_uncertain_retry_dismiss_controls() {
     let (_, dock_open_small, _) = press_box::stage_rect(Vec2::new(1080., 720.), true, true);
     assert!((dock_open_small.unwrap().width() - 280.0).abs() < 0.5);
 
-    let ui_scale_large = (3756.0_f32 / 1080.0).min(2074.0 / 720.0).max(1.0);
+    // At 3756x2074, height ratio 2074/720 (~2.8806) governs ui_scale (< width ratio 3756/1080).
+    let ui_scale_large = 2074.0_f32 / 720.0;
     let (_, dock_closed_large, _) = press_box::stage_rect(Vec2::new(3756., 2074.), true, false);
     assert!(
         (dock_closed_large.unwrap().height() - 38.0 * ui_scale_large).abs() < 1.0,

@@ -558,13 +558,19 @@ fn interrupt_after_signing_reopen_uncertain_delivery_retry_dismiss_and_previous_
     assert_eq!(pending[1].delivery_state, DeliveryState::Uncertain);
     assert!(pending[1].uncertain_reason.is_some());
 
-    // Reconnect a talk client and start waiting: Uncertain exchanges do NOT auto-deliver before Retry!
+    // Reconnect a talk client, observe the uncertain pending exchanges, and wait without
+    // replying: wait holds until explicit human Retry re-wakes under the SAME exchange_id!
     let pub_reopened = PublicSnapshot::from_game(&reopened_game);
     let talk_session_2 =
         send_talk(&mut reopened_talk, &pub_reopened, json!({ "op": "join" }))["session"]
             .as_str()
             .unwrap()
             .to_owned();
+    let _ = send_talk(
+        &mut reopened_talk,
+        &pub_reopened,
+        json!({ "op": "observe", "session": &talk_session_2 }),
+    );
     let held_wait = reopened_talk.receive(
         &pub_reopened,
         42,
@@ -573,7 +579,7 @@ fn interrupt_after_signing_reopen_uncertain_delivery_retry_dismiss_and_previous_
     );
     assert!(
         held_wait.is_empty(),
-        "uncertain exchanges must wait for explicit human Retry or Dismiss"
+        "observed uncertain exchanges hold until human Retry or Dismiss"
     );
 
     // Retry ex_retry via human-talk.sock -> resets to Pending and wakes waiting client with SAME exchange_id!

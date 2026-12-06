@@ -1123,10 +1123,7 @@ impl<R> TalkHost<R> {
                 .record()
                 .pending_exchanges
                 .iter()
-                .find(|ex| {
-                    ex.delivery_state == DeliveryState::Pending
-                        && !active.read_exchanges.contains(&ex.exchange_id)
-                })
+                .find(|ex| !active.read_exchanges.contains(&ex.exchange_id))
                 .cloned()
         });
         if let Some(session) = self.active.as_mut() {
@@ -1400,10 +1397,11 @@ impl<R> TalkHost<R> {
 
         let has_other_unread = !self.store.record().muted
             && self.active.as_ref().is_some_and(|active| {
-                self.store.record().pending_exchanges.iter().any(|ex| {
-                    ex.delivery_state == DeliveryState::Pending
-                        && !active.read_exchanges.contains(&ex.exchange_id)
-                })
+                self.store
+                    .record()
+                    .pending_exchanges
+                    .iter()
+                    .any(|ex| !active.read_exchanges.contains(&ex.exchange_id))
             });
         if args.wait && !has_other_unread {
             let meta = RepliedMeta {
@@ -1507,10 +1505,11 @@ impl<R> TalkHost<R> {
 
         let has_unread = !self.store.record().muted
             && self.active.as_ref().is_some_and(|active| {
-                self.store.record().pending_exchanges.iter().any(|ex| {
-                    ex.delivery_state == DeliveryState::Pending
-                        && !active.read_exchanges.contains(&ex.exchange_id)
-                })
+                self.store
+                    .record()
+                    .pending_exchanges
+                    .iter()
+                    .any(|ex| !active.read_exchanges.contains(&ex.exchange_id))
             });
         if args.wait && !has_unread {
             let meta = RepliedMeta {
