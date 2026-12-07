@@ -69,6 +69,12 @@ pub struct Args {
     /// An existing desktop build to use instead of building
     #[arg(long)]
     executable: Option<PathBuf>,
+    /// Launch with an opposing manager (e.g. codex) to capture the Combined Press Box
+    #[arg(long)]
+    opponent: Option<String>,
+    /// Display name for the opposing manager (requires --opponent)
+    #[arg(long, requires = "opponent")]
+    manager_name: Option<String>,
 }
 
 /// What `--crop` also saves: Python's only choice, the header strip.
@@ -162,14 +168,24 @@ fn open_and_capture(
             vec![]
         }
     };
-    let desktop = Desktop::launch(
-        Launch::new(executable, &save, &root.join("desktop.log"), ANY_TITLE)
-            .mode(&mode)
-            .seat(&args.seat)
-            .assets(Some(assets))
-            .origin((0, 0))
-            .startup(Duration::from_secs(30)),
-    )?;
+    let log = root.join("desktop.log");
+    let mut launch = Launch::new(executable, &save, &log, ANY_TITLE)
+        .mode(&mode)
+        .seat(&args.seat)
+        .assets(Some(assets))
+        .origin((0, 0))
+        .startup(Duration::from_secs(30));
+    let socket_dir = root.join("sockets");
+    let manager_dir = root.join("managers");
+    if let Some(provider) = args.opponent.as_deref() {
+        launch = launch.opponent(
+            provider,
+            args.manager_name.as_deref(),
+            Some(&socket_dir),
+            Some(&manager_dir),
+        );
+    }
+    let desktop = Desktop::launch(launch)?;
     let size = (width, height);
     desktop.resize_to(
         size,

@@ -1,35 +1,78 @@
 use super::*;
-use crate::tabletop::{card_focus, market_transfer, test_support};
-use baseball_highlights_unfolded::{Action, Card, CardId, Decision, Game, Seat};
+use crate::tabletop::{card_focus, manager, market_transfer, test_support};
+use baseball_highlights_unfolded::{
+    Action, Card, CardId, Decision, Game, Seat,
+    manager::{ManagerBinding, Speaker, companion_path},
+};
 use bevy::{
     a11y::AccessibilityPlugin,
     camera::{ComputedCameraValues, RenderTargetInfo},
     image::TextureAtlasPlugin,
-    input::InputPlugin,
-    input_focus::InputFocusPlugin,
+    input::{
+        ButtonState, InputPlugin, InputSystems,
+        keyboard::{Key, KeyboardInput},
+    },
+    input_focus::{InputFocusPlugin, InputFocusSystems},
     picking::DefaultPickingPlugins,
     text::TextPlugin,
     time::TimeUpdateStrategy,
-    ui::UiPlugin,
+    ui::{UiPlugin, UiSystems},
     window::WindowPlugin,
 };
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use unfolded_agent_players::client::{Answer as ClientAnswer, Unanswered, request as socket_ask};
 use unfolded_tabletop::seat::Seat as AgentSeat;
 
 struct HeadlessSeat {
     app: App,
     seat: AgentSeat<AgentTable>,
+    window: Entity,
+    camera: Entity,
 }
 
 impl HeadlessSeat {
     fn open(path: &Path, team: Seat) -> Self {
+        Self::open_inner(path, team, None, UVec2::new(1280, 800))
+    }
+
+    fn open_with_manager(path: &Path, team: Seat, config: manager::ManagerConfig) -> Self {
+        Self::open_inner(path, team, Some(config), UVec2::new(1280, 800))
+    }
+
+    fn open_with_manager_sized(
+        path: &Path,
+        team: Seat,
+        config: manager::ManagerConfig,
+        size: UVec2,
+    ) -> Self {
+        Self::open_inner(path, team, Some(config), size)
+    }
+
+    fn open_inner(
+        path: &Path,
+        team: Seat,
+        config: Option<manager::ManagerConfig>,
+        size: UVec2,
+    ) -> Self {
         let game = Game::open_game_one(path, None).unwrap();
+        let runtime = config.map(|cfg| {
+            manager::ManagerRuntime::open(&game, team, cfg, None)
+                .expect("open manager two-socket runtime")
+        });
         let faces = (1..=60)
             .map(|serial| format!("ST-{serial:03}").parse::<CardId>().unwrap())
             .chain((61..=120).map(|serial| format!("FA-{serial:03}").parse::<CardId>().unwrap()));
         let (mut app, window) = test_support::tabletop(game, team, faces);
-        let size = UVec2::new(1280, 800);
+        if let Some(runtime) = runtime {
+            app.insert_resource(runtime);
+        }
         app.world_mut()
             .get_mut::<Window>(window)
             .unwrap()
@@ -55,7 +98,8 @@ impl HeadlessSeat {
             UiPlugin,
         ));
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
-            .init_resource::<market_transfer::Playback>();
+            .init_resource::<market_transfer::Playback>()
+            .init_resource::<super::super::press_box::PressBoxUi>();
         let camera = app
             .world_mut()
             .spawn((
@@ -73,20 +117,123 @@ impl HeadlessSeat {
             ))
             .id();
         app.add_systems(
+            PreUpdate,
+            super::super::press_box::keyboard
+                .after(InputSystems)
+                .before(InputFocusSystems::Dispatch),
+        );
+        app.add_systems(
             Update,
             (
+                manager::poll,
+                super::super::press_box::sync,
                 draw,
+                super::super::press_box::draw,
                 card_focus::interact,
                 field::hand::present,
                 field::glove::present,
             )
                 .chain(),
         );
+        app.add_systems(
+            PostUpdate,
+            super::super::press_box::sync_scroll.after(UiSystems::Layout),
+        );
         app.finish();
         app.cleanup();
         app.update();
         let seat = AgentSeat::new(AgentTable, &mut app, camera, None);
-        Self { app, seat }
+        Self {
+            app,
+            seat,
+            window,
+            camera,
+        }
+    }
+
+    fn resize(&mut self, size: UVec2) {
+        self.app
+            .world_mut()
+            .get_mut::<Window>(self.window)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(size.x, size.y);
+        if let Some(mut camera) = self.app.world_mut().get_mut::<Camera>(self.camera) {
+            camera.computed.target_info = Some(RenderTargetInfo {
+                physical_size: size,
+                scale_factor: 1.,
+            });
+        }
+        self.app.update();
+        self.app.update();
+    }
+
+    fn type_text(&mut self, text: &str) {
+        let window = self.window;
+        for ch in text.chars() {
+            let (key_code, logical_key, raw_text) = if ch == ' ' {
+                (KeyCode::Space, Key::Space, Some(" ".into()))
+            } else {
+                let s = ch.to_string();
+                (
+                    KeyCode::KeyA,
+                    Key::Character(s.clone().into()),
+                    Some(s.into()),
+                )
+            };
+            self.app
+                .world_mut()
+                .write_message(KeyboardInput {
+                    key_code,
+                    logical_key,
+                    state: ButtonState::Pressed,
+                    text: raw_text,
+                    repeat: false,
+                    window,
+                })
+                .unwrap();
+        }
+        self.app.update();
+    }
+
+    fn press_key(&mut self, key: &str) -> Value {
+        let view = self.observe_settled();
+        let revision = view["revision"].as_u64().unwrap();
+        let reply = self.send(json!({
+            "op": "key",
+            "revision": revision,
+            "key": key,
+        }));
+        assert_eq!(
+            reply["status"].as_str(),
+            Some("pressed"),
+            "pressing key {key:?} failed: {reply}"
+        );
+        self.observe_settled()
+    }
+
+    fn human_say(&mut self, text: &str) -> u64 {
+        let world = self.app.world_mut();
+        world.resource_scope(|world, mut runtime: Mut<manager::ManagerRuntime>| {
+            let session = world.resource::<Session>();
+            runtime
+                .human_say(&session.game, text)
+                .expect("human talk accepted")
+        })
+    }
+
+    fn set_muted(&mut self, muted: bool) {
+        let world = self.app.world_mut();
+        world.resource_scope(|world, mut runtime: Mut<manager::ManagerRuntime>| {
+            let session = world.resource::<Session>();
+            runtime
+                .set_muted(&session.game, muted)
+                .expect("mute toggle accepted")
+        });
+    }
+
+    fn manager_runtime(&self) -> &manager::ManagerRuntime {
+        self.app.world().resource::<manager::ManagerRuntime>()
     }
 
     fn send(&mut self, request: Value) -> Value {
@@ -428,4 +575,1661 @@ fn agent_seat_json_lines_plays_game_two_through_extras_scorebook_reopen_and_stal
         ny_reopened.send(json!({ "op": "quit" }))["status"].as_str(),
         Some("bye")
     );
+}
+
+struct PendingSocketCall {
+    done: mpsc::Receiver<()>,
+    handle: thread::JoinHandle<Result<ClientAnswer, Unanswered<&'static str>>>,
+}
+
+impl PendingSocketCall {
+    fn start(socket: &Path, request: Value) -> Self {
+        let socket = socket.to_path_buf();
+        let line = request.to_string();
+        let (tx, done) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let start = Instant::now();
+            let result = socket_ask(&socket, &line, || {
+                if start.elapsed() > Duration::from_secs(8) {
+                    Err("socket request timed out")
+                } else {
+                    Ok(())
+                }
+            });
+            let _ = tx.send(());
+            result
+        });
+        Self { done, handle }
+    }
+
+    fn pump_while_held(&self, seat: &mut HeadlessSeat, duration: Duration) {
+        let start = Instant::now();
+        while start.elapsed() < duration {
+            seat.app.update();
+            assert!(
+                self.done.try_recv().is_err(),
+                "held socket wait answered prematurely"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn finish(self, seat: &mut HeadlessSeat) -> Value {
+        let start = Instant::now();
+        while self.done.try_recv().is_err() {
+            seat.app.update();
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "tabletop pump timed out waiting for socket reply"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        let answer = self
+            .handle
+            .join()
+            .expect("socket client thread did not panic")
+            .expect("socket request received answer");
+        let mut bytes = Vec::new();
+        answer.write_to(&mut bytes).expect("write socket answer");
+        serde_json::from_slice(&bytes).expect("socket answer is valid JSON")
+    }
+}
+
+fn socket_call(seat: &mut HeadlessSeat, socket: &Path, request: Value) -> Value {
+    PendingSocketCall::start(socket, request).finish(seat)
+}
+
+/// Set up audited Seed 61 Game 1 regulation:
+/// NY is Home, SF is Visitor; SF sets ST-011 On Deck, NY chooses KeepSix.
+fn setup_seed_61_regulation(path: &Path) {
+    let mut game = Game::open_game_one(path, Some(61)).unwrap();
+    let sf_on_deck = game.observe(Seat::SanFrancisco).rosters[0]
+        .hand
+        .as_ref()
+        .unwrap()
+        .iter()
+        .copied()
+        .find(|card| card.identity.serial() == 11)
+        .unwrap();
+    let sf_obs = game.observe(Seat::SanFrancisco);
+    game.submit(sf_obs.submission(Action::SetOnDeck { card: sf_on_deck }))
+        .unwrap();
+    let ny_obs = game.observe(Seat::NewYork);
+    game.submit(ny_obs.submission(Action::KeepSix)).unwrap();
+}
+
+#[test]
+fn isolated_manager_two_socket_probe_covers_both_clubs_privacy_exchange_return_and_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // =========================================================================
+    // Assignment A: Human = SF, Opposing Manager = NY (Seed 61 Game 1 regulation)
+    // =========================================================================
+    let with_chat = dir.path().join("sf-human-with-chat.json");
+    let without_chat = dir.path().join("sf-human-without-chat.json");
+    setup_seed_61_regulation(&with_chat);
+    fs::copy(&with_chat, &without_chat).unwrap();
+
+    let choice_sock_a = dir.path().join("choice-a.sock");
+    let talk_sock_a = dir.path().join("talk-a.sock");
+    let human_sock_a = dir.path().join("human-a.sock");
+    let comp_a = companion_path(&with_chat);
+    let binding_ny = ManagerBinding {
+        club: Seat::NewYork,
+        name: "Casey Stengel".into(),
+        provider: "deterministic-probe".into(),
+    };
+
+    let mut sf_table = HeadlessSeat::open_with_manager(
+        &with_chat,
+        Seat::SanFrancisco,
+        manager::ManagerConfig {
+            choice_socket: choice_sock_a.clone(),
+            talk_socket: talk_sock_a.clone(),
+            human_talk_socket: human_sock_a.clone(),
+            companion_path: comp_a.clone(),
+            binding: binding_ny.clone(),
+        },
+    );
+    let mut control_sf = HeadlessSeat::open(&without_chat, Seat::SanFrancisco);
+
+    // 1. Choice client over real Unix socket: human club refused, opposing club NY claimed.
+    let claim_human = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "join", "club": "san_francisco" }),
+    );
+    assert_eq!(claim_human["status"], "refused");
+
+    let ny_joined = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "join", "club": "new_york" }),
+    );
+    assert_eq!(ny_joined["status"], "joined", "NY join failed: {ny_joined}");
+    let ny_player = ny_joined["player"].as_str().unwrap().to_owned();
+    let series_a = ny_joined["series"].as_str().unwrap().to_owned();
+    let rev_0 = ny_joined["revision"].as_u64().unwrap();
+    let ny_choice_str = ny_joined.to_string();
+    assert!(
+        !ny_choice_str.contains("ST-011"),
+        "SF On Deck leaked into NY choice view"
+    );
+    assert!(ny_joined["view"]["rosters"][0].get("hand").is_none());
+    assert!(ny_joined["view"]["rosters"][0].get("on_deck").is_none());
+    assert_eq!(
+        ny_joined["view"]["rosters"][1]["hand"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    assert!(ny_joined["view"].get("transcript").is_none());
+
+    // 2. Talk client over separate Unix socket: public-only view & refuses choose.
+    let talk_joined_1 = socket_call(&mut sf_table, &talk_sock_a, json!({ "op": "join" }));
+    assert_eq!(talk_joined_1["status"], "joined");
+    let talk_session_1 = talk_joined_1["session"].as_str().unwrap().to_owned();
+    let talk_view_str = talk_joined_1.to_string();
+    assert!(
+        !talk_view_str.contains("ST-011"),
+        "SF On Deck leaked into public talk view"
+    );
+    assert!(
+        !talk_view_str.contains(&with_chat.display().to_string()),
+        "save path leaked into public talk view"
+    );
+    assert!(
+        talk_joined_1["view"]["game"]["rosters"][0]
+            .get("hand")
+            .is_none()
+    );
+    assert!(
+        talk_joined_1["view"]["game"]["rosters"][1]
+            .get("hand")
+            .is_none()
+    );
+    assert!(talk_joined_1["view"]["game"].get("options").is_none());
+
+    let talk_choose_refused = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({ "op": "choose", "player": &ny_player, "revision": rev_0, "id": "play-ST-005" }),
+    );
+    assert_eq!(talk_choose_refused["status"], "refused");
+    assert_eq!(talk_choose_refused["reason"], "unsupported_operation");
+    assert!(!talk_choose_refused.to_string().contains("ST-011"));
+    assert!(
+        !talk_choose_refused
+            .to_string()
+            .contains(&with_chat.display().to_string())
+    );
+
+    // 3. Move-like human exchange at pending human choice; commit human choice BEFORE reply arrives.
+    let wait_talk_1 = PendingSocketCall::start(
+        &talk_sock_a,
+        json!({ "op": "wait", "session": &talk_session_1 }),
+    );
+    wait_talk_1.pump_while_held(&mut sf_table, Duration::from_millis(60));
+    let ex1 = sf_table.human_say("Play ST-052 and Sign FA-104");
+    assert_eq!(ex1, 1);
+    let woken_talk_1 = wait_talk_1.finish(&mut sf_table);
+    assert_eq!(woken_talk_1["status"], "exchange");
+    assert_eq!(woken_talk_1["exchange"]["exchange_id"], 1);
+    assert_eq!(
+        sf_table.observe_settled()["revision"].as_u64(),
+        Some(rev_0),
+        "human chat must not change baseball revision"
+    );
+
+    // Verify NY choice view still contains ZERO human chat text!
+    let ny_obs_after_chat = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "observe", "player": &ny_player }),
+    );
+    assert!(
+        !ny_obs_after_chat.to_string().contains("Sign FA-104"),
+        "human chat leaked into choice view!"
+    );
+
+    // Human SF commits play-ST-005 through real HeadlessSeat BEFORE NY replies to exchange 1!
+    let ny_turn_wait = PendingSocketCall::start(
+        &choice_sock_a,
+        json!({ "op": "wait", "player": &ny_player }),
+    );
+    ny_turn_wait.pump_while_held(&mut sf_table, Duration::from_millis(60));
+
+    play_regulation_card(&mut sf_table, "ST-005");
+    let sf_after_t1 = sf_table.observe_settled();
+    assert_eq!(sf_after_t1["revision"].as_u64(), Some(rev_0 + 1));
+    play_regulation_card(&mut control_sf, "ST-005");
+    let control_after_t1 = control_sf.observe_settled();
+    assert_eq!(control_after_t1["revision"].as_u64(), Some(rev_0 + 1));
+
+    // Choice wait wakes immediately over choice.sock for NY's Turn 1 decision!
+    let ny_woken = ny_turn_wait.finish(&mut sf_table);
+    assert_eq!(ny_woken["status"], "decision");
+    assert_eq!(ny_woken["revision"].as_u64(), Some(rev_0 + 1));
+    assert_eq!(ny_woken["view"]["acting_manager"], "new_york");
+
+    // Now NY's reply to exchange 1 arrives over talk.sock -> delivered once; duplicate refused.
+    let reply_1 = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({
+            "op": "reply",
+            "session": &talk_session_1,
+            "exchange_id": ex1,
+            "text": "Good opener, now watch New York answer."
+        }),
+    );
+    assert_eq!(reply_1["status"], "replied");
+    assert_eq!(reply_1["delivered_while_muted"], false);
+
+    let dup_reply = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({
+            "op": "reply",
+            "session": &talk_session_1,
+            "exchange_id": ex1,
+            "text": "Duplicate reply should be refused"
+        }),
+    );
+    assert_eq!(dup_reply["status"], "refused");
+    assert_eq!(dup_reply["reason"], "duplicate_exchange");
+
+    // Supersede talk_session_1 with talk_session_2; late reply from talk_session_1 disregarded.
+    let talk_joined_2 = socket_call(&mut sf_table, &talk_sock_a, json!({ "op": "join" }));
+    assert_eq!(talk_joined_2["status"], "joined");
+    let talk_session_2 = talk_joined_2["session"].as_str().unwrap().to_owned();
+    let ex2 = sf_table.human_say("Saving your best arm for later?");
+    assert_eq!(ex2, 2);
+    let late_reply = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({
+            "op": "reply",
+            "session": &talk_session_1,
+            "exchange_id": ex2,
+            "text": "Late superseded reply"
+        }),
+    );
+    assert_eq!(late_reply["status"], "refused");
+    assert_eq!(late_reply["reason"], "superseded_connection");
+
+    // Mute ON before pre-existing exchange 2 reply arrives; check wait suppression & unmute wake.
+    sf_table.set_muted(true);
+    let muted_reply = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({
+            "op": "reply",
+            "session": &talk_session_2,
+            "exchange_id": ex2,
+            "text": "Quiet dugout answer."
+        }),
+    );
+    assert_eq!(muted_reply["status"], "replied");
+    assert_eq!(muted_reply["delivered_while_muted"], true);
+    assert!(
+        !sf_table
+            .manager_runtime()
+            .visible_transcript()
+            .iter()
+            .any(|msg| msg.text == "Quiet dugout answer.")
+    );
+
+    let wait_while_muted = PendingSocketCall::start(
+        &talk_sock_a,
+        json!({ "op": "wait", "session": &talk_session_2 }),
+    );
+    wait_while_muted.pump_while_held(&mut sf_table, Duration::from_millis(60));
+    let ex3 = sf_table.human_say("Checking back in after muting.");
+    assert_eq!(ex3, 3);
+    wait_while_muted.pump_while_held(&mut sf_table, Duration::from_millis(80));
+    sf_table.set_muted(false);
+    let woken_after_unmute = wait_while_muted.finish(&mut sf_table);
+    assert_eq!(woken_after_unmute["status"], "exchange");
+    assert_eq!(woken_after_unmute["exchange"]["exchange_id"], ex3);
+
+    // 4. Opposing manager NY commits legal play-ST-052 over choice.sock + refusals checked.
+    let wrong_series_before = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({
+            "op": "choose",
+            "player": &ny_player,
+            "series": "00000000000000000000000000000000",
+            "revision": rev_0 + 1,
+            "id": "play-ST-052"
+        }),
+    );
+    assert_eq!(wrong_series_before["status"], "refused");
+    assert_eq!(
+        wrong_series_before["error"].as_str(),
+        Some(Refusal::WrongSeries.to_string().as_str())
+    );
+    let stale_before = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "choose", "player": &ny_player, "series": &series_a, "revision": rev_0, "id": "play-ST-052" }),
+    );
+    assert_eq!(stale_before["status"], "refused");
+    let unseated_before = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "choose", "player": "bogus-id", "series": &series_a, "revision": rev_0 + 1, "id": "play-ST-052" }),
+    );
+    assert_eq!(unseated_before["status"], "refused");
+
+    let ny_chosen = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "choose", "player": &ny_player, "series": &series_a, "revision": rev_0 + 1, "id": "play-ST-052" }),
+    );
+    assert_eq!(
+        ny_chosen["status"], "chosen",
+        "NY legal play failed: {ny_chosen}"
+    );
+    assert_eq!(ny_chosen["revision"].as_u64(), Some(rev_0 + 2));
+    assert_eq!(ny_chosen["view"]["acting_manager"], "san_francisco");
+
+    // Repeated submission (stale) & wrong-seat submission (now SF's turn) refused!
+    let repeated_sub = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "choose", "player": &ny_player, "series": &series_a, "revision": rev_0 + 1, "id": "play-ST-052" }),
+    );
+    assert_eq!(repeated_sub["status"], "refused");
+    let wrong_seat_sub = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "choose", "player": &ny_player, "series": &series_a, "revision": rev_0 + 2, "id": "play-ST-047" }),
+    );
+    assert_eq!(wrong_seat_sub["status"], "refused");
+
+    // Mirror exact NY play on the without-chat control table and verify byte-for-byte series.json!
+    let mut control_ny = HeadlessSeat::open(&without_chat, Seat::NewYork);
+    play_regulation_card(&mut control_ny, "ST-052");
+    let sf_view_after_ny = sf_table.observe_settled();
+    assert_eq!(sf_view_after_ny["revision"].as_u64(), Some(rev_0 + 2));
+    assert_eq!(
+        sf_view_after_ny["observation"]["acting_manager"],
+        "san_francisco"
+    );
+    let bytes_with_chat = fs::read(&with_chat).unwrap();
+    let bytes_without_chat = fs::read(&without_chat).unwrap();
+    assert_eq!(
+        bytes_with_chat, bytes_without_chat,
+        "series.json WITH chat exchange MUST be byte-for-byte identical to WITHOUT chat"
+    );
+
+    // 5. Disconnect & reopen: return to exact same manager, club, transcript, mute & pending choice.
+    let _ = socket_call(
+        &mut sf_table,
+        &choice_sock_a,
+        json!({ "op": "leave", "player": &ny_player }),
+    );
+    let talk_left = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({ "op": "leave", "session": &talk_session_2 }),
+    );
+    assert_eq!(talk_left["status"], "left");
+    let talk_after_leave = socket_call(
+        &mut sf_table,
+        &talk_sock_a,
+        json!({ "op": "observe", "session": &talk_session_2 }),
+    );
+    assert_eq!(talk_after_leave["status"], "refused");
+    assert_eq!(talk_after_leave["reason"], "unseated");
+    drop(sf_table);
+
+    let choice_sock_reopen = dir.path().join("choice-reopen.sock");
+    let talk_sock_reopen = dir.path().join("talk-reopen.sock");
+    let human_sock_reopen = dir.path().join("human-reopen.sock");
+    let mut sf_reopened = HeadlessSeat::open_with_manager(
+        &with_chat,
+        Seat::SanFrancisco,
+        manager::ManagerConfig {
+            choice_socket: choice_sock_reopen.clone(),
+            talk_socket: talk_sock_reopen.clone(),
+            human_talk_socket: human_sock_reopen.clone(),
+            companion_path: comp_a.clone(),
+            binding: binding_ny.clone(),
+        },
+    );
+    let reopened_sf_obs = sf_reopened.observe_settled();
+    assert_eq!(reopened_sf_obs["revision"].as_u64(), Some(rev_0 + 2));
+    assert_eq!(
+        reopened_sf_obs["observation"]["acting_manager"],
+        "san_francisco"
+    );
+    let reopened_rec = sf_reopened.manager_runtime().record();
+    assert_eq!(reopened_rec.manager, binding_ny);
+    assert!(!reopened_rec.muted);
+    assert_eq!(reopened_rec.transcript.len(), 5);
+    assert_eq!(reopened_rec.transcript[0].speaker, Speaker::Human);
+    assert_eq!(reopened_rec.transcript[1].speaker, Speaker::Manager);
+    assert_eq!(reopened_rec.pending_exchanges.len(), 1);
+    assert_eq!(reopened_rec.pending_exchanges[0].exchange_id, ex3);
+
+    // After reopen, old identity is refused as unseated; fresh join still refuses wrong-series, stale & wrong-seat!
+    let unseated_after = socket_call(
+        &mut sf_reopened,
+        &choice_sock_reopen,
+        json!({ "op": "observe", "player": &ny_player }),
+    );
+    assert_eq!(unseated_after["status"], "refused");
+    let ny_rejoined = socket_call(
+        &mut sf_reopened,
+        &choice_sock_reopen,
+        json!({ "op": "join", "club": "new_york" }),
+    );
+    assert_eq!(ny_rejoined["status"], "joined");
+    let ny_player_2 = ny_rejoined["player"].as_str().unwrap().to_owned();
+    let wrong_series_after = socket_call(
+        &mut sf_reopened,
+        &choice_sock_reopen,
+        json!({
+            "op": "choose",
+            "player": &ny_player_2,
+            "series": "00000000000000000000000000000000",
+            "revision": rev_0 + 2,
+            "id": "play-ST-047"
+        }),
+    );
+    assert_eq!(wrong_series_after["status"], "refused");
+    assert_eq!(
+        wrong_series_after["error"].as_str(),
+        Some(Refusal::WrongSeries.to_string().as_str())
+    );
+    let stale_after = socket_call(
+        &mut sf_reopened,
+        &choice_sock_reopen,
+        json!({ "op": "choose", "player": &ny_player_2, "series": &series_a, "revision": rev_0 + 1, "id": "play-ST-047" }),
+    );
+    assert_eq!(stale_after["status"], "refused");
+    let wrong_seat_after = socket_call(
+        &mut sf_reopened,
+        &choice_sock_reopen,
+        json!({ "op": "choose", "player": &ny_player_2, "series": &series_a, "revision": rev_0 + 2, "id": "play-ST-047" }),
+    );
+    assert_eq!(wrong_seat_after["status"], "refused");
+
+    // Reconnect public talk after reopen: interrupted wait re-wakes on persisted exchange #3,
+    // reply clears pending_exchanges, subsequent wait holds, and clean leave yields "unseated".
+    let talk_reopen_joined =
+        socket_call(&mut sf_reopened, &talk_sock_reopen, json!({ "op": "join" }));
+    assert_eq!(talk_reopen_joined["status"], "joined");
+    let talk_session_reopen = talk_reopen_joined["session"].as_str().unwrap().to_owned();
+
+    let wake_reopen_1 = socket_call(
+        &mut sf_reopened,
+        &talk_sock_reopen,
+        json!({ "op": "wait", "session": &talk_session_reopen }),
+    );
+    assert_eq!(wake_reopen_1["status"], "exchange");
+    assert_eq!(wake_reopen_1["again"], false);
+    assert_eq!(wake_reopen_1["exchange"]["exchange_id"], ex3);
+
+    // Interrupted wait (same session waits again without observe/reply) re-wakes on exchange #3!
+    let wake_reopen_again = socket_call(
+        &mut sf_reopened,
+        &talk_sock_reopen,
+        json!({ "op": "wait", "session": &talk_session_reopen }),
+    );
+    assert_eq!(wake_reopen_again["status"], "exchange");
+    assert_eq!(wake_reopen_again["again"], true);
+    assert_eq!(wake_reopen_again["exchange"]["exchange_id"], ex3);
+
+    let reply_reopen_3 = socket_call(
+        &mut sf_reopened,
+        &talk_sock_reopen,
+        json!({
+            "op": "reply",
+            "session": &talk_session_reopen,
+            "exchange_id": ex3,
+            "text": "Back in the booth and ready for Turn 2."
+        }),
+    );
+    assert_eq!(reply_reopen_3["status"], "replied");
+    assert_eq!(reply_reopen_3["exchange_id"], ex3);
+    assert_eq!(sf_reopened.manager_runtime().record().transcript.len(), 6);
+    assert!(
+        sf_reopened
+            .manager_runtime()
+            .record()
+            .pending_exchanges
+            .is_empty()
+    );
+
+    let wait_after_reply = PendingSocketCall::start(
+        &talk_sock_reopen,
+        json!({ "op": "wait", "session": &talk_session_reopen }),
+    );
+    wait_after_reply.pump_while_held(&mut sf_reopened, Duration::from_millis(60));
+    let reopen_talk_left = socket_call(
+        &mut sf_reopened,
+        &talk_sock_reopen,
+        json!({ "op": "leave", "session": &talk_session_reopen }),
+    );
+    assert_eq!(reopen_talk_left["status"], "left");
+    let ended_wait = wait_after_reply.finish(&mut sf_reopened);
+    assert_eq!(ended_wait["status"], "ended");
+
+    // Commit the resumed Turn 2 baseball choices after reopen (SF ST-003 -> NY ST-047) and
+    // verify the reopened position advances cleanly with exact series.json byte parity!
+    let ny_turn2_wait = PendingSocketCall::start(
+        &choice_sock_reopen,
+        json!({ "op": "wait", "player": &ny_player_2 }),
+    );
+    ny_turn2_wait.pump_while_held(&mut sf_reopened, Duration::from_millis(60));
+
+    play_regulation_card(&mut sf_reopened, "ST-003");
+    let sf_after_t2 = sf_reopened.observe_settled();
+    assert_eq!(sf_after_t2["revision"].as_u64(), Some(rev_0 + 3));
+    assert_eq!(sf_after_t2["observation"]["acting_manager"], "new_york");
+
+    let ny_woken_t2 = ny_turn2_wait.finish(&mut sf_reopened);
+    assert_eq!(ny_woken_t2["status"], "decision");
+    assert_eq!(ny_woken_t2["revision"].as_u64(), Some(rev_0 + 3));
+
+    let ny_chosen_t2 = socket_call(
+        &mut sf_reopened,
+        &choice_sock_reopen,
+        json!({
+            "op": "choose",
+            "player": &ny_player_2,
+            "series": &series_a,
+            "revision": rev_0 + 3,
+            "id": "play-ST-047"
+        }),
+    );
+    assert_eq!(
+        ny_chosen_t2["status"], "chosen",
+        "NY Turn 2 play after reopen failed: {ny_chosen_t2}"
+    );
+    assert_eq!(ny_chosen_t2["revision"].as_u64(), Some(rev_0 + 4));
+    assert_eq!(ny_chosen_t2["view"]["acting_manager"], "san_francisco");
+
+    play_regulation_card(&mut control_sf, "ST-003");
+    play_regulation_card(&mut control_ny, "ST-047");
+    assert_eq!(
+        fs::read(&with_chat).unwrap(),
+        fs::read(&without_chat).unwrap(),
+        "series.json must remain byte-for-byte identical after reopen, talk reply, and resumed choices"
+    );
+    drop(sf_reopened);
+
+    // =========================================================================
+    // Assignment B: Human = NY, Opposing Manager = SF (Seed 61 Game 1 regulation)
+    // =========================================================================
+    let ny_human_with_chat = dir.path().join("ny-human-with-chat.json");
+    let ny_human_without_chat = dir.path().join("ny-human-without-chat.json");
+    setup_seed_61_regulation(&ny_human_with_chat);
+    fs::copy(&ny_human_with_chat, &ny_human_without_chat).unwrap();
+
+    let choice_sock_b = dir.path().join("choice-b.sock");
+    let talk_sock_b = dir.path().join("talk-b.sock");
+    let human_sock_b = dir.path().join("human-b.sock");
+    let comp_b = companion_path(&ny_human_with_chat);
+    let binding_sf = ManagerBinding {
+        club: Seat::SanFrancisco,
+        name: "Bruce Bochy".into(),
+        provider: "deterministic-probe".into(),
+    };
+
+    let mut ny_table = HeadlessSeat::open_with_manager(
+        &ny_human_with_chat,
+        Seat::NewYork,
+        manager::ManagerConfig {
+            choice_socket: choice_sock_b.clone(),
+            talk_socket: talk_sock_b.clone(),
+            human_talk_socket: human_sock_b.clone(),
+            companion_path: comp_b,
+            binding: binding_sf,
+        },
+    );
+
+    let sf_joined = socket_call(
+        &mut ny_table,
+        &choice_sock_b,
+        json!({ "op": "join", "club": "san_francisco" }),
+    );
+    assert_eq!(sf_joined["status"], "joined");
+    let sf_player = sf_joined["player"].as_str().unwrap().to_owned();
+    let series_b = sf_joined["series"].as_str().unwrap().to_owned();
+    let rev_b0 = sf_joined["revision"].as_u64().unwrap();
+    // SF choice view sees SF's private On Deck ST-011 and hand, NEVER NY's private hand.
+    assert_eq!(
+        sf_joined["view"]["rosters"][0]["on_deck"]["card"]["identity"],
+        "ST-011"
+    );
+    assert!(sf_joined["view"]["rosters"][1].get("hand").is_none());
+
+    // Public talk view for Assignment B hides BOTH SF's On Deck ST-011 AND both clubs' hands!
+    let talk_b = socket_call(&mut ny_table, &talk_sock_b, json!({ "op": "join" }));
+    assert_eq!(talk_b["status"], "joined");
+    let talk_b_session = talk_b["session"].as_str().unwrap().to_owned();
+    assert!(!talk_b.to_string().contains("ST-011"));
+    assert!(talk_b["view"]["game"]["rosters"][0].get("hand").is_none());
+    assert!(talk_b["view"]["game"]["rosters"][1].get("hand").is_none());
+
+    // SF commits play-ST-005 over choice.sock -> human NY sees Turn 1 NY pending choice!
+    let sf_chosen = socket_call(
+        &mut ny_table,
+        &choice_sock_b,
+        json!({
+            "op": "choose",
+            "player": &sf_player,
+            "series": &series_b,
+            "revision": rev_b0,
+            "id": "play-ST-005"
+        }),
+    );
+    assert_eq!(sf_chosen["status"], "chosen");
+    assert_eq!(sf_chosen["view"]["acting_manager"], "new_york");
+
+    // Human NY sends move-like chat, commits play-ST-052 before reply, then receives reply once.
+    let ex_b1 = ny_table.human_say("Play ST-011 right now!");
+    play_regulation_card(&mut ny_table, "ST-052");
+    let ny_after = ny_table.observe_settled();
+    assert_eq!(ny_after["revision"].as_u64(), Some(rev_b0 + 2));
+    let reply_b1 = socket_call(
+        &mut ny_table,
+        &talk_sock_b,
+        json!({
+            "op": "reply",
+            "session": &talk_b_session,
+            "exchange_id": ex_b1,
+            "text": "We keep our dugout plans to ourselves."
+        }),
+    );
+    assert_eq!(reply_b1["status"], "replied");
+
+    // Mirror identical plays on without-chat control -> exact byte-for-byte series.json parity!
+    let mut ctrl_sf_b = HeadlessSeat::open(&ny_human_without_chat, Seat::SanFrancisco);
+    let mut ctrl_ny_b = HeadlessSeat::open(&ny_human_without_chat, Seat::NewYork);
+    play_regulation_card(&mut ctrl_sf_b, "ST-005");
+    play_regulation_card(&mut ctrl_ny_b, "ST-052");
+    assert_eq!(
+        fs::read(&ny_human_with_chat).unwrap(),
+        fs::read(&ny_human_without_chat).unwrap(),
+        "Assignment B series.json bytes must be byte-for-byte identical with vs without chat"
+    );
+}
+
+#[test]
+fn manager_runtime_three_sockets_choose_wait_reply_wait_and_human_talk_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let save_path = dir.path().join("three-sockets.json");
+    setup_seed_61_regulation(&save_path);
+
+    let choice_sock = dir.path().join("choice.sock");
+    let talk_sock = dir.path().join("talk.sock");
+    let human_sock = dir.path().join("human-talk.sock");
+    let comp = companion_path(&save_path);
+    let binding = ManagerBinding {
+        club: Seat::NewYork,
+        name: "Casey Stengel".into(),
+        provider: "codex".into(),
+    };
+
+    let mut sf_table = HeadlessSeat::open_with_manager(
+        &save_path,
+        Seat::SanFrancisco,
+        manager::ManagerConfig {
+            choice_socket: choice_sock.clone(),
+            talk_socket: talk_sock.clone(),
+            human_talk_socket: human_sock.clone(),
+            companion_path: comp,
+            binding,
+        },
+    );
+
+    // 1. talk.sock refuses human-only ops; human-talk.sock serves status & say.
+    let refused_on_talk = socket_call(
+        &mut sf_table,
+        &talk_sock,
+        json!({ "op": "say", "text": "Sneaky injection" }),
+    );
+    assert_eq!(refused_on_talk["status"], "refused");
+    assert_eq!(refused_on_talk["reason"], "unsupported_operation");
+
+    let st0 = socket_call(&mut sf_table, &human_sock, json!({ "op": "status" }));
+    assert_eq!(st0["status"], "ok");
+    assert_eq!(st0["talk_connected"], false);
+
+    // 2. Join choice & talk sockets; human plays SF Turn 1 card -> NY uses choose with wait:true!
+    let ny_joined = socket_call(
+        &mut sf_table,
+        &choice_sock,
+        json!({ "op": "join", "club": "new_york", "session": "codex:t-choice" }),
+    );
+    assert_eq!(ny_joined["status"], "joined");
+    let ny_player = ny_joined["player"].as_str().unwrap().to_owned();
+    let series = ny_joined["series"].as_str().unwrap().to_owned();
+
+    play_regulation_card(&mut sf_table, "ST-005");
+    let rev1 = sf_table.observe_settled()["revision"].as_u64().unwrap();
+
+    let ny_choose_wait = PendingSocketCall::start(
+        &choice_sock,
+        json!({
+            "op": "choose",
+            "player": &ny_player,
+            "series": &series,
+            "revision": rev1,
+            "id": "play-ST-052",
+            "wait": true,
+            "timeout_seconds": 10
+        }),
+    );
+    ny_choose_wait.pump_while_held(&mut sf_table, Duration::from_millis(80));
+
+    // Human plays Turn 2 SF card -> wakes NY's held choose--wait with decision + standing: applied!
+    play_regulation_card(&mut sf_table, "ST-003");
+    let woke_ny = ny_choose_wait.finish(&mut sf_table);
+    assert_eq!(woke_ny["status"], "decision");
+    assert_eq!(woke_ny["choice"]["id"], "play-ST-052");
+    assert_eq!(woke_ny["choice"]["standing"], "applied");
+
+    // 3. Human terminal talk: say -> agent talk join + wait -> reply with wait:true -> human wait_reply!
+    let talk_joined = socket_call(
+        &mut sf_table,
+        &talk_sock,
+        json!({ "op": "join", "session_id": "codex:t-talk" }),
+    );
+    let talk_session = talk_joined["session"].as_str().unwrap().to_owned();
+
+    let st1 = socket_call(&mut sf_table, &human_sock, json!({ "op": "status" }));
+    assert_eq!(st1["talk_connected"], true);
+
+    let sent = socket_call(
+        &mut sf_table,
+        &human_sock,
+        json!({ "op": "say", "text": "Good start to the game!" }),
+    );
+    assert_eq!(sent["status"], "sent");
+    let ex1 = sent["exchange_id"].as_u64().unwrap();
+
+    let human_wait = PendingSocketCall::start(
+        &human_sock,
+        json!({ "op": "wait_reply", "exchange_id": ex1, "timeout_seconds": 10 }),
+    );
+    let agent_reply_wait = PendingSocketCall::start(
+        &talk_sock,
+        json!({
+            "op": "reply",
+            "session": &talk_session,
+            "exchange_id": ex1,
+            "text": "Plenty of innings left, skip.",
+            "wait": true,
+            "timeout_seconds": 10
+        }),
+    );
+
+    let got_reply = human_wait.finish(&mut sf_table);
+    assert_eq!(got_reply["status"], "replied");
+    assert_eq!(got_reply["reply"]["text"], "Plenty of innings left, skip.");
+
+    // Second human say wakes agent's held reply--wait!
+    let sent2 = socket_call(
+        &mut sf_table,
+        &human_sock,
+        json!({ "op": "say", "text": "Watch the bottom of the second." }),
+    );
+    let ex2 = sent2["exchange_id"].as_u64().unwrap();
+    let agent_woke2 = agent_reply_wait.finish(&mut sf_table);
+    assert_eq!(agent_woke2["status"], "exchange");
+    assert_eq!(agent_woke2["exchange"]["exchange_id"], ex2);
+    assert_eq!(agent_woke2["replied"]["exchange_id"], ex1);
+}
+
+fn rect_from_json(value: &Value) -> Rect {
+    let arr = value.as_array().expect("rect json is [x, y, w, h]");
+    let x = arr[0].as_f64().unwrap() as f32;
+    let y = arr[1].as_f64().unwrap() as f32;
+    let w = arr[2].as_f64().unwrap() as f32;
+    let h = arr[3].as_f64().unwrap() as f32;
+    Rect::new(x, y, x + w, y + h)
+}
+
+fn assert_stage_and_dock_clear_and_choices_inside_stage(obs: &Value, context: &str) {
+    let pb = &obs["table"]["press_box"];
+    assert!(
+        pb.is_object(),
+        "expected press_box in observe payload ({context}): {obs}"
+    );
+    let stage = rect_from_json(&pb["stage_rect"]);
+    let dock = rect_from_json(&pb["dock_rect"]);
+    let overlap_x = stage.min.x.max(dock.min.x) < stage.max.x.min(dock.max.x) - 0.5;
+    let overlap_y = stage.min.y.max(dock.min.y) < stage.max.y.min(dock.max.y) - 0.5;
+    assert!(
+        !(overlap_x && overlap_y),
+        "stage_rect {stage:?} and dock_rect {dock:?} must not overlap ({context})"
+    );
+    let controls = obs["table"]["controls"].as_array().unwrap();
+    for control in controls {
+        if control["choice"].is_string() {
+            assert_eq!(
+                control["on_screen"].as_bool(),
+                Some(true),
+                "legal choice {} must be on_screen ({context}): {control}",
+                control["choice"]
+            );
+            let pos = control["position"].as_array().unwrap();
+            let x = pos[0].as_f64().unwrap() as f32;
+            let y = pos[1].as_f64().unwrap() as f32;
+            assert!(
+                x >= stage.min.x - 1.0
+                    && x <= stage.max.x + 1.0
+                    && y >= stage.min.y - 1.0
+                    && y <= stage.max.y + 1.0,
+                "legal choice {} at ({x}, {y}) must stay inside stage_rect {stage:?} ({context})",
+                control["choice"]
+            );
+        }
+    }
+}
+
+fn choice_positions(obs: &Value) -> Vec<(String, [f64; 2])> {
+    let mut out: Vec<_> = obs["table"]["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|control| {
+            let name = control["choice"].as_str()?.to_owned();
+            let pos = control["position"].as_array()?;
+            Some((name, [pos[0].as_f64().unwrap(), pos[1].as_f64().unwrap()]))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[test]
+fn press_box_ui_layout_focus_scroll_remarks_mute_and_non_shift_at_both_window_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 0. When ManagerRuntime is absent, press_box MUST be completely absent from observe!
+    let solo_path = dir.path().join("solo-no-manager.json");
+    let _ = Game::open_game_one(&solo_path, Some(53)).unwrap();
+    let mut solo = HeadlessSeat::open(&solo_path, Seat::SanFrancisco);
+    let solo_obs = solo.observe_settled();
+    assert!(
+        solo_obs["table"].get("press_box").is_none(),
+        "press_box must be absent when ManagerRuntime is not installed"
+    );
+    drop(solo);
+
+    // 1. Opening + Regulation + Visitor Save geometry, focus, composer, remarks, scroll, mute, reopen!
+    let save_path = dir.path().join("seed-53-press-box.json");
+    let _ = Game::open_game_one(&save_path, Some(53)).unwrap();
+    let choice_sock = dir.path().join("pb-choice.sock");
+    let talk_sock = dir.path().join("pb-talk.sock");
+    let human_sock = dir.path().join("pb-human.sock");
+    let comp_path = companion_path(&save_path);
+    let binding = ManagerBinding {
+        club: Seat::NewYork,
+        name: "Casey Stengel".into(),
+        provider: "codex".into(),
+    };
+
+    let mut table = HeadlessSeat::open_with_manager_sized(
+        &save_path,
+        Seat::SanFrancisco,
+        manager::ManagerConfig {
+            choice_socket: choice_sock.clone(),
+            talk_socket: talk_sock.clone(),
+            human_talk_socket: human_sock.clone(),
+            companion_path: comp_path.clone(),
+            binding: binding.clone(),
+        },
+        UVec2::new(1080, 720),
+    );
+
+    // Check Opening at 1080x720 (closed strip -> open dock) and 3756x2074 (closed -> open),
+    // including card help and Buy Row inspection with dock open!
+    for &(w, h) in &[(1080u32, 720u32), (3756u32, 2074u32)] {
+        table.resize(UVec2::new(w, h));
+        let closed = table.observe_settled();
+        assert_eq!(closed["table"]["press_box"]["open"], false);
+        assert_eq!(closed["table"]["press_box"]["compact_only"], false);
+        assert_eq!(closed["table"]["press_box"]["choice_connected"], false);
+        assert_eq!(closed["table"]["press_box"]["talk_connected"], false);
+        assert_stage_and_dock_clear_and_choices_inside_stage(
+            &closed,
+            &format!("opening closed {w}x{h}"),
+        );
+
+        let opened = table.activate_component("press-box-toggle");
+        assert_eq!(opened["table"]["press_box"]["open"], true);
+        assert_eq!(opened["table"]["press_box"]["compact_only"], false);
+        assert_stage_and_dock_clear_and_choices_inside_stage(
+            &opened,
+            &format!("opening open {w}x{h}"),
+        );
+
+        // With dock open and composer_focused == false, Tab card focus + help + Buy Row inspection work!
+        let tabbed = table.press_key("Tab");
+        assert!(
+            tabbed["table"]["focus"].is_object(),
+            "Tab must focus a card while dock is open and composer is unfocused ({w}x{h})"
+        );
+        assert!(
+            tabbed["table"]["hand_inspection"].is_object(),
+            "card help must open via keyboard while dock is open ({w}x{h}), focus={}",
+            tabbed["table"]["focus"]
+        );
+        let buy_row = table.activate_component("inspect-buy-row");
+        assert!(
+            buy_row["table"]["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["component"].as_str() == Some("close-inspection")),
+            "Buy Row inspection must open with dock open ({w}x{h})"
+        );
+        // Pressing Escape with dock open and composer unfocused closes Buy Row inspection cleanly!
+        let back = table.press_key("Escape");
+        assert!(
+            back["table"]["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["component"].as_str() == Some("inspect-buy-row")),
+            "Escape must close Buy Row inspection when dock is open and composer is unfocused ({w}x{h})"
+        );
+        assert_stage_and_dock_clear_and_choices_inside_stage(
+            &back,
+            &format!("opening back {w}x{h}"),
+        );
+
+        // Close dock back for next size iteration.
+        let closed_again = table.activate_component("press-box-toggle");
+        assert_eq!(closed_again["table"]["press_box"]["open"], false);
+    }
+
+    // Back to 1080x720: test opening card selection + composer draft + keyboard isolation + toggle survival!
+    table.resize(UVec2::new(1080, 720));
+    let opened = table.activate_component("press-box-toggle");
+    assert_eq!(opened["table"]["press_box"]["open"], true);
+
+    // Select an opening hand card (opening_card) before focusing composer.
+    let first_hand_component = opened["table"]["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|c| {
+            let name = c["component"].as_str()?;
+            name.starts_with("inspect-ST-").then(|| name.to_owned())
+        })
+        .expect("opening hand card selection component exists");
+    let selected_obs = table.activate_component(&first_hand_component);
+    let selected_before = table.app.world().resource::<Interface>().opening_card;
+    assert!(selected_before.is_some(), "opening card must be selected");
+    let focus_before_typing = selected_obs["table"]["focus"].clone();
+
+    // Focus composer, type draft + Backspace + Tab + Space (proving gameplay hotkeys & Tab do NOT fire!).
+    let focused_comp = table.activate_component("press-box-composer");
+    assert_eq!(focused_comp["table"]["press_box"]["composer_focused"], true);
+    table.type_text("Good luck!");
+    // Backspace pops the trailing '!'
+    {
+        let window = table.window;
+        table
+            .app
+            .world_mut()
+            .write_message(KeyboardInput {
+                key_code: KeyCode::Backspace,
+                logical_key: Key::Backspace,
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window,
+            })
+            .unwrap();
+        table.app.update();
+    }
+    let after_tab_while_typing = table.press_key("Tab");
+    assert_eq!(
+        after_tab_while_typing["table"]["press_box"]["composer_focused"], true,
+        "Tab must not blur composer"
+    );
+    assert_eq!(
+        after_tab_while_typing["table"]["focus"], focus_before_typing,
+        "Tab while composer_focused must not move card_focus"
+    );
+    table.type_text(" tonight");
+    let typed = table.observe_settled();
+    assert_eq!(typed["table"]["press_box"]["draft"], "Good luck tonight");
+    assert_eq!(
+        table.app.world().resource::<Interface>().opening_card,
+        selected_before,
+        "typing in composer must preserve selected opening card"
+    );
+
+    // Escape blurs composer (preserving draft and keeping dock open).
+    let blurred = table.press_key("Escape");
+    assert_eq!(blurred["table"]["press_box"]["composer_focused"], false);
+    assert_eq!(blurred["table"]["press_box"]["open"], true);
+    assert_eq!(blurred["table"]["press_box"]["draft"], "Good luck tonight");
+
+    // Closing dock preserves BOTH draft AND selected opening_card!
+    let closed_with_draft = table.activate_component("press-box-toggle");
+    assert_eq!(closed_with_draft["table"]["press_box"]["open"], false);
+    assert_eq!(
+        closed_with_draft["table"]["press_box"]["draft"],
+        "Good luck tonight"
+    );
+    assert_eq!(
+        table.app.world().resource::<Interface>().opening_card,
+        selected_before,
+        "closing dock must preserve selected opening card"
+    );
+
+    // Reopen dock -> draft and selected opening_card still intact!
+    let reopened = table.activate_component("press-box-toggle");
+    assert_eq!(reopened["table"]["press_box"]["open"], true);
+    assert_eq!(reopened["table"]["press_box"]["draft"], "Good luck tonight");
+    assert_eq!(
+        table.app.world().resource::<Interface>().opening_card,
+        selected_before
+    );
+
+    // Join choice.sock and talk.sock -> opponent delivers an opening remark via op: "remark"!
+    let ny_choice = socket_call(
+        &mut table,
+        &choice_sock,
+        json!({ "op": "join", "club": "new_york" }),
+    );
+    let ny_player = ny_choice["player"].as_str().unwrap().to_owned();
+    let series = ny_choice["series"].as_str().unwrap().to_owned();
+    let talk_joined = socket_call(&mut table, &talk_sock, json!({ "op": "join" }));
+    let talk_session = talk_joined["session"].as_str().unwrap().to_owned();
+
+    let opening_remark = socket_call(
+        &mut table,
+        &talk_sock,
+        json!({
+            "op": "remark",
+            "session": &talk_session,
+            "remark_id": "g1-opening",
+            "text": "Casey here from the New York dugout. Ready for first pitch?"
+        }),
+    );
+    assert_eq!(opening_remark["status"], "remarked");
+
+    // Observe: connected flags true, remark rendered in visible_transcript!
+    let with_remark = table.observe_settled();
+    assert_eq!(with_remark["table"]["press_box"]["choice_connected"], true);
+    assert_eq!(with_remark["table"]["press_box"]["talk_connected"], true);
+    assert_eq!(
+        with_remark["table"]["press_box"]["visible_transcript"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        with_remark["table"]["press_box"]["visible_transcript"][0]["text"],
+        "Casey here from the New York dugout. Ready for first pitch?"
+    );
+
+    // Send human draft via press-box-send -> waiting_on_talk == true while waiting_on_play == false (human turn)!
+    let after_send = table.activate_component("press-box-send");
+    assert_eq!(after_send["table"]["press_box"]["draft"], "");
+    assert_eq!(after_send["table"]["press_box"]["waiting_on_talk"], true);
+    assert_eq!(after_send["table"]["press_box"]["waiting_on_play"], false);
+    assert_eq!(
+        after_send["table"]["press_box"]["play_status"],
+        "Play: Your turn"
+    );
+    assert_eq!(
+        after_send["table"]["press_box"]["talk_status"],
+        "Talk: Waiting on reply"
+    );
+
+    // Commit human opening choice (KeepSix) WHILE reply is outstanding!
+    // Then waiting_on_play == true AND waiting_on_talk == true simultaneously (distinct indicators!).
+    let after_keep = table.activate_choice("keep-six");
+    assert_eq!(after_keep["table"]["press_box"]["waiting_on_play"], true);
+    assert_eq!(after_keep["table"]["press_box"]["waiting_on_talk"], true);
+    assert_eq!(
+        after_keep["table"]["press_box"]["play_status"],
+        "Play: Waiting on NY (joined)"
+    );
+    assert_eq!(
+        after_keep["table"]["press_box"]["talk_status"],
+        "Talk: Waiting on reply"
+    );
+
+    // NY commits KeepSix + Turn 1 play-ST-059 -> now human SF has a regulation decision!
+    let ny_rev = after_keep["revision"].as_u64().unwrap();
+    let ny_keep = socket_call(
+        &mut table,
+        &choice_sock,
+        json!({
+            "op": "choose",
+            "player": &ny_player,
+            "series": &series,
+            "revision": ny_rev,
+            "id": "keep-six"
+        }),
+    );
+    assert_eq!(ny_keep["status"], "chosen");
+    let rev_t1 = ny_keep["revision"].as_u64().unwrap();
+    let ny_t1 = socket_call(
+        &mut table,
+        &choice_sock,
+        json!({
+            "op": "choose",
+            "player": &ny_player,
+            "series": &series,
+            "revision": rev_t1,
+            "id": "play-ST-059"
+        }),
+    );
+    assert_eq!(ny_t1["status"], "chosen");
+
+    // Regulation screen at 1080x720 and 3756x2074: verify zero overlap and legal controls inside stage_rect.
+    for &(w, h) in &[(3756u32, 2074u32), (1080u32, 720u32)] {
+        table.resize(UVec2::new(w, h));
+        let reg = table.observe_settled();
+        assert_stage_and_dock_clear_and_choices_inside_stage(
+            &reg,
+            &format!("regulation open {w}x{h}"),
+        );
+    }
+
+    // Record exact legal baseball control [x, y] positions AND active card_focus BEFORE incoming reply!
+    let before_reply = table.press_key("Tab");
+    let positions_before = choice_positions(&before_reply);
+    let focus_before_reply = before_reply["table"]["focus"].clone();
+    assert!(!positions_before.is_empty());
+    assert!(focus_before_reply.is_object());
+
+    // Deliver manager reply while SF's regulation choice and card_focus are active!
+    let ex1 = before_reply["table"]["press_box"]["pending_exchanges"][0]["exchange_id"]
+        .as_u64()
+        .unwrap();
+    let rep1 = socket_call(
+        &mut table,
+        &talk_sock,
+        json!({
+            "op": "reply",
+            "session": &talk_session,
+            "exchange_id": ex1,
+            "text": "Good luck to you too, skip. Watch the fastball."
+        }),
+    );
+    assert_eq!(rep1["status"], "replied");
+
+    let after_reply = table.observe_settled();
+    assert_eq!(
+        choice_positions(&after_reply),
+        positions_before,
+        "incoming manager reply MUST NOT shift any legal baseball control position!"
+    );
+    assert_eq!(
+        after_reply["table"]["focus"], focus_before_reply,
+        "incoming manager reply MUST NOT steal or disturb card_focus!"
+    );
+    assert_eq!(after_reply["table"]["press_box"]["waiting_on_talk"], false);
+
+    // Populate enough messages to overflow transcript viewport, scroll up (pinned_to_bottom == false),
+    // deliver a new incoming reply -> verify scroll_offset stays preserved and unread_replies increments!
+    for i in 1..=14 {
+        let ex = table.human_say(&format!(
+            "Inning chatter line #{i} from San Francisco dugout."
+        ));
+        let rep = socket_call(
+            &mut table,
+            &talk_sock,
+            json!({
+                "op": "reply",
+                "session": &talk_session,
+                "exchange_id": ex,
+                "text": format!("Reply #{i}: Casey Stengel keeping an eye on the corners and bullpen.")
+            }),
+        );
+        assert_eq!(rep["status"], "replied");
+    }
+    let full = table.observe_settled();
+    let max_scroll = full["table"]["press_box"]["max_scroll"].as_f64().unwrap();
+    assert!(
+        max_scroll > 50.0,
+        "overflowing transcript must have positive max_scroll, got {max_scroll}"
+    );
+    assert_eq!(full["table"]["press_box"]["pinned_to_bottom"], true);
+
+    // Scroll up twice so we are clearly reading earlier messages (pinned_to_bottom == false).
+    let _ = table.activate_component("press-box-scroll-up");
+    let scrolled_up = table.activate_component("press-box-scroll-up");
+    assert_eq!(scrolled_up["table"]["press_box"]["pinned_to_bottom"], false);
+    let saved_scroll = scrolled_up["table"]["press_box"]["scroll_offset"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        saved_scroll < max_scroll - 10.0,
+        "scroll_offset {saved_scroll} should move up from {max_scroll}"
+    );
+
+    // Deliver a new opponent remark while user is scrolled up -> scroll_offset preserved, unread_replies == 1!
+    let unread_remark = socket_call(
+        &mut table,
+        &talk_sock,
+        json!({
+            "op": "remark",
+            "session": &talk_session,
+            "remark_id": "mid-t1-note",
+            "text": "Still reading the old notes, skip? We are ready when you are."
+        }),
+    );
+    assert_eq!(unread_remark["status"], "remarked");
+    let after_scroll_arrival = table.observe_settled();
+    assert_eq!(
+        after_scroll_arrival["table"]["press_box"]["pinned_to_bottom"],
+        false
+    );
+    assert!(
+        (after_scroll_arrival["table"]["press_box"]["scroll_offset"]
+            .as_f64()
+            .unwrap()
+            - saved_scroll)
+            .abs()
+            < 0.5,
+        "incoming message must preserve scroll_offset when scrolled up"
+    );
+    assert_eq!(
+        after_scroll_arrival["table"]["press_box"]["unread_replies"],
+        1
+    );
+
+    // Scrolling back to the bottom restores pinned_to_bottom == true and clears unread_replies!
+    let mut back_to_bottom = after_scroll_arrival;
+    for _ in 0..8 {
+        if back_to_bottom["table"]["press_box"]["pinned_to_bottom"] == true {
+            break;
+        }
+        back_to_bottom = table.activate_component("press-box-scroll-down");
+    }
+    assert_eq!(
+        back_to_bottom["table"]["press_box"]["pinned_to_bottom"],
+        true
+    );
+    assert_eq!(back_to_bottom["table"]["press_box"]["unread_replies"], 0);
+
+    // Toggle mute ON via press-box-mute while a reply is outstanding -> reply arrives muted -> reopen preserves mute!
+    let muted_ex = table.human_say("Can you hear me if I mute the booth?");
+    let muted_obs = table.activate_component("press-box-mute");
+    assert_eq!(muted_obs["table"]["press_box"]["muted"], true);
+    assert_eq!(
+        muted_obs["table"]["press_box"]["talk_status"],
+        "Talk: Muted"
+    );
+    let muted_rep = socket_call(
+        &mut table,
+        &talk_sock,
+        json!({
+            "op": "reply",
+            "session": &talk_session,
+            "exchange_id": muted_ex,
+            "text": "Whispered while muted — hidden until unmuted."
+        }),
+    );
+    assert_eq!(muted_rep["status"], "replied");
+    assert_eq!(muted_rep["delivered_while_muted"], true);
+    let hidden_obs = table.observe_settled();
+    let hidden_count = hidden_obs["table"]["press_box"]["visible_transcript"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(
+        !hidden_obs["table"]["press_box"]["visible_transcript"]
+            .to_string()
+            .contains("Whispered while muted"),
+        "muted reply must stay hidden while muted"
+    );
+    let rev_before_reopen = hidden_obs["revision"].as_u64().unwrap();
+    drop(table);
+
+    // Reopen save -> muted == true, transcript, manager binding, and pending SF decision all persist!
+    let choice_sock_2 = dir.path().join("pb-choice-2.sock");
+    let talk_sock_2 = dir.path().join("pb-talk-2.sock");
+    let human_sock_2 = dir.path().join("pb-human-2.sock");
+    let mut reopened_table = HeadlessSeat::open_with_manager_sized(
+        &save_path,
+        Seat::SanFrancisco,
+        manager::ManagerConfig {
+            choice_socket: choice_sock_2,
+            talk_socket: talk_sock_2,
+            human_talk_socket: human_sock_2,
+            companion_path: comp_path,
+            binding: binding.clone(),
+        },
+        UVec2::new(1080, 720),
+    );
+    let reopened_obs = reopened_table.observe_settled();
+    assert_eq!(reopened_obs["revision"].as_u64(), Some(rev_before_reopen));
+    assert_eq!(reopened_obs["table"]["press_box"]["muted"], true);
+    assert_eq!(
+        reopened_obs["table"]["press_box"]["manager"]["name"],
+        binding.name
+    );
+    assert_eq!(
+        reopened_obs["table"]["press_box"]["visible_transcript"]
+            .as_array()
+            .unwrap()
+            .len(),
+        hidden_count
+    );
+
+    // Unmute via press-box-mute -> reveals the muted reply!
+    let unmuted_obs = reopened_table.activate_component("press-box-mute");
+    assert_eq!(unmuted_obs["table"]["press_box"]["muted"], false);
+    assert_eq!(
+        unmuted_obs["table"]["press_box"]["visible_transcript"]
+            .as_array()
+            .unwrap()
+            .len(),
+        hidden_count + 1
+    );
+    assert!(
+        unmuted_obs["table"]["press_box"]["visible_transcript"]
+            .to_string()
+            .contains("Whispered while muted"),
+        "unmuting must reveal reply delivered while muted"
+    );
+}
+
+#[test]
+fn regulation_and_visitor_save_with_press_box_both_human_seats_to_sf_4_3_ny() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Helper for the opposing manager playing one regulation turn (+ Glove if prompted) over choice.sock.
+    let agent_play =
+        |table: &mut HeadlessSeat, sock: &Path, player: &str, series: &str, serial: u8| {
+            let obs = socket_call(table, sock, json!({ "op": "observe", "player": player }));
+            let rev = obs["revision"].as_u64().unwrap();
+            let chosen = socket_call(
+                table,
+                sock,
+                json!({
+                    "op": "choose",
+                    "player": player,
+                    "series": series,
+                    "revision": rev,
+                    "id": format!("play-ST-{serial:03}")
+                }),
+            );
+            assert_eq!(
+                chosen["status"], "chosen",
+                "opponent play ST-{serial:03} failed: {chosen}"
+            );
+            if let Some(options) = chosen["view"]["options"].as_array()
+                && let Some(cancel) = options.iter().find_map(|opt| {
+                    let id = opt["id"].as_str()?;
+                    id.starts_with("cancel-hit-").then(|| id.to_owned())
+                })
+            {
+                let glove_rev = chosen["revision"].as_u64().unwrap();
+                let gloved = socket_call(
+                    table,
+                    sock,
+                    json!({
+                        "op": "choose",
+                        "player": player,
+                        "series": series,
+                        "revision": glove_rev,
+                        "id": cancel
+                    }),
+                );
+                assert_eq!(
+                    gloved["status"], "chosen",
+                    "opponent glove failed: {gloved}"
+                );
+            }
+        };
+
+    let turns: [(u8, u8); 6] = [(59, 1), (53, 4), (49, 3), (52, 12), (58, 5), (55, 14)];
+
+    // =========================================================================
+    // Assignment A: Human = SF, Opposing Manager = NY (full Seed 53 Game 1 -> SF 4-3 NY)
+    // =========================================================================
+    {
+        let save = dir.path().join("seed-53-human-sf.json");
+        let _ = Game::open_game_one(&save, Some(53)).unwrap();
+        let choice_sock = dir.path().join("sf-choice.sock");
+        let talk_sock = dir.path().join("sf-talk.sock");
+        let human_sock = dir.path().join("sf-human.sock");
+        let comp = companion_path(&save);
+        let mut table = HeadlessSeat::open_with_manager_sized(
+            &save,
+            Seat::SanFrancisco,
+            manager::ManagerConfig {
+                choice_socket: choice_sock.clone(),
+                talk_socket: talk_sock.clone(),
+                human_talk_socket: human_sock,
+                companion_path: comp,
+                binding: ManagerBinding {
+                    club: Seat::NewYork,
+                    name: "Casey Stengel".into(),
+                    provider: "codex".into(),
+                },
+            },
+            UVec2::new(1080, 720),
+        );
+
+        // Before NY joins: human commits KeepSix -> Press Box shows Waiting on NY (not joined).
+        let after_sf_open = table.activate_choice("keep-six");
+        assert_eq!(
+            after_sf_open["table"]["press_box"]["play_status"],
+            "Play: Waiting on NY (not joined)"
+        );
+
+        // NY joins choice.sock (cannot claim human SF!).
+        let wrong_claim = socket_call(
+            &mut table,
+            &choice_sock,
+            json!({ "op": "join", "club": "san_francisco" }),
+        );
+        assert_eq!(wrong_claim["status"], "refused");
+        let ny_join = socket_call(
+            &mut table,
+            &choice_sock,
+            json!({ "op": "join", "club": "new_york" }),
+        );
+        let ny_player = ny_join["player"].as_str().unwrap().to_owned();
+        let series = ny_join["series"].as_str().unwrap().to_owned();
+        assert_eq!(
+            table.observe_settled()["table"]["press_box"]["play_status"],
+            "Play: Waiting on NY (joined)"
+        );
+
+        // NY commits KeepSix.
+        let rev = table.observe_settled()["revision"].as_u64().unwrap();
+        assert_eq!(
+            socket_call(
+                &mut table,
+                &choice_sock,
+                json!({ "op": "choose", "player": &ny_player, "series": &series, "revision": rev, "id": "keep-six" })
+            )["status"],
+            "chosen"
+        );
+
+        // All 6 regulation turns (+ Glove): NY acts first, then SF acts.
+        for (ny_card, sf_card) in turns {
+            // While NY acts, human SF cannot play out of turn.
+            let waiting_obs = table.observe_settled();
+            assert_eq!(waiting_obs["table"]["press_box"]["waiting_on_play"], true);
+            agent_play(&mut table, &choice_sock, &ny_player, &series, ny_card);
+
+            // While SF acts, NY choice.sock is refused for wrong seat!
+            let sf_turn = table.observe_settled();
+            assert_eq!(sf_turn["table"]["press_box"]["waiting_on_play"], false);
+            assert_eq!(
+                sf_turn["table"]["press_box"]["play_status"],
+                "Play: Your turn"
+            );
+            let wrong_seat = socket_call(
+                &mut table,
+                &choice_sock,
+                json!({
+                    "op": "choose",
+                    "player": &ny_player,
+                    "series": &series,
+                    "revision": sf_turn["revision"].as_u64().unwrap(),
+                    "id": "decline-visitor-save"
+                }),
+            );
+            assert_eq!(wrong_seat["status"], "refused");
+            play_regulation_card(&mut table, &format!("ST-{sf_card:03}"));
+        }
+
+        // Visitor Save belongs to NY!
+        let vs_obs = table.observe_settled();
+        assert_eq!(vs_obs["table"]["press_box"]["waiting_on_play"], true);
+        let vs_rev = vs_obs["revision"].as_u64().unwrap();
+        let declined = socket_call(
+            &mut table,
+            &choice_sock,
+            json!({
+                "op": "choose",
+                "player": &ny_player,
+                "series": &series,
+                "revision": vs_rev,
+                "id": "decline-visitor-save"
+            }),
+        );
+        assert_eq!(declined["status"], "chosen");
+
+        let final_obs = table.observe_settled();
+        assert_eq!(final_obs["observation"]["field"]["diamonds"][0]["score"], 4);
+        assert_eq!(final_obs["observation"]["field"]["diamonds"][1]["score"], 3);
+        assert!(has_choice(&final_obs, "open-buy-round"));
+        assert_eq!(
+            final_obs["table"]["press_box"]["play_status"],
+            "Play: Your turn"
+        );
+    }
+
+    // =========================================================================
+    // Assignment B: Human = NY, Opposing Manager = SF (full Seed 53 Game 1 -> SF 4-3 NY,
+    // including Human Visitor Save with Press Box open at 1080x720 and 3756x2074!)
+    // =========================================================================
+    {
+        let save = dir.path().join("seed-53-human-ny.json");
+        let _ = Game::open_game_one(&save, Some(53)).unwrap();
+        let choice_sock = dir.path().join("ny-choice.sock");
+        let talk_sock = dir.path().join("ny-talk.sock");
+        let human_sock = dir.path().join("ny-human.sock");
+        let comp = companion_path(&save);
+        let mut table = HeadlessSeat::open_with_manager_sized(
+            &save,
+            Seat::NewYork,
+            manager::ManagerConfig {
+                choice_socket: choice_sock.clone(),
+                talk_socket: talk_sock,
+                human_talk_socket: human_sock,
+                companion_path: comp,
+                binding: ManagerBinding {
+                    club: Seat::SanFrancisco,
+                    name: "Bruce Bochy".into(),
+                    provider: "codex".into(),
+                },
+            },
+            UVec2::new(1080, 720),
+        );
+
+        let wrong_claim = socket_call(
+            &mut table,
+            &choice_sock,
+            json!({ "op": "join", "club": "new_york" }),
+        );
+        assert_eq!(wrong_claim["status"], "refused");
+        let sf_join = socket_call(
+            &mut table,
+            &choice_sock,
+            json!({ "op": "join", "club": "san_francisco" }),
+        );
+        let sf_player = sf_join["player"].as_str().unwrap().to_owned();
+        let series = sf_join["series"].as_str().unwrap().to_owned();
+
+        // Both commit KeepSix.
+        let _ = table.activate_choice("keep-six");
+        let rev = table.observe_settled()["revision"].as_u64().unwrap();
+        assert_eq!(
+            socket_call(
+                &mut table,
+                &choice_sock,
+                json!({ "op": "choose", "player": &sf_player, "series": &series, "revision": rev, "id": "keep-six" })
+            )["status"],
+            "chosen"
+        );
+
+        // Open Press Box for regulation & Visitor Save!
+        let _ = table.activate_component("press-box-toggle");
+
+        for (ny_card, sf_card) in turns {
+            let ny_turn = table.observe_settled();
+            assert_eq!(ny_turn["table"]["press_box"]["waiting_on_play"], false);
+            let wrong_seat = socket_call(
+                &mut table,
+                &choice_sock,
+                json!({
+                    "op": "choose",
+                    "player": &sf_player,
+                    "series": &series,
+                    "revision": ny_turn["revision"].as_u64().unwrap(),
+                    "id": format!("play-ST-{sf_card:03}")
+                }),
+            );
+            assert_eq!(wrong_seat["status"], "refused");
+            play_regulation_card(&mut table, &format!("ST-{ny_card:03}"));
+
+            let wait_sf = table.observe_settled();
+            assert_eq!(
+                wait_sf["table"]["press_box"]["play_status"],
+                "Play: Waiting on SF (joined)"
+            );
+            agent_play(&mut table, &choice_sock, &sf_player, &series, sf_card);
+        }
+
+        // Visitor Save belongs to Human NY! Verify layout at BOTH 1080x720 and 3756x2074 with dock open!
+        for &(w, h) in &[(1080u32, 720u32), (3756u32, 2074u32)] {
+            table.resize(UVec2::new(w, h));
+            let vs = table.observe_settled();
+            assert!(has_choice(&vs, "decline-visitor-save"));
+            assert_stage_and_dock_clear_and_choices_inside_stage(
+                &vs,
+                &format!("visitor save open {w}x{h}"),
+            );
+        }
+        let final_obs = table.activate_choice("decline-visitor-save");
+        assert_eq!(final_obs["observation"]["field"]["diamonds"][0]["score"], 4);
+        assert_eq!(final_obs["observation"]["field"]["diamonds"][1]["score"], 3);
+        assert_eq!(
+            final_obs["table"]["press_box"]["play_status"],
+            "Play: Waiting on SF (joined)"
+        );
+        // SF's next decision on choice.sock is open-buy-round!
+        let sf_final = socket_call(
+            &mut table,
+            &choice_sock,
+            json!({ "op": "observe", "player": &sf_player }),
+        );
+        assert!(
+            sf_final["view"]["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|opt| opt["id"].as_str() == Some("open-buy-round")),
+            "SF must receive open-buy-round after NY declines Visitor Save: {sf_final}"
+        );
+    }
 }

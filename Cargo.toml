@@ -14,6 +14,7 @@ name = "baseball-highlights-unfolded"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.0"
+default-run = "baseball-highlights-unfolded"
 publish = false
 license = "MIT"
 
@@ -30,11 +31,12 @@ getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
-unfolded-assets = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "95ea0695bd787d85e90f3049b899f6bc47dae2b4" }
-unfolded-hover = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "95ea0695bd787d85e90f3049b899f6bc47dae2b4", optional = true }
-unfolded-random = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "95ea0695bd787d85e90f3049b899f6bc47dae2b4" }
-unfolded-record-replacement = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "95ea0695bd787d85e90f3049b899f6bc47dae2b4" }
-unfolded-tabletop = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "95ea0695bd787d85e90f3049b899f6bc47dae2b4", features = ["seat"], optional = true }
+unfolded-agent-players = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }
+unfolded-assets = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }
+unfolded-hover = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0", optional = true }
+unfolded-random = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }
+unfolded-record-replacement = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }
+unfolded-tabletop = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0", features = ["seat"], optional = true }
 bevy = { version = "=0.20.0", optional = true, default-features = false, features = [
     "std", "3d_bevy_render", "ui_bevy_render", "bevy_winit",
     "bevy_picking", "mesh_picking", "ui_picking", "default_font", "x11", "accesskit_unix",
@@ -55,6 +57,18 @@ path = "tests/original_cards.rs"
 name = "baseball-highlights-unfolded"
 path = "src/main.rs"
 required-features = ["tabletop"]
+
+[[bin]]
+name = "baseball-manager-choice"
+path = "src/bin/baseball-manager-choice.rs"
+
+[[bin]]
+name = "baseball-manager-talk"
+path = "src/bin/baseball-manager-talk.rs"
+
+[[bin]]
+name = "baseball-table-talk"
+path = "src/bin/baseball-table-talk.rs"
 
 [[example]]
 name = "required_card_fronts"
@@ -102,4 +116,4 @@ opt-level = 3
 opt-level = 3
 
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "95ea0695bd787d85e90f3049b899f6bc47dae2b4" }
+wgpu-hal = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }

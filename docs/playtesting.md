@@ -18,6 +18,66 @@ cargo run --locked -- --assets DIRECTORY --recover-from /path/to/original.json -
 
 The game reads `original.json.previous` and keeps the original files. Keep any review flag when recovering or reopening a review save. To reopen the recovered position, use `--save /path/to/recovered.json` on its own with the same collection and mode.
 
+## Play against a talking Codex manager
+
+Play one club in a single tabletop window while two isolated Codex (`gpt-6.2-sol`) sessions run the opposing club's **Choice** role and **Public Talk** role. Both roles stay outside the checkout and never read save files or hidden cards.
+
+### 1. Install folders and launch one seat
+
+Build the helper binaries and install the isolated role folders once under `${XDG_DATA_HOME:-$HOME/.local/share}/baseball-highlights-unfolded/manager` (or a custom `--manager-dir DIRECTORY`):
+
+```sh
+cargo build --locked --bins
+cargo run --locked -- --install-manager-folders
+```
+
+Launch your seat (`sf` or `ny`) against Codex. Pass `--save FILE` with an unused path to start a separate series (and optionally `--seed N` or `--manager-name NAME`):
+
+```sh
+cargo run --locked -- --assets "/path/to/audited/cards" --seat sf --opponent codex --save /path/to/series.json
+```
+
+### 2. Guided Join 1 (Choice), Guided Join 2 (Public Talk), and Press Box controls
+
+Keep the game window open and follow the two blocks printed in the startup banner in separate Codex (`gpt-6.2-sol`) sessions:
+
+- **Guided Join 1 (Choice role):** Open Codex in the printed `choice/codex` folder and paste the printed `baseball-manager-choice --socket ... join <club>` command. This session sees only the opposing club's legal choices and private hand/On Deck card.
+- **Guided Join 2 (Public Talk role):** Open a second Codex session in the printed `talk/codex` folder and paste the printed `baseball-manager-talk --socket ... join` command. This session sees only public game facts and the Press Box transcript; it has zero authority over plays or purchases.
+
+Inside the tabletop window, use the **Combined Press Box** dock:
+
+- **Open Press Box / Close:** Toggle between the compact bottom strip and the docked right-hand Press Box without dropping your typed draft or your selected card on the stage.
+- **Composer:** Click the composer box to focus it, type a public message, press **Enter** (or click **Send**) to send, and press **Escape** to blur back to tabletop keys.
+- **Transcript:** Messages wrap cleanly and scroll with the wheel or Up/Down controls while keeping unread counts visible when collapsed.
+- **Mute / Unmute:** Pause or resume Press Box replies at any time; muting persists across restarts and never blocks baseball play.
+- **Retry / Dismiss:** If a message's delivery becomes uncertain across a restart or disconnect, click **Retry** to re-deliver the pending exchange or **Dismiss** to clear it cleanly.
+
+### 3. Reopen and previous-boundary recovery
+
+To reopen the same series and Press Box conversation after closing the window (preserving the transcript, mute state, and manager binding):
+
+```sh
+cargo run --locked -- --assets "/path/to/audited/cards" --save /path/to/series.json --seat sf --opponent codex
+```
+
+Then reconnect Codex's Choice and Public Talk sessions using the newly printed socket paths in the startup banner.
+
+To recover the previous committed decision into a fresh unused save path (rolling back both `original.json.previous` and its companion `original.json.manager.json` to the recovered revision while leaving all original files untouched):
+
+```sh
+cargo run --locked -- --assets "/path/to/audited/cards" --recover-from /path/to/original.json --save /path/to/recovered.json --seat sf --opponent codex
+```
+
+### 4. Owner checkpoint
+
+To verify the live single-window Press Box loop on a saved pre-transition position:
+
+1. Reopen the saved position with `--save FILE --seat sf|ny --opponent codex` and reconnect Guided Join 1 (Choice) and Guided Join 2 (Public Talk) in Codex (`gpt-6.2-sol`).
+2. Click **Open Press Box**, click the composer, and send a public message while a baseball decision is waiting for you.
+3. Commit your baseball choice on the stage **before** the Press Box reply arrives, confirming talk never blocks play and never alters game state.
+4. Read the opposing manager's grounded public reply in the Press Box transcript, then click **Mute** and **Unmute** to confirm the status pill updates cleanly.
+5. Quit the window and reopen the exact same `--save` command to confirm the table position, Press Box transcript, and manager identity reload intact.
+
 ## Play seed 53 to an earned Buy Round
 
 Start from the checkout with the complete card collection. Use the same `--assets` path as for the ordinary launch.

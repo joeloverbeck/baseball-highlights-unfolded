@@ -2,7 +2,7 @@
 use super::{
     Prints,
     card_focus::{Interaction, Part, Region, Source, Target},
-    controls::{self, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input},
+    controls::{self, Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input, StageMetrics},
 };
 use baseball_highlights_unfolded::{Action, Decision, Observation, Player, Revenue, Seat};
 use bevy::{
@@ -27,11 +27,17 @@ fn club(seat: Seat) -> &'static str {
     }
 }
 
-fn text(parent: &mut ChildSpawnerCommands, words: impl Into<String>, size: f32, color: Color) {
+fn text(
+    parent: &mut ChildSpawnerCommands,
+    m: StageMetrics,
+    words: impl Into<String>,
+    size: f32,
+    color: Color,
+) {
     parent.spawn((
         Text::new(words),
         TextFont {
-            font_size: FontSize::Vh(size),
+            font_size: m.font(size),
             ..default()
         },
         TextColor(color),
@@ -39,51 +45,58 @@ fn text(parent: &mut ChildSpawnerCommands, words: impl Into<String>, size: f32, 
     ));
 }
 
-fn face(parent: &mut ChildSpawnerCommands, image: Handle<Image>, height: f32, max_width: f32) {
+fn face(
+    parent: &mut ChildSpawnerCommands,
+    m: StageMetrics,
+    image: Handle<Image>,
+    height: f32,
+    max_width: f32,
+) {
     parent.spawn((
         ImageNode::new(image),
         Node {
-            height: vh(height),
-            max_width: vw(max_width),
+            height: m.vh(height),
+            max_width: m.vw(max_width),
             ..default()
         },
         Pickable::IGNORE,
     ));
 }
 
-fn horizontal(gap: f32) -> Node {
+fn horizontal(m: StageMetrics, gap: f32) -> Node {
     Node {
-        column_gap: vw(gap),
+        column_gap: m.vw(gap),
         align_items: AlignItems::Center,
         ..default()
     }
 }
 
-fn vertical(gap: f32) -> Node {
+fn vertical(m: StageMetrics, gap: f32) -> Node {
     Node {
-        row_gap: vh(gap),
+        row_gap: m.vh(gap),
         flex_direction: FlexDirection::Column,
         ..default()
     }
 }
 
-fn market(root: &mut ChildSpawnerCommands, view: &Observation, prints: &Prints) {
+fn market(root: &mut ChildSpawnerCommands, m: StageMetrics, view: &Observation, prints: &Prints) {
     root.spawn(Node {
-        height: vh(35.),
+        height: m.vh(35.),
         justify_content: JustifyContent::SpaceBetween,
-        ..horizontal(0.8)
+        ..horizontal(m, 0.8)
     })
     .with_children(|market| {
         market
             .spawn(Node {
                 align_items: AlignItems::Start,
-                ..vertical(0.6)
+                ..vertical(m, 0.6)
             })
             .with_children(|deck| {
-                face(deck, prints.back.clone(), 18., 7.);
-                text(deck, "Free Agent Deck", 1.7, CREAM);
+                face(deck, m, prints.back.clone(), 18., 7.);
+                text(deck, m, "Free Agent Deck", 1.7, CREAM);
                 text(
                     deck,
+                    m,
                     format!("{} remaining", view.free_agent_deck),
                     1.6,
                     FIELD_LABEL,
@@ -94,25 +107,31 @@ fn market(root: &mut ChildSpawnerCommands, view: &Observation, prints: &Prints) 
                 .spawn((
                     Node {
                         align_items: AlignItems::Start,
-                        padding: UiRect::all(vh(0.4)),
-                        ..vertical(0.6)
+                        padding: UiRect::all(m.vh(0.4)),
+                        ..vertical(m, 0.6)
                     },
                     Pickable::IGNORE,
                 ))
                 .with_children(|offer_card| {
                     face(
                         offer_card,
+                        m,
                         prints.front(offer.player.card.identity),
                         27.,
                         12.6,
                     );
-                    text(offer_card, format!("${}", offer.cost), 2.0, CREAM);
+                    text(offer_card, m, format!("${}", offer.cost), 2.0, CREAM);
                 });
         }
     });
 }
 
-fn ledger(ledgers: &mut ChildSpawnerCommands, view: &Observation, revenue: &Revenue) {
+fn ledger(
+    ledgers: &mut ChildSpawnerCommands,
+    m: StageMetrics,
+    view: &Observation,
+    revenue: &Revenue,
+) {
     let inspectable = view.final_runs.is_some();
     ledgers
         .spawn((
@@ -120,9 +139,9 @@ fn ledger(ledgers: &mut ChildSpawnerCommands, view: &Observation, revenue: &Reve
                 flex_basis: percent(0.),
                 flex_grow: 1.,
                 align_self: AlignSelf::Stretch,
-                padding: UiRect::axes(vw(1.05), vh(1.1)),
-                border_radius: BorderRadius::all(vh(0.75)),
-                ..vertical(0.85)
+                padding: UiRect::axes(m.vw(1.05), m.vh(1.1)),
+                border_radius: BorderRadius::all(m.vh(0.75)),
+                ..vertical(m, 0.85)
             },
             BackgroundColor(LEDGER),
         ))
@@ -130,16 +149,16 @@ fn ledger(ledgers: &mut ChildSpawnerCommands, view: &Observation, revenue: &Reve
             ledger
                 .spawn(Node {
                     justify_content: JustifyContent::SpaceBetween,
-                    ..horizontal(0.7)
+                    ..horizontal(m, 0.7)
                 })
                 .with_children(|heading| {
-                    text(heading, club(revenue.seat), 2.75, CREAM);
-                    text(heading, format!("${} earned", revenue.total), 2.45, GOLD);
+                    text(heading, m, club(revenue.seat), 2.75, CREAM);
+                    text(heading, m, format!("${} earned", revenue.total), 2.45, GOLD);
                 });
             ledger
                 .spawn(Node {
                     align_items: AlignItems::Start,
-                    ..horizontal(1.0)
+                    ..horizontal(m, 1.0)
                 })
                 .with_children(|entries| {
                     let column_length = revenue.contributions.len().div_ceil(2).max(1);
@@ -150,18 +169,18 @@ fn ledger(ledgers: &mut ChildSpawnerCommands, view: &Observation, revenue: &Reve
                             .spawn(Node {
                                 flex_basis: percent(0.),
                                 flex_grow: 1.,
-                                ..vertical(0.4)
+                                ..vertical(m, 0.4)
                             })
                             .with_children(|column| {
                                 for (index, entry) in contributions.iter().enumerate() {
                                     let player = Player::describe(entry.card)
                                         .expect("revenue entries are public");
                                     let node = Node {
-                                        min_height: vh(if inspectable { 4.3 } else { 4.8 }),
-                                        padding: UiRect::horizontal(vw(0.3)),
+                                        min_height: m.vh(if inspectable { 4.3 } else { 4.8 }),
+                                        padding: UiRect::horizontal(m.vw(0.3)),
                                         border: UiRect::bottom(px(1.)),
                                         justify_content: JustifyContent::SpaceBetween,
-                                        ..horizontal(0.35)
+                                        ..horizontal(m, 0.35)
                                     };
                                     let row = if inspectable {
                                         let index = index
@@ -202,9 +221,10 @@ fn ledger(ledgers: &mut ChildSpawnerCommands, view: &Observation, revenue: &Reve
                                         .entity(row)
                                         .insert(BorderColor::all(RULE))
                                         .with_children(|entry_row| {
-                                            text(entry_row, player.name, 2.0, CREAM);
+                                            text(entry_row, m, player.name, 2.0, CREAM);
                                             text(
                                                 entry_row,
+                                                m,
                                                 format!("+${}", entry.amount),
                                                 2.0,
                                                 GOLD,
@@ -250,17 +270,16 @@ pub(super) fn final_score([sf, ny]: [u16; 2]) -> String {
 
 pub(super) fn present(
     mut commands: Commands,
-    order_page: Query<Entity, With<OrderPage>>,
-    window: Single<&Window>,
+    order_page: Query<(Entity, &Board), With<OrderPage>>,
     interaction: Res<Interaction>,
     prints: Res<Prints>,
     mut rows: Query<(&Region, &UiGlobalTransform, &ComputedNode, &mut Outline)>,
     existing: Query<Entity, With<ContributionFace>>,
     mut shown: Local<Option<(Entity, Target)>>,
 ) {
-    let selected = order_page
-        .single()
-        .ok()
+    let page_entry = order_page.single().ok();
+    let selected = page_entry
+        .map(|(entity, _)| entity)
         .zip(interaction.visible())
         .filter(|(_, target)| matches!(target.source, Source::Contribution(..)));
     for (region, _, _, outline) in &mut rows {
@@ -287,6 +306,10 @@ pub(super) fn present(
     let Some((page, target)) = selected else {
         return;
     };
+    let Some((_, board)) = page_entry else {
+        return;
+    };
+    let stage = board.stage_size;
     let Source::Contribution(_, card) = target.source else {
         return;
     };
@@ -298,9 +321,9 @@ pub(super) fn present(
     };
     let center = transform.translation * row.inverse_scale_factor;
     let half_row = row.size().x * row.inverse_scale_factor * 0.5;
-    let height = window.height() * 0.28;
+    let height = stage.y * 0.28;
     let width = height / 1.393;
-    let left = if center.x < window.width() * 0.5 {
+    let left = if center.x < stage.x * 0.5 {
         center.x + half_row
     } else {
         center.x - half_row - width
@@ -311,8 +334,8 @@ pub(super) fn present(
         ImageNode::new(prints.front(card.identity)),
         Node {
             position_type: PositionType::Absolute,
-            left: px(left.clamp(0., window.width() - width)),
-            top: px((center.y - height * 0.72).clamp(0., window.height() - height)),
+            left: px(left.clamp(0., (stage.x - width).max(0.))),
+            top: px((center.y - height * 0.72).clamp(0., (stage.y - height).max(0.))),
             width: px(width),
             height: px(height),
             ..default()
@@ -327,15 +350,15 @@ pub(super) fn present(
     *shown = selected;
 }
 
-fn purchase_order(root: &mut ChildSpawnerCommands, view: &Observation) {
+fn purchase_order(root: &mut ChildSpawnerCommands, m: StageMetrics, view: &Observation) {
     root.spawn(Node {
         justify_content: JustifyContent::SpaceBetween,
-        ..horizontal(1.2)
+        ..horizontal(m, 1.2)
     })
     .with_children(|footer| {
-        text(footer, order_reason(view), 2.5, CREAM);
+        text(footer, m, order_reason(view), 2.5, CREAM);
         if view.decision == Some(Decision::ChooseOrder) {
-            footer.spawn(horizontal(1.25)).with_children(|choices| {
+            footer.spawn(horizontal(m, 1.25)).with_children(|choices| {
                 for first in [Seat::SanFrancisco, Seat::NewYork] {
                     let label = format!("{} buys first", first.abbreviation());
                     let id = controls::button(
@@ -348,7 +371,7 @@ fn purchase_order(root: &mut ChildSpawnerCommands, view: &Observation) {
                         Input::Submit(view.submission(Action::ChooseOrder { first })),
                         GOLD,
                         Node {
-                            padding: UiRect::axes(vw(1.05), vh(1.1)),
+                            padding: UiRect::axes(m.vw(1.05), m.vh(1.1)),
                             justify_content: JustifyContent::Center,
                             ..default()
                         },
@@ -368,7 +391,7 @@ fn purchase_order(root: &mut ChildSpawnerCommands, view: &Observation) {
                     choices
                         .commands()
                         .entity(id)
-                        .with_children(|choice| text(choice, label, 2.5, INK));
+                        .with_children(|choice| text(choice, m, label, 2.5, INK));
                 }
             });
         }
@@ -377,31 +400,33 @@ fn purchase_order(root: &mut ChildSpawnerCommands, view: &Observation) {
 
 pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
+    stage_size: Vec2,
     view: &Observation,
     prints: &Prints,
     error: Option<&str>,
 ) {
+    let m = StageMetrics::for_stage(stage_size);
     root.spawn((
         Node {
             width: percent(100.),
             height: percent(100.),
-            padding: UiRect::axes(vw(1.8), vh(2.0)),
-            ..vertical(1.65)
+            padding: UiRect::axes(m.vw(1.8), m.vh(2.0)),
+            ..vertical(m, 1.65)
         },
         BackgroundColor(DARK),
     ))
     .with_children(|page| {
         page.spawn(Node {
             justify_content: JustifyContent::SpaceBetween,
-            ..horizontal(1.0)
+            ..horizontal(m, 1.0)
         })
         .with_children(|heading| {
-            heading.spawn(vertical(0.2)).with_children(|heading| {
+            heading.spawn(vertical(m, 0.2)).with_children(|heading| {
                 let series = view
                     .final_runs
                     .map_or_else(|| "Expert / Game 1 Buy Round".into(), final_score);
-                text(heading, series, 1.8, FIELD_LABEL);
-                text(heading, "Who buys first?", 4.2, CREAM);
+                text(heading, m, series, 1.8, FIELD_LABEL);
+                text(heading, m, "Who buys first?", 4.2, CREAM);
             });
             let manager = view.order_chooser.expect("completed mini-game");
             let chooser = club(manager);
@@ -410,21 +435,21 @@ pub(super) fn draw(
             } else {
                 format!("{} manager / Waiting for {chooser}", club(view.seat))
             };
-            text(heading, status, 2.6, GOLD);
+            text(heading, m, status, 2.6, GOLD);
         });
-        market(page, view, prints);
+        market(page, m, view, prints);
         page.spawn(Node {
-            min_height: vh(28.),
-            ..horizontal(2.25)
+            min_height: m.vh(28.),
+            ..horizontal(m, 2.25)
         })
         .with_children(|ledgers| {
             for revenue in &view.revenue {
-                ledger(ledgers, view, revenue);
+                ledger(ledgers, m, view, revenue);
             }
         });
-        purchase_order(page, view);
+        purchase_order(page, m, view);
         if let Some(error) = error {
-            text(page, error, 2.0, GOLD);
+            text(page, m, error, 2.0, GOLD);
         }
     });
 }

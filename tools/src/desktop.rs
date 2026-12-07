@@ -203,6 +203,13 @@ fn vulkan_adapter(log: &Path) -> Result<String> {
     Ok(name.to_owned())
 }
 
+struct Opponent<'a> {
+    provider: &'a str,
+    manager_name: Option<&'a str>,
+    socket_dir: Option<&'a Path>,
+    manager_dir: Option<&'a Path>,
+}
+
 /// How a route launches the desktop game: Python's `launch()` and its defaults. The
 /// default Buy Round route launches with no seat and no window move, so both stay
 /// optional.
@@ -216,6 +223,7 @@ pub struct Launch<'a> {
     mode: &'a [&'a str],
     seat: Option<&'a str>,
     assets: Option<&'a Path>,
+    opponent: Option<Opponent<'a>>,
     origin: Option<(i32, i32)>,
     startup: Duration,
 }
@@ -233,6 +241,7 @@ impl<'a> Launch<'a> {
             mode: &[],
             seat: None,
             assets: None,
+            opponent: None,
             origin: None,
             startup: TIMEOUT,
         }
@@ -254,6 +263,26 @@ impl<'a> Launch<'a> {
     /// The owner-local art collection, `--assets`, when one is given.
     pub fn assets(self, assets: Option<&'a Path>) -> Self {
         Self { assets, ..self }
+    }
+
+    /// Launch with an opt-in opposing manager (`--opponent` plus optional `--manager-name`,
+    /// `--socket-dir`, and `--manager-dir`).
+    pub fn opponent(
+        self,
+        provider: &'a str,
+        manager_name: Option<&'a str>,
+        socket_dir: Option<&'a Path>,
+        manager_dir: Option<&'a Path>,
+    ) -> Self {
+        Self {
+            opponent: Some(Opponent {
+                provider,
+                manager_name,
+                socket_dir,
+                manager_dir,
+            }),
+            ..self
+        }
     }
 
     /// Move the window here and require it to be there.
@@ -279,9 +308,7 @@ impl<'a> Launch<'a> {
         }
     }
 
-    /// Start the game, its output in the log, and wait for its window by process.
-    /// Return the running game and its window. A game that exits first fails the wait.
-    pub fn open(&self) -> Result<(OwnedChild, String)> {
+    fn build_command(&self) -> Command {
         let mut command = Command::new(self.executable);
         command.arg("--save").arg(self.save).args(self.mode);
         if let Some(seat) = self.seat {
@@ -290,6 +317,25 @@ impl<'a> Launch<'a> {
         if let Some(assets) = self.assets {
             command.arg("--assets").arg(assets);
         }
+        if let Some(opponent) = &self.opponent {
+            command.args(["--opponent", opponent.provider]);
+            if let Some(name) = opponent.manager_name {
+                command.args(["--manager-name", name]);
+            }
+            if let Some(socket_dir) = opponent.socket_dir {
+                command.arg("--socket-dir").arg(socket_dir);
+            }
+            if let Some(manager_dir) = opponent.manager_dir {
+                command.arg("--manager-dir").arg(manager_dir);
+            }
+        }
+        command
+    }
+
+    /// Start the game, its output in the log, and wait for its window by process.
+    /// Return the running game and its window. A game that exits first fails the wait.
+    pub fn open(&self) -> Result<(OwnedChild, String)> {
+        let mut command = self.build_command();
         let output = File::create(self.log)?;
         if !self.caller {
             command
@@ -829,5 +875,54 @@ mod adapter_tests {
         ));
         assert!(record_adapter_change(&mut last, "llvmpipe"));
         assert!(!record_adapter_change(&mut last, "llvmpipe"));
+    }
+
+    #[test]
+    fn launch_opponent_builder_is_opt_in_and_forwards_manager_flags() {
+        use super::Launch;
+        use std::path::Path;
+
+        let exe = Path::new("/tmp/game");
+        let save = Path::new("/tmp/series.json");
+        let log = Path::new("/tmp/game.log");
+
+        let plain = Launch::new(exe, save, log, "Title").seat("sf");
+        let plain_args: Vec<String> = plain
+            .build_command()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(plain_args, ["--save", "/tmp/series.json", "--seat", "sf"]);
+
+        let sock_dir = Path::new("/tmp/socks");
+        let mgr_dir = Path::new("/tmp/mgrs");
+        let with_opp = Launch::new(exe, save, log, "Title").seat("sf").opponent(
+            "codex",
+            Some("Casey Stengel"),
+            Some(sock_dir),
+            Some(mgr_dir),
+        );
+        let opp_args: Vec<String> = with_opp
+            .build_command()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            opp_args,
+            [
+                "--save",
+                "/tmp/series.json",
+                "--seat",
+                "sf",
+                "--opponent",
+                "codex",
+                "--manager-name",
+                "Casey Stengel",
+                "--socket-dir",
+                "/tmp/socks",
+                "--manager-dir",
+                "/tmp/mgrs",
+            ]
+        );
     }
 }

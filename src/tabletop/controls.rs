@@ -1,6 +1,6 @@
 use super::{
-    Prints, Session, between_games, card_focus, equipment, field, market, market_transfer, pins,
-    play_motion, revenue, shelves,
+    Prints, Session, between_games, card_focus, equipment, field, manager, market, market_transfer,
+    pins, play_motion, press_box, revenue, shelves,
 };
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
@@ -22,6 +22,39 @@ pub(super) const PAPER: Color = Color::srgb(0.92, 0.84, 0.69);
 pub(super) const GOLD: Color = Color::srgb(0.96, 0.78, 0.48);
 pub(super) const DARK: Color = Color::srgb(0.10, 0.16, 0.13);
 pub(super) const FIELD_LABEL: Color = Color::srgb(0.81, 0.88, 0.77);
+
+/// Stage-relative layout metrics shared by full-stage tabletop overlays (`revenue`, `between_games`).
+#[derive(Clone, Copy)]
+pub(super) struct StageMetrics {
+    w: f32,
+    h: f32,
+    font_h: f32,
+}
+
+impl StageMetrics {
+    pub(super) fn for_stage(stage_size: Vec2) -> Self {
+        let w = stage_size.x.max(1.0);
+        let h = stage_size.y.max(1.0);
+        let font_h = h.min(w * (720.0 / 1080.0));
+        Self { w, h, font_h }
+    }
+
+    pub(super) fn vw(self, percent: f32) -> Val {
+        px(percent * self.w / 100.)
+    }
+
+    pub(super) fn vh(self, percent: f32) -> Val {
+        px(percent * self.h / 100.)
+    }
+
+    pub(super) fn font_px(self, percent: f32) -> Val {
+        px(percent * self.font_h / 100.)
+    }
+
+    pub(super) fn font(self, percent: f32) -> FontSize {
+        FontSize::Px(percent * self.font_h / 100.)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Selection {
@@ -57,7 +90,7 @@ impl Interface {
         self.error = None;
     }
 
-    fn reset_for(&mut self, view: &Observation) {
+    pub(super) fn reset_for(&mut self, view: &Observation) {
         let opening = field::opening::on_opening_screen(view) || view.extra_commitments.is_some();
         let opening_card = self.opening_card.and_then(|selected| {
             let current = card_focus::Target::new(view, selected.source);
@@ -96,6 +129,13 @@ pub(super) enum Input {
     ClosePinchHit,
     Submit(Submission),
     Close,
+    PressBoxToggle,
+    PressBoxMute,
+    PressBoxFocusComposer,
+    PressBoxSend,
+    PressBoxScroll(f32),
+    PressBoxRetry(u64),
+    PressBoxDismiss(u64),
 }
 
 #[derive(Component, Clone)]
@@ -141,14 +181,18 @@ pub(super) fn accessible_button(label: &str) -> AccessibilityNode {
 #[derive(Component, Clone)]
 pub struct Board {
     pub(super) revision: u64,
+    pub(super) stage_size: Vec2,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn click(
     event: On<PointerClick>,
     controls: Query<(&Control, Option<&card_focus::Region>)>,
     mut session: ResMut<Session>,
     mut ui: ResMut<Interface>,
     mut card_focus: ResMut<card_focus::Interaction>,
+    mut runtime: Option<ResMut<manager::ManagerRuntime>>,
+    mut press_box_ui: Option<ResMut<press_box::PressBoxUi>>,
 ) {
     if event.button != PointerButton::Primary {
         return;
@@ -156,22 +200,41 @@ pub(super) fn click(
     let Ok((control, region)) = controls.get(event.entity) else {
         return;
     };
-    activate(control, region, &mut session, &mut ui, &mut card_focus);
+    activate(
+        control,
+        region,
+        &mut session,
+        &mut ui,
+        &mut card_focus,
+        runtime.as_deref_mut(),
+        press_box_ui.as_deref_mut(),
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn accessibility(
     mut requests: MessageReader<ActionRequest>,
     controls: Query<(&Control, Option<&card_focus::Region>)>,
     mut session: ResMut<Session>,
     mut ui: ResMut<Interface>,
     mut card_focus: ResMut<card_focus::Interaction>,
+    mut runtime: Option<ResMut<manager::ManagerRuntime>>,
+    mut press_box_ui: Option<ResMut<press_box::PressBoxUi>>,
 ) {
     for request in requests.read() {
         if request.action == AccessibleAction::Click
             && let Some(entity) = Entity::try_from_bits(request.target_node.0)
             && let Ok((control, region)) = controls.get(entity)
         {
-            activate(control, region, &mut session, &mut ui, &mut card_focus);
+            activate(
+                control,
+                region,
+                &mut session,
+                &mut ui,
+                &mut card_focus,
+                runtime.as_deref_mut(),
+                press_box_ui.as_deref_mut(),
+            );
             if let Some(region) = region {
                 card_focus.focus_accessible(*region);
             }
@@ -181,14 +244,23 @@ pub(super) fn accessibility(
 
 pub(super) fn accessibility_focus(
     card_focus: Res<card_focus::Interaction>,
+    press_box_ui: Option<Res<press_box::PressBoxUi>>,
     controls: Query<(Entity, &card_focus::Region), With<Control>>,
+    composers: Query<Entity, With<press_box::ComposerBox>>,
     mut focus: ResMut<InputFocus>,
 ) {
-    let next = card_focus.keyboard_focus().and_then(|active| {
-        controls
-            .iter()
-            .find_map(|(entity, region)| (active == *region).then_some(entity))
-    });
+    let next = if press_box_ui
+        .as_deref()
+        .is_some_and(|pb| pb.composer_focused)
+    {
+        composers.single().ok()
+    } else {
+        card_focus.keyboard_focus().and_then(|active| {
+            controls
+                .iter()
+                .find_map(|(entity, region)| (active == *region).then_some(entity))
+        })
+    };
     if focus.get() != next {
         if let Some(entity) = next {
             focus.set(entity, FocusCause::Navigated);
@@ -205,8 +277,52 @@ fn activate(
     session: &mut ResMut<Session>,
     ui: &mut ResMut<Interface>,
     card_focus: &mut ResMut<card_focus::Interaction>,
+    runtime: Option<&mut manager::ManagerRuntime>,
+    mut press_box_ui: Option<&mut press_box::PressBoxUi>,
 ) {
+    if !matches!(
+        control.input,
+        Input::PressBoxFocusComposer | Input::PressBoxToggle
+    ) && let Some(pb) = press_box_ui.as_deref_mut()
+    {
+        press_box::blur_composer(pb);
+    }
     match &control.input {
+        Input::PressBoxFocusComposer => {
+            if let Some(pb) = press_box_ui {
+                press_box::focus_composer(pb);
+            }
+        }
+        Input::PressBoxToggle => {
+            if let Some(pb) = press_box_ui {
+                press_box::toggle_open(pb);
+            }
+        }
+        Input::PressBoxMute => {
+            if let (Some(pb), Some(rt)) = (press_box_ui, runtime) {
+                press_box::toggle_mute(&session.as_ref().game, rt, pb);
+            }
+        }
+        Input::PressBoxSend => {
+            if let (Some(pb), Some(rt)) = (press_box_ui, runtime) {
+                press_box::send_draft(&session.as_ref().game, rt, pb);
+            }
+        }
+        Input::PressBoxScroll(delta) => {
+            if let Some(pb) = press_box_ui {
+                press_box::scroll_by(pb, *delta);
+            }
+        }
+        Input::PressBoxRetry(exchange_id) => {
+            if let (Some(pb), Some(rt)) = (press_box_ui, runtime) {
+                press_box::retry_exchange(&session.as_ref().game, rt, pb, *exchange_id);
+            }
+        }
+        Input::PressBoxDismiss(exchange_id) => {
+            if let (Some(pb), Some(rt)) = (press_box_ui, runtime) {
+                press_box::dismiss_exchange(&session.as_ref().game, rt, pb, *exchange_id);
+            }
+        }
         Input::Inspect(selection) => {
             ui.inspect(*selection);
             if let Some(region) = region {
@@ -278,10 +394,15 @@ pub(super) fn submit(session: &mut Session, ui: &mut Interface, submission: Subm
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub fn hover(
     mut buttons: Query<
         (&Hovered, &Control, &mut BackgroundColor),
-        (Changed<Hovered>, Without<card_focus::Region>),
+        (
+            Changed<Hovered>,
+            Without<card_focus::Region>,
+            Without<press_box::ComposerBox>,
+        ),
     >,
 ) {
     for (hovered, control, mut color) in &mut buttons {
@@ -523,15 +644,21 @@ pub fn draw(
     window: Single<&Window, With<PrimaryWindow>>,
     shuffle: Option<Res<super::shuffle::Playback>>,
     play_motion: Option<Res<play_motion::Playback>>,
-    mut last_layout: Local<(Vec2, Option<&'static str>)>,
+    manager_runtime: Option<Res<manager::ManagerRuntime>>,
+    press_box_ui: Option<Res<press_box::PressBoxUi>>,
+    mut last_layout: Local<(Vec2, Vec2, Option<&'static str>)>,
 ) {
-    let size = Vec2::new(window.width(), window.height());
+    let window_size = Vec2::new(window.width(), window.height());
+    let manager_active = manager_runtime.is_some();
+    let press_box_open = press_box_ui.as_deref().is_some_and(|pb| pb.open);
+    let (stage_rect, _, _) = press_box::stage_rect(window_size, manager_active, press_box_open);
+    let size = stage_rect.size();
     let shuffle = shuffle.as_deref();
     let play_motion = play_motion.as_deref();
     let title = shuffle
         .and_then(super::shuffle::Playback::title)
         .or_else(|| play_motion.and_then(play_motion::Playback::title));
-    let layout = (size, title);
+    let layout = (stage_rect.min, size, title);
     if !session.is_changed() && !ui.is_changed() && *last_layout == layout {
         return;
     }
@@ -558,10 +685,11 @@ pub fn draw(
     let mut board = commands.spawn((
         Board {
             revision: view.revision,
+            stage_size: size,
         },
         Node {
-            width: percent(100.),
-            height: percent(100.),
+            width: px(size.x),
+            height: px(size.y),
             ..col(0.)
         },
         Pickable::IGNORE,
@@ -570,6 +698,7 @@ pub fn draw(
         board.with_children(|root| {
             between_games::draw(
                 root,
+                size,
                 &view,
                 next_game,
                 &prints,
@@ -581,9 +710,9 @@ pub fn draw(
         if view.final_runs.is_some() {
             board.insert(revenue::OrderPage);
         }
-        board.with_children(|root| revenue::draw(root, &view, &prints, ui.error.as_deref()));
+        board.with_children(|root| revenue::draw(root, size, &view, &prints, ui.error.as_deref()));
     } else {
-        let layout = market::Layout::for_view(size, &view);
+        let layout = market::Layout::for_stage(size, &view, manager_active);
         board.insert((layout, market::background()));
         board.with_children(|root| market::draw(root, layout, &view, &prints, &ui));
     }
@@ -661,18 +790,43 @@ impl seat::Game for AgentTable {
             .get_resource::<play_motion::Playback>()
             .is_some_and(play_motion::Playback::moving);
         let observation = serde_json::to_value(&view).expect("public observation serializes");
-        let stadium = view.field.as_ref().zip(viewport).and_then(|(game, size)| {
-            let layout = field::Layout::for_view(size, &view, ui);
-            if !layout.shows_stadium(ui) {
-                return None;
-            }
-            let rect = layout.stadium();
-            Some(json!({
-                "viewport": [rect.min.x, rect.min.y, rect.width(), rect.height()],
-                "prompt": field::prompt(&view, game),
-                "threat": field::threat_summary(game),
-                "recent_plays": field::recent_plays(&view),
-            }))
+        let manager_active = world.get_resource::<manager::ManagerRuntime>().is_some();
+        let press_box_open = world
+            .get_resource::<press_box::PressBoxUi>()
+            .is_some_and(|pb| pb.open);
+        let stage_size = viewport.map(|size| {
+            press_box::stage_rect(size, manager_active, press_box_open)
+                .0
+                .size()
+        });
+        let stadium = view
+            .field
+            .as_ref()
+            .zip(stage_size)
+            .and_then(|(game, size)| {
+                let layout = field::Layout::for_view(size, &view, ui);
+                if !layout.shows_stadium(ui) {
+                    return None;
+                }
+                let rect = layout.stadium();
+                Some(json!({
+                    "viewport": [rect.min.x, rect.min.y, rect.width(), rect.height()],
+                    "prompt": field::prompt(&view, game),
+                    "threat": field::threat_summary(game),
+                    "recent_plays": field::recent_plays(&view),
+                }))
+            });
+        let press_box_json = viewport.and_then(|window_size| {
+            let runtime = world.get_resource::<manager::ManagerRuntime>()?;
+            let pb = world.get_resource::<press_box::PressBoxUi>()?;
+            let session = world.resource::<Session>();
+            Some(press_box::observe_json(
+                window_size,
+                &session.game,
+                session.seat,
+                runtime,
+                pb,
+            ))
         });
         let mut focused = None;
         let all_controls = controls(world);
@@ -704,27 +858,28 @@ impl seat::Game for AgentTable {
                     "position": [target.position.x, target.position.y], "on_screen": target.on_screen }))
             })
             .collect();
-        Observed {
-            observation,
-            table: json!({
-                "controls": controls, "focus": focused,
-                "supported_keys": card_focus::KEYS.iter().map(|key| key.name).collect::<Vec<_>>(),
-                "market_inspection": market_inspection, "cards_in_motion": cards_in_motion,
-                "runners_in_motion": runners_in_motion,
-                "stadium": stadium, "hand_inspection": hand_inspection,
-                "glove_inspection": glove_inspection,
-                "threat_inspection": threat_inspection,
-                "pinch_hit_inspection": pinch_hit_inspection,
-                "visitor_save_inspection": visitor_save_inspection,
-                "cleanup_inspection": cleanup_inspection,
-                "revenue_inspection": revenue_inspection,
-                "runner_inspection": runner_inspection,
-                "round_history": round_history,
-                "refresh_error": refresh_error,
-                "dugout_inspection": dugout_inspection,
-                "on_deck_inspection": on_deck_inspection,
-            }),
+        let mut table = json!({
+            "controls": controls, "focus": focused,
+            "supported_keys": card_focus::KEYS.iter().map(|key| key.name).collect::<Vec<_>>(),
+            "market_inspection": market_inspection, "cards_in_motion": cards_in_motion,
+            "runners_in_motion": runners_in_motion,
+            "stadium": stadium, "hand_inspection": hand_inspection,
+            "glove_inspection": glove_inspection,
+            "threat_inspection": threat_inspection,
+            "pinch_hit_inspection": pinch_hit_inspection,
+            "visitor_save_inspection": visitor_save_inspection,
+            "cleanup_inspection": cleanup_inspection,
+            "revenue_inspection": revenue_inspection,
+            "runner_inspection": runner_inspection,
+            "round_history": round_history,
+            "refresh_error": refresh_error,
+            "dugout_inspection": dugout_inspection,
+            "on_deck_inspection": on_deck_inspection,
+        });
+        if let Some(pb) = press_box_json {
+            table["press_box"] = pb;
         }
+        Observed { observation, table }
     }
 
     fn revision(&self, world: &mut World) -> u64 {
@@ -768,11 +923,21 @@ impl seat::Game for AgentTable {
 
     fn unsettled(&self, world: &mut World) -> Vec<String> {
         let revision = self.revision(world);
-        let layout = world
-            .query::<&Board>()
-            .iter(world)
-            .any(|board| board.revision == revision);
-        if !layout || viewport(world).is_none() {
+        let Some(window_size) = viewport(world) else {
+            return vec!["Table layout".into()];
+        };
+        let manager_active = world.get_resource::<manager::ManagerRuntime>().is_some();
+        let press_box_open = world
+            .get_resource::<press_box::PressBoxUi>()
+            .is_some_and(|pb| pb.open);
+        let expected_stage = press_box::stage_rect(window_size, manager_active, press_box_open)
+            .0
+            .size();
+        let layout = world.query::<&Board>().iter(world).any(|board| {
+            board.revision == revision
+                && (board.stage_size - expected_stage).length_squared() < 0.25
+        });
+        if !layout || !press_box::shell_ready(world, window_size) {
             return vec!["Table layout".into()];
         }
         if world.resource::<card_focus::Interaction>().waiting() {
@@ -786,6 +951,12 @@ impl seat::Game for AgentTable {
             .is_some_and(play_motion::Playback::moving)
         {
             return vec!["Base running".into()];
+        }
+        if world
+            .get_resource::<super::manager::ManagerRuntime>()
+            .is_some_and(super::manager::ManagerRuntime::waiting)
+        {
+            return vec!["Opposing manager".into()];
         }
         Vec::new()
     }
@@ -864,6 +1035,12 @@ impl seat::Game for AgentTable {
 }
 
 #[cfg(test)]
+mod buy_round_press_box_tests;
+#[cfg(test)]
+mod extra_press_box_tests;
+#[cfg(test)]
 mod runner_tests;
 #[cfg(test)]
 mod seat_tests;
+#[cfg(test)]
+mod two_games_press_box_tests;

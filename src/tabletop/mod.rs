@@ -7,10 +7,12 @@ mod field;
 mod glb_bundle;
 mod harbor;
 mod hit_route;
+mod manager;
 mod market;
 mod market_transfer;
 mod pins;
 mod play_motion;
+mod press_box;
 mod revenue;
 mod shelves;
 mod shuffle;
@@ -18,11 +20,16 @@ mod stage;
 #[cfg(test)]
 mod test_support;
 
+pub use manager::{ManagerConfig, ManagerLaunch};
+
 use baseball_highlights_unfolded::{
     CardId, Game, GloveReview, Seat,
     assets::{Collection, display_face_id},
 };
-use bevy::{input_focus::InputFocusSystems, prelude::*, time::TimeUpdateStrategy};
+use bevy::{
+    input::InputSystems, input_focus::InputFocusSystems, prelude::*, time::TimeUpdateStrategy,
+    ui::UiSystems,
+};
 use std::{collections::HashMap, time::Duration};
 use unfolded_tabletop::{
     capture,
@@ -154,13 +161,19 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
         .init_resource::<controls::Interface>()
         .init_resource::<card_focus::Interaction>()
         .init_resource::<market_transfer::Playback>()
+        .init_resource::<press_box::PressBoxUi>()
         .insert_resource(stage::field_orbit())
         .add_systems(Startup, (camera, stage::setup))
         .add_systems(
             PreUpdate,
-            shelves::pick_discs
-                .in_set(bevy::picking::PickingSystems::Backend)
-                .run_if(assets_ready),
+            (
+                press_box::keyboard
+                    .after(InputSystems)
+                    .before(InputFocusSystems::Dispatch),
+                shelves::pick_discs
+                    .in_set(bevy::picking::PickingSystems::Backend)
+                    .run_if(assets_ready),
+            ),
         )
         .add_systems(
             Update,
@@ -188,13 +201,28 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
                 .run_if(assets_ready),
         )
         .add_systems(
+            Update,
+            (
+                (manager::poll, press_box::sync)
+                    .chain()
+                    .after(stage::ignore_backdrop_picking)
+                    .before(play_motion::advance)
+                    .run_if(assets_ready),
+                press_box::draw
+                    .after(controls::draw)
+                    .before(stage::draw)
+                    .run_if(assets_ready),
+            ),
+        )
+        .add_systems(
             PostUpdate,
             (
                 stage::viewport.before(bevy::camera::CameraUpdateSystems),
                 pins::place_ticket
                     .after(TransformSystems::Propagate)
                     .after(bevy::camera::CameraUpdateSystems)
-                    .before(bevy::ui::UiSystems::Layout),
+                    .before(UiSystems::Layout),
+                press_box::sync_scroll.after(UiSystems::Layout),
             ),
         );
 }
@@ -210,7 +238,42 @@ fn camera(mut commands: Commands) {
     ));
 }
 
-pub fn run(game: Game, seat: Seat, art: Art) -> Result<(), String> {
+fn open_manager_launch(
+    game: &Game,
+    seat: Seat,
+    mut launch: ManagerLaunch,
+) -> Result<(manager::ManagerRuntime, manager::ManagerWakerSlot, String), String> {
+    let (runtime, waker_slot) =
+        manager::ManagerRuntime::open_deferred(game, seat, launch.config.clone())?;
+    launch.config.binding = runtime.binding().clone();
+    let banner = (launch.format_banner)(&launch.config);
+    Ok((runtime, waker_slot, banner))
+}
+
+#[cfg(test)]
+pub(crate) fn open_manager_banner_for_test(
+    game: &Game,
+    seat: Seat,
+    launch: ManagerLaunch,
+) -> Result<String, String> {
+    let (_runtime, _slot, banner) = open_manager_launch(game, seat, launch)?;
+    Ok(banner)
+}
+
+pub fn run(
+    game: Game,
+    seat: Seat,
+    art: Art,
+    manager_launch: Option<ManagerLaunch>,
+) -> Result<(), String> {
+    let opened_manager = match manager_launch {
+        Some(launch) => {
+            let (runtime, waker_slot, banner) = open_manager_launch(&game, seat, launch)?;
+            println!("{banner}");
+            Some((runtime, waker_slot))
+        }
+        None => None,
+    };
     let mut app = App::new();
     let title = if game.glove_review().is_some() {
         "Baseball Highlights / Glove Review"
@@ -234,6 +297,11 @@ pub fn run(game: Game, seat: Seat, art: Art) -> Result<(), String> {
     }));
     app.insert_resource(shuffle::Playback::new(&game, seat));
     install(&mut app, game, seat, art);
+    if let Some((runtime, waker_slot)) = opened_manager {
+        app.insert_resource(runtime)
+            .insert_resource(waker_slot)
+            .add_systems(Startup, manager::attach_window_waker);
+    }
     app.add_systems(Startup, shuffle::setup);
     app.add_systems(
         Last,

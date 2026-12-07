@@ -70,12 +70,18 @@ pub(super) struct Layout {
     card_width: f32,
     market_y: f32,
     demotion: bool,
+    compact_demotion: bool,
     wrap_in_play: bool,
 }
 
 impl Layout {
     pub(super) fn for_view(size: Vec2, view: &Observation) -> Self {
+        Self::for_stage(size, view, false)
+    }
+
+    pub(super) fn for_stage(size: Vec2, view: &Observation, docked: bool) -> Self {
         let demotion = view.demotion_pending;
+        let compact_demotion = demotion && docked;
         let wrap_in_play = demotion
             && buying_roster(view).is_some_and(|roster| roster.in_play.len() > SINGLE_ROW_CARDS);
         let scale = (size.x / 1080.).min(size.y / 720.);
@@ -93,9 +99,17 @@ impl Layout {
             card_width,
             market_y: 123. * scale,
             demotion,
+            compact_demotion,
             wrap_in_play,
         };
-        if demotion {
+        if compact_demotion {
+            layout.card_width = (slot_width - 22. * scale).min(130. * scale) * 0.70;
+            layout.market_y = if wrap_in_play {
+                432. * scale
+            } else {
+                200. * scale + layout.single_row_width() * CARD_ASPECT_RATIO
+            };
+        } else if demotion {
             layout.card_width = (slot_width - 22. * scale).min(130. * scale) * 0.64;
             layout.market_y = 232. * scale + layout.single_row_width() * CARD_ASPECT_RATIO;
         }
@@ -147,7 +161,14 @@ impl Layout {
     }
 
     fn club_top(self) -> f32 {
-        self.face(1).max.y + if self.demotion { 38. } else { 95. } * self.scale
+        let gap = if self.compact_demotion {
+            34.
+        } else if self.demotion {
+            38.
+        } else {
+            95.
+        };
+        self.face(1).max.y + gap * self.scale
     }
 
     fn pile_height(self) -> f32 {
@@ -364,7 +385,56 @@ fn club(
 
     let s = layout.scale;
     let top = layout.club_top();
-    let height = layout.height - top - 41. * s;
+    let available_height = (layout.height - top - 41. * s).max(0.);
+    if layout.compact_demotion {
+        let height = available_height.min(58. * s);
+        let club = panel(
+            root,
+            Node {
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::SpaceBetween,
+                row_gap: px(4. * s),
+                padding: UiRect::axes(px(9. * s), px(6. * s)),
+                border_radius: BorderRadius::all(px(6. * s)),
+                ..place(x, top, width, height)
+            },
+            CLUB_PANEL,
+        );
+        root.commands().entity(club).with_children(|club| {
+            club.spawn(Node {
+                width: percent(100.),
+                justify_content: JustifyContent::SpaceBetween,
+                ..row(5. * s)
+            })
+            .with_children(|head| {
+                text(head, club_name(roster.seat), 14.5 * s, CREAM);
+                text(
+                    head,
+                    format!(
+                        "{} active  |  ${} left",
+                        roster.active,
+                        view.balances[usize::from(roster.seat == Seat::NewYork)]
+                    ),
+                    13.5 * s,
+                    FIELD_LABEL,
+                );
+            });
+            text(
+                club,
+                format!(
+                    "Lineup {} | In Play {} | Dugout {} | Minor Leagues {}",
+                    roster.lineup,
+                    roster.in_play.len(),
+                    roster.dugout.len(),
+                    roster.minor_leagues
+                ),
+                12.5 * s,
+                CREAM,
+            );
+        });
+        return;
+    }
+    let height = available_height;
     let compact = layout.demotion;
     let club = panel(
         root,
