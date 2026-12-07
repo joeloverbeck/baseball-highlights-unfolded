@@ -238,6 +238,30 @@ impl ObligationCatalog {
                 },
             },
             DeliveryCheck {
+                id: "hosted:shared-pins".into(),
+                tier: ObligationTier::HostedCpu,
+                label: "Check shared unfolded-tabletop pins".into(),
+                command_summary:
+                    "cargo run --locked --quiet -p baseball-tools -- check-shared-pins Cargo.toml tools/Cargo.toml"
+                        .into(),
+                prerequisites: Vec::new(),
+                preserves: Vec::new(),
+                kind: CheckKind::Cargo {
+                    args: vec![
+                        "run".into(),
+                        "--locked".into(),
+                        "--quiet".into(),
+                        "-p".into(),
+                        "baseball-tools".into(),
+                        "--".into(),
+                        "check-shared-pins".into(),
+                        "Cargo.toml".into(),
+                        "tools/Cargo.toml".into(),
+                    ],
+                    expect_libtest: false,
+                },
+            },
+            DeliveryCheck {
                 id: "hosted:core-tests".into(),
                 tier: ObligationTier::HostedCpu,
                 label: "Test game rules, saves, and repository data (incl. named paths and card ledger)".into(),

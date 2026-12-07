@@ -4,7 +4,8 @@
 //! `--earned-buy-round-after-extras`), `--pinch-hit`, `--runner-targets`, `--market`,
 //! `--full-market`, `--signing`, `--names` and `--start-game`, `scripts/native-stadium`
 //! with and without `--camera`, `scripts/native-glove`, `scripts/native-capture`,
-//! `scripts/play-two-seats`, `scripts/frame-check`, `scripts/pixels`, and focused
+//! `scripts/play-two-seats`, `scripts/frame-check`, `scripts/pixels`, shared
+//! `unfolded-tabletop` pin checking (`check-shared-pins`), and focused
 //! selection or delivery-mode runs (`--delivery`) of `scripts/check`.
 use crate::{
     camera, capture, default_round, frame_check, full_market, game_one, game_two, glove, market,
@@ -14,6 +15,7 @@ use crate::{
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
+use unfolded_dev_tools::shared_pins;
 
 /// The command line. Long options behave as argparse's did on the Python routes: a
 /// unique prefix names its flag, an ambiguous one is refused, and a repeated option
@@ -70,6 +72,8 @@ enum Route {
     Pixels(pixels::Args),
     /// Run focused changed/selected tests or delivery-mode verification (`--delivery`) with exact accounting.
     Check(select::Args),
+    /// Verify every unfolded-tabletop pin across Cargo manifests names one 40-character revision.
+    CheckSharedPins(shared_pins::Args),
 }
 
 impl Cli {
@@ -95,6 +99,7 @@ impl Cli {
             Route::FrameCheck(args) => frame_check::run(args),
             Route::Pixels(args) => pixels::run(args),
             Route::Check(args) => select::run(args),
+            Route::CheckSharedPins(args) => Ok(ExitCode::from(shared_pins::run(args))),
         }
     }
 }

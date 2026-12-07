@@ -31,12 +31,12 @@ getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
-unfolded-agent-players = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }
-unfolded-assets = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }
-unfolded-hover = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0", optional = true }
-unfolded-random = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }
-unfolded-record-replacement = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }
-unfolded-tabletop = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0", features = ["seat"], optional = true }
+unfolded-agent-players = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1da6ae3be5146db054f4eb2c08d375d75a895018" }
+unfolded-assets = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1da6ae3be5146db054f4eb2c08d375d75a895018" }
+unfolded-hover = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1da6ae3be5146db054f4eb2c08d375d75a895018", optional = true }
+unfolded-random = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1da6ae3be5146db054f4eb2c08d375d75a895018" }
+unfolded-record-replacement = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1da6ae3be5146db054f4eb2c08d375d75a895018" }
+unfolded-tabletop = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1da6ae3be5146db054f4eb2c08d375d75a895018", features = ["seat"], optional = true }
 bevy = { version = "=0.20.0", optional = true, default-features = false, features = [
     "std", "3d_bevy_render", "ui_bevy_render", "bevy_winit",
     "bevy_picking", "mesh_picking", "ui_picking", "default_font", "x11", "accesskit_unix",
@@ -116,4 +116,4 @@ opt-level = 3
 opt-level = 3
 
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }
+wgpu-hal = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1da6ae3be5146db054f4eb2c08d375d75a895018" }
