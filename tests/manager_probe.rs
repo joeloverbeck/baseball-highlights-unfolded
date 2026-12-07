@@ -2464,3 +2464,154 @@ fn talk_host_remark_dedup_mute_wait_and_host_connected_status() {
     assert_eq!(left_talk["status"], "left");
     assert!(!talk_host2.talk_connected());
 }
+
+#[test]
+fn companion_store_refuses_conflicting_provider_and_inspects_read_only() {
+    for (stored_provider, wrong_provider) in [("claude-code", "codex"), ("codex", "claude-code")] {
+        let dir = tempfile::tempdir().unwrap();
+        let save_path = dir.path().join(format!("{stored_provider}.json"));
+        let (game, _sf_on_deck) = open_regulation_sf_to_act(&save_path);
+        let series = game.observe(SF).series;
+        let comp = companion_path(&save_path);
+        let comp_prev = unfolded_record_replacement::previous_path(&comp);
+
+        assert_eq!(CompanionStore::inspect(&comp).unwrap(), None);
+        assert_eq!(CompanionStore::inspect_recoverable(&comp).unwrap(), None);
+
+        let stored_binding = ManagerBinding {
+            club: NY,
+            name: "Billy Martin".into(),
+            provider: stored_provider.into(),
+        };
+        let store = CompanionStore::open(&comp, &series, stored_binding.clone()).unwrap();
+        let mut talk: TalkHost<usize> = TalkHost::new(store);
+        let public = PublicSnapshot::from_game(&game);
+        let _ = talk
+            .human_say(&public, "Opening pitch!", Instant::now())
+            .unwrap();
+        drop(talk);
+
+        let comp_bytes = fs::read(&comp).unwrap();
+        let comp_prev_bytes = fs::read(&comp_prev).unwrap();
+
+        // Read-only inspect returns stored record without altering files.
+        let inspected = CompanionStore::inspect(&comp).unwrap().unwrap();
+        assert_eq!(inspected.manager, stored_binding);
+        assert_eq!(fs::read(&comp).unwrap(), comp_bytes);
+        assert_eq!(fs::read(&comp_prev).unwrap(), comp_prev_bytes);
+
+        // Opening with the wrong provider is refused and leaves files byte-for-byte intact.
+        let wrong_binding = ManagerBinding {
+            club: NY,
+            name: "Casey Stengel".into(),
+            provider: wrong_provider.into(),
+        };
+        let err = CompanionStore::open(&comp, &series, wrong_binding)
+            .err()
+            .expect("mismatched provider must be refused");
+        assert!(
+            err.contains(stored_provider) && err.contains(wrong_provider),
+            "expected error naming both providers, got: {err}"
+        );
+        assert_eq!(fs::read(&comp).unwrap(), comp_bytes);
+        assert_eq!(fs::read(&comp_prev).unwrap(), comp_prev_bytes);
+
+        // inspect_recoverable falls back to .previous when active companion is corrupt.
+        fs::write(&comp, b"corrupt").unwrap();
+        let recovered_inspect = CompanionStore::inspect_recoverable(&comp).unwrap().unwrap();
+        assert_eq!(recovered_inspect.manager, stored_binding);
+        assert_eq!(fs::read(&comp_prev).unwrap(), comp_prev_bytes);
+    }
+}
+
+#[test]
+fn manager_folders_install_configures_claude_code_roles_instructions_and_custom_save_denies() {
+    use baseball_highlights_unfolded::manager::ManagerFolders;
+    use unfolded_agent_players::folder::CODEX_WAIT;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fake_choice_bin = dir.path().join("built-choice");
+    let fake_talk_bin = dir.path().join("built-talk");
+    fs::write(&fake_choice_bin, b"#!/bin/sh\necho choice\n").unwrap();
+    fs::write(&fake_talk_bin, b"#!/bin/sh\necho talk\n").unwrap();
+
+    let root = dir.path().join("manager-root");
+    let folders = ManagerFolders::at(&root);
+    folders.install(&fake_choice_bin, &fake_talk_bin).unwrap();
+
+    let custom_dir = dir.path().join("custom saves dir");
+    fs::create_dir_all(&custom_dir).unwrap();
+    let custom_save = custom_dir.join("game 1.json");
+    folders.scope_save_path(&custom_save).unwrap();
+
+    // Choice Claude Code folder: instructions + permissions + isolation.
+    let choice_claude_md =
+        fs::read_to_string(folders.choice_claude_code().join("CLAUDE.md")).unwrap();
+    let choice_settings: Value = serde_json::from_slice(
+        &fs::read(folders.choice_claude_code().join(".claude/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(choice_claude_md.len() <= 32 * 1024);
+    assert!(choice_claude_md.contains(CODEX_WAIT));
+    assert!(choice_claude_md.contains("How Claude Code waits"));
+    assert!(choice_claude_md.contains("run_in_background"));
+    assert!(choice_claude_md.contains(&folders.choice_client().display().to_string()));
+    for forbidden in [
+        "baseball-manager-talk",
+        "talk.sock",
+        "human-talk.sock",
+        "baseball-table-talk",
+    ] {
+        assert!(
+            !choice_claude_md.contains(forbidden),
+            "choice CLAUDE.md must never mention {forbidden}"
+        );
+    }
+    assert_eq!(
+        choice_settings["permissions"]["allow"],
+        json!([format!("Bash({}:*)", folders.choice_client().display())])
+    );
+    let choice_deny: Vec<&str> = choice_settings["permissions"]["deny"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(choice_deny.contains(&format!("Read(/{}/**)", folders.talk_dir().display()).as_str()));
+    assert!(choice_deny.contains(&format!("Read(/{}/**)", custom_dir.display()).as_str()));
+
+    // Talk Claude Code folder: instructions + permissions + isolation.
+    let talk_claude_md = fs::read_to_string(folders.talk_claude_code().join("CLAUDE.md")).unwrap();
+    let talk_settings: Value = serde_json::from_slice(
+        &fs::read(folders.talk_claude_code().join(".claude/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(talk_claude_md.len() <= 32 * 1024);
+    assert!(talk_claude_md.contains(CODEX_WAIT));
+    assert!(talk_claude_md.contains("How Claude Code waits"));
+    assert!(talk_claude_md.contains("run_in_background"));
+    assert!(talk_claude_md.contains(&folders.talk_client().display().to_string()));
+    for forbidden in [
+        "baseball-manager-choice",
+        "choice.sock",
+        "human-talk.sock",
+        "baseball-table-talk",
+    ] {
+        assert!(
+            !talk_claude_md.contains(forbidden),
+            "talk CLAUDE.md must never mention {forbidden}"
+        );
+    }
+    assert_eq!(
+        talk_settings["permissions"]["allow"],
+        json!([format!("Bash({}:*)", folders.talk_client().display())])
+    );
+    let talk_deny: Vec<&str> = talk_settings["permissions"]["deny"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(talk_deny.contains(&format!("Read(/{}/**)", folders.choice_dir().display()).as_str()));
+    assert!(talk_deny.contains(&format!("Read(/{}/**)", custom_dir.display()).as_str()));
+}

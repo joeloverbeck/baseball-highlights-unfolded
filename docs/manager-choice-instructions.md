@@ -23,14 +23,15 @@ If `view.options` is non-empty, [choose](#choose). Otherwise [wait](#wait).
 Every `view` is whole for your club: `rosters` holds public counts for both clubs and your own club's private `hand` and `on_deck` card, `field` holds the live diamond and half-inning, `offers` holds the Free Agent market, `events` holds the public play-by-play, and `options` lists every legal choice for your club at `revision`.
 
 ```sh
-baseball-manager-choice --socket SOCKET choose PLAYER SERIES REVISION ID --wait
+baseball-manager-choice --socket SOCKET choose PLAYER SERIES REVISION ID [--wait]
 ```
 
-Pass the exact `PLAYER`, `SERIES`, `REVISION`, and option `id` (`ID`) from your latest `view`.
+Pass the exact `PLAYER`, `SERIES`, `REVISION`, and option `id` (`ID`) from your latest `view`. Include `--wait` in Codex; omit `--wait` in Claude Code (see [Wait](#wait)).
 
 | Status | What happened | What you do |
 | --- | --- | --- |
-| `chosen` | Your choice was applied and your club immediately has another decision in `view.options`. | Choose again from this `view`. |
+| `chosen` | Your choice was applied. | If `view.options` is non-empty, choose again from this `view`; otherwise [wait](#wait). |
+| `held` | Your choice was queued while the table finishes settling. | [Wait](#wait) for the outcome and next decision. |
 | `decision` | Your prior choice was handled (`choice.standing` says `applied`, `held`, or `released`) and your club now has its next decision. | Choose from this `view`. |
 | `released` | A held choice was not applied (`reason` explains why). | If `view.options` is non-empty, choose; otherwise wait. |
 | `refused` | Nothing changed (`error` explains why). | If `view.options` is non-empty, choose; otherwise observe or wait. |
@@ -47,6 +48,12 @@ baseball-manager-choice --socket SOCKET wait PLAYER
 
 Wait returns only when your club has a decision, a held choice is released, or the table closes. Do not poll or emit progress updates while waiting. Keep one wait at a time.
 
+### How Claude Code waits
+
+Run `join`, `observe`, `choose` (without `--wait`), and `leave` in the foreground. Use Claude Code's file tools (`Read`, `Write`, `Edit`) for `notes/CLUB.md`, because your shell runs only `baseball-manager-choice`.
+
+When you need to wait, run `wait` with the Bash tool's `run_in_background` option and without a timeout, then end your turn. Claude Code wakes you when the command exits. Read the JSON answer in the notification when it is shown; otherwise open the notification's output file with Claude Code's `Read` tool.
+
 ### How Codex waits
 
 Run non-waiting commands (`join`, `observe`, `leave`) normally. Make every choice with `--wait`. How to run `wait`, and `choose` with `--wait`, exactly. {CODEX_WAIT}
@@ -55,7 +62,9 @@ If your turn was interrupted while waiting, wait again: the new wait replaces th
 
 ## Reconnect
 
-If the table restarts from its save or your previous identity is refused as unseated after a reopen, check `notes/CLUB.md` and rejoin cleanly with your saved token:
+In Claude Code, first check whether your background `wait` is still running before starting another wait or rejoining.
+
+If the table restarts from its save or your previous identity is refused as unseated after a reopen, check `notes/CLUB.md` and rejoin cleanly with your saved token on the current `SOCKET`:
 
 ```sh
 baseball-manager-choice --socket SOCKET join CLUB --player PLAYER
