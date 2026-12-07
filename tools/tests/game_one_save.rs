@@ -284,16 +284,28 @@ fn a_regulation_hand_needs_its_faces_the_park_and_the_board_below() {
     for (left, right) in [(636, 760), (777, 902), (919, 1044)] {
         fill(&mut image, (left, 202), (right - 12, 203), FRAME);
     }
-    assert_eq!(regulation_hand(&image, 3), None);
-    assert_eq!(regulation_hand(&image, 4), Some("faces"));
+    assert!(regulation_hand(&image, 3, 0).is_ok());
+    assert_eq!(regulation_hand(&image, 4, 0), Err("faces"));
     let mut short = image.clone();
     short.put_pixel(919 + 111, 202, BOARD);
-    assert_eq!(regulation_hand(&short, 3), Some("faces"));
+    assert_eq!(regulation_hand(&short, 3, 0), Err("faces"));
     let mut covered = image.clone();
     covered.put_pixel(313, 485, PANEL);
-    assert_eq!(regulation_hand(&covered, 3), Some("board"));
+    assert_eq!(regulation_hand(&covered, 3, 0), Err("board"));
     fill(&mut image, (22, 143), (604, 483), PANEL);
-    assert_eq!(regulation_hand(&image, 3), Some("harbor"));
+    assert_eq!(regulation_hand(&image, 3, 0), Err("harbor"));
+}
+
+#[test]
+fn regulation_clicks_the_shifted_one_card_hand() {
+    let mut image = desk();
+    assert_eq!(regulation_hand(&image, 1, 0), Err("faces"));
+
+    // At 1080 × 720, NY's last hand in the retained step 26 capture starts on row 212.
+    fill(&mut image, (636, 212), (760, 213), FRAME);
+    let face = regulation_hand(&image, 1, 0).expect("NY's last card should be ready");
+    assert_eq!(face.top_center(), (698, 212));
+    assert_eq!(face.center(), (698, 299));
 }
 
 /// `check_save_projections` at 1080 × 720: each ticket's inner edge is read
