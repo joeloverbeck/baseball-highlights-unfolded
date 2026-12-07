@@ -763,14 +763,17 @@ fn unrelated_doc_delivery_skips_native_with_explanation_runs_hosted_and_separate
         evidence_candidates: &[],
     });
 
-    // All 9 hosted checks run; all 3 required native routes are skipped with explanation.
-    assert_eq!(plan.hosted.len(), 9);
+    let hosted_count = catalog.hosted_cpu.len() + catalog.hosted_xvfb.len();
+    let native_count = catalog.required_native.len();
+
+    // All hosted checks run; all required native routes are skipped with explanation.
+    assert_eq!(plan.hosted.len(), hosted_count);
     assert!(
         plan.hosted
             .iter()
             .all(|c| matches!(c.status, PlannedCheckStatus::WillRun))
     );
-    assert_eq!(plan.native.len(), 3);
+    assert_eq!(plan.native.len(), native_count);
     assert!(
         plan.native
             .iter()
@@ -794,7 +797,7 @@ fn unrelated_doc_delivery_skips_native_with_explanation_runs_hosted_and_separate
     let accounting = execute_delivery(&plan, &runner).unwrap();
     assert_eq!(accounting.verdict, DeliveryVerdict::Passed);
     assert!(accounting.passed());
-    assert_eq!(runner.executed_ids().len(), 9);
+    assert_eq!(runner.executed_ids().len(), hosted_count);
     assert!(
         !runner
             .executed_ids()
@@ -879,10 +882,12 @@ fn fresh_full_override_bypasses_unrelated_skip_runs_complete_required_suite_and_
         "{plan_text}"
     );
 
+    let total_count =
+        catalog.hosted_cpu.len() + catalog.hosted_xvfb.len() + catalog.required_native.len();
     let runner = StubDeliveryRunner::all_passing();
     let accounting = execute_delivery(&plan, &runner).unwrap();
     assert_eq!(accounting.verdict, DeliveryVerdict::Passed);
-    assert_eq!(runner.executed_ids().len(), 12);
+    assert_eq!(runner.executed_ids().len(), total_count);
     assert!(runner.executed_ids().contains(&"native:buy-round".into()));
     assert!(runner.executed_ids().contains(&"native:glove".into()));
     assert!(runner.executed_ids().contains(&"native:stadium".into()));
@@ -938,6 +943,7 @@ fn missing_hardware_prerequisites_never_claim_pass_and_list_missing_prereqs_and_
         PlannedCheckStatus::BlockedMissingPrerequisites { .. }
     )));
 
+    let hosted_count = catalog.hosted_cpu.len() + catalog.hosted_xvfb.len();
     let runner = StubDeliveryRunner::all_passing();
     let accounting = execute_delivery(&plan, &runner).unwrap();
     assert_eq!(
@@ -946,7 +952,7 @@ fn missing_hardware_prerequisites_never_claim_pass_and_list_missing_prereqs_and_
         "missing prerequisite MUST yield Incomplete, never Passed"
     );
     assert!(!accounting.passed());
-    assert_eq!(runner.executed_ids().len(), 9);
+    assert_eq!(runner.executed_ids().len(), hosted_count);
 
     let outstanding: Vec<&str> = accounting
         .checks
@@ -1042,5 +1048,11 @@ fn failed_check_or_silent_zero_test_cargo_run_or_missing_resize_ok_fails_deliver
     assert_eq!(json["fingerprint"]["commit"], "abc1234");
     assert_eq!(json["fingerprint"]["suite_inputs_hash"], "deadbeef");
     assert_eq!(json["fingerprint"]["assets_manifest_hash"], "cafebabe");
-    assert!(json["checks"].as_array().is_some_and(|a| a.len() == 12));
+    let total_count =
+        catalog.hosted_cpu.len() + catalog.hosted_xvfb.len() + catalog.required_native.len();
+    assert!(
+        json["checks"]
+            .as_array()
+            .is_some_and(|a| a.len() == total_count)
+    );
 }

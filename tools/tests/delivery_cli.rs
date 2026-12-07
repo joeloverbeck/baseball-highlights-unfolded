@@ -567,8 +567,10 @@ fn cli_delivery_omits_passing_test_lines_by_default_and_streams_them_with_verbos
         !stdout.contains("Pre-execution obligation accounting"),
         "default delivery should print the compact pre-execution header:\n{stdout}"
     );
+    let catalog = baseball_tools::delivery::ObligationCatalog::baseball();
+    let hosted_count = catalog.hosted_cpu.len() + catalog.hosted_xvfb.len();
     assert!(
-        stdout.contains("Checks to execute now (9);"),
+        stdout.contains(&format!("Checks to execute now ({hosted_count});")),
         "default delivery should print the compact pre-execution counts line:\n{stdout}"
     );
     assert!(

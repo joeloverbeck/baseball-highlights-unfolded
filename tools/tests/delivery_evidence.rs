@@ -19,6 +19,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// `(hosted, native, total)` required obligations in `catalog`.
+fn catalog_counts(catalog: &ObligationCatalog) -> (usize, usize, usize) {
+    let hosted = catalog.hosted_cpu.len() + catalog.hosted_xvfb.len();
+    let native = catalog.required_native.len();
+    (hosted, native, hosted + native)
+}
+
 struct StubProbe {
     commands: BTreeSet<String>,
     assets: AssetsStatus,
@@ -288,8 +295,9 @@ fn qualifying_complete_prior_run_satisfies_all_obligations_with_zero_reexecution
     );
 
     // Every required obligation is satisfied by the prior run BEFORE execution.
-    assert_eq!(plan.hosted.len(), 9);
-    assert_eq!(plan.native.len(), 3);
+    let (hosted_count, native_count, total_count) = catalog_counts(&catalog);
+    assert_eq!(plan.hosted.len(), hosted_count);
+    assert_eq!(plan.native.len(), native_count);
     assert!(
         plan.hosted
             .iter()
@@ -306,7 +314,7 @@ fn qualifying_complete_prior_run_satisfies_all_obligations_with_zero_reexecution
         "{plan_text}"
     );
     assert!(
-        plan_text.contains("Earlier evidence used (12)"),
+        plan_text.contains(&format!("Earlier evidence used ({total_count})")),
         "{plan_text}"
     );
 
@@ -318,7 +326,7 @@ fn qualifying_complete_prior_run_satisfies_all_obligations_with_zero_reexecution
     let rendered = render_delivery_accounting(&accounting);
     assert!(rendered.contains("Checks executed now (0)"), "{rendered}");
     assert!(
-        rendered.contains("Earlier evidence used (12)"),
+        rendered.contains(&format!("Earlier evidence used ({total_count})")),
         "{rendered}"
     );
     assert!(rendered.contains("prior-run-001"), "{rendered}");
@@ -857,6 +865,8 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
     assert!(text.contains("suite_inputs_hash"), "{text}");
 
     // Case 4: Two hardware-covering shards disagree on renderer -> 0 reused!
+    let (hosted_count, _, _) = catalog_counts(&catalog);
+    let first_native_end = hosted_count + 1;
     let dir4 = tempfile::tempdir().unwrap();
     let mut bad_renderer = fp.clone();
     bad_renderer.renderer_env.wgpu_backend = Some("gl".into());
@@ -879,7 +889,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s2",
             &fp,
-            &all[4..10],
+            &all[4..first_native_end],
             2,
             3,
             Some("grp-rend"),
@@ -893,7 +903,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s3",
             &bad_renderer,
-            &all[10..],
+            &all[first_native_end..],
             3,
             3,
             Some("grp-rend"),
@@ -1137,7 +1147,8 @@ fn focused_prior_pass_accounts_only_for_exact_exercised_scope() {
             matches!(c.status, PlannedCheckStatus::WillRun).then_some(c.check.id.as_str())
         })
         .collect();
-    assert_eq!(will_run_ids.len(), 10);
+    let (_, _, total_count) = catalog_counts(&catalog);
+    assert_eq!(will_run_ids.len(), total_count - reused_ids.len());
     assert!(will_run_ids.contains("hosted:core-tests"));
     assert!(will_run_ids.contains("native:buy-round"));
     assert!(will_run_ids.contains("native:stadium"));
@@ -1187,8 +1198,9 @@ fn full_override_ignores_qualifying_prior_evidence_and_runs_all_checks_fresh() {
     let plan_text = render_delivery_plan(&plan);
     assert!(plan_text.contains("[OVERRIDE]"), "{plan_text}");
     assert!(plan_text.contains("qualifying-full-run"), "{plan_text}");
+    let (_, _, total_count) = catalog_counts(&catalog);
     assert!(
-        plan_text.contains("Checks to execute now (12)"),
+        plan_text.contains(&format!("Checks to execute now ({total_count})")),
         "{plan_text}"
     );
     assert!(
@@ -1199,10 +1211,13 @@ fn full_override_ignores_qualifying_prior_evidence_and_runs_all_checks_fresh() {
     let runner = StubDeliveryRunner::new();
     let accounting = execute_delivery(&plan, &runner).unwrap();
     assert_eq!(accounting.verdict, DeliveryVerdict::Passed);
-    assert_eq!(runner.executed_ids().len(), 12);
+    assert_eq!(runner.executed_ids().len(), total_count);
 
     let rendered = render_delivery_accounting(&accounting);
-    assert!(rendered.contains("Checks executed now (12)"), "{rendered}");
+    assert!(
+        rendered.contains(&format!("Checks executed now ({total_count})")),
+        "{rendered}"
+    );
     assert!(rendered.contains("Earlier evidence used (0)"), "{rendered}");
     assert!(rendered.contains("qualifying-full-run"), "{rendered}");
 }
@@ -1297,26 +1312,30 @@ fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting
         &candidates,
     );
 
-    // Pre-execution plan distinctly accounts for all 12 required obligations across all 4 categories:
-    // 5 WillRun (core-tests, clippy, app-tests, default-run, tools-tests)
-    // 3 ReusedEarlierEvidence (no-python, fmt, shared-pins)
-    // 3 SkippedUnrelated (buy-round, glove, stadium)
-    // 1 BlockedMissingPrerequisites (hosted:xvfb-resize)
+    // Pre-execution plan distinctly accounts for all required obligations across all 4 categories:
+    // remaining hosted_cpu checks WillRun, first 3 hosted_cpu checks ReusedEarlierEvidence,
+    // all required_native routes SkippedUnrelated, and hosted_xvfb BlockedMissingPrerequisites.
+    let (_, native_count, total_count) = catalog_counts(&catalog);
+    let reused_expected = partial_hosted.checks.len();
+    let will_run_expected = catalog.hosted_cpu.len() - reused_expected;
+    let xvfb_expected = catalog.hosted_xvfb.len();
     let plan_text = render_delivery_plan(&plan);
     assert!(
-        plan_text.contains("Checks to execute now (5)"),
+        plan_text.contains(&format!("Checks to execute now ({will_run_expected})")),
         "{plan_text}"
     );
     assert!(
-        plan_text.contains("Earlier evidence used (3)"),
+        plan_text.contains(&format!("Earlier evidence used ({reused_expected})")),
         "{plan_text}"
     );
     assert!(
-        plan_text.contains("Explained unrelated skips (3)"),
+        plan_text.contains(&format!("Explained unrelated skips ({native_count})")),
         "{plan_text}"
     );
     assert!(
-        plan_text.contains("Incomplete, outstanding, or blocked work (1)"),
+        plan_text.contains(&format!(
+            "Incomplete, outstanding, or blocked work ({xvfb_expected})"
+        )),
         "{plan_text}"
     );
     assert!(plan_text.contains("prior-hosted-subset"), "{plan_text}");
@@ -1325,8 +1344,8 @@ fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting
     let runner = StubDeliveryRunner::new();
     let accounting = execute_delivery(&plan, &runner).unwrap();
     assert_eq!(accounting.verdict, DeliveryVerdict::Incomplete);
-    assert_eq!(runner.executed_ids().len(), 5);
-    assert_eq!(accounting.checks.len(), 12);
+    assert_eq!(runner.executed_ids().len(), will_run_expected);
+    assert_eq!(accounting.checks.len(), total_count);
 
     let reused_count = accounting
         .checks
@@ -1360,18 +1379,31 @@ fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting
         .count();
     assert_eq!(
         (passed_count, reused_count, skipped_count, outstanding_count),
-        (5, 3, 3, 1)
+        (
+            will_run_expected,
+            reused_expected,
+            native_count,
+            xvfb_expected
+        )
     );
 
     let rendered = render_delivery_accounting(&accounting);
-    assert!(rendered.contains("Checks executed now (5)"), "{rendered}");
-    assert!(rendered.contains("Earlier evidence used (3)"), "{rendered}");
     assert!(
-        rendered.contains("Explained unrelated skips (3)"),
+        rendered.contains(&format!("Checks executed now ({will_run_expected})")),
         "{rendered}"
     );
     assert!(
-        rendered.contains("Incomplete, outstanding, or failed work (1)"),
+        rendered.contains(&format!("Earlier evidence used ({reused_expected})")),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("Explained unrelated skips ({native_count})")),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!(
+            "Incomplete, outstanding, or failed work ({xvfb_expected})"
+        )),
         "{rendered}"
     );
     assert!(rendered.contains("hosted:xvfb-resize"), "{rendered}");
@@ -1652,13 +1684,17 @@ fn cli_record_and_reuse_qualifying_delivery_evidence_and_full_override_end_to_en
     );
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(log.is_empty(), "expected ZERO re-executions, got:\n{log}");
+    let (_, _, total_count) = catalog_counts(&ObligationCatalog::baseball());
     assert!(stdout.contains("Checks to execute now (0)"), "{stdout}");
     assert!(stdout.contains("Checks executed now (0)"), "{stdout}");
-    assert!(stdout.contains("Earlier evidence used (12)"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("Earlier evidence used ({total_count})")),
+        "{stdout}"
+    );
     assert!(stdout.contains("NVIDIA GeForce RTX 2080 Ti"), "{stdout}");
     assert!(stdout.contains("Delivery verdict (PASSED)"), "{stdout}");
 
-    // 3. `--full` override with qualifying prior evidence -> ignores evidence and runs all 10 fresh!
+    // 3. `--full` override with qualifying prior evidence -> ignores evidence and runs all fresh!
     let (code, stdout, stderr, log) = fx.run_with_env(
         &[
             "--delivery",
@@ -1676,7 +1712,10 @@ fn cli_record_and_reuse_qualifying_delivery_evidence_and_full_override_end_to_en
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(stdout.contains("[OVERRIDE]"), "{stdout}");
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
-    assert!(stdout.contains("Checks executed now (12)"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("Checks executed now ({total_count})")),
+        "{stdout}"
+    );
     assert!(
         stdout.contains("passed tests (1): tests::sample_ok"),
         "{stdout}"
@@ -1721,10 +1760,17 @@ fn cli_changed_renderer_assets_dirty_tree_and_stale_inputs_reject_reuse_end_to_e
         ],
         &[("WGPU_BACKEND", "gl")],
     );
+    let (hosted_count, native_count, total_count) = catalog_counts(&ObligationCatalog::baseball());
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(stdout.contains("WGPU_BACKEND"), "{stdout}");
-    assert!(stdout.contains("Checks executed now (3)"), "{stdout}");
-    assert!(stdout.contains("Earlier evidence used (9)"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("Checks executed now ({native_count})")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("Earlier evidence used ({hosted_count})")),
+        "{stdout}"
+    );
     assert!(log.contains("script:native-buy-round"), "{log}");
     assert!(log.contains("script:native-glove"), "{log}");
     assert!(log.contains("script:native-stadium"), "{log}");
@@ -1767,7 +1813,10 @@ fn cli_changed_renderer_assets_dirty_tree_and_stale_inputs_reject_reuse_end_to_e
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(stdout.contains("dirty"), "{stdout}");
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
-    assert!(stdout.contains("Checks executed now (12)"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("Checks executed now ({total_count})")),
+        "{stdout}"
+    );
     assert!(log.contains("script:no-python"), "{log}");
     assert!(log.contains("script:native-buy-round"), "{log}");
 
@@ -1796,7 +1845,10 @@ fn cli_changed_renderer_assets_dirty_tree_and_stale_inputs_reject_reuse_end_to_e
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(stdout.contains("suite_inputs_hash"), "{stdout}");
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
-    assert!(stdout.contains("Checks executed now (12)"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("Checks executed now ({total_count})")),
+        "{stdout}"
+    );
     assert!(log.contains("script:no-python"), "{log}");
     assert!(log.contains("script:native-buy-round"), "{log}");
 }
@@ -1828,8 +1880,12 @@ fn cli_reuses_native_checks_across_a_documentation_only_rebase() {
         .concat(),
         &[],
     );
+    let (hosted_count, native_count, total_count) = catalog_counts(&ObligationCatalog::baseball());
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
-    assert!(stdout.contains("12 executed passed"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("{total_count} executed passed")),
+        "{stdout}"
+    );
 
     for path in documents {
         write_repo_file(&fx.root, path, "# Revised guidance\n");
@@ -1844,7 +1900,12 @@ fn cli_reuses_native_checks_across_a_documentation_only_rebase() {
     .concat();
     let (code, stdout, stderr, log) = fx.run_with_env(&reuse, &[]);
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
-    assert!(stdout.contains("9 executed passed, 3 reused"), "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "{hosted_count} executed passed, {native_count} reused"
+        )),
+        "{stdout}"
+    );
     assert!(stdout.contains("documentation-only rebase"), "{stdout}");
     assert!(log.contains("script:no-python"), "{log}");
     assert!(!log.contains("script:native-"), "{log}");
@@ -1855,7 +1916,10 @@ fn cli_reuses_native_checks_across_a_documentation_only_rebase() {
     git(&fx.root, &["commit", "-q", "-m", "change native launcher"]);
     let (code, stdout, stderr, _) = fx.run_with_env(&[reuse.as_slice(), &["--list"]].concat(), &[]);
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
-    assert!(stdout.contains("Checks to execute now (12)"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("Checks to execute now ({total_count})")),
+        "{stdout}"
+    );
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
 }
 
@@ -1890,8 +1954,12 @@ fn cli_rejects_reuse_across_a_rebase_that_edits_an_embedded_readme() {
         .concat(),
         &[],
     );
+    let (_, _, total_count) = catalog_counts(&ObligationCatalog::baseball());
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
-    assert!(stdout.contains("12 executed passed"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("{total_count} executed passed")),
+        "{stdout}"
+    );
 
     write_repo_file(&fx.root, "README.md", "# Revised embedded guidance\n");
     git(&fx.root, &["add", "--", "README.md"]);
@@ -1905,7 +1973,10 @@ fn cli_rejects_reuse_across_a_rebase_that_edits_an_embedded_readme() {
         &[],
     );
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
-    assert!(stdout.contains("Checks to execute now (12)"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("Checks to execute now ({total_count})")),
+        "{stdout}"
+    );
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
 }
 
@@ -1941,11 +2012,15 @@ fn cli_focused_recorded_evidence_never_satisfies_delivery_obligations_end_to_end
         ],
         &[],
     );
+    let (_, _, total_count) = catalog_counts(&ObligationCatalog::baseball());
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(stdout.contains("[FOCUSED]"), "{stdout}");
     assert!(stdout.contains("tests::sample_ok"), "{stdout}");
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
-    assert!(stdout.contains("Checks executed now (12)"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("Checks executed now ({total_count})")),
+        "{stdout}"
+    );
     assert!(log.contains("script:no-python"), "{log}");
     assert!(log.contains("script:native-buy-round"), "{log}");
 }
