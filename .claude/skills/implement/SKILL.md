@@ -21,9 +21,10 @@ Implement the work described by the user in the spec or tickets.
    - When changing system registration or resources shared by desktop and headless seats, run the [headless tabletop tests](../../../docs/agents/verification.md#repository-checks).
    - When changing seeded series setup or save replay, run `cargo test --locked --no-default-features --test game_two` (opens the documented Expert scratch save through replay admission).
 
-6. Commit your candidate to the branch selected at activation, then verify and review that exact commit:
+6. Once formatting and focused tests pass, commit your candidate to the branch selected at activation. Verify and review that exact commit in this order:
    - Preview obligations with `scripts/check --delivery --list --base main`.
-   - If the commit is classified `NATIVE-IMPACTING` or `UNCERTAIN`, use the [detached delivery recipe](../../../docs/agents/verification.md#delivery-verification) to run `scripts/check --delivery --base main --record-evidence <path>`. Delivery includes the regular checks on the clean commit. Run `code-review` in parallel on the same committed SHA once formatting and focused tests are green. If review requires code changes, cancel the in-flight delivery run early.
+   - Run the native routes required for the change at their required sizes with `BASEBALL_NATIVE_TIMINGS=1`. Record each verdict and evidence path. Resolve any route failure before starting broader delivery or exact review.
+   - If the commit is classified `NATIVE-IMPACTING` or `UNCERTAIN`, use the [detached delivery recipe](../../../docs/agents/verification.md#delivery-verification) to run `scripts/check --delivery --base main --record-evidence <path>`. Delivery includes the regular checks on the clean commit. Run exact review in parallel on that commit. If review requires code changes, cancel the in-flight delivery run early.
    - Otherwise run `scripts/check`, then call the Skill tool with `code-review` on the committed candidate.
 
 7. Wait for both verification and `code-review` to finish on the final committed SHA. If review repairs change code, commit the repair and re-verify (plus delta review when `code-review` requires it) before handing off or publishing.
