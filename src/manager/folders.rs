@@ -168,6 +168,53 @@ impl ManagerFolders {
 
         Ok(())
     }
+
+    /// Add Claude Code `Read(...)` deny rules for a custom `--save` path to both
+    /// installed Claude Code role folders, preserving the save/hidden-information
+    /// boundary outside the default state directory and repository checkout.
+    pub fn scope_save_path(&self, save_path: &Path) -> Result<(), String> {
+        let rules = self.save_deny_rules(save_path)?;
+        for claude_dir in [self.choice_claude_code(), self.talk_claude_code()] {
+            let settings_path = claude_dir.join(".claude/settings.json");
+            match fs::symlink_metadata(&settings_path) {
+                Ok(meta) if meta.is_file() => deny_reading(&claude_dir, &rules)?,
+                Ok(_) => {
+                    return Err(format!(
+                        "{} is not a regular file; inspect and remove it before reinstalling manager folders.",
+                        settings_path.display()
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!(
+                        "Could not inspect {}: {error}",
+                        settings_path.display()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Build deduplicated Claude Code `Read(...)` deny rules for `save_path` and its
+    /// companion/backup sidecars.
+    pub fn save_deny_rules(&self, save_path: &Path) -> Result<Vec<String>, String> {
+        let abs_save = normalize_absolute(save_path)?;
+        let abs_root = normalize_absolute(&self.root)?;
+        let canon_root = fs::canonicalize(&abs_root).ok();
+
+        let mut rules = Vec::new();
+        push_save_deny_rules(&abs_save, &abs_root, canon_root.as_deref(), &mut rules)?;
+
+        if let (Some(parent), Some(file_name)) = (abs_save.parent(), abs_save.file_name())
+            && let Ok(canon_parent) = fs::canonicalize(parent)
+            && canon_parent != parent
+        {
+            let canon_save = canon_parent.join(file_name);
+            push_save_deny_rules(&canon_save, &abs_root, canon_root.as_deref(), &mut rules)?;
+        }
+        Ok(rules)
+    }
 }
 
 fn preflight_role(
@@ -177,9 +224,9 @@ fn preflight_role(
     client: &Path,
     built: &Path,
 ) -> Result<(), String> {
-    check_plain_path(client)?;
-    check_plain_path(claude_code)?;
-    check_plain_path(codex)?;
+    check_safe_path(client, false)?;
+    check_safe_path(claude_code, false)?;
+    check_safe_path(codex, false)?;
     if !built.is_file() {
         return Err(format!(
             "Built {role} client binary {} does not exist or is not a file.",
@@ -265,28 +312,127 @@ fn deny_reading(claude_code: &Path, rules: &[String]) -> Result<(), String> {
         .map_err(|error| format!("Could not write {}: {error}", path.display()))
 }
 
-fn check_plain_path(directory: &Path) -> Result<&str, String> {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
-    match directory.to_str() {
-        Some(path)
-            if directory.is_absolute()
-                && !directory
-                    .components()
-                    .any(|part| part == Component::ParentDir)
-                && path.chars().all(plain) =>
-        {
-            Ok(path)
-        }
-        _ => Err(format!(
+fn check_safe_path(path: &Path, allow_inner_spaces: bool) -> Result<&str, String> {
+    let Some(text) = path.to_str() else {
+        return Err(if allow_inner_spaces {
+            format!(
+                "Custom save path {} must be valid UTF-8 so Claude Code read-deny settings can scope it.",
+                path.display()
+            )
+        } else {
+            format!(
+                "{} must be an absolute path of ASCII letters, digits, \"/\", \".\", \"_\" and \"-\" only, without \"..\"",
+                path.display()
+            )
+        });
+    };
+    let allowed = |c: char| {
+        c.is_ascii_alphanumeric() || "/._-".contains(c) || (allow_inner_spaces && c == ' ')
+    };
+    let clean_components = path.components().all(|component| match component {
+        Component::RootDir => true,
+        Component::Normal(seg) => seg.to_str().is_some_and(|s| {
+            !s.is_empty() && (!allow_inner_spaces || (!s.starts_with(' ') && !s.ends_with(' ')))
+        }),
+        _ => false,
+    });
+    if path.is_absolute() && !text.contains("//") && clean_components && text.chars().all(allowed) {
+        Ok(text)
+    } else if allow_inner_spaces {
+        Err(format!(
+            "Custom save path {} contains characters that Claude Code Read(...) rules treat specially; use an absolute path with ASCII letters, digits, spaces, \"/\", \".\", \"_\", and \"-\" only.",
+            path.display()
+        ))
+    } else {
+        Err(format!(
             "{} must be an absolute path of ASCII letters, digits, \"/\", \".\", \"_\" and \"-\" only, without \"..\"",
-            directory.display()
-        )),
+            path.display()
+        ))
     }
 }
 
 fn unreadable(directory: &Path) -> Result<String, String> {
-    let path = check_plain_path(directory)?;
+    let path = check_safe_path(directory, false)?;
     Ok(format!("Read(/{path}/**)"))
+}
+
+fn normalize_absolute(path: &Path) -> Result<PathBuf, String> {
+    let combined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("Could not determine current directory: {error}"))?
+            .join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in combined.components() {
+        match component {
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::RootDir => normalized.push(Path::new("/")),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normalized.parent().is_some() {
+                    normalized.pop();
+                }
+            }
+            Component::Normal(segment) => normalized.push(segment),
+        }
+    }
+    Ok(normalized)
+}
+
+fn is_safe_dir_deny(dir: &Path, abs_root: &Path, canon_root: Option<&Path>) -> bool {
+    if dir == Path::new("/") || dir == Path::new("/tmp") || dir == Path::new("/var/tmp") {
+        return false;
+    }
+    if abs_root.starts_with(dir) || canon_root.is_some_and(|root| root.starts_with(dir)) {
+        return false;
+    }
+    for env_var in ["HOME", "TMPDIR"] {
+        if let Some(val) = std::env::var_os(env_var)
+            && let Ok(env_dir) = normalize_absolute(Path::new(&val))
+            && dir == env_dir
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn push_unique(rules: &mut Vec<String>, rule: String) {
+    if !rules.contains(&rule) {
+        rules.push(rule);
+    }
+}
+
+fn push_save_deny_rules(
+    abs_save: &Path,
+    abs_root: &Path,
+    canon_root: Option<&Path>,
+    rules: &mut Vec<String>,
+) -> Result<(), String> {
+    if abs_save.starts_with(abs_root) || canon_root.is_some_and(|root| abs_save.starts_with(root)) {
+        return Err(format!(
+            "Custom save path {} must not be inside the manager folder {}.",
+            abs_save.display(),
+            abs_root.display()
+        ));
+    }
+    let parent = abs_save.parent().ok_or_else(|| {
+        format!(
+            "Custom save path {} must name a file inside a directory.",
+            abs_save.display()
+        )
+    })?;
+    if is_safe_dir_deny(parent, abs_root, canon_root) {
+        let dir_str = check_safe_path(parent, true)?;
+        push_unique(rules, format!("Read(/{dir_str}/**)"));
+    } else {
+        let file_str = check_safe_path(abs_save, true)?;
+        push_unique(rules, format!("Read(/{file_str})"));
+        push_unique(rules, format!("Read(/{file_str}.*)"));
+    }
+    Ok(())
 }
 
 fn default_save_dirs() -> Vec<PathBuf> {
@@ -350,5 +496,94 @@ mod tests {
             "checkout {} must be a directory",
             dir.display()
         );
+    }
+
+    #[test]
+    fn scope_save_path_adds_read_denies_for_dedicated_dirs_spaces_and_shared_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_choice = dir.path().join("built-choice");
+        let fake_talk = dir.path().join("built-talk");
+        fs::write(&fake_choice, b"#!/bin/sh\necho choice\n").unwrap();
+        fs::write(&fake_talk, b"#!/bin/sh\necho talk\n").unwrap();
+
+        let root = dir.path().join("mgr");
+        let folders = ManagerFolders::at(&root);
+        folders.install(&fake_choice, &fake_talk).unwrap();
+
+        // 1. Dedicated custom save directory (with spaces in both dir and filename).
+        let spaced_dir = dir.path().join("my custom saves");
+        fs::create_dir_all(&spaced_dir).unwrap();
+        let spaced_save = spaced_dir.join("series 1.json");
+        folders.scope_save_path(&spaced_save).unwrap();
+
+        // 2. Save directly in an ancestor of the manager root (or /tmp) denies only the
+        //    save file family so Claude Code keeps access to its own folder and temp outputs.
+        let sibling_root_save = dir.path().join("top series.json");
+        folders.scope_save_path(&sibling_root_save).unwrap();
+
+        let tmp_save = PathBuf::from("/tmp/direct-series.json");
+        folders.scope_save_path(&tmp_save).unwrap();
+
+        // Calling scope_save_path again is idempotent (no duplicate entries).
+        folders.scope_save_path(&spaced_save).unwrap();
+
+        for (role_dir, sibling_dir) in [
+            (folders.choice_claude_code(), folders.talk_dir()),
+            (folders.talk_claude_code(), folders.choice_dir()),
+        ] {
+            let settings: Value =
+                serde_json::from_slice(&fs::read(role_dir.join(".claude/settings.json")).unwrap())
+                    .unwrap();
+            let deny: Vec<&str> = settings["permissions"]["deny"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+
+            let expected_spaced = format!("Read(/{}/**)", spaced_dir.display());
+            assert_eq!(
+                deny.iter().filter(|&&r| r == expected_spaced).count(),
+                1,
+                "expected single spaced custom save dir deny {expected_spaced} in {deny:#?}"
+            );
+            assert!(
+                deny.contains(&format!("Read(/{})", sibling_root_save.display()).as_str()),
+                "expected file-level deny for save in ancestor dir: {deny:#?}"
+            );
+            assert!(
+                deny.contains(&format!("Read(/{}.*)", sibling_root_save.display()).as_str()),
+                "expected sidecar deny for save in ancestor dir: {deny:#?}"
+            );
+            assert!(
+                !deny.contains(&format!("Read(/{}/**)", dir.path().display()).as_str()),
+                "must NOT deny ancestor of manager folder: {deny:#?}"
+            );
+            assert!(
+                !deny.contains(&"Read(//tmp/**)"),
+                "must NOT deny all of /tmp: {deny:#?}"
+            );
+            assert!(deny.contains(&"Read(//tmp/direct-series.json)"));
+            assert!(deny.contains(&"Read(//tmp/direct-series.json.*)"));
+            assert!(
+                deny.contains(&format!("Read(/{}/**)", sibling_dir.display()).as_str()),
+                "expected sibling role deny rule in {deny:#?}"
+            );
+        }
+
+        // 3. Unsafe glob/rule metacharacters or saves inside manager folder are refused.
+        for bad in [
+            dir.path().join("bad[1]/series.json"),
+            dir.path().join("bad(1)/series.json"),
+            dir.path().join("bad*/series.json"),
+            folders.choice_claude_code().join("series.json"),
+            folders.talk_dir().join("series.json"),
+        ] {
+            assert!(
+                folders.scope_save_path(&bad).is_err(),
+                "expected refusal for {}",
+                bad.display()
+            );
+        }
     }
 }

@@ -1,6 +1,6 @@
 # Baseball Highlights: 2045 Unfolded
 
-An Ubuntu-first tabletop baseball game built in Rust. Play two San Francisco–New York Expert mini-games in a 3D ballpark, with an earned Buy Round and the resulting rosters carrying into Game 2. Play both clubs in two local windows, or play one club in a single window against a talking Codex opposing manager in the Press Box. See the [product plan](docs/foundation/product.md) for the broader roadmap.
+An Ubuntu-first tabletop baseball game built in Rust. Play two San Francisco–New York Expert mini-games in a 3D ballpark, with an earned Buy Round and the resulting rosters carrying into Game 2. Play both clubs in two local windows, or play one club in a single window against a talking Codex or Claude Code opposing manager in the Press Box. See the [product plan](docs/foundation/product.md) for the broader roadmap.
 
 ## Play on Ubuntu
 
@@ -18,19 +18,21 @@ Keep the terminal open. Switch between **Baseball Highlights / SF** and **Baseba
 
 The launcher prints the shared scratch save path and a `Resume:` command. Use that command while the save is available to reopen both windows on the same position with the current build. Run the launch command above again for a fresh series.
 
-### Single-window match against a talking Codex manager
+### Single-window match against a talking manager (Claude Code or Codex)
 
-Build the helper binaries and install the isolated opposing-manager folders once, then launch your seat (`sf` or `ny`):
+Build the helper binaries and install the isolated opposing-manager folders once, then launch your seat (`sf` or `ny`) with `--opponent claude-code` or `--opponent codex`:
 
 ```sh
 cargo build --locked --bins
 cargo run --locked -- --install-manager-folders
-cargo run --locked -- --assets "/path/to/audited/cards" --seat sf --opponent codex
+cargo run --locked -- --assets "/path/to/audited/cards" --seat sf --opponent claude-code
 ```
 
-The startup banner prints the exact Guided Join 1 (Choice) and Guided Join 2 (Public Talk) folders and commands for Codex, plus the exact reopen command (`--save FILE --seat sf --opponent codex`) to resume the same save and Press Box transcript after a restart.
+Use `--opponent codex` in place of `--opponent claude-code` to play against Codex. Pass `--save FILE` with an unused path to start a separate series (paths with spaces are supported).
 
-See [playtest instructions](docs/playtesting.md) for controls, save recovery, Press Box usage, and the guided Codex owner checkpoint. The [seed-61 walkthrough](docs/specs/two-expert-games.md#play-the-earned-two-game-seed-61-route) goes through both mini-games.
+The startup banner prints the exact Guided Join 1 (Choice) and Guided Join 2 (Public Talk) folders and commands for the selected provider, plus the exact reopen command (`--save FILE --seat sf --opponent claude-code|codex`) to resume the same save and Press Box transcript after a restart.
+
+See [playtest instructions](docs/playtesting.md) for controls, save recovery, Press Box usage, and the guided Claude Code and Codex checkpoints. The [seed-61 walkthrough](docs/specs/two-expert-games.md#play-the-earned-two-game-seed-61-route) goes through both mini-games.
 
 ## Repository checks
 

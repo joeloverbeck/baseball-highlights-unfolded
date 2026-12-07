@@ -22,6 +22,23 @@ pub struct ManagerBinding {
     pub provider: String,
 }
 
+/// Human-readable display label for a manager provider identifier
+/// (`"claude-code"` -> `"Claude Code"`, `"codex"` -> `"Codex"`).
+pub fn provider_display_label(raw: &str) -> String {
+    match raw {
+        "claude-code" => "Claude Code".to_owned(),
+        "codex" => "Codex".to_owned(),
+        "" => "Manager".to_owned(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "Manager".to_owned(),
+            }
+        }
+    }
+}
+
 /// Speaker of one public conversation entry.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -241,6 +258,26 @@ pub struct CompanionStore {
 }
 
 impl CompanionStore {
+    /// Read an existing companion record without modifying or locking any file.
+    pub fn inspect(path: impl AsRef<Path>) -> Result<Option<ConversationRecord>, String> {
+        save::load(&CompanionFormat, path.as_ref())
+            .map(|loaded| loaded.map(|(record, _)| record))
+            .map_err(|error| format!("Could not load manager conversation record. {error}"))
+    }
+
+    /// Read the companion record that `--recover-from` would load (`original_companion`,
+    /// falling back to `original_companion.previous`), without modifying any file.
+    pub fn inspect_recoverable(
+        original_companion: &Path,
+    ) -> Result<Option<ConversationRecord>, String> {
+        let orig_exists = std::fs::symlink_metadata(original_companion).is_ok();
+        let prev_exists = std::fs::symlink_metadata(previous_path(original_companion)).is_ok();
+        if !orig_exists && !prev_exists {
+            return Ok(None);
+        }
+        load_recoverable_companion(original_companion, None).map(Some)
+    }
+
     /// Open an existing companion record bound to `series`, or create one with `binding`.
     pub fn open(
         path: impl AsRef<Path>,
@@ -257,6 +294,15 @@ impl CompanionStore {
                 }
                 if record.manager.club != binding.club {
                     return Err("Manager conversation record belongs to the other club.".into());
+                }
+                if record.manager.provider != binding.provider {
+                    return Err(format!(
+                        "Manager conversation record belongs to provider '{}' ({}, {}), not '{}'.",
+                        record.manager.provider,
+                        record.manager.name,
+                        record.manager.club.abbreviation(),
+                        binding.provider,
+                    ));
                 }
                 (record, baseline)
             }
