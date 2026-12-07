@@ -149,8 +149,8 @@ fn selection<const SELECTED: u8>(image: &RgbImage) -> bool {
     selection_is(image, (SELECTED > 0).then_some(HitBox(SELECTED)))
 }
 
-/// A blue pawn on `base`: at least 20 of the 11 × 11 pixels around the base,
-/// raised 2.2 study pixels, are clearly blue. Python's `pawn_at`.
+/// An Average runner on `base`: at least 20 of the 11 × 11 pixels around the
+/// base, raised 2.2 study pixels, are blue in either club's finish.
 pub fn pawn_at(image: &RgbImage, base: usize) -> bool {
     let (_, (x, y)) = BASE_POINTS[base - 1];
     let (x, y) = design_point(image.dimensions(), x, y - 2.2);
@@ -158,7 +158,8 @@ pub fn pawn_at(image: &RgbImage, base: usize) -> bool {
         .flat_map(|row| (x - 5..x + 6).map(move |column| (column, row)))
         .filter(|&point| {
             let [red, green, blue] = pixel(image, point).unwrap_or([0, 0, 0]).map(i32::from);
-            blue > green + 35 && green > red + 35
+            // The opponent's matte blue has less separation between blue and green.
+            blue > green + 8 && green > red + 35
         })
         .count();
     blue >= 20
