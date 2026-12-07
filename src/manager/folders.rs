@@ -224,9 +224,9 @@ fn preflight_role(
     client: &Path,
     built: &Path,
 ) -> Result<(), String> {
-    check_plain_path(client)?;
-    check_plain_path(claude_code)?;
-    check_plain_path(codex)?;
+    check_safe_path(client, false)?;
+    check_safe_path(claude_code, false)?;
+    check_safe_path(codex, false)?;
     if !built.is_file() {
         return Err(format!(
             "Built {role} client binary {} does not exist or is not a file.",
@@ -312,27 +312,47 @@ fn deny_reading(claude_code: &Path, rules: &[String]) -> Result<(), String> {
         .map_err(|error| format!("Could not write {}: {error}", path.display()))
 }
 
-fn check_plain_path(directory: &Path) -> Result<&str, String> {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
-    match directory.to_str() {
-        Some(path)
-            if directory.is_absolute()
-                && !directory
-                    .components()
-                    .any(|part| part == Component::ParentDir)
-                && path.chars().all(plain) =>
-        {
-            Ok(path)
-        }
-        _ => Err(format!(
+fn check_safe_path(path: &Path, allow_inner_spaces: bool) -> Result<&str, String> {
+    let Some(text) = path.to_str() else {
+        return Err(if allow_inner_spaces {
+            format!(
+                "Custom save path {} must be valid UTF-8 so Claude Code read-deny settings can scope it.",
+                path.display()
+            )
+        } else {
+            format!(
+                "{} must be an absolute path of ASCII letters, digits, \"/\", \".\", \"_\" and \"-\" only, without \"..\"",
+                path.display()
+            )
+        });
+    };
+    let allowed = |c: char| {
+        c.is_ascii_alphanumeric() || "/._-".contains(c) || (allow_inner_spaces && c == ' ')
+    };
+    let clean_components = path.components().all(|component| match component {
+        Component::RootDir => true,
+        Component::Normal(seg) => seg.to_str().is_some_and(|s| {
+            !s.is_empty() && (!allow_inner_spaces || (!s.starts_with(' ') && !s.ends_with(' ')))
+        }),
+        _ => false,
+    });
+    if path.is_absolute() && !text.contains("//") && clean_components && text.chars().all(allowed) {
+        Ok(text)
+    } else if allow_inner_spaces {
+        Err(format!(
+            "Custom save path {} contains characters that Claude Code Read(...) rules treat specially; use an absolute path with ASCII letters, digits, spaces, \"/\", \".\", \"_\", and \"-\" only.",
+            path.display()
+        ))
+    } else {
+        Err(format!(
             "{} must be an absolute path of ASCII letters, digits, \"/\", \".\", \"_\" and \"-\" only, without \"..\"",
-            directory.display()
-        )),
+            path.display()
+        ))
     }
 }
 
 fn unreadable(directory: &Path) -> Result<String, String> {
-    let path = check_plain_path(directory)?;
+    let path = check_safe_path(directory, false)?;
     Ok(format!("Read(/{path}/**)"))
 }
 
@@ -359,31 +379,6 @@ fn normalize_absolute(path: &Path) -> Result<PathBuf, String> {
         }
     }
     Ok(normalized)
-}
-
-fn check_read_rule_path(path: &Path) -> Result<&str, String> {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || "/._- ".contains(c);
-    let Some(text) = path.to_str() else {
-        return Err(format!(
-            "Custom --save path {} must be valid UTF-8 so Claude Code read-deny settings can scope it.",
-            path.display()
-        ));
-    };
-    let clean_components = path.components().all(|component| match component {
-        Component::RootDir => true,
-        Component::Normal(seg) => seg
-            .to_str()
-            .is_some_and(|s| !s.is_empty() && !s.starts_with(' ') && !s.ends_with(' ')),
-        _ => false,
-    });
-    if path.is_absolute() && !text.contains("//") && clean_components && text.chars().all(allowed) {
-        Ok(text)
-    } else {
-        Err(format!(
-            "Custom --save path {} contains characters that Claude Code Read(...) rules treat specially; use an absolute path with ASCII letters, digits, spaces, \"/\", \".\", \"_\", and \"-\" only.",
-            path.display()
-        ))
-    }
 }
 
 fn is_safe_dir_deny(dir: &Path, abs_root: &Path, canon_root: Option<&Path>) -> bool {
@@ -430,10 +425,10 @@ fn push_save_deny_rules(
         )
     })?;
     if is_safe_dir_deny(parent, abs_root, canon_root) {
-        let dir_str = check_read_rule_path(parent)?;
+        let dir_str = check_safe_path(parent, true)?;
         push_unique(rules, format!("Read(/{dir_str}/**)"));
     } else {
-        let file_str = check_read_rule_path(abs_save)?;
+        let file_str = check_safe_path(abs_save, true)?;
         push_unique(rules, format!("Read(/{file_str})"));
         push_unique(rules, format!("Read(/{file_str}.*)"));
     }

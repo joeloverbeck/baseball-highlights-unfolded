@@ -11,18 +11,13 @@ use baseball_highlights_unfolded::{
     manager::{CompanionStore, ManagerBinding, ManagerFolders, companion_path},
 };
 use serde_json::Value;
-use std::{fs, path::Path, thread, time::Duration};
+use std::{fs, path::Path};
 use support::{
-    manager_server::{ManagerServer, exec_install_lock, run_json_cli},
+    manager_server::{
+        ManagerServer, exec_install_lock, run_json_cli, seat_cli_flag, spawn_talk_wait,
+    },
     seed_61_regulation::{NY, SF, held_card, open_regulation_ny_to_act, open_regulation_sf_to_act},
 };
-
-fn seat_flag(seat: Seat) -> &'static str {
-    match seat {
-        Seat::SanFrancisco => "sf",
-        Seat::NewYork => "ny",
-    }
-}
 
 fn seat_index(seat: Seat) -> usize {
     match seat {
@@ -111,7 +106,7 @@ fn claude_code_match_spaced_paths_clients_authority_reopen_and_idempotent_retry(
         // 1. Choice role joins with CLAUDE_CODE_SESSION_ID; sees own club only, never human hand.
         let (code, joined_choice) = run_json_cli(
             &installed_choice,
-            &["--socket", &cs, "join", seat_flag(opponent)],
+            &["--socket", &cs, "join", seat_cli_flag(opponent)],
             Some(("CLAUDE_CODE_SESSION_ID", "claude-choice-1")),
         );
         assert_eq!(code, 0, "choice join failed: {joined_choice}");
@@ -206,17 +201,7 @@ fn claude_code_match_spaced_paths_clients_authority_reopen_and_idempotent_retry(
         let talk_session = joined_talk["session"].as_str().unwrap().to_owned();
 
         // Background wait wakes when human sends a message via baseball-table-talk.
-        let talk_bin_owned = installed_talk.clone();
-        let ts_owned = ts.clone();
-        let sess_owned = talk_session.clone();
-        let wait_thread = thread::spawn(move || {
-            run_json_cli(
-                &talk_bin_owned,
-                &["--socket", &ts_owned, "wait", &sess_owned, "--timeout", "8"],
-                None,
-            )
-        });
-        thread::sleep(Duration::from_millis(80));
+        let wait_thread = spawn_talk_wait(&installed_talk, &ts, &talk_session, 8);
         let (code, sent1) = run_json_cli(
             table_talk_bin,
             &["--socket", &hs, "say", "--", "Bold opening call, skip!"],
@@ -348,7 +333,7 @@ fn claude_code_match_spaced_paths_clients_authority_reopen_and_idempotent_retry(
                 "--socket",
                 &cs2,
                 "join",
-                seat_flag(opponent),
+                seat_cli_flag(opponent),
                 "--player",
                 &player,
             ],
@@ -446,4 +431,191 @@ fn claude_code_match_spaced_paths_clients_authority_reopen_and_idempotent_retry(
 
         server2.shutdown();
     }
+}
+
+#[cfg(feature = "tabletop")]
+#[test]
+fn real_launcher_prints_verbatim_conflict_commands_and_refuses_invalid_recover_from_before_mutation()
+ {
+    use std::process::Command;
+
+    let launcher_bin = Path::new(env!("CARGO_BIN_EXE_baseball-highlights-unfolded"));
+
+    for (stored_provider, wrong_provider) in [("claude-code", "codex"), ("codex", "claude-code")] {
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("my saves");
+        let dest_dir = dir.path().join("my recovered");
+        let sock_dir = dir.path().join("my socks");
+        let missing_assets = dir.path().join("missing assets dir");
+        fs::create_dir_all(&save_dir).unwrap();
+        fs::create_dir_all(&dest_dir).unwrap();
+
+        let save_path = save_dir.join("game 1.json");
+        let mut game = Game::open_game_one(&save_path, Some(61)).unwrap();
+        let series = game.observe(SF).series;
+        let sf_obs = game.observe(SF);
+        game.submit(sf_obs.submission(Action::KeepSix)).unwrap();
+        drop(game);
+
+        let comp_path = companion_path(&save_path);
+        let binding = ManagerBinding {
+            club: NY,
+            name: "Billy Martin".into(),
+            provider: stored_provider.into(),
+        };
+        let _store = CompanionStore::open(&comp_path, &series, binding).unwrap();
+
+        let snap_save = fs::read(&save_path).unwrap();
+        let snap_comp = fs::read(&comp_path).unwrap();
+
+        // 1. Conflicting direct reopen -> prints verbatim Reopen command with resolved exe path.
+        let out = Command::new(launcher_bin)
+            .args([
+                "--assets",
+                missing_assets.to_str().unwrap(),
+                "--save",
+                save_path.to_str().unwrap(),
+                "--seat",
+                "sf",
+                "--opponent",
+                wrong_provider,
+                "--socket-dir",
+                sock_dir.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("Reopen with:"), "stderr:\n{stderr}");
+        assert_eq!(fs::read(&save_path).unwrap(), snap_save);
+        assert_eq!(fs::read(&comp_path).unwrap(), snap_comp);
+
+        let reopen_cmd = stderr
+            .lines()
+            .skip_while(|line| line.trim() != "Reopen with:")
+            .nth(1)
+            .map(str::trim)
+            .unwrap_or_else(|| panic!("missing Reopen with command in:\n{stderr}"));
+        assert!(
+            !reopen_cmd.starts_with("baseball-highlights-unfolded "),
+            "printed command must use resolved launcher path, not bare binary name: {reopen_cmd}"
+        );
+
+        // Execute the EXACT verbatim printed Reopen command from /tmp with minimal PATH!
+        let sh_reopen = Command::new("/bin/sh")
+            .args(["-c", reopen_cmd])
+            .current_dir("/tmp")
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        let sh_stderr = String::from_utf8(sh_reopen.stderr).unwrap();
+        assert_ne!(
+            sh_reopen.status.code(),
+            Some(127),
+            "verbatim Reopen command must find executable without PATH: {reopen_cmd}\nstderr:\n{sh_stderr}"
+        );
+        assert!(
+            !sh_stderr.contains("Cannot open this series"),
+            "verbatim Reopen command must pass provider conflict check:\n{sh_stderr}"
+        );
+        assert!(
+            sh_stderr.contains("missing assets dir"),
+            "verbatim Reopen command must parse spaced --assets and advance to asset open:\n{sh_stderr}"
+        );
+
+        // 2. Conflicting --recover-from -> prints verbatim Recover command without creating dest.
+        let dest_path = dest_dir.join("recovered 1.json");
+        let rec_out = Command::new(launcher_bin)
+            .args([
+                "--assets",
+                missing_assets.to_str().unwrap(),
+                "--recover-from",
+                save_path.to_str().unwrap(),
+                "--save",
+                dest_path.to_str().unwrap(),
+                "--seat",
+                "sf",
+                "--opponent",
+                wrong_provider,
+                "--socket-dir",
+                sock_dir.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(!rec_out.status.success());
+        let rec_stderr = String::from_utf8(rec_out.stderr).unwrap();
+        assert!(
+            rec_stderr.contains("Recover with:"),
+            "stderr:\n{rec_stderr}"
+        );
+        assert!(!dest_path.exists());
+        assert_eq!(fs::read(&save_path).unwrap(), snap_save);
+        assert_eq!(fs::read(&comp_path).unwrap(), snap_comp);
+
+        let recover_cmd = rec_stderr
+            .lines()
+            .skip_while(|line| line.trim() != "Recover with:")
+            .nth(1)
+            .map(str::trim)
+            .unwrap_or_else(|| panic!("missing Recover with command in:\n{rec_stderr}"));
+
+        // Execute the EXACT verbatim printed Recover command from /tmp with minimal PATH!
+        let sh_recover = Command::new("/bin/sh")
+            .args(["-c", recover_cmd])
+            .current_dir("/tmp")
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        let sh_rec_stderr = String::from_utf8(sh_recover.stderr).unwrap();
+        assert_ne!(
+            sh_recover.status.code(),
+            Some(127),
+            "verbatim Recover command must find executable without PATH: {recover_cmd}\nstderr:\n{sh_rec_stderr}"
+        );
+        assert!(
+            !sh_rec_stderr.contains("Cannot open this series"),
+            "verbatim Recover command must pass provider conflict check:\n{sh_rec_stderr}"
+        );
+        assert!(
+            sh_rec_stderr.contains("missing assets dir"),
+            "verbatim Recover command must parse spaced --assets and advance to asset open:\n{sh_rec_stderr}"
+        );
+    }
+
+    // 3. Invalid --recover-from path (inside --manager-dir) with --opponent claude-code fails
+    //    during preflight BEFORE installing manager folders or creating --save!
+    let dir = tempfile::tempdir().unwrap();
+    let mgr_dir = dir.path().join("mgr");
+    let bad_orig = mgr_dir.join("choice/claude-code/orig.json");
+    let dest_save = dir.path().join("fresh/recovered.json");
+    let out = Command::new(launcher_bin)
+        .args([
+            "--recover-from",
+            bad_orig.to_str().unwrap(),
+            "--save",
+            dest_save.to_str().unwrap(),
+            "--seat",
+            "sf",
+            "--opponent",
+            "claude-code",
+            "--manager-dir",
+            mgr_dir.to_str().unwrap(),
+            "--install-manager-folders",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("must not be inside the manager folder"),
+        "expected invalid --recover-from preflight refusal, got:\n{stderr}"
+    );
+    assert!(
+        !dest_save.exists(),
+        "failed preflight must not create --save"
+    );
+    assert!(
+        !mgr_dir.exists(),
+        "failed preflight must not install or mutate --manager-dir"
+    );
 }

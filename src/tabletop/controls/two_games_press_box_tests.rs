@@ -398,7 +398,30 @@ fn opponent_choose(
     player: &str,
     option_id: &str,
 ) {
-    ny_choose(table, choice_sock, player, option_id);
+    let obs = socket_call(
+        table,
+        choice_sock,
+        json!({ "op": "observe", "player": player }),
+    );
+    assert_eq!(obs["status"], "observed");
+    let series = obs["series"].as_str().unwrap().to_owned();
+    let revision = obs["revision"].as_u64().unwrap();
+    let chosen = socket_call(
+        table,
+        choice_sock,
+        json!({
+            "op": "choose",
+            "player": player,
+            "series": series,
+            "revision": revision,
+            "id": option_id,
+        }),
+    );
+    assert_eq!(
+        chosen["status"], "chosen",
+        "Opponent choice '{option_id}' failed: {chosen}"
+    );
+    let _ = table.observe_settled();
 }
 
 fn opponent_play_regulation_card(
@@ -492,80 +515,6 @@ fn socket_call(table: &mut HeadlessTwoGameSeat, sock: &Path, request: Value) -> 
     answer.write_to(&mut bytes).expect("write socket answer");
     table.app.update();
     serde_json::from_slice(&bytes).expect("socket answer is valid JSON")
-}
-
-fn ny_choose(
-    table: &mut HeadlessTwoGameSeat,
-    choice_sock: &Path,
-    ny_player: &str,
-    option_id: &str,
-) {
-    let obs = socket_call(
-        table,
-        choice_sock,
-        json!({ "op": "observe", "player": ny_player }),
-    );
-    assert_eq!(obs["status"], "observed");
-    let series = obs["series"].as_str().unwrap().to_owned();
-    let revision = obs["revision"].as_u64().unwrap();
-    let chosen = socket_call(
-        table,
-        choice_sock,
-        json!({
-            "op": "choose",
-            "player": ny_player,
-            "series": series,
-            "revision": revision,
-            "id": option_id,
-        }),
-    );
-    assert_eq!(
-        chosen["status"], "chosen",
-        "NY choice '{option_id}' failed: {chosen}"
-    );
-    let _ = table.observe_settled();
-}
-
-fn ny_play_regulation_card(
-    table: &mut HeadlessTwoGameSeat,
-    choice_sock: &Path,
-    ny_player: &str,
-    card_id: &str,
-    prefer_cancel_double: bool,
-) {
-    ny_choose(table, choice_sock, ny_player, &format!("play-{card_id}"));
-    let obs = socket_call(
-        table,
-        choice_sock,
-        json!({ "op": "observe", "player": ny_player }),
-    );
-    let options = obs["view"]["options"].as_array().unwrap();
-    if options.is_empty() {
-        return;
-    }
-    let follow_id = if prefer_cancel_double {
-        options
-            .iter()
-            .find(|o| {
-                o["id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("cancel-hit-"))
-                    && o["label"].as_str().is_some_and(|l| l.contains("Double"))
-            })
-            .or_else(|| options.first())
-            .unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    } else if let Some(none_opt) = options
-        .iter()
-        .find(|o| o["id"].as_str() == Some("remove-runners-none"))
-    {
-        none_opt["id"].as_str().unwrap().to_owned()
-    } else {
-        options[0]["id"].as_str().unwrap().to_owned()
-    };
-    ny_choose(table, choice_sock, ny_player, &follow_id);
 }
 
 fn rect_from_json(value: &Value) -> Rect {
@@ -724,7 +673,7 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
         assert_eq!(reopened_dock["table"]["press_box"]["open"], true);
 
         // NY completes Game 1 opening (KeepSix).
-        ny_choose(&mut table, &c1, &ny_player, "keep-six");
+        opponent_choose(&mut table, &c1, &ny_player, "keep-six");
 
         // Game 1 regulation turns 1-6 -> 2-2 tie.
         for (sf_id, ny_id) in [
@@ -736,7 +685,7 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
             ("ST-004", "ST-050"),
         ] {
             table.play_sf_regulation_card(sf_id, None);
-            ny_play_regulation_card(&mut table, &c1, &ny_player, ny_id, false);
+            opponent_play_regulation_card(&mut table, &c1, &ny_player, ny_id, None, false);
         }
 
         // SF Visitor Save: Draw from Lineup -> stays 2-2, SF Lineup drops to 4.
@@ -745,12 +694,12 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
         // Sealed Game 1 extra pair: SF commits ST-015, NY commits ST-059 -> NY wins 6-4.
         let _ = table.activate_component("inspect-ST-015");
         let _ = table.activate_choice("commit-extra-ST-015");
-        ny_choose(&mut table, &c1, &ny_player, "commit-extra-ST-059");
+        opponent_choose(&mut table, &c1, &ny_player, "commit-extra-ST-059");
 
         // SF places unused On Deck ST-011 in Dugout; NY opens Buy Round & chooses SF buys first.
         let _ = table.activate_choice("on-deck-to-dugout");
-        ny_choose(&mut table, &c1, &ny_player, "open-buy-round");
-        ny_choose(&mut table, &c1, &ny_player, "choose-order-sf");
+        opponent_choose(&mut table, &c1, &ny_player, "open-buy-round");
+        opponent_choose(&mut table, &c1, &ny_player, "choose-order-sf");
 
         // Earned Buy Round: SF signs Speedo 42 (FA-104) from slot 5, demotes ST-015, passes.
         let sf_shop = table.observe_settled();
@@ -777,32 +726,32 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
         let _ = table.activate_choice("pass");
 
         // NY signs Sonic Bat (FA-099) from slot 4, demotes ST-059, passes, starts Game 2.
-        ny_choose(&mut table, &c1, &ny_player, "sign-slot-4-FA-099");
-        ny_choose(&mut table, &c1, &ny_player, "demote-ST-059");
-        ny_choose(&mut table, &c1, &ny_player, "pass");
-        ny_choose(&mut table, &c1, &ny_player, "start-game");
+        opponent_choose(&mut table, &c1, &ny_player, "sign-slot-4-FA-099");
+        opponent_choose(&mut table, &c1, &ny_player, "demote-ST-059");
+        opponent_choose(&mut table, &c1, &ny_player, "pass");
+        opponent_choose(&mut table, &c1, &ny_player, "start-game");
 
         // Game 2 opening: both KeepSix.
         let _ = table.activate_choice("keep-six");
-        ny_choose(&mut table, &c1, &ny_player, "keep-six");
+        opponent_choose(&mut table, &c1, &ny_player, "keep-six");
 
         // Game 2 regulation turns 1-6 (NY Visitor acts first).
-        ny_play_regulation_card(&mut table, &c1, &ny_player, "ST-049", false);
+        opponent_play_regulation_card(&mut table, &c1, &ny_player, "ST-049", None, false);
         table.play_sf_regulation_card("ST-012", None);
 
-        ny_play_regulation_card(&mut table, &c1, &ny_player, "FA-099", false);
+        opponent_play_regulation_card(&mut table, &c1, &ny_player, "FA-099", None, false);
         table.play_sf_regulation_card("ST-001", None);
 
-        ny_play_regulation_card(&mut table, &c1, &ny_player, "ST-055", false);
+        opponent_play_regulation_card(&mut table, &c1, &ny_player, "ST-055", None, false);
         table.play_sf_regulation_card("FA-104", None);
 
-        ny_play_regulation_card(&mut table, &c1, &ny_player, "ST-046", true);
+        opponent_play_regulation_card(&mut table, &c1, &ny_player, "ST-046", None, true);
         table.play_sf_regulation_card("ST-014", None);
 
-        ny_play_regulation_card(&mut table, &c1, &ny_player, "ST-058", false);
+        opponent_play_regulation_card(&mut table, &c1, &ny_player, "ST-058", None, false);
         table.play_sf_regulation_card("ST-002", Some(3));
 
-        ny_play_regulation_card(&mut table, &c1, &ny_player, "ST-056", false);
+        opponent_play_regulation_card(&mut table, &c1, &ny_player, "ST-056", None, false);
         table.play_sf_regulation_card("ST-006", None);
 
         // Confirm we reached Game 2 Visitor Save before simulating restart!
@@ -860,7 +809,7 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
         );
 
         // NY declines Game 2 Visitor Save -> second final Scorebook!
-        ny_choose(&mut reopened, &c2, &ny_player2, "decline-visitor-save");
+        opponent_choose(&mut reopened, &c2, &ny_player2, "decline-visitor-save");
 
         // Opponent adds a post-final remark in the Press Box!
         let post = socket_call(

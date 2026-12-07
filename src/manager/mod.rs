@@ -15,6 +15,6 @@ pub use folders::{CHOICE_CLIENT, ManagerFolders, TALK_CLIENT};
 pub use talk::{
     ChatMessage, CompanionStore, ConversationRecord, ConversationView, DeliveryState,
     ExchangeActionError, LONGEST_MESSAGE, ManagerBinding, PendingExchange, PublicTalkView, Speaker,
-    TalkHost, companion_path,
+    TalkHost, companion_path, provider_display_label,
 };
 pub use view::{ChoiceRoster, ChoiceView, LegalOption, PublicRoster, PublicSnapshot, PublicTable};
