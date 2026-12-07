@@ -19,7 +19,7 @@ blender --background --factory-startup art/stadium/harbor-arcade.blend \
 
 [Editable Blender source](turned-pin.blend) · [Game GLB](../../assets/stadium/turned-pin.glb)
 
-`turned-pin.blend` holds four scenes in meters with each foot pivot at the origin (`Z = 0` in Blender, `Y = 0` in Bevy): `01_Slow` (`#E9E8E1` white, 1 pip), `02_Average` (`#0B8DB7` cyan-blue, 2 pips), `03_Fast` (`#C8212C` red, 3 pips), and `04_OpponentRim` (two-tone gold and dark-charcoal outer ownership collar legible against the white base). Pip clusters repeat every 90° around the lower foot (`-Y` faces home plate) so speed reads across the front-sector orbit.
+`turned-pin.blend` holds seven scenes in meters with each foot pivot at the origin (`Z = 0` in Blender, `Y = 0` in Bevy). The viewing manager's runners use `01_Slow` (white `#E9E8E1`, one pip), `02_Average` (cyan-blue `#0B8DB7`, two pips) or `03_Fast` (red `#C8212C`, three pips), plus `04_OwnershipCollar` in gold and dark charcoal. The opponent's runners use `05_OpponentSlow` (white `#C1C3BA`), `06_OpponentAverage` (blue `#54818D`) or `07_OpponentFast` (red `#994D50`). These share the corresponding geometry and pip materials, with a more matte, opaque body finish. Pip clusters repeat every 90° around the lower foot (`-Y` faces home plate) so speed reads across the front-sector orbit.
 
 ```sh
 blender --background --factory-startup art/stadium/turned-pin.blend \
