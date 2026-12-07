@@ -219,7 +219,14 @@ fn cli_unrelated_doc_change_skips_native_runs_hosted_and_explains_both() {
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(stdout.contains("UNRELATED"), "{stdout}");
     assert!(stdout.contains("tests/named_paths.rs"), "{stdout}");
-    assert!(stdout.contains("Explained unrelated skips (3)"), "{stdout}");
+    let catalog = baseball_tools::delivery::ObligationCatalog::baseball();
+    assert!(
+        stdout.contains(&format!(
+            "Explained unrelated skips ({})",
+            catalog.native_count()
+        )),
+        "{stdout}"
+    );
     assert!(stdout.contains("Delivery verdict (PASSED)"), "{stdout}");
     assert!(stdout.contains("Optional route catalog"), "{stdout}");
 
@@ -567,8 +574,12 @@ fn cli_delivery_omits_passing_test_lines_by_default_and_streams_them_with_verbos
         !stdout.contains("Pre-execution obligation accounting"),
         "default delivery should print the compact pre-execution header:\n{stdout}"
     );
+    let catalog = baseball_tools::delivery::ObligationCatalog::baseball();
     assert!(
-        stdout.contains("Checks to execute now (9);"),
+        stdout.contains(&format!(
+            "Checks to execute now ({});",
+            catalog.hosted_count()
+        )),
         "default delivery should print the compact pre-execution counts line:\n{stdout}"
     );
     assert!(

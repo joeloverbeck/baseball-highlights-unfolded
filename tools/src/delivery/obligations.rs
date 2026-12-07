@@ -57,6 +57,51 @@ pub enum CheckKind {
     },
 }
 
+impl CheckKind {
+    /// Arguments passed to `xvfb-run` for an [`CheckKind::XvfbExactTest`].
+    pub fn xvfb_args<'a>(package: &'a str, test_name: &'a str) -> [&'a str; 11] {
+        [
+            "-a",
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            package,
+            "--lib",
+            "--",
+            "--include-ignored",
+            "--exact",
+            test_name,
+        ]
+    }
+
+    /// Canonical shell command line derived from this check kind.
+    pub fn command_summary(&self) -> String {
+        match self {
+            CheckKind::Script { path, args }
+            | CheckKind::NativeRoute {
+                script: path, args, ..
+            } => {
+                if args.is_empty() {
+                    path.clone()
+                } else {
+                    format!("{path} {}", args.join(" "))
+                }
+            }
+            CheckKind::Cargo { args, .. } => {
+                if args.is_empty() {
+                    "cargo".into()
+                } else {
+                    format!("cargo {}", args.join(" "))
+                }
+            }
+            CheckKind::XvfbExactTest { package, test_name } => {
+                format!("xvfb-run {}", Self::xvfb_args(package, test_name).join(" "))
+            }
+        }
+    }
+}
+
 /// One required verification check in Baseball Highlights' delivery obligations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryCheck {
@@ -207,217 +252,157 @@ fn standard_native_preserves() -> Vec<String> {
     ]
 }
 
+fn delivery_check(
+    id: &str,
+    tier: ObligationTier,
+    label: &str,
+    prerequisites: Vec<Prerequisite>,
+    preserves: Vec<String>,
+    kind: CheckKind,
+) -> DeliveryCheck {
+    DeliveryCheck {
+        id: id.into(),
+        tier,
+        label: label.into(),
+        command_summary: kind.command_summary(),
+        prerequisites,
+        preserves,
+        kind,
+    }
+}
+
+fn hosted_cargo_check(id: &str, label: &str, args: &[&str], expect_libtest: bool) -> DeliveryCheck {
+    delivery_check(
+        id,
+        ObligationTier::HostedCpu,
+        label,
+        Vec::new(),
+        Vec::new(),
+        CheckKind::Cargo {
+            args: args.iter().map(|&arg| arg.into()).collect(),
+            expect_libtest,
+        },
+    )
+}
+
+fn native_route_check(route_name: &str, label: &str) -> DeliveryCheck {
+    delivery_check(
+        &format!("native:{route_name}"),
+        ObligationTier::EquippedNative,
+        label,
+        standard_native_prerequisites(),
+        standard_native_preserves(),
+        CheckKind::NativeRoute {
+            route_name: route_name.into(),
+            script: format!("scripts/native-{route_name}"),
+            args: Vec::new(),
+            accepts_assets_flag: true,
+        },
+    )
+}
+
 impl ObligationCatalog {
     /// Baseball Highlights' existing verification obligations, defined independently of
     /// the change selector (mirrors `.github/workflows/check.yml`, `scripts/check`, and
     /// `scripts/native-routes`).
     pub fn baseball() -> Self {
         let hosted_cpu = vec![
-            DeliveryCheck {
-                id: "hosted:no-python".into(),
-                tier: ObligationTier::HostedCpu,
-                label: "Refuse tracked Python files".into(),
-                command_summary: "scripts/no-python".into(),
-                prerequisites: Vec::new(),
-                preserves: Vec::new(),
-                kind: CheckKind::Script {
+            delivery_check(
+                "hosted:no-python",
+                ObligationTier::HostedCpu,
+                "Refuse tracked Python files",
+                Vec::new(),
+                Vec::new(),
+                CheckKind::Script {
                     path: "scripts/no-python".into(),
                     args: Vec::new(),
                 },
-            },
-            DeliveryCheck {
-                id: "hosted:fmt".into(),
-                tier: ObligationTier::HostedCpu,
-                label: "Check formatting".into(),
-                command_summary: "cargo fmt --all --check".into(),
-                prerequisites: Vec::new(),
-                preserves: Vec::new(),
-                kind: CheckKind::Cargo {
-                    args: vec!["fmt".into(), "--all".into(), "--check".into()],
-                    expect_libtest: false,
-                },
-            },
-            DeliveryCheck {
-                id: "hosted:shared-pins".into(),
-                tier: ObligationTier::HostedCpu,
-                label: "Check shared unfolded-tabletop pins".into(),
-                command_summary:
-                    "cargo run --locked --quiet -p baseball-tools -- check-shared-pins Cargo.toml tools/Cargo.toml"
-                        .into(),
-                prerequisites: Vec::new(),
-                preserves: Vec::new(),
-                kind: CheckKind::Cargo {
-                    args: vec![
-                        "run".into(),
-                        "--locked".into(),
-                        "--quiet".into(),
-                        "-p".into(),
-                        "baseball-tools".into(),
-                        "--".into(),
-                        "check-shared-pins".into(),
-                        "Cargo.toml".into(),
-                        "tools/Cargo.toml".into(),
-                    ],
-                    expect_libtest: false,
-                },
-            },
-            DeliveryCheck {
-                id: "hosted:core-tests".into(),
-                tier: ObligationTier::HostedCpu,
-                label: "Test game rules, saves, and repository data (incl. named paths and card ledger)".into(),
-                command_summary: "cargo test --locked --no-default-features".into(),
-                prerequisites: Vec::new(),
-                preserves: Vec::new(),
-                kind: CheckKind::Cargo {
-                    args: vec![
-                        "test".into(),
-                        "--locked".into(),
-                        "--no-default-features".into(),
-                    ],
-                    expect_libtest: true,
-                },
-            },
-            DeliveryCheck {
-                id: "hosted:clippy".into(),
-                tier: ObligationTier::HostedCpu,
-                label: "Lint and typecheck the Ubuntu app and the harness".into(),
-                command_summary: "cargo clippy --locked --workspace --all-targets -- -D warnings"
-                    .into(),
-                prerequisites: Vec::new(),
-                preserves: Vec::new(),
-                kind: CheckKind::Cargo {
-                    args: vec![
-                        "clippy".into(),
-                        "--locked".into(),
-                        "--workspace".into(),
-                        "--all-targets".into(),
-                        "--".into(),
-                        "-D".into(),
-                        "warnings".into(),
-                    ],
-                    expect_libtest: false,
-                },
-            },
-            DeliveryCheck {
-                id: "hosted:app-tests".into(),
-                tier: ObligationTier::HostedCpu,
-                label: "Test tabletop input, labels, and playback".into(),
-                command_summary: "cargo test --locked --bin baseball-highlights-unfolded".into(),
-                prerequisites: Vec::new(),
-                preserves: Vec::new(),
-                kind: CheckKind::Cargo {
-                    args: vec![
-                        "test".into(),
-                        "--locked".into(),
-                        "--bin".into(),
-                        "baseball-highlights-unfolded".into(),
-                    ],
-                    expect_libtest: true,
-                },
-            },
-            DeliveryCheck {
-                id: "hosted:default-run".into(),
-                tier: ObligationTier::HostedCpu,
-                label: "Verify bare default-run launch".into(),
-                command_summary: "cargo run --locked --quiet -- --help".into(),
-                prerequisites: Vec::new(),
-                preserves: Vec::new(),
-                kind: CheckKind::Cargo {
-                    args: vec![
-                        "run".into(),
-                        "--locked".into(),
-                        "--quiet".into(),
-                        "--".into(),
-                        "--help".into(),
-                    ],
-                    expect_libtest: false,
-                },
-            },
-            DeliveryCheck {
-                id: "hosted:tools-tests".into(),
-                tier: ObligationTier::HostedCpu,
-                label: "Test the native smoke harness".into(),
-                command_summary: "cargo test --locked -p baseball-tools".into(),
-                prerequisites: Vec::new(),
-                preserves: Vec::new(),
-                kind: CheckKind::Cargo {
-                    args: vec![
-                        "test".into(),
-                        "--locked".into(),
-                        "-p".into(),
-                        "baseball-tools".into(),
-                    ],
-                    expect_libtest: true,
-                },
-            },
+            ),
+            hosted_cargo_check(
+                "hosted:fmt",
+                "Check formatting",
+                &["fmt", "--all", "--check"],
+                false,
+            ),
+            hosted_cargo_check(
+                "hosted:shared-pins",
+                "Check shared unfolded-tabletop pins",
+                &[
+                    "run",
+                    "--locked",
+                    "--quiet",
+                    "-p",
+                    "baseball-tools",
+                    "--",
+                    "check-shared-pins",
+                    "Cargo.toml",
+                    "tools/Cargo.toml",
+                ],
+                false,
+            ),
+            hosted_cargo_check(
+                "hosted:core-tests",
+                "Test game rules, saves, and repository data (incl. named paths and card ledger)",
+                &["test", "--locked", "--no-default-features"],
+                true,
+            ),
+            hosted_cargo_check(
+                "hosted:clippy",
+                "Lint and typecheck the Ubuntu app and the harness",
+                &[
+                    "clippy",
+                    "--locked",
+                    "--workspace",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+                false,
+            ),
+            hosted_cargo_check(
+                "hosted:app-tests",
+                "Test tabletop input, labels, and playback",
+                &["test", "--locked", "--bin", "baseball-highlights-unfolded"],
+                true,
+            ),
+            hosted_cargo_check(
+                "hosted:default-run",
+                "Verify bare default-run launch",
+                &["run", "--locked", "--quiet", "--", "--help"],
+                false,
+            ),
+            hosted_cargo_check(
+                "hosted:tools-tests",
+                "Test the native smoke harness",
+                &["test", "--locked", "-p", "baseball-tools"],
+                true,
+            ),
         ];
 
-        let hosted_xvfb = vec![DeliveryCheck {
-            id: "hosted:xvfb-resize".into(),
-            tier: ObligationTier::HostedXvfb,
-            label: "Verify the native resize redraw under Xvfb".into(),
-            command_summary: format!(
-                "xvfb-run -a cargo test --locked -p baseball-tools --lib -- --include-ignored \
-                 --exact {RESIZE_REGRESSION_TEST}"
-            ),
-            prerequisites: vec![
+        let hosted_xvfb = vec![delivery_check(
+            "hosted:xvfb-resize",
+            ObligationTier::HostedXvfb,
+            "Verify the native resize redraw under Xvfb",
+            vec![
                 Prerequisite::Command("Xvfb".into()),
                 Prerequisite::Command("xvfb-run".into()),
                 Prerequisite::Command("xauth".into()),
             ],
-            preserves: vec![
+            vec![
                 "isolated X11 XDamage resize redraw timing under Xvfb".into(),
                 format!("exact libtest terminal `ok` for {RESIZE_REGRESSION_TEST}"),
             ],
-            kind: CheckKind::XvfbExactTest {
+            CheckKind::XvfbExactTest {
                 package: "baseball-tools".into(),
                 test_name: RESIZE_REGRESSION_TEST.into(),
             },
-        }];
+        )];
 
         let required_native = vec![
-            DeliveryCheck {
-                id: "native:buy-round".into(),
-                tier: ObligationTier::EquippedNative,
-                label: "Native Buy Round desktop smoke".into(),
-                command_summary: "scripts/native-buy-round".into(),
-                prerequisites: standard_native_prerequisites(),
-                preserves: standard_native_preserves(),
-                kind: CheckKind::NativeRoute {
-                    route_name: "buy-round".into(),
-                    script: "scripts/native-buy-round".into(),
-                    args: Vec::new(),
-                    accepts_assets_flag: true,
-                },
-            },
-            DeliveryCheck {
-                id: "native:glove".into(),
-                tier: ObligationTier::EquippedNative,
-                label: "Native Glove desktop smoke".into(),
-                command_summary: "scripts/native-glove".into(),
-                prerequisites: standard_native_prerequisites(),
-                preserves: standard_native_preserves(),
-                kind: CheckKind::NativeRoute {
-                    route_name: "glove".into(),
-                    script: "scripts/native-glove".into(),
-                    args: Vec::new(),
-                    accepts_assets_flag: true,
-                },
-            },
-            DeliveryCheck {
-                id: "native:stadium".into(),
-                tier: ObligationTier::EquippedNative,
-                label: "Native Stadium & hand desktop smoke".into(),
-                command_summary: "scripts/native-stadium".into(),
-                prerequisites: standard_native_prerequisites(),
-                preserves: standard_native_preserves(),
-                kind: CheckKind::NativeRoute {
-                    route_name: "stadium".into(),
-                    script: "scripts/native-stadium".into(),
-                    args: Vec::new(),
-                    accepts_assets_flag: true,
-                },
-            },
+            native_route_check("buy-round", "Native Buy Round desktop smoke"),
+            native_route_check("glove", "Native Glove desktop smoke"),
+            native_route_check("stadium", "Native Stadium & hand desktop smoke"),
         ];
 
         let optional_catalog = OPTIONAL_CATALOG_SPECS
@@ -434,6 +419,21 @@ impl ObligationCatalog {
             required_native,
             optional_catalog,
         }
+    }
+
+    /// Total required hosted obligations (CPU + Xvfb).
+    pub fn hosted_count(&self) -> usize {
+        self.hosted_cpu.len() + self.hosted_xvfb.len()
+    }
+
+    /// Total required equipped-machine native obligations.
+    pub fn native_count(&self) -> usize {
+        self.required_native.len()
+    }
+
+    /// Total required delivery obligations across hosted and native tiers.
+    pub fn required_count(&self) -> usize {
+        self.hosted_count() + self.native_count()
     }
 
     /// Checks whether all prerequisites for `check` are satisfied on the current host,
