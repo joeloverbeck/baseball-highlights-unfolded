@@ -23,8 +23,8 @@ quote = "1"
 serde_json = "1"
 syn = { version = "2", features = ["full"] }
 tempfile = "3"
-unfolded-dev-tools = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }
-unfolded-seat-client = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }
-unfolded-seat-protocol = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "5e4ca4d3a5d9e50db1b0864123e19d511278a3c0" }
+unfolded-dev-tools = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1da6ae3be5146db054f4eb2c08d375d75a895018" }
+unfolded-seat-client = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1da6ae3be5146db054f4eb2c08d375d75a895018" }
+unfolded-seat-protocol = { git = "https://github.com/joeloverbeck/unfolded-tabletop", rev = "1da6ae3be5146db054f4eb2c08d375d75a895018" }
 # Damage counts the frames the game presents, so a press waits for its arrival (#167).
 x11rb = { version = "0.13.2", features = ["damage"] }

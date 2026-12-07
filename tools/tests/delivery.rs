@@ -68,13 +68,14 @@ fn obligations_match_workflow_and_separate_required_native_from_optional_route_c
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let catalog = ObligationCatalog::baseball();
 
-    // Hosted CPU obligations match scripts/check (7 checks).
+    // Hosted CPU obligations match scripts/check (8 checks).
     let cpu_ids: Vec<&str> = catalog.hosted_cpu.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(
         cpu_ids,
         vec![
             "hosted:no-python",
             "hosted:fmt",
+            "hosted:shared-pins",
             "hosted:core-tests",
             "hosted:clippy",
             "hosted:app-tests",
@@ -762,8 +763,8 @@ fn unrelated_doc_delivery_skips_native_with_explanation_runs_hosted_and_separate
         evidence_candidates: &[],
     });
 
-    // All 8 hosted checks run; all 3 required native routes are skipped with explanation.
-    assert_eq!(plan.hosted.len(), 8);
+    // All 9 hosted checks run; all 3 required native routes are skipped with explanation.
+    assert_eq!(plan.hosted.len(), 9);
     assert!(
         plan.hosted
             .iter()
@@ -793,7 +794,7 @@ fn unrelated_doc_delivery_skips_native_with_explanation_runs_hosted_and_separate
     let accounting = execute_delivery(&plan, &runner).unwrap();
     assert_eq!(accounting.verdict, DeliveryVerdict::Passed);
     assert!(accounting.passed());
-    assert_eq!(runner.executed_ids().len(), 8);
+    assert_eq!(runner.executed_ids().len(), 9);
     assert!(
         !runner
             .executed_ids()
@@ -881,7 +882,7 @@ fn fresh_full_override_bypasses_unrelated_skip_runs_complete_required_suite_and_
     let runner = StubDeliveryRunner::all_passing();
     let accounting = execute_delivery(&plan, &runner).unwrap();
     assert_eq!(accounting.verdict, DeliveryVerdict::Passed);
-    assert_eq!(runner.executed_ids().len(), 11);
+    assert_eq!(runner.executed_ids().len(), 12);
     assert!(runner.executed_ids().contains(&"native:buy-round".into()));
     assert!(runner.executed_ids().contains(&"native:glove".into()));
     assert!(runner.executed_ids().contains(&"native:stadium".into()));
@@ -945,7 +946,7 @@ fn missing_hardware_prerequisites_never_claim_pass_and_list_missing_prereqs_and_
         "missing prerequisite MUST yield Incomplete, never Passed"
     );
     assert!(!accounting.passed());
-    assert_eq!(runner.executed_ids().len(), 8);
+    assert_eq!(runner.executed_ids().len(), 9);
 
     let outstanding: Vec<&str> = accounting
         .checks
@@ -1041,5 +1042,5 @@ fn failed_check_or_silent_zero_test_cargo_run_or_missing_resize_ok_fails_deliver
     assert_eq!(json["fingerprint"]["commit"], "abc1234");
     assert_eq!(json["fingerprint"]["suite_inputs_hash"], "deadbeef");
     assert_eq!(json["fingerprint"]["assets_manifest_hash"], "cafebabe");
-    assert!(json["checks"].as_array().is_some_and(|a| a.len() == 11));
+    assert!(json["checks"].as_array().is_some_and(|a| a.len() == 12));
 }
