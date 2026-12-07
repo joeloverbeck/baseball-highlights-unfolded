@@ -11,7 +11,7 @@ use super::{
 };
 use baseball_highlights_unfolded::{
     Game, Seat,
-    manager::{ChatMessage, LONGEST_MESSAGE, PendingExchange, Speaker},
+    manager::{ChatMessage, LONGEST_MESSAGE, PendingExchange, Speaker, provider_display_label},
 };
 use bevy::{
     ecs::system::SystemParam,
@@ -291,21 +291,6 @@ fn drawable_text(value: &str) -> String {
         .replace(" ·", " | ")
         .replace('·', " | ");
     unfolded_tabletop::drawable_text::ascii(&with_pipes)
-}
-
-fn provider_label(raw: &str) -> String {
-    match raw {
-        "claude-code" => "Claude Code".to_owned(),
-        "codex" => "Codex".to_owned(),
-        "" => "Manager".to_owned(),
-        other => {
-            let mut chars = other.chars();
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-                None => "Manager".to_owned(),
-            }
-        }
-    }
 }
 
 fn rect_json(rect: Rect) -> Value {
@@ -1629,7 +1614,7 @@ pub(super) fn draw(
         "{} | {} | {}",
         drawable_text(&record.manager.name),
         record.manager.club.abbreviation(),
-        drawable_text(&provider_label(&record.manager.provider))
+        drawable_text(&provider_display_label(&record.manager.provider))
     );
 
     let visible = runtime.visible_transcript();
@@ -2282,9 +2267,9 @@ mod tests {
 
     #[test]
     fn provider_label_formats_claude_code_and_codex_and_renders_in_press_box() {
-        assert_eq!(provider_label("claude-code"), "Claude Code");
-        assert_eq!(provider_label("codex"), "Codex");
-        assert_eq!(provider_label(""), "Manager");
+        assert_eq!(provider_display_label("claude-code"), "Claude Code");
+        assert_eq!(provider_display_label("codex"), "Codex");
+        assert_eq!(provider_display_label(""), "Manager");
 
         let dir = tempfile::tempdir().unwrap();
         let save = dir.path().join("claude-label.json");

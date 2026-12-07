@@ -5,6 +5,7 @@ use baseball_highlights_unfolded::{
     assets::Collection,
     manager::{
         CHOICE_CLIENT, CompanionStore, ManagerBinding, ManagerFolders, TALK_CLIENT, companion_path,
+        provider_display_label,
     },
 };
 use std::{
@@ -52,14 +53,6 @@ impl OpponentProvider {
             Self::Codex => "codex",
             Self::ClaudeCode => "claude-code",
         }
-    }
-}
-
-fn provider_display_label(raw: &str) -> &str {
-    match raw {
-        "claude-code" => "Claude Code",
-        "codex" => "Codex",
-        other => other,
     }
 }
 
@@ -255,6 +248,10 @@ fn default_socket_dir(series: &str) -> PathBuf {
         .join(series)
 }
 
+fn launcher_binary() -> PathBuf {
+    env::current_exe().unwrap_or_else(|_| PathBuf::from("baseball-highlights-unfolded"))
+}
+
 fn sibling_binary(name: &str) -> Result<PathBuf, String> {
     let current = env::current_exe()
         .map_err(|error| format!("Could not locate running executable: {error}"))?;
@@ -273,15 +270,41 @@ fn sibling_binary(name: &str) -> Result<PathBuf, String> {
     }
 }
 
-fn install_folders(manager_dir: Option<&Path>) -> Result<ManagerFolders, String> {
-    let folders = match manager_dir {
-        Some(dir) => ManagerFolders::at(dir),
-        None => ManagerFolders::default_root()?,
-    };
+fn resolve_manager_folders(manager_dir: Option<&Path>) -> Result<ManagerFolders, String> {
+    match manager_dir {
+        Some(dir) => Ok(ManagerFolders::at(dir)),
+        None => ManagerFolders::default_root(),
+    }
+}
+
+fn install_into_folders(folders: &ManagerFolders) -> Result<(), String> {
     let built_choice = sibling_binary(CHOICE_CLIENT)?;
     let built_talk = sibling_binary(TALK_CLIENT)?;
-    folders.install(&built_choice, &built_talk)?;
-    Ok(folders)
+    folders.install(&built_choice, &built_talk)
+}
+
+fn preflight_claude_save_paths(
+    folders: &ManagerFolders,
+    save: &Path,
+    recover_from: Option<&Path>,
+) -> Result<(), String> {
+    let _ = folders.save_deny_rules(save)?;
+    if let Some(original) = recover_from {
+        let _ = folders.save_deny_rules(original)?;
+    }
+    Ok(())
+}
+
+fn scope_claude_save_paths(
+    folders: &ManagerFolders,
+    save: &Path,
+    recover_from: Option<&Path>,
+) -> Result<(), String> {
+    folders.scope_save_path(save)?;
+    if let Some(original) = recover_from {
+        folders.scope_save_path(original)?;
+    }
+    Ok(())
 }
 
 struct BannerContext {
@@ -289,6 +312,7 @@ struct BannerContext {
     series: String,
     human_seat: Seat,
     folders: ManagerFolders,
+    launcher_bin: PathBuf,
     table_talk_bin: PathBuf,
     custom_assets: Option<PathBuf>,
     custom_socket_dir: Option<PathBuf>,
@@ -296,6 +320,7 @@ struct BannerContext {
 }
 
 struct ReopenArgs<'a> {
+    executable: &'a Path,
     custom_assets: Option<&'a Path>,
     recover_from: Option<&'a Path>,
     save_path: &'a Path,
@@ -307,7 +332,7 @@ struct ReopenArgs<'a> {
 }
 
 fn format_reopen_command(args: &ReopenArgs<'_>) -> String {
-    let mut cmd = String::from("baseball-highlights-unfolded");
+    let mut cmd = shell_quote_path(args.executable);
     if let Some(assets) = args.custom_assets {
         cmd.push_str(&format!(" --assets {}", shell_quote_path(assets)));
     }
@@ -339,6 +364,7 @@ fn check_provider_conflict(
     opts: &CliOptions,
     save: &Path,
     requested: OpponentProvider,
+    launcher_bin: &Path,
 ) -> Result<(), String> {
     let existing = match opts.recover_from.as_deref() {
         Some(original) => CompanionStore::inspect_recoverable(&companion_path(original))
@@ -356,6 +382,7 @@ fn check_provider_conflict(
     let stored_label = provider_display_label(stored_provider);
     let requested_label = provider_display_label(requested.as_str());
     let corrected = format_reopen_command(&ReopenArgs {
+        executable: launcher_bin,
         custom_assets: opts.assets.as_deref(),
         recover_from: opts.recover_from.as_deref(),
         save_path: save,
@@ -388,22 +415,22 @@ fn check_provider_conflict(
 fn format_startup_banner(ctx: &BannerContext, config: &tabletop::ManagerConfig) -> String {
     let binding = &config.binding;
     let opp_flag = seat_flag(binding.club);
-    let (choice_folder, talk_folder, launch_cmd, tool_label) = match binding.provider.as_str() {
+    let (choice_folder, talk_folder, launch_cmd) = match binding.provider.as_str() {
         "claude-code" => (
             ctx.folders.choice_claude_code(),
             ctx.folders.talk_claude_code(),
             CLAUDE_CODE_LAUNCH_CMD,
-            "Claude Code",
         ),
         _ => (
             ctx.folders.choice_codex(),
             ctx.folders.talk_codex(),
             CODEX_LAUNCH_CMD,
-            "Codex",
         ),
     };
+    let tool_label = provider_display_label(&binding.provider);
     let paste_label = format!("Paste into {tool_label}:");
     let reopen = format_reopen_command(&ReopenArgs {
+        executable: &ctx.launcher_bin,
         custom_assets: ctx.custom_assets.as_deref(),
         recover_from: None,
         save_path: &ctx.save_path,
@@ -493,7 +520,8 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if opts.is_install_only() {
-        let folders = install_folders(opts.manager_dir.as_deref())?;
+        let folders = resolve_manager_folders(opts.manager_dir.as_deref())?;
+        install_into_folders(&folders)?;
         println!("{}", format_install_summary(&folders));
         return Ok(());
     }
@@ -531,22 +559,25 @@ fn run() -> Result<(), String> {
         }
     };
 
-    if let Some(provider) = opts.opponent {
-        check_provider_conflict(&opts, &save, provider)?;
+    let launcher_bin = launcher_binary();
+    let manager_folders = if let Some(provider) = opts.opponent {
+        check_provider_conflict(&opts, &save, provider, &launcher_bin)?;
+        let folders = resolve_manager_folders(opts.manager_dir.as_deref())?;
         if provider == OpponentProvider::ClaudeCode {
-            let folders = match opts.manager_dir.as_deref() {
-                Some(dir) => ManagerFolders::at(dir),
-                None => ManagerFolders::default_root()?,
-            };
-            let _ = folders.save_deny_rules(&save)?;
+            preflight_claude_save_paths(&folders, &save, opts.recover_from.as_deref())?;
         }
-    }
-
-    let installed_folders = if opts.install_manager_folders {
-        Some(install_folders(opts.manager_dir.as_deref())?)
+        Some(folders)
+    } else if opts.install_manager_folders {
+        Some(resolve_manager_folders(opts.manager_dir.as_deref())?)
     } else {
         None
     };
+
+    if opts.install_manager_folders
+        && let Some(folders) = manager_folders.as_ref()
+    {
+        install_into_folders(folders)?;
+    }
     let collection = Collection::open(&assets)?;
     let requested_review = match opts.launch {
         Launch::Glove(review) => Some(review),
@@ -582,15 +613,9 @@ fn run() -> Result<(), String> {
     };
 
     let manager_launch = if let Some(provider) = opts.opponent {
-        let folders = match installed_folders {
-            Some(folders) => folders,
-            None => match opts.manager_dir.as_deref() {
-                Some(dir) => ManagerFolders::at(dir),
-                None => ManagerFolders::default_root()?,
-            },
-        };
+        let folders = manager_folders.expect("manager folders resolved when --opponent is set");
         if provider == OpponentProvider::ClaudeCode {
-            folders.scope_save_path(&save)?;
+            scope_claude_save_paths(&folders, &save, opts.recover_from.as_deref())?;
         }
         let series = game.observe(active_seat).series;
         let dest_companion = companion_path(&save);
@@ -620,6 +645,7 @@ fn run() -> Result<(), String> {
             series,
             human_seat: active_seat,
             folders,
+            launcher_bin,
             table_talk_bin,
             custom_assets,
             custom_socket_dir: opts.socket_dir,
@@ -712,8 +738,45 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    static EXEC_SCRIPT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn parse(args: &[&str]) -> Result<CliOptions, String> {
         CliOptions::parse(args.iter().map(OsString::from))
+    }
+
+    fn make_arg_echo_script(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(
+            path,
+            b"#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+
+    fn run_verbatim_command_from_tmp(cmd_line: &str) -> Vec<OsString> {
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", cmd_line])
+            .current_dir("/tmp")
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "verbatim command failed (status={:?}) stderr={:?}: {cmd_line}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        out.stdout
+            .split(|&b| b == 0)
+            .filter(|chunk| !chunk.is_empty())
+            .map(|chunk| OsString::from(String::from_utf8(chunk.to_vec()).unwrap()))
+            .collect()
     }
 
     #[test]
@@ -791,6 +854,7 @@ mod tests {
             series: "0123456789abcdef0123456789abcdef".into(),
             human_seat: Seat::SanFrancisco,
             folders,
+            launcher_bin: PathBuf::from("/tmp/bin/baseball-highlights-unfolded"),
             table_talk_bin: PathBuf::from("/tmp/bin/baseball-table-talk"),
             custom_assets: Some(PathBuf::from("/tmp/custom-assets")),
             custom_socket_dir: Some(PathBuf::from("/tmp/socks")),
@@ -818,7 +882,7 @@ mod tests {
             "/tmp/bin/baseball-table-talk --socket /tmp/socks/human-talk.sock dismiss <EXCHANGE_ID>"
         ));
         assert!(banner.contains(
-            "--assets /tmp/custom-assets --save /tmp/series-1.json --seat sf --opponent codex --socket-dir /tmp/socks --manager-dir /tmp/mgr-test"
+            "/tmp/bin/baseball-highlights-unfolded --assets /tmp/custom-assets --save /tmp/series-1.json --seat sf --opponent codex --socket-dir /tmp/socks --manager-dir /tmp/mgr-test"
         ));
     }
 
@@ -860,6 +924,7 @@ mod tests {
             series,
             human_seat: Seat::SanFrancisco,
             folders: ManagerFolders::at(dir.path().join("mgr")),
+            launcher_bin: PathBuf::from("/tmp/bin/baseball-highlights-unfolded"),
             table_talk_bin: PathBuf::from("/tmp/bin/baseball-table-talk"),
             custom_assets: None,
             custom_socket_dir: None,
@@ -1076,6 +1141,15 @@ mod tests {
         );
         assert!(install_summary.contains("Talk Codex folder:         /tmp/mgr-test/talk/codex"));
 
+        let _exec_guard = EXEC_SCRIPT_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let stub_dir = tempfile::tempdir().unwrap();
+        let spaced_launcher = stub_dir
+            .path()
+            .join("my bin dir/baseball-highlights-unfolded");
+        make_arg_echo_script(&spaced_launcher);
+
         let save = PathBuf::from("/tmp/my saves/game 1.json");
         let config = tabletop::ManagerConfig {
             choice_socket: PathBuf::from("/tmp/my socks/choice.sock"),
@@ -1089,10 +1163,11 @@ mod tests {
             },
         };
         let ctx = BannerContext {
-            save_path: save,
+            save_path: save.clone(),
             series: "0123456789abcdef0123456789abcdef".into(),
             human_seat: Seat::NewYork,
             folders,
+            launcher_bin: spaced_launcher.clone(),
             table_talk_bin: PathBuf::from("/tmp/my bin/baseball-table-talk"),
             custom_assets: Some(PathBuf::from("/tmp/Baseball Highlights: 2045 Recovered")),
             custom_socket_dir: Some(PathBuf::from("/tmp/my socks")),
@@ -1113,9 +1188,39 @@ mod tests {
         assert!(banner.contains(
             "'/tmp/my bin/baseball-table-talk' --socket '/tmp/my socks/human-talk.sock' status"
         ));
-        assert!(banner.contains(
-            "--assets '/tmp/Baseball Highlights: 2045 Recovered' --save '/tmp/my saves/game 1.json' --seat ny --opponent claude-code --manager-name 'Casey '\\''Ol'\\'' Stengel' --socket-dir '/tmp/my socks' --manager-dir /tmp/mgr-test"
-        ));
+        let expected_quoted_exe = format!("'{}'", spaced_launcher.display());
+        let expected_return_line = format!(
+            "{expected_quoted_exe} --assets '/tmp/Baseball Highlights: 2045 Recovered' --save '/tmp/my saves/game 1.json' --seat ny --opponent claude-code --manager-name 'Casey '\\''Ol'\\'' Stengel' --socket-dir '/tmp/my socks' --manager-dir /tmp/mgr-test"
+        );
+        let return_line = banner
+            .lines()
+            .skip_while(|line| !line.starts_with("Documented Return"))
+            .nth(1)
+            .map(str::trim)
+            .expect("missing Documented Return line in banner");
+        assert_eq!(return_line, expected_return_line);
+        // Execute the EXACT verbatim printed Documented Return command via /bin/sh -c
+        // from /tmp with minimal PATH (no shifting off the program name!).
+        let parsed_return = CliOptions::parse(run_verbatim_command_from_tmp(return_line)).unwrap();
+        assert_eq!(parsed_return.opponent, Some(OpponentProvider::ClaudeCode));
+        assert_eq!(parsed_return.desktop_seat, Some(Seat::NewYork));
+        assert_eq!(parsed_return.save.as_deref(), Some(save.as_path()));
+        assert_eq!(
+            parsed_return.manager_name.as_deref(),
+            Some("Casey 'Ol' Stengel")
+        );
+        assert_eq!(
+            parsed_return.assets.as_deref(),
+            Some(Path::new("/tmp/Baseball Highlights: 2045 Recovered"))
+        );
+        assert_eq!(
+            parsed_return.socket_dir.as_deref(),
+            Some(Path::new("/tmp/my socks"))
+        );
+        assert_eq!(
+            parsed_return.manager_dir.as_deref(),
+            Some(Path::new("/tmp/mgr-test"))
+        );
     }
 
     #[test]
@@ -1169,7 +1274,13 @@ mod tests {
             let snap_comp = std::fs::read(&comp).unwrap();
             let snap_comp_prev = std::fs::read(&comp_prev).unwrap();
 
-            // 1. Conflicting direct reopen stops cleanly and prints corrected command.
+            let _exec_guard = EXEC_SCRIPT_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let launcher_bin = dir.path().join("my bin dir/baseball-highlights-unfolded");
+            make_arg_echo_script(&launcher_bin);
+
+            // 1. Conflicting direct reopen stops cleanly and prints a verbatim-executable command.
             let wrong_opts = CliOptions::parse(
                 [
                     "--assets",
@@ -1187,7 +1298,7 @@ mod tests {
                 .map(OsString::from),
             )
             .unwrap();
-            let err = check_provider_conflict(&wrong_opts, &save, wrong_provider)
+            let err = check_provider_conflict(&wrong_opts, &save, wrong_provider, &launcher_bin)
                 .expect_err("conflicting provider must fail preflight");
             assert!(err.contains(stored_provider.as_str()), "{err}");
             assert!(err.contains(stored_label), "{err}");
@@ -1200,31 +1311,15 @@ mod tests {
             assert_eq!(std::fs::read(&comp).unwrap(), snap_comp);
             assert_eq!(std::fs::read(&comp_prev).unwrap(), snap_comp_prev);
 
-            // Extract the printed command line and parse it with POSIX /bin/sh to verify it works!
+            // Extract the printed command line and execute it VERBATIM via /bin/sh -c
+            // from /tmp with minimal PATH (no shifting off the program name!).
             let cmd_line = err
                 .lines()
+                .skip_while(|line| line.trim() != "Reopen with:")
+                .nth(1)
                 .map(str::trim)
-                .find(|line| line.starts_with("baseball-highlights-unfolded "))
-                .unwrap_or_else(|| panic!("missing corrected command in:\n{err}"));
-            let sh_out = std::process::Command::new("/bin/sh")
-                .args([
-                    "-c",
-                    &format!(
-                        "set -- {cmd_line}; shift; for a in \"$@\"; do printf '%s\\0' \"$a\"; done"
-                    ),
-                ])
-                .output()
-                .unwrap();
-            assert!(
-                sh_out.status.success(),
-                "corrected command failed sh parse: {cmd_line}"
-            );
-            let parsed_args: Vec<OsString> = sh_out
-                .stdout
-                .split(|&b| b == 0)
-                .filter(|chunk| !chunk.is_empty())
-                .map(|chunk| OsString::from(String::from_utf8(chunk.to_vec()).unwrap()))
-                .collect();
+                .unwrap_or_else(|| panic!("missing Reopen with command in:\n{err}"));
+            let parsed_args = run_verbatim_command_from_tmp(cmd_line);
             let corrected_opts = CliOptions::parse(parsed_args).unwrap();
             assert_eq!(corrected_opts.opponent, Some(stored_provider));
             assert_eq!(corrected_opts.save.as_deref(), Some(save.as_path()));
@@ -1238,9 +1333,11 @@ mod tests {
                 corrected_opts.socket_dir.as_deref(),
                 Some(Path::new("/tmp/my socks"))
             );
-            check_provider_conflict(&corrected_opts, &save, stored_provider).unwrap();
+            check_provider_conflict(&corrected_opts, &save, stored_provider, &launcher_bin)
+                .unwrap();
 
-            // 2. Conflicting --recover-from also stops before touching original or creating dest!
+            // 2. Conflicting --recover-from also stops before touching original or creating dest
+            //    and prints a verbatim-executable Recover command!
             let dest = save_dir.join("recovered game.json");
             let wrong_recover = CliOptions::parse(
                 [
@@ -1257,8 +1354,9 @@ mod tests {
                 .map(OsString::from),
             )
             .unwrap();
-            let rec_err = check_provider_conflict(&wrong_recover, &dest, wrong_provider)
-                .expect_err("conflicting provider on --recover-from must fail preflight");
+            let rec_err =
+                check_provider_conflict(&wrong_recover, &dest, wrong_provider, &launcher_bin)
+                    .expect_err("conflicting provider on --recover-from must fail preflight");
             assert!(rec_err.contains("--recover-from"), "{rec_err}");
             assert!(rec_err.contains(stored_provider.as_str()), "{rec_err}");
             assert!(!dest.exists());
@@ -1266,6 +1364,104 @@ mod tests {
             assert_eq!(std::fs::read(&save_prev).unwrap(), snap_save_prev);
             assert_eq!(std::fs::read(&comp).unwrap(), snap_comp);
             assert_eq!(std::fs::read(&comp_prev).unwrap(), snap_comp_prev);
+
+            let recover_cmd_line = rec_err
+                .lines()
+                .skip_while(|line| line.trim() != "Recover with:")
+                .nth(1)
+                .map(str::trim)
+                .unwrap_or_else(|| panic!("missing Recover with command in:\n{rec_err}"));
+            let parsed_recover_args = run_verbatim_command_from_tmp(recover_cmd_line);
+            let corrected_recover = CliOptions::parse(parsed_recover_args).unwrap();
+            assert_eq!(corrected_recover.opponent, Some(stored_provider));
+            assert_eq!(
+                corrected_recover.recover_from.as_deref(),
+                Some(save.as_path())
+            );
+            assert_eq!(corrected_recover.save.as_deref(), Some(dest.as_path()));
+            check_provider_conflict(&corrected_recover, &dest, stored_provider, &launcher_bin)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn claude_code_recover_from_preflight_and_scope_protect_both_save_and_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_choice = dir.path().join("built-choice");
+        let fake_talk = dir.path().join("built-talk");
+        std::fs::write(&fake_choice, b"#!/bin/sh\necho choice\n").unwrap();
+        std::fs::write(&fake_talk, b"#!/bin/sh\necho talk\n").unwrap();
+
+        let mgr_dir = dir.path().join("mgr");
+        let folders = ManagerFolders::at(&mgr_dir);
+        folders.install(&fake_choice, &fake_talk).unwrap();
+
+        let orig_dir = dir.path().join("orig saves");
+        let dest_dir = dir.path().join("dest saves");
+        std::fs::create_dir_all(&orig_dir).unwrap();
+        std::fs::create_dir_all(&dest_dir).unwrap();
+        let orig_save = orig_dir.join("original 1.json");
+        let dest_save = dest_dir.join("recovered 1.json");
+
+        // 1. Invalid --recover-from (inside manager folder or with glob metacharacters) is
+        //    refused during preflight BEFORE modifying either role's .claude/settings.json!
+        let choice_settings_path = folders.choice_claude_code().join(".claude/settings.json");
+        let talk_settings_path = folders.talk_claude_code().join(".claude/settings.json");
+        let before_choice = std::fs::read(&choice_settings_path).unwrap();
+        let before_talk = std::fs::read(&talk_settings_path).unwrap();
+
+        for bad_orig in [
+            folders.choice_claude_code().join("orig.json"),
+            folders.talk_dir().join("orig.json"),
+            dir.path().join("bad[1]/orig.json"),
+        ] {
+            let err = preflight_claude_save_paths(&folders, &dest_save, Some(&bad_orig))
+                .expect_err("invalid --recover-from must fail preflight");
+            assert!(
+                err.contains("manager folder") || err.contains("Read(...)"),
+                "unexpected error for {}: {err}",
+                bad_orig.display()
+            );
+            assert_eq!(std::fs::read(&choice_settings_path).unwrap(), before_choice);
+            assert_eq!(std::fs::read(&talk_settings_path).unwrap(), before_talk);
+        }
+
+        // 2. Valid --recover-from in a separate custom directory + --save both get Read(...) deny
+        //    rules in BOTH Claude Code role folders!
+        preflight_claude_save_paths(&folders, &dest_save, Some(&orig_save)).unwrap();
+        scope_claude_save_paths(&folders, &dest_save, Some(&orig_save)).unwrap();
+
+        // Also verify a /tmp-resident --recover-from adds file-level deny rules without denying /tmp.
+        let tmp_orig = PathBuf::from("/tmp/recover-from-orig-series.json");
+        preflight_claude_save_paths(&folders, &dest_save, Some(&tmp_orig)).unwrap();
+        scope_claude_save_paths(&folders, &dest_save, Some(&tmp_orig)).unwrap();
+
+        for role_dir in [folders.choice_claude_code(), folders.talk_claude_code()] {
+            let settings: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(role_dir.join(".claude/settings.json")).unwrap(),
+            )
+            .unwrap();
+            let deny: Vec<&str> = settings["permissions"]["deny"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            let expected_orig = format!("Read(/{}/**)", orig_dir.display());
+            let expected_dest = format!("Read(/{}/**)", dest_dir.display());
+            assert!(
+                deny.contains(&expected_orig.as_str()),
+                "expected --recover-from deny {expected_orig} in {}: {deny:#?}",
+                role_dir.display()
+            );
+            assert!(
+                deny.contains(&expected_dest.as_str()),
+                "expected --save deny {expected_dest} in {}: {deny:#?}",
+                role_dir.display()
+            );
+            assert!(deny.contains(&"Read(//tmp/recover-from-orig-series.json)"));
+            assert!(deny.contains(&"Read(//tmp/recover-from-orig-series.json.*)"));
+            assert!(!deny.contains(&"Read(//tmp/**)"));
         }
     }
 }

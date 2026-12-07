@@ -27,7 +27,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use support::manager_server::{ManagerServer, run_json_cli};
+use support::manager_server::{ManagerServer, run_json_cli, seat_cli_flag, spawn_talk_wait};
 use unfolded_record_replacement::{previous_path, save};
 
 const SF: Seat = Seat::SanFrancisco;
@@ -1089,13 +1089,6 @@ fn seed_61_full_two_games_with_human_ny_and_opponent_sf() {
     run_full_seed_61_for_human_seat(NY);
 }
 
-fn seat_cli_flag(seat: Seat) -> &'static str {
-    match seat {
-        SF => "sf",
-        NY => "ny",
-    }
-}
-
 /// Real-socket driver using the actual `baseball-manager-choice`, `baseball-manager-talk`,
 /// and `baseball-table-talk` binaries against a live three-socket `ManagerServer`.
 struct RealClientMatchDriver {
@@ -1598,17 +1591,12 @@ fn run_claude_code_seed_61_real_clients(human: Seat) {
     assert_eq!(code, 0, "mute failed: {muted_ans}");
     assert_eq!(muted_ans["muted"], true);
 
-    let talk_bin_bg = driver.talk_bin;
-    let ts_bg = driver.talk_sock();
-    let sess_bg = driver.talk_session.clone();
-    let wait_handle = thread::spawn(move || {
-        run_json_cli(
-            talk_bin_bg,
-            &["--socket", &ts_bg, "wait", &sess_bg, "--timeout", "8"],
-            None,
-        )
-    });
-    thread::sleep(Duration::from_millis(80));
+    let wait_handle = spawn_talk_wait(
+        driver.talk_bin,
+        &driver.talk_sock(),
+        &driver.talk_session,
+        8,
+    );
     let (code, sent_muted) = run_json_cli(
         driver.table_talk_bin,
         &[
@@ -1957,17 +1945,12 @@ fn run_claude_code_seed_61_real_clients(human: Seat) {
     assert_eq!(st2["uncertain_exchanges"][0]["exchange_id"], ex_reopen);
     let transcript_len_before_retry = st2["transcript_len"].as_u64().unwrap();
 
-    let talk_bin_bg2 = driver2.talk_bin;
-    let ts_bg2 = driver2.talk_sock();
-    let sess_bg2 = driver2.talk_session.clone();
-    let retry_wait_handle = thread::spawn(move || {
-        run_json_cli(
-            talk_bin_bg2,
-            &["--socket", &ts_bg2, "wait", &sess_bg2, "--timeout", "8"],
-            None,
-        )
-    });
-    thread::sleep(Duration::from_millis(80));
+    let retry_wait_handle = spawn_talk_wait(
+        driver2.talk_bin,
+        &driver2.talk_sock(),
+        &driver2.talk_session,
+        8,
+    );
     let (code, retry_ans) = run_json_cli(
         driver2.table_talk_bin,
         &["--socket", &driver2.human_sock(), "retry", &ex_reopen_s],

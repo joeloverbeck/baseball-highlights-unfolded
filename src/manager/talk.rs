@@ -22,6 +22,23 @@ pub struct ManagerBinding {
     pub provider: String,
 }
 
+/// Human-readable display label for a manager provider identifier
+/// (`"claude-code"` -> `"Claude Code"`, `"codex"` -> `"Codex"`).
+pub fn provider_display_label(raw: &str) -> String {
+    match raw {
+        "claude-code" => "Claude Code".to_owned(),
+        "codex" => "Codex".to_owned(),
+        "" => "Manager".to_owned(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "Manager".to_owned(),
+            }
+        }
+    }
+}
+
 /// Speaker of one public conversation entry.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

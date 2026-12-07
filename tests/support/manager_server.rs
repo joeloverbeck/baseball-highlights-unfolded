@@ -304,6 +304,37 @@ fn handle_conn(stream: UnixStream, channel: Channel, tx: mpsc::Sender<ServerMsg>
     }
 }
 
+/// CLI seat flag (`"sf"` or `"ny"`) for `baseball-manager-choice join` and launcher `--seat`.
+pub fn seat_cli_flag(seat: Seat) -> &'static str {
+    match seat {
+        Seat::SanFrancisco => "sf",
+        Seat::NewYork => "ny",
+    }
+}
+
+/// Spawn `baseball-manager-talk wait` in a background thread and pause briefly so the
+/// listener is registered before the caller triggers the event expected to wake it.
+pub fn spawn_talk_wait(
+    talk_bin: &Path,
+    talk_socket: &str,
+    session: &str,
+    timeout_secs: u64,
+) -> thread::JoinHandle<(i32, Value)> {
+    let bin = talk_bin.to_path_buf();
+    let sock = talk_socket.to_owned();
+    let sess = session.to_owned();
+    let timeout = timeout_secs.to_string();
+    let handle = thread::spawn(move || {
+        run_json_cli(
+            &bin,
+            &["--socket", &sock, "wait", &sess, "--timeout", &timeout],
+            None,
+        )
+    });
+    thread::sleep(Duration::from_millis(80));
+    handle
+}
+
 /// Run one manager client binary and parse its JSON stdout line.
 pub fn run_json_cli(bin: &Path, args: &[&str], env_pair: Option<(&str, &str)>) -> (i32, Value) {
     let mut cmd = Command::new(bin);
