@@ -23,7 +23,10 @@ use crate::{
     run::{self, Inputs, Replay, Run, Wording},
     seat::{self, ManagerSeat, Target, Transcript, listed, python_json, revision, truthy},
     source,
-    stadium::{BOARD, SIZES, action_span, check_park, faces_visible, geometry, harbor_rendered},
+    stadium::{
+        BOARD, SIZES, action_span, check_park, faces_visible, geometry, harbor_rendered,
+        locate_hand_faces,
+    },
     wait::{self, TIMEOUT},
 };
 use anyhow::{Context, Result, bail, ensure};

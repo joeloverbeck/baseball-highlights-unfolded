@@ -442,14 +442,16 @@ pub(super) fn regulation_desktop(
                 let column = i64::try_from(index % 3)?;
                 desk.hand(442 + 233 * column, if index < 3 { 230 } else { 498 })
             } else {
-                let shown = *stadium.hand_faces.get(index).context("No such face")?;
-                face = Some(shown);
                 let count = list(&position, &hand)?.len();
                 let prior = prior.context("Missing pre-input frame for regulation hand")?;
                 let rendered = window.take_from(&picture("hand"), &prior, |image| {
-                    regulation_hand(image, count)
+                    regulation_hand(image, count, index).err()
                 })?;
                 check_park(&rendered, stadium.park)?;
+                let shown = regulation_hand(&rendered, count, index)
+                    .ok()
+                    .context("The hand face vanished after capture")?;
+                face = Some(shown);
                 shown.center()
             }
         } else if name.starts_with("play-ST-") {
@@ -467,11 +469,7 @@ pub(super) fn regulation_desktop(
                     span(image).is_none().then_some("Play")
                 })?;
                 let (start, end) = span(&rendered).context("The play frame shows no Play")?;
-                let x = face.center_x();
-                window
-                    .desktop
-                    .move_pointer((x, (face.bottom + start) / 2))?;
-                (x, (start + end) / 2)
+                (face.center_x(), (start + end) / 2)
             }
         } else if let Some(number) = name.strip_prefix("glove-hit-box-") {
             let target = if number == "1" {
@@ -510,7 +508,12 @@ pub(super) fn regulation_desktop(
         if !hands_turn_over && let Some(frame) = &pre_click {
             before[entry.seat.index()] = Some(frame.clone());
         }
-        window.desktop.click(point, 1)?;
+        if step != 2 && name.starts_with("play-ST-") {
+            // Wait for pointer arrival on Play, including when it sits beside PH.
+            window.desktop.press_directly(point)?;
+        } else {
+            window.desktop.click(point, 1)?;
+        }
         let description = format!("{} / {}", entry.seat.name(), entry.label);
         wait::for_digest(&save, &entry.save_digest, &description)?;
         if hands_turn_over {
@@ -582,14 +585,20 @@ fn regulation_waiting(image: &RgbImage) -> Option<&'static str> {
 
 /// The route's `hand` capture with `count` faces in hand, its one lambda split at its
 /// `and`s: those faces framed, the park rendered and the board just below it.
-/// Returns the part a frame fails.
-pub fn regulation_hand(image: &RgbImage, count: usize) -> Option<&'static str> {
+/// Returns the requested face or the first part a frame fails.
+pub fn regulation_hand(
+    image: &RgbImage,
+    count: usize,
+    index: usize,
+) -> Result<FaceBox, &'static str> {
     let stadium = geometry(image.dimensions());
-    if !faces_visible(image, &stadium.hand_faces[..count.min(6)], stadium.scale) {
-        Some("faces")
-    } else {
-        regulation_park_and_board(image, &stadium)
+    let face = locate_hand_faces(image, &stadium, count.min(6))
+        .and_then(|faces| faces.get(index).copied())
+        .ok_or("faces")?;
+    if let Some(part) = regulation_park_and_board(image, &stadium) {
+        return Err(part);
     }
+    Ok(face)
 }
 
 /// The seed-61 regulation through both seats under `root`, tied 2–2 at the Visitor
