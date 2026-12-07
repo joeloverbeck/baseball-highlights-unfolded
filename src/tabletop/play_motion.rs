@@ -3636,7 +3636,7 @@ mod tests {
         out
     }
 
-    fn pin_rim_flags(app: &mut App) -> Vec<(Seat, u8, bool)> {
+    fn pin_collar_flags(app: &mut App) -> Vec<(Seat, u8, bool)> {
         let mut out = Vec::new();
         let world = app.world_mut();
         let mut q = world.query::<(Entity, &RunnerPin)>();
@@ -3645,12 +3645,12 @@ mod tests {
             .map(|(entity, pin)| (entity, pin.seat, pin.base))
             .collect();
         for (entity, seat, base) in pins {
-            let has_rim = world.get::<Children>(entity).is_some_and(|children| {
+            let has_collar = world.get::<Children>(entity).is_some_and(|children| {
                 children
                     .iter()
                     .any(|child| world.get::<OwnershipCollar>(child).is_some())
             });
-            out.push((seat, base, has_rim));
+            out.push((seat, base, has_collar));
         }
         out.sort_by_key(|(seat, base, _)| (seat_index(*seat), *base));
         out
@@ -3812,7 +3812,7 @@ mod tests {
             );
             let expected_obs = app.world().resource::<Session>().game.observe(seat);
             let expected_pins = settled_pins(&mut app);
-            let expected_rims = pin_rim_flags(&mut app);
+            let expected_collars = pin_collar_flags(&mut app);
             let expected_shelves = settled_shelves(&mut app);
             let expected_save = std::fs::read(&run_path).unwrap();
 
@@ -3840,9 +3840,9 @@ mod tests {
                 }
             }
             // Verify the collar assignment on every settled pin.
-            for &(pin_seat, _, has_rim) in &expected_rims {
+            for &(pin_seat, _, has_collar) in &expected_collars {
                 assert_eq!(
-                    has_rim,
+                    has_collar,
                     pin_seat == seat,
                     "The collar marks the viewing manager's runners"
                 );
@@ -3904,7 +3904,7 @@ mod tests {
                     "{label} must land on exact same observation/advances/score/bases/decision on {seat:?}"
                 );
                 assert_eq!(settled_pins(&mut skip_app), expected_pins);
-                assert_eq!(pin_rim_flags(&mut skip_app), expected_rims);
+                assert_eq!(pin_collar_flags(&mut skip_app), expected_collars);
                 assert_eq!(settled_shelves(&mut skip_app), expected_shelves);
                 assert_eq!(std::fs::read(&skip_path).unwrap(), expected_save);
             }
@@ -3918,7 +3918,7 @@ mod tests {
                 expected_obs
             );
             assert_eq!(settled_pins(&mut reopen_app), expected_pins);
-            assert_eq!(pin_rim_flags(&mut reopen_app), expected_rims);
+            assert_eq!(pin_collar_flags(&mut reopen_app), expected_collars);
             assert_eq!(settled_shelves(&mut reopen_app), expected_shelves);
         }
 
@@ -3992,7 +3992,7 @@ mod tests {
                 "Mid-motion second play must match reopen identically on {seat:?}"
             );
             assert_eq!(settled_pins(app), settled_pins(&mut reopen_app));
-            assert_eq!(pin_rim_flags(app), pin_rim_flags(&mut reopen_app));
+            assert_eq!(pin_collar_flags(app), pin_collar_flags(&mut reopen_app));
             assert_eq!(settled_shelves(app), settled_shelves(&mut reopen_app));
         }
     }
@@ -4027,7 +4027,7 @@ mod tests {
                 6,
                 "All 6 runners across 3 shared bases must spawn"
             );
-            let rims = pin_rim_flags(&mut app);
+            let collars = pin_collar_flags(&mut app);
             for base in 0_u8..3 {
                 let sf_pin = pins
                     .iter()
@@ -4041,18 +4041,18 @@ mod tests {
                     sf_pin.3.x < ny_pin.3.x && (ny_pin.3.x - sf_pin.3.x) > 2.0,
                     "Shared base {base} must offset SF and NY footprints clearly"
                 );
-                let sf_rim = rims
+                let sf_collar = collars
                     .iter()
                     .find(|r| r.0 == Seat::SanFrancisco && r.1 == base)
                     .unwrap()
                     .2;
-                let ny_rim = rims
+                let ny_collar = collars
                     .iter()
                     .find(|r| r.0 == Seat::NewYork && r.1 == base)
                     .unwrap()
                     .2;
-                assert_eq!(sf_rim, viewer == Seat::SanFrancisco);
-                assert_eq!(ny_rim, viewer == Seat::NewYork);
+                assert_eq!(sf_collar, viewer == Seat::SanFrancisco);
+                assert_eq!(ny_collar, viewer == Seat::NewYork);
             }
             // Independent Scorekeeper tickets on shared 2B for SF and NY pins.
             let view = app.world().resource::<Session>().game.observe(viewer);

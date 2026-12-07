@@ -555,7 +555,7 @@ mod tests {
                     "Pin root must be in world space for LabelAnchor"
                 );
                 assert_eq!(tf.scale, Vec3::ONE);
-                let has_rim = children
+                let has_collar = children
                     .iter()
                     .any(|child| world.get::<OwnershipCollar>(child).is_some());
                 let pin_scenes: Vec<_> = children
@@ -569,7 +569,7 @@ mod tests {
                     control.name().clone(),
                     control.label().to_string(),
                     *region,
-                    has_rim,
+                    has_collar,
                     pin_scenes,
                 ));
             }

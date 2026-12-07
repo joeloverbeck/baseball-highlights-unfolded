@@ -873,8 +873,9 @@ impl Branch<'_> {
 
         let ny = self.window(evidence, &save, "ny", size, "resolved")?;
         let observer = capture(&ny, "ny-resolved.png", RESOLVED[target.index()])?;
-        // Canceling box 2 leaves NY's runner on first, wearing the seat-relative
-        // opponent rim only from SF's seat (#81); canceling box 1 leaves empty bases.
+        // Canceling box 1 leaves empty bases, so the whole stadium should match.
+        // Canceling box 2 leaves NY's runner on first, which is styled by viewing seat.
+        // Compare the park separately, then require a difference in the full stadium.
         let expected_same = if target == HitBox(1) {
             stadium
         } else {
@@ -887,7 +888,7 @@ impl Branch<'_> {
         if target == HitBox(2) {
             ensure!(
                 !same_within(&resolved, &observer, stadium),
-                "SF must see the seat-relative opponent rim on NY's first-base runner"
+                "The full stadium must differ by viewing seat when NY has a runner"
             );
         }
         ensure!(
