@@ -2455,13 +2455,13 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
         },
     };
 
-    // 1. Shard 1/2 (headless, hosted checks) + Shard 2/2 (equipped, native checks) -> ALL reused!
-    let hosted_count = catalog.hosted_count();
+    // Keep Xvfb on the equipped shard so the stale-assets case also checks its reuse.
+    let hosted_cpu_count = catalog.hosted_cpu.len();
     let dir_ok = tempfile::tempdir().unwrap();
     let s1 = shard_record(
         "hosted-headless-1",
         &headless_fp,
-        &all[..hosted_count],
+        &all[..hosted_cpu_count],
         1,
         2,
         Some("split-host-1"),
@@ -2471,7 +2471,7 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
     let s2 = shard_record(
         "native-equipped-2",
         &equipped_fp,
-        &all[hosted_count..],
+        &all[hosted_cpu_count..],
         2,
         2,
         Some("split-host-1"),
@@ -2506,15 +2506,14 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
         "{plan_text}"
     );
 
-    // 2. Same split-host setup when equipped native shard 2/2 has mismatched assets ->
-    //    hosted checks from shard 1/2 still reuse, native checks from shard 2/2 are rejected!
+    // Stale assets invalidate only the native checks on the equipped shard.
     let dir_bad_assets = tempfile::tempdir().unwrap();
     let mut stale_assets_fp = equipped_fp.clone();
     stale_assets_fp.assets_manifest_hash = Some("9999999999999999999999999999999999999999".into());
     let s1 = shard_record(
         "hosted-headless-1",
         &headless_fp,
-        &all[..hosted_count],
+        &all[..hosted_cpu_count],
         1,
         2,
         Some("split-host-2"),
@@ -2524,7 +2523,7 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
     let s2 = shard_record(
         "native-stale-assets-2",
         &stale_assets_fp,
-        &all[hosted_count..],
+        &all[hosted_cpu_count..],
         2,
         2,
         Some("split-host-2"),
@@ -2546,7 +2545,7 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
         plan.hosted
             .iter()
             .all(|c| matches!(c.status, PlannedCheckStatus::ReusedEarlierEvidence { .. })),
-        "hosted shard checks should still reuse when only native shard assets changed"
+        "hosted checks, including Xvfb on the equipped shard, should still reuse when its assets changed"
     );
     assert!(
         plan.native
