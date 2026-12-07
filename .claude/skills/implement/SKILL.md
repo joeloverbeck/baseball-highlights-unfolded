@@ -23,7 +23,7 @@ Implement the work described by the user in the spec or tickets.
 
 6. Commit your candidate to the branch selected at activation, then verify and review that exact commit:
    - Preview obligations with `scripts/check --delivery --list --base main`.
-   - If the commit is classified `NATIVE-IMPACTING` or `UNCERTAIN`, start `scripts/check --delivery --base main --record-evidence <path>` directly instead of running plain `scripts/check` first (delivery already runs every `scripts/check` obligation on the clean commit), and run `code-review` in parallel on the same committed SHA once formatting and focused tests are green (the read-only reviewers do not touch Cargo). If review requires code changes, cancel the in-flight delivery run early.
+   - If the commit is classified `NATIVE-IMPACTING` or `UNCERTAIN`, use the [detached delivery recipe](../../../docs/agents/verification.md#delivery-verification) to run `scripts/check --delivery --base main --record-evidence <path>`. Delivery includes the regular checks on the clean commit. Run `code-review` in parallel on the same committed SHA once formatting and focused tests are green. If review requires code changes, cancel the in-flight delivery run early.
    - Otherwise run `scripts/check`, then call the Skill tool with `code-review` on the committed candidate.
 
 7. Wait for both verification and `code-review` to finish on the final committed SHA. If review repairs change code, commit the repair and re-verify (plus delta review when `code-review` requires it) before handing off or publishing.

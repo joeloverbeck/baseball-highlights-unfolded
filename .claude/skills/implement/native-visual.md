@@ -6,6 +6,10 @@ Disclosed reference for [`implement`](SKILL.md). Read when a ticket changes desk
 
 For visual work, start with filenames, diff stats, and targeted excerpts. Reserve tool output for the captures needed to verify the affected behavior.
 
+## Rendered asset checks
+
+When an asset change affects pixels used by a smoke check, identify the affected predicate and every route that uses it. Before full delivery, use [native capture](../../../docs/agents/verification.md#one-off-native-replay) to render the smallest relevant saved position on the candidate. Capture each affected seat and a nearby frame where the checked feature is absent. Use the [frame-check loop](#smoke-frame-check-redgreen-loop) to verify that the predicate accepts the intended appearance and rejects the nearby frame.
+
 ## Native decision transitions
 
 Before editing a native decision transition, record the choices and inspections available to each affected seat at the fixed point. `--agent-seat` with `--seed` prints a seat's view of a seeded position as JSON. Replay that position on the candidate before the full smoke. When returning from a read-only inspection, verify the pending decision, any selected card, and the save bytes match their state before inspection.
