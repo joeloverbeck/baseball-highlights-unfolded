@@ -294,10 +294,17 @@ fn drawable_text(value: &str) -> String {
 }
 
 fn provider_label(raw: &str) -> String {
-    let mut chars = raw.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => "Manager".to_owned(),
+    match raw {
+        "claude-code" => "Claude Code".to_owned(),
+        "codex" => "Codex".to_owned(),
+        "" => "Manager".to_owned(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "Manager".to_owned(),
+            }
+        }
     }
 }
 
@@ -2270,6 +2277,63 @@ mod tests {
                 .iter()
                 .any(|t| t.contains("Socket closed - couldn't confirm.")),
             "expected normalized uncertain banner reason in rendered texts: {texts:#?}"
+        );
+    }
+
+    #[test]
+    fn provider_label_formats_claude_code_and_codex_and_renders_in_press_box() {
+        assert_eq!(provider_label("claude-code"), "Claude Code");
+        assert_eq!(provider_label("codex"), "Codex");
+        assert_eq!(provider_label(""), "Manager");
+
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("claude-label.json");
+        let game = Game::open_game_one(&save, Some(61)).unwrap();
+        let config = super::super::ManagerConfig {
+            choice_socket: dir.path().join("choice.sock"),
+            talk_socket: dir.path().join("talk.sock"),
+            human_talk_socket: dir.path().join("human-talk.sock"),
+            companion_path: baseball_highlights_unfolded::manager::companion_path(&save),
+            binding: baseball_highlights_unfolded::manager::ManagerBinding {
+                club: Seat::NewYork,
+                name: "Casey Stengel".into(),
+                provider: "claude-code".into(),
+            },
+        };
+        let runtime = ManagerRuntime::open(&game, Seat::SanFrancisco, config, None).unwrap();
+
+        let mut app = App::new();
+        app.insert_resource(Session {
+            game,
+            seat: Seat::SanFrancisco,
+        })
+        .insert_resource(runtime)
+        .insert_resource(PressBoxUi {
+            open: true,
+            ..default()
+        })
+        .add_systems(Update, draw);
+        app.world_mut().spawn((
+            PrimaryWindow,
+            Window {
+                resolution: (1080, 720).into(),
+                ..default()
+            },
+        ));
+
+        app.update();
+        let world = app.world_mut();
+        crate::tabletop::test_support::assert_supported_ui_glyphs(world);
+        let texts: Vec<String> = world
+            .query::<&Text>()
+            .iter(world)
+            .map(|text| text.0.clone())
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Casey Stengel | NY | Claude Code"),
+            "expected Claude Code identity header in Press Box texts: {texts:#?}"
         );
     }
 }

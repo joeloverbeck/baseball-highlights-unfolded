@@ -30,12 +30,14 @@ Check `view.conversation.pending_exchanges`. If one is pending and `view.convers
 Each human message opens one `exchange_id` in `pending_exchanges` (and in `wait` answers under `exchange.exchange_id`). Reply at most once per exchange ID:
 
 ```sh
-baseball-manager-talk --socket SOCKET reply SESSION --exchange EXCHANGE_ID --wait -- "YOUR PUBLIC REPLY"
+baseball-manager-talk --socket SOCKET reply SESSION --exchange EXCHANGE_ID [--wait] -- "YOUR PUBLIC REPLY"
 ```
+
+Include `--wait` in Codex; omit `--wait` in Claude Code (see [Wait](#wait)).
 
 | Status | What happened | What you do |
 | --- | --- | --- |
-| `replied` | Your reply was recorded and another unread pending exchange is already waiting in `view.conversation.pending_exchanges`. | Reply to the next pending exchange. |
+| `replied` | Your reply was recorded. | If `view.conversation.pending_exchanges` still has an unread pending exchange and `muted` is false, reply to it; otherwise [wait](#wait). |
 | `exchange` | Your prior reply landed (`replied` confirms it) and a new human message arrived in `exchange`. | Reply to `exchange.exchange_id`. |
 | `elapsed` | Your wait timeout expired with no new human message. | Wait again. |
 | `refused` | Nothing changed (`reason` and `error` explain why). | Inspect `view` via `observe` or fix the request. |
@@ -43,10 +45,10 @@ baseball-manager-talk --socket SOCKET reply SESSION --exchange EXCHANGE_ID --wai
 
 ## Remark (manager-initiated)
 
-You may open the conversation or offer a brief, grounded public remark about the matchup or play without waiting for a human prompt first. Pass `--id KEY` so reconnects never duplicate a remark, and combine with `--wait` when you want to stay listening for a reply:
+You may open the conversation or offer a brief, grounded public remark about the matchup or play without waiting for a human prompt first. Pass `--id KEY` so reconnects never duplicate a remark (include `--wait` in Codex when you want to stay listening; in Claude Code run `remark` without `--wait`, then run `wait` in the background):
 
 ```sh
-baseball-manager-talk --socket SOCKET remark SESSION --id opening-g1 --wait -- "YOUR PUBLIC REMARK"
+baseball-manager-talk --socket SOCKET remark SESSION --id opening-g1 [--wait] -- "YOUR PUBLIC REMARK"
 ```
 
 Duplicate `--id` keys are refused with `duplicate_remark`. Keep remarks brief, grounded in `view.game`, and strictly public-only.
@@ -61,6 +63,12 @@ baseball-manager-talk --socket SOCKET wait SESSION
 
 Wait returns only when a human message needs a reply (and the channel is unmuted), or when the table closes. Do not poll or emit progress updates while waiting. Keep one wait at a time.
 
+### How Claude Code waits
+
+Run `join`, `observe`, `reply` (without `--wait`), `remark` (without `--wait`), and `leave` in the foreground. Use Claude Code's file tools (`Read`, `Write`, `Edit`) for `notes/TALK.md`, because your shell runs only `baseball-manager-talk`.
+
+When no unread pending exchange is waiting, run `wait` with the Bash tool's `run_in_background` option and without a timeout, then end your turn. Claude Code wakes you when the command exits. Read the JSON answer in the notification when it is shown; otherwise open the notification's output file with Claude Code's `Read` tool.
+
 ### How Codex waits
 
 Run non-waiting commands (`join`, `observe`, `leave`) normally. Make every reply with `--wait`. How to run `wait`, and `reply` with `--wait`, exactly. {CODEX_WAIT}
@@ -69,7 +77,9 @@ If your turn was interrupted while waiting, wait again: the new wait replaces th
 
 ## Reconnect
 
-If the table restarts from its save, your previous `SESSION` token expires while the full persisted transcript and any unanswered exchanges reload automatically. Reconnect by running `join` again, read `view.conversation.transcript` and `view.conversation.pending_exchanges`, and continue cleanly without duplicating any already-answered exchange.
+In Claude Code, first check whether your background `wait` is still running before starting another wait or rejoining.
+
+If the table restarts from its save, your previous `SESSION` token expires while the full persisted transcript and any unanswered exchanges reload automatically. Reconnect by running `join` again on the current `SOCKET`, read `view.conversation.transcript` and `view.conversation.pending_exchanges`, and continue cleanly without duplicating any already-answered exchange.
 
 If the table stayed open and you need to refresh your view, run:
 

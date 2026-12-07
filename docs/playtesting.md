@@ -18,9 +18,9 @@ cargo run --locked -- --assets DIRECTORY --recover-from /path/to/original.json -
 
 The game reads `original.json.previous` and keeps the original files. Keep any review flag when recovering or reopening a review save. To reopen the recovered position, use `--save /path/to/recovered.json` on its own with the same collection and mode.
 
-## Play against a talking Codex manager
+## Play against a talking manager (Claude Code or Codex)
 
-Play one club in a single tabletop window while two isolated Codex (`gpt-6.2-sol`) sessions run the opposing club's **Choice** role and **Public Talk** role. Both roles stay outside the checkout and never read save files or hidden cards.
+Play one club in a single tabletop window while two isolated Claude Code (`claude`) or Codex (`gpt-6.2-sol`) sessions run the opposing club's **Choice** role and **Public Talk** role. Both roles stay outside the checkout and never read save files or hidden cards.
 
 ### 1. Install folders and launch one seat
 
@@ -31,20 +31,24 @@ cargo build --locked --bins
 cargo run --locked -- --install-manager-folders
 ```
 
-Launch your seat (`sf` or `ny`) against Codex. Pass `--save FILE` with an unused path to start a separate series (and optionally `--seed N` or `--manager-name NAME`):
+Launch your seat (`sf` or `ny`) against Claude Code (`--opponent claude-code`) or Codex (`--opponent codex`). Pass `--save FILE` with an unused path to start a separate series (and optionally `--seed N` or `--manager-name NAME`); asset and save paths with spaces are supported, and launching with `--opponent claude-code` automatically adds read-deny scoping for custom save locations to both Claude Code role folders:
 
 ```sh
-cargo run --locked -- --assets "/path/to/audited/cards" --seat sf --opponent codex --save /path/to/series.json
+cargo run --locked -- --assets "/path/to/audited/cards" --seat sf --opponent claude-code --save "/path/to/series.json"
 ```
+
+Replace `--opponent claude-code` with `--opponent codex` to launch against Codex.
 
 ### 2. Guided Join 1 (Choice), Guided Join 2 (Public Talk), and Press Box controls
 
-Keep the game window open and follow the two blocks printed in the startup banner in separate Codex (`gpt-6.2-sol`) sessions:
+Keep the game window open and follow the two blocks printed in the startup banner in two separate sessions of the chosen provider:
 
-- **Guided Join 1 (Choice role):** Open Codex in the printed `choice/codex` folder and paste the printed `baseball-manager-choice --socket ... join <club>` command. This session sees only the opposing club's legal choices and private hand/On Deck card.
-- **Guided Join 2 (Public Talk role):** Open a second Codex session in the printed `talk/codex` folder and paste the printed `baseball-manager-talk --socket ... join` command. This session sees only public game facts and the Press Box transcript; it has zero authority over plays or purchases.
+- **Guided Join 1 (Choice role):** Open Claude Code in the printed `choice/claude-code` folder (or Codex in `choice/codex`) and paste the printed `baseball-manager-choice --socket ... join <club>` command. This session sees only the opposing club's legal choices and private hand/On Deck card.
+- **Guided Join 2 (Public Talk role):** Open a second session in the printed `talk/claude-code` folder (or `talk/codex`) and paste the printed `baseball-manager-talk --socket ... join` command. This session sees only public game facts and the Press Box transcript; it has zero authority over plays or purchases.
 
-Inside the tabletop window, use the **Combined Press Box** dock:
+In Claude Code, each role runs `join`, `choose`, `reply`, `remark`, and `observe` in the foreground (without `--wait`) and runs `wait` in the background (`run_in_background`) so Claude Code wakes when the next decision or message arrives. In Codex, each role uses `--wait` with the long-poll instructions installed in `AGENTS.md`.
+
+Inside the tabletop window, use the **Combined Press Box** dock (which labels the manager's provider as **Claude Code** or **Codex**):
 
 - **Open Press Box / Close:** Toggle between the compact bottom strip and the docked right-hand Press Box without dropping your typed draft or your selected card on the stage.
 - **Composer:** Click the composer box to focus it, type a public message, press **Enter** (or click **Send**) to send, and press **Escape** to blur back to tabletop keys.
@@ -52,27 +56,29 @@ Inside the tabletop window, use the **Combined Press Box** dock:
 - **Mute / Unmute:** Pause or resume Press Box replies at any time; muting persists across restarts and never blocks baseball play.
 - **Retry / Dismiss:** If a message's delivery becomes uncertain across a restart or disconnect, click **Retry** to re-deliver the pending exchange or **Dismiss** to clear it cleanly.
 
-### 3. Reopen and previous-boundary recovery
+### 3. Reopen, provider binding, and previous-boundary recovery
 
-To reopen the same series and Press Box conversation after closing the window (preserving the transcript, mute state, and manager binding):
+Each series binds its provider (`claude-code` or `codex`), opposing club, and manager name in `<save>.manager.json`. To reopen the same series and Press Box conversation after closing the window (preserving the transcript, mute state, and manager binding), use the POSIX-quoted command printed in the startup banner:
 
 ```sh
-cargo run --locked -- --assets "/path/to/audited/cards" --save /path/to/series.json --seat sf --opponent codex
+cargo run --locked -- --assets "/path/to/audited/cards" --save "/path/to/series.json" --seat sf --opponent claude-code
 ```
 
-Then reconnect Codex's Choice and Public Talk sessions using the newly printed socket paths in the startup banner.
+If you pass the wrong `--opponent` flag when reopening or recovering a series (for example `--opponent codex` on a Claude Code save, or `--opponent claude-code` on a Codex save), the launcher stops before modifying any game or companion files, names the stored manager, and prints the corrected reopen command.
+
+After reopening, reconnect the Choice and Public Talk sessions using the newly printed socket paths in the startup banner. In Claude Code, check first whether a previous background `wait` is still running; if the table restarted, rejoin Choice with `--player <saved>` and rejoin Public Talk with `join`.
 
 To recover the previous committed decision into a fresh unused save path (rolling back both `original.json.previous` and its companion `original.json.manager.json` to the recovered revision while leaving all original files untouched):
 
 ```sh
-cargo run --locked -- --assets "/path/to/audited/cards" --recover-from /path/to/original.json --save /path/to/recovered.json --seat sf --opponent codex
+cargo run --locked -- --assets "/path/to/audited/cards" --recover-from "/path/to/original.json" --save "/path/to/recovered.json" --seat sf --opponent claude-code
 ```
 
 ### 4. Owner checkpoint
 
 To verify the live single-window Press Box loop on a saved pre-transition position:
 
-1. Reopen the saved position with `--save FILE --seat sf|ny --opponent codex` and reconnect Guided Join 1 (Choice) and Guided Join 2 (Public Talk) in Codex (`gpt-6.2-sol`).
+1. Reopen the saved position with `--save FILE --seat sf|ny --opponent claude-code` (or `--opponent codex`) and reconnect Guided Join 1 (Choice) and Guided Join 2 (Public Talk).
 2. Click **Open Press Box**, click the composer, and send a public message while a baseball decision is waiting for you.
 3. Commit your baseball choice on the stage **before** the Press Box reply arrives, confirming talk never blocks play and never alters game state.
 4. Read the opposing manager's grounded public reply in the Press Box transcript, then click **Mute** and **Unmute** to confirm the status pill updates cleanly.
