@@ -469,11 +469,7 @@ pub(super) fn regulation_desktop(
                     span(image).is_none().then_some("Play")
                 })?;
                 let (start, end) = span(&rendered).context("The play frame shows no Play")?;
-                let x = face.center_x();
-                window
-                    .desktop
-                    .move_pointer((x, (face.bottom + start) / 2))?;
-                (x, (start + end) / 2)
+                (face.center_x(), (start + end) / 2)
             }
         } else if let Some(number) = name.strip_prefix("glove-hit-box-") {
             let target = if number == "1" {
@@ -512,7 +508,12 @@ pub(super) fn regulation_desktop(
         if !hands_turn_over && let Some(frame) = &pre_click {
             before[entry.seat.index()] = Some(frame.clone());
         }
-        window.desktop.click(point, 1)?;
+        if step != 2 && name.starts_with("play-ST-") {
+            // Wait for pointer arrival on Play, including when it sits beside PH.
+            window.desktop.press_directly(point)?;
+        } else {
+            window.desktop.click(point, 1)?;
+        }
         let description = format!("{} / {}", entry.seat.name(), entry.label);
         wait::for_digest(&save, &entry.save_digest, &description)?;
         if hands_turn_over {
