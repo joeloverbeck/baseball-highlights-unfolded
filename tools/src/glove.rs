@@ -149,8 +149,8 @@ fn selection<const SELECTED: u8>(image: &RgbImage) -> bool {
     selection_is(image, (SELECTED > 0).then_some(HitBox(SELECTED)))
 }
 
-/// A blue pawn on `base`: at least 20 of the 11 × 11 pixels around the base,
-/// raised 2.2 study pixels, are clearly blue. Python's `pawn_at`.
+/// An Average runner on `base`: at least 20 of the 11 × 11 pixels around the
+/// base, raised 2.2 study pixels, are blue in either club's finish.
 pub fn pawn_at(image: &RgbImage, base: usize) -> bool {
     let (_, (x, y)) = BASE_POINTS[base - 1];
     let (x, y) = design_point(image.dimensions(), x, y - 2.2);
@@ -158,7 +158,8 @@ pub fn pawn_at(image: &RgbImage, base: usize) -> bool {
         .flat_map(|row| (x - 5..x + 6).map(move |column| (column, row)))
         .filter(|&point| {
             let [red, green, blue] = pixel(image, point).unwrap_or([0, 0, 0]).map(i32::from);
-            blue > green + 35 && green > red + 35
+            // The opponent's matte blue has less separation between blue and green.
+            blue > green + 8 && green > red + 35
         })
         .count();
     blue >= 20
@@ -873,8 +874,9 @@ impl Branch<'_> {
 
         let ny = self.window(evidence, &save, "ny", size, "resolved")?;
         let observer = capture(&ny, "ny-resolved.png", RESOLVED[target.index()])?;
-        // Canceling box 2 leaves NY's runner on first, wearing the seat-relative
-        // opponent rim only from SF's seat (#81); canceling box 1 leaves empty bases.
+        // Canceling box 1 leaves empty bases, so the whole stadium should match.
+        // Canceling box 2 leaves NY's runner on first, which is styled by viewing seat.
+        // Compare the park separately, then require a difference in the full stadium.
         let expected_same = if target == HitBox(1) {
             stadium
         } else {
@@ -887,7 +889,7 @@ impl Branch<'_> {
         if target == HitBox(2) {
             ensure!(
                 !same_within(&resolved, &observer, stadium),
-                "SF must see the seat-relative opponent rim on NY's first-base runner"
+                "The full stadium must differ by viewing seat when NY has a runner"
             );
         }
         ensure!(

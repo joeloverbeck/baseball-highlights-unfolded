@@ -1,4 +1,4 @@
-//! Rigid Turned pin runner pieces, opponent ownership rim, and Scorekeeper ticket.
+//! Rigid Turned pin runner pieces, ownership collar, and Scorekeeper ticket.
 use super::{
     Session,
     card_focus::{Interaction, Part, Region, Source, Target},
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use unfolded_tabletop::{label_anchor::LabelAnchor, seat::Name as SeatName};
 
 const GLB: &str = "stadium/turned-pin.glb";
-const SCENE_COUNT: usize = 4;
+const SCENE_COUNT: usize = 7;
 
 /// Height of the Turned pin's ball-head top above its foot pivot, in meters.
 pub(super) const PIN_HEIGHT: f32 = 6.6;
@@ -38,7 +38,7 @@ pub(super) struct RunnerPin {
 }
 
 #[derive(Component)]
-pub(super) struct OpponentRim;
+pub(super) struct OwnershipCollar;
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ScorekeeperTicket {
@@ -354,9 +354,7 @@ pub(super) fn spawn_runners(
             };
             let label = pin_accessible_label(seat, base_index, runner);
             let name = pin_control_name(seat, base_index);
-            let is_opponent = seat != viewer;
-            let pin_scene = scenes.for_speed(runner.speed);
-            let rim_scene = is_opponent.then(|| scenes.opponent_rim.clone());
+            let (body, collar) = scenes.appearance(runner.speed, seat, viewer);
 
             commands
                 .spawn((
@@ -376,9 +374,9 @@ pub(super) fn spawn_runners(
                 ))
                 .observe(controls::click)
                 .with_children(|pin| {
-                    pin.spawn(WorldAssetRoot(pin_scene));
-                    if let Some(rim) = rim_scene {
-                        pin.spawn((OpponentRim, WorldAssetRoot(rim)));
+                    pin.spawn(WorldAssetRoot(body));
+                    if let Some(collar) = collar {
+                        pin.spawn((OwnershipCollar, WorldAssetRoot(collar)));
                     }
                 });
         }
@@ -387,19 +385,36 @@ pub(super) fn spawn_runners(
 
 #[derive(Clone)]
 pub(super) struct PinScenes {
-    pub(super) slow: Handle<WorldAsset>,
-    pub(super) average: Handle<WorldAsset>,
-    pub(super) fast: Handle<WorldAsset>,
-    pub(super) opponent_rim: Handle<WorldAsset>,
+    own: [Handle<WorldAsset>; 3],
+    opponent: [Handle<WorldAsset>; 3],
+    collar: Handle<WorldAsset>,
 }
 
 impl PinScenes {
-    pub(super) fn for_speed(&self, speed: RunnerSpeed) -> Handle<WorldAsset> {
-        match speed {
-            RunnerSpeed::Slow => self.slow.clone(),
-            RunnerSpeed::Average => self.average.clone(),
-            RunnerSpeed::Fast => self.fast.clone(),
+    pub(super) fn appearance(
+        &self,
+        speed: RunnerSpeed,
+        seat: Seat,
+        viewer: Seat,
+    ) -> (Handle<WorldAsset>, Option<Handle<WorldAsset>>) {
+        let index = match speed {
+            RunnerSpeed::Slow => 0,
+            RunnerSpeed::Average => 1,
+            RunnerSpeed::Fast => 2,
+        };
+        if seat == viewer {
+            (self.own[index].clone(), Some(self.collar.clone()))
+        } else {
+            (self.opponent[index].clone(), None)
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn dummy() -> Self {
+        let mut assets = Assets::<WorldAsset>::default();
+        let scenes: [_; SCENE_COUNT] =
+            std::array::from_fn(|_| assets.add(WorldAsset::new(World::new())));
+        Self::from_scenes(&scenes)
     }
 }
 
@@ -411,10 +426,9 @@ impl Spec for PinScenes {
 
     fn from_scenes(scenes: &[Handle<WorldAsset>]) -> Self {
         Self {
-            slow: scenes[0].clone(),
-            average: scenes[1].clone(),
-            fast: scenes[2].clone(),
-            opponent_rim: scenes[3].clone(),
+            own: std::array::from_fn(|index| scenes[index].clone()),
+            opponent: std::array::from_fn(|index| scenes[index + 4].clone()),
+            collar: scenes[3].clone(),
         }
     }
 }
@@ -438,7 +452,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_turned_pins_admit_all_four_scenes_and_report_a_missing_scene() {
+    fn the_turned_pins_admit_both_finishes_and_report_a_missing_scene() {
         let mut app = glb_bundle::test_app();
         load(&mut app);
         app.finish();
@@ -446,40 +460,33 @@ mod tests {
         glb_bundle::finish_loading::<PinScenes>(&mut app, "Turned runner pins");
         assert!(
             matches!(app.world().resource::<Pins>(), Pins::Ready(_)),
-            "All four embedded Turned pin scenes (Slow, Average, Fast, OpponentRim) must load"
+            "The embedded Turned pin bundle must load"
         );
+        for index in 4..7 {
+            let handle = app
+                .world()
+                .resource::<AssetServer>()
+                .get_handle::<WorldAsset>(glb_bundle::scene_path(GLB, index))
+                .expect("Each opponent finish must be requested by the embedded bundle");
+            assert!(
+                app.world()
+                    .resource::<Assets<WorldAsset>>()
+                    .contains(&handle)
+            );
+        }
 
         let missing = app
             .world()
             .resource::<AssetServer>()
-            .load(glb_bundle::scene_path(GLB, 4));
-        let ready = match app.world().resource::<Pins>() {
-            Pins::Ready(scenes) => scenes.clone(),
-            _ => unreachable!(),
-        };
-        app.insert_resource(Pins::Loading(vec![
-            ready.slow,
-            ready.average,
-            ready.fast,
-            missing,
-        ]));
+            .load(glb_bundle::scene_path(GLB, SCENE_COUNT));
+        app.insert_resource(Pins::Loading(vec![missing]));
         glb_bundle::finish_loading::<PinScenes>(&mut app, "Turned runner pins");
         match app.world().resource::<Pins>() {
             Pins::Failed(error) => {
                 assert!(error.contains("Turned runner pins could not open"));
-                assert!(error.contains("turned-pin.glb#Scene4"));
+                assert!(error.contains("turned-pin.glb#Scene7"));
             }
             _ => panic!("A missing Turned pin GLB scene must be reported"),
-        }
-    }
-
-    fn dummy_scenes() -> PinScenes {
-        let mut assets = Assets::<WorldAsset>::default();
-        PinScenes {
-            slow: assets.add(WorldAsset::new(World::new())),
-            average: assets.add(WorldAsset::new(World::new())),
-            fast: assets.add(WorldAsset::new(World::new())),
-            opponent_rim: assets.add(WorldAsset::new(World::new())),
         }
     }
 
@@ -491,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_base_offsets_both_clubs_and_marks_only_the_viewing_seats_opponent() {
+    fn shared_base_offsets_both_clubs_and_marks_only_the_viewing_club() {
         let dir = tempfile::tempdir().unwrap();
         let game = baseball_highlights_unfolded::Game::open_glove_review(
             dir.path().join("glove.json"),
@@ -510,7 +517,7 @@ mod tests {
             card: card("FA-067", 12),
             speed: RunnerSpeed::Slow,
         };
-        let scenes = dummy_scenes();
+        let scenes = PinScenes::dummy();
 
         for viewer in [Seat::SanFrancisco, Seat::NewYork] {
             let view = game.observe(viewer);
@@ -548,9 +555,9 @@ mod tests {
                     "Pin root must be in world space for LabelAnchor"
                 );
                 assert_eq!(tf.scale, Vec3::ONE);
-                let has_rim = children
+                let has_collar = children
                     .iter()
-                    .any(|child| world.get::<OpponentRim>(child).is_some());
+                    .any(|child| world.get::<OwnershipCollar>(child).is_some());
                 let pin_scenes: Vec<_> = children
                     .iter()
                     .filter_map(|child| world.get::<WorldAssetRoot>(child).map(|r| r.0.clone()))
@@ -562,7 +569,7 @@ mod tests {
                     control.name().clone(),
                     control.label().to_string(),
                     *region,
-                    has_rim,
+                    has_collar,
                     pin_scenes,
                 ));
             }
@@ -587,15 +594,21 @@ mod tests {
             assert!((sf_2b.2.x - (harbor::BASES[1].x - SHARED_BASE_OFFSET)).abs() < 1e-4);
             assert!((ny_2b.2.x - (harbor::BASES[1].x + SHARED_BASE_OFFSET)).abs() < 1e-4);
 
-            // Full speed colors for both clubs regardless of viewer seat.
-            assert!(sf_1b.7.contains(&scenes.average));
-            assert!(sf_2b.7.contains(&scenes.fast));
-            assert!(ny_2b.7.contains(&scenes.slow));
+            let (sf_finish, ny_finish) = match viewer {
+                Seat::SanFrancisco => (&scenes.own, &scenes.opponent),
+                Seat::NewYork => (&scenes.opponent, &scenes.own),
+            };
+            assert!(sf_1b.7.contains(&sf_finish[1]));
+            assert!(sf_2b.7.contains(&sf_finish[2]));
+            assert!(ny_2b.7.contains(&ny_finish[0]));
 
-            // Only the viewing seat's opponent carries the distinct outer rim.
-            assert_eq!(sf_1b.6, viewer != Seat::SanFrancisco);
-            assert_eq!(sf_2b.6, viewer != Seat::SanFrancisco);
-            assert_eq!(ny_2b.6, viewer != Seat::NewYork);
+            assert_eq!(
+                (sf_1b.6, sf_2b.6, ny_2b.6),
+                match viewer {
+                    Seat::SanFrancisco => (true, true, false),
+                    Seat::NewYork => (false, false, true),
+                }
+            );
 
             // Distinct control names and accessible labels naming base, club, player name, and speed.
             assert_eq!(sf_1b.3, SeatName::Component("runner-pin-sf-1".into()));
@@ -630,7 +643,7 @@ mod tests {
         field_view.diamonds[0].bases = [None, None, None];
         field_view.diamonds[1].bases = [Some(runner), Some(runner), None];
 
-        let scenes = dummy_scenes();
+        let scenes = PinScenes::dummy();
         let mut world = World::new();
         {
             let mut commands = world.commands();
@@ -784,7 +797,7 @@ mod tests {
             .chain(view.offers.iter().map(|o| o.player.card.identity))
             .collect::<Vec<_>>();
         let (mut app, window) = tabletop(game, Seat::NewYork, faces);
-        app.insert_resource(Pins::Ready(dummy_scenes()));
+        app.insert_resource(Pins::Ready(PinScenes::dummy()));
         app.add_systems(
             Update,
             (
@@ -940,7 +953,7 @@ mod tests {
             .map(|p| p.card.identity)
             .collect::<Vec<_>>();
         let (mut app, window) = tabletop(game, Seat::SanFrancisco, faces);
-        app.insert_resource(Pins::Ready(dummy_scenes()));
+        app.insert_resource(Pins::Ready(PinScenes::dummy()));
         app.init_resource::<HoverMap>();
         app.add_systems(
             Update,
@@ -1080,7 +1093,7 @@ mod tests {
         let mut field_view = view.field.clone().unwrap();
         field_view.diamonds[0].bases = [None, Some(sf_runner), None];
         field_view.diamonds[1].bases = [None, Some(ny_runner), None];
-        let scenes = dummy_scenes();
+        let scenes = PinScenes::dummy();
         {
             let mut commands = app.world_mut().commands();
             spawn_runners(
@@ -1266,7 +1279,7 @@ mod tests {
             .map(|p| p.card.identity)
             .collect::<Vec<_>>();
         let (mut app, window) = tabletop(game, Seat::SanFrancisco, faces);
-        app.insert_resource(Pins::Ready(dummy_scenes()));
+        app.insert_resource(Pins::Ready(PinScenes::dummy()));
         app.add_systems(
             Update,
             (

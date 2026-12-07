@@ -14,7 +14,7 @@ use super::{
     equipment::{Equipment, EquipmentAssets},
     field, harbor,
     hit_route::{self, HitRoute, PreviousRoute, RouteContext, geometry::smoothstep},
-    pins::{self, OpponentRim, PIN_HEIGHT, PinScenes, Pins},
+    pins::{self, OwnershipCollar, PIN_HEIGHT, PinScenes, Pins},
     shelves::{self, DiscSlot, ShelfAssets, Shelves},
     shuffle,
 };
@@ -1311,12 +1311,11 @@ fn spawn_animated_pin(
 ) {
     let mut entity = commands.spawn((marker, transform, visibility, Pickable::IGNORE));
     if let Some(scenes) = pin_scenes {
-        let pin_scene = scenes.for_speed(runner.speed);
-        let rim_scene = (seat != viewer).then(|| scenes.opponent_rim.clone());
+        let (body, collar) = scenes.appearance(runner.speed, seat, viewer);
         entity.with_children(|pin| {
-            pin.spawn((WorldAssetRoot(pin_scene), Pickable::IGNORE));
-            if let Some(rim) = rim_scene {
-                pin.spawn((OpponentRim, WorldAssetRoot(rim), Pickable::IGNORE));
+            pin.spawn((WorldAssetRoot(body), Pickable::IGNORE));
+            if let Some(collar) = collar {
+                pin.spawn((OwnershipCollar, WorldAssetRoot(collar), Pickable::IGNORE));
             }
         });
     }
@@ -1443,16 +1442,6 @@ mod tests {
     };
     use baseball_highlights_unfolded::{Action, Card, Decision, GloveReview, Hit, HitBox, Threat};
     use std::time::Duration;
-
-    fn dummy_scenes() -> PinScenes {
-        let mut assets = Assets::<WorldAsset>::default();
-        PinScenes {
-            slow: assets.add(WorldAsset::new(World::new())),
-            average: assets.add(WorldAsset::new(World::new())),
-            fast: assets.add(WorldAsset::new(World::new())),
-            opponent_rim: assets.add(WorldAsset::new(World::new())),
-        }
-    }
 
     fn make_runner(id: &str, instance: u8, speed: RunnerSpeed) -> Runner {
         Runner {
@@ -1735,7 +1724,7 @@ mod tests {
         let playback = Playback::new(&game, seat);
         let (mut app, _) = tabletop(game, seat, faces);
         app.insert_resource(playback)
-            .insert_resource(Pins::Ready(dummy_scenes()))
+            .insert_resource(Pins::Ready(PinScenes::dummy()))
             .init_resource::<ButtonInput<KeyCode>>()
             .add_message::<ActionRequest>()
             .add_systems(
@@ -2224,7 +2213,7 @@ mod tests {
             "Box 3 must animate both box-1's runner (1B -> 2B) and box-3's batter (Home -> 1B)"
         );
 
-        // Finish Beat 1 and verify exact settled pins on 1B and 2B with opponent rims for SF viewer.
+        // Finish Beat 1 and verify the opponent's settled pins on 1B and 2B.
         for _ in 0..35 {
             step_app(&mut app, 0.1);
         }
@@ -2237,11 +2226,11 @@ mod tests {
         assert_eq!(pins[1].1, 1);
         assert_eq!(
             app.world_mut()
-                .query::<&OpponentRim>()
+                .query::<&OwnershipCollar>()
                 .iter(app.world())
                 .count(),
-            2,
-            "Settled opponent pins must restore exact OpponentRim children"
+            0,
+            "The SF viewer sees both NY pins without an ownership collar"
         );
     }
 
@@ -3647,7 +3636,7 @@ mod tests {
         out
     }
 
-    fn pin_rim_flags(app: &mut App) -> Vec<(Seat, u8, bool)> {
+    fn pin_collar_flags(app: &mut App) -> Vec<(Seat, u8, bool)> {
         let mut out = Vec::new();
         let world = app.world_mut();
         let mut q = world.query::<(Entity, &RunnerPin)>();
@@ -3656,12 +3645,12 @@ mod tests {
             .map(|(entity, pin)| (entity, pin.seat, pin.base))
             .collect();
         for (entity, seat, base) in pins {
-            let has_rim = world.get::<Children>(entity).is_some_and(|children| {
+            let has_collar = world.get::<Children>(entity).is_some_and(|children| {
                 children
                     .iter()
-                    .any(|child| world.get::<OpponentRim>(child).is_some())
+                    .any(|child| world.get::<OwnershipCollar>(child).is_some())
             });
-            out.push((seat, base, has_rim));
+            out.push((seat, base, has_collar));
         }
         out.sort_by_key(|(seat, base, _)| (seat_index(*seat), *base));
         out
@@ -3750,7 +3739,7 @@ mod tests {
         //   (c) Skip mid-relay (during active Throw leg), and
         //   (d) same-build reopen,
         // verifying ordered advances, score, bases, private hands, legal actions, exact next
-        // decision, settled pins (with seat-relative opponent rims), and settled shelves from BOTH seats.
+        // decision, settled pins with ownership collars, and settled shelves from both seats.
         for seat in [Seat::SanFrancisco, Seat::NewYork] {
             let run_path = dir
                 .path()
@@ -3776,6 +3765,16 @@ mod tests {
                 app.world().resource::<Playback>().moving(),
                 "Committed Glove resolution with surviving single must animate on {seat:?}"
             );
+            let world = app.world_mut();
+            let mut query = world.query::<(&AnimatedPin, &Children)>();
+            let (_, children) = query
+                .iter(world)
+                .find(|(pin, _)| matches!(pin, AnimatedPin::Runner(_)))
+                .expect("The surviving New York single must spawn a moving runner");
+            let has_collar = children
+                .iter()
+                .any(|child| world.get::<OwnershipCollar>(child).is_some());
+            assert_eq!(has_collar, seat == Seat::NewYork);
             let route = app
                 .world()
                 .resource::<Playback>()
@@ -3813,7 +3812,7 @@ mod tests {
             );
             let expected_obs = app.world().resource::<Session>().game.observe(seat);
             let expected_pins = settled_pins(&mut app);
-            let expected_rims = pin_rim_flags(&mut app);
+            let expected_collars = pin_collar_flags(&mut app);
             let expected_shelves = settled_shelves(&mut app);
             let expected_save = std::fs::read(&run_path).unwrap();
 
@@ -3840,12 +3839,12 @@ mod tests {
                     ));
                 }
             }
-            // Verify opponent rim is strictly seat-relative on every settled pin.
-            for &(pin_seat, _, has_rim) in &expected_rims {
+            // Verify the collar assignment on every settled pin.
+            for &(pin_seat, _, has_collar) in &expected_collars {
                 assert_eq!(
-                    has_rim,
-                    pin_seat != seat,
-                    "Opponent rim must mark only the viewing seat's opponent"
+                    has_collar,
+                    pin_seat == seat,
+                    "The collar marks the viewing manager's runners"
                 );
             }
 
@@ -3905,7 +3904,7 @@ mod tests {
                     "{label} must land on exact same observation/advances/score/bases/decision on {seat:?}"
                 );
                 assert_eq!(settled_pins(&mut skip_app), expected_pins);
-                assert_eq!(pin_rim_flags(&mut skip_app), expected_rims);
+                assert_eq!(pin_collar_flags(&mut skip_app), expected_collars);
                 assert_eq!(settled_shelves(&mut skip_app), expected_shelves);
                 assert_eq!(std::fs::read(&skip_path).unwrap(), expected_save);
             }
@@ -3919,7 +3918,7 @@ mod tests {
                 expected_obs
             );
             assert_eq!(settled_pins(&mut reopen_app), expected_pins);
-            assert_eq!(pin_rim_flags(&mut reopen_app), expected_rims);
+            assert_eq!(pin_collar_flags(&mut reopen_app), expected_collars);
             assert_eq!(settled_shelves(&mut reopen_app), expected_shelves);
         }
 
@@ -3993,7 +3992,7 @@ mod tests {
                 "Mid-motion second play must match reopen identically on {seat:?}"
             );
             assert_eq!(settled_pins(app), settled_pins(&mut reopen_app));
-            assert_eq!(pin_rim_flags(app), pin_rim_flags(&mut reopen_app));
+            assert_eq!(pin_collar_flags(app), pin_collar_flags(&mut reopen_app));
             assert_eq!(settled_shelves(app), settled_shelves(&mut reopen_app));
         }
     }
@@ -4006,7 +4005,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         // 1. Crowded base (seed 61 tied regulation: SF and NY share 1B, 2B, and 3B!)
-        //    Verify offset footprints, seat-relative opponent rim, and independent Scorekeeper tickets.
+        //    Verify offset footprints, ownership collars, and independent Scorekeeper tickets.
         let crowded_path = dir.path().join("crowded.json");
         let mut tied = seed_61_tied_regulation(&crowded_path);
         let tied_field = tied.observe(Seat::SanFrancisco).field.unwrap();
@@ -4028,7 +4027,7 @@ mod tests {
                 6,
                 "All 6 runners across 3 shared bases must spawn"
             );
-            let rims = pin_rim_flags(&mut app);
+            let collars = pin_collar_flags(&mut app);
             for base in 0_u8..3 {
                 let sf_pin = pins
                     .iter()
@@ -4042,18 +4041,18 @@ mod tests {
                     sf_pin.3.x < ny_pin.3.x && (ny_pin.3.x - sf_pin.3.x) > 2.0,
                     "Shared base {base} must offset SF and NY footprints clearly"
                 );
-                let sf_rim = rims
+                let sf_collar = collars
                     .iter()
                     .find(|r| r.0 == Seat::SanFrancisco && r.1 == base)
                     .unwrap()
                     .2;
-                let ny_rim = rims
+                let ny_collar = collars
                     .iter()
                     .find(|r| r.0 == Seat::NewYork && r.1 == base)
                     .unwrap()
                     .2;
-                assert_eq!(sf_rim, viewer != Seat::SanFrancisco);
-                assert_eq!(ny_rim, viewer != Seat::NewYork);
+                assert_eq!(sf_collar, viewer == Seat::SanFrancisco);
+                assert_eq!(ny_collar, viewer == Seat::NewYork);
             }
             // Independent Scorekeeper tickets on shared 2B for SF and NY pins.
             let view = app.world().resource::<Session>().game.observe(viewer);
