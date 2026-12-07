@@ -363,7 +363,14 @@ impl ObligationCatalog {
             hosted_cargo_check(
                 "hosted:app-tests",
                 "Test tabletop input, labels, and playback",
-                &["test", "--locked", "--bin", "baseball-highlights-unfolded"],
+                &[
+                    "test",
+                    "--locked",
+                    "--bin",
+                    "baseball-highlights-unfolded",
+                    "--test",
+                    "claude_manager_launch",
+                ],
                 true,
             ),
             hosted_cargo_check(

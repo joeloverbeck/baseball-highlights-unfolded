@@ -160,6 +160,12 @@ fn real_baseball_workspace_layout_discovers_all_targets_and_tests() {
         targets.contains(&&Target::Test("game_one".into())),
         "{targets:?}"
     );
+    let claude_launch = Target::TabletopTest("claude_manager_launch".into());
+    assert!(targets.contains(&&claude_launch), "{targets:?}");
+    assert_eq!(
+        claude_launch.cargo_args(&layout.tools_package),
+        vec!["test", "--locked", "--test", "claude_manager_launch"]
+    );
     assert!(
         targets.contains(&&Target::Example("required_card_fronts".into())),
         "{targets:?}"
