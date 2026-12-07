@@ -64,19 +64,19 @@ pub(crate) fn unsupported_ui_glyphs(world: &mut World) -> Vec<String> {
     let mut query = world.query::<(Entity, Option<&Text>, Option<&TextSpan>, Option<&Text2d>)>();
     let mut failures = Vec::new();
     for (entity, text, span, world_text) in query.iter(world) {
-        let Some(value) = text
-            .map(|value| value.0.as_str())
-            .or_else(|| span.map(|value| value.0.as_str()))
-            .or_else(|| world_text.map(|value| value.0.as_str()))
-        else {
-            continue;
-        };
-        for ch in value.chars().filter(|ch| !ch.is_whitespace()) {
-            if glyphs.map(ch).is_none() {
-                failures.push(format!(
-                    "{entity:?}: U+{:04X} ({ch:?}) missing from default font in {value:?}",
-                    ch as u32
-                ));
+        let values = [
+            text.map(|value| value.0.as_str()),
+            span.map(|value| value.0.as_str()),
+            world_text.map(|value| value.0.as_str()),
+        ];
+        for value in values.into_iter().flatten() {
+            for ch in value.chars().filter(|ch| !ch.is_whitespace()) {
+                if glyphs.map(ch).is_none() {
+                    failures.push(format!(
+                        "{entity:?}: U+{:04X} ({ch:?}) missing from default font in {value:?}",
+                        ch as u32
+                    ));
+                }
             }
         }
     }
@@ -94,6 +94,32 @@ pub(crate) fn assert_supported_ui_glyphs(world: &mut World) {
     );
 }
 
+/// Observes a headless `AgentSeat`, settles if needed, and verifies every rendered
+/// UI text entity uses only glyphs present in Bevy's bundled default font.
+pub(crate) fn observe_settled_with_glyph_check(
+    app: &mut App,
+    seat: &mut unfolded_tabletop::seat::Seat<super::controls::AgentTable>,
+) -> serde_json::Value {
+    let reply = seat
+        .respond(app, r#"{"op":"observe"}"#)
+        .expect("headless seat stays open");
+    let settled = if reply["settled"].as_bool() == Some(true) {
+        reply
+    } else {
+        let settled = seat
+            .respond(app, r#"{"op":"settle","steps":6}"#)
+            .expect("headless seat stays open");
+        assert_eq!(
+            settled["settled"].as_bool(),
+            Some(true),
+            "seat should settle after refresh: {settled}"
+        );
+        settled
+    };
+    assert_supported_ui_glyphs(app.world_mut());
+    settled
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,8 +130,7 @@ mod tests {
         world.spawn(Text::new("SF 3 - NY 2 | Rev 42\nPlay: Ready"));
         assert!(unsupported_ui_glyphs(&mut world).is_empty());
 
-        world.spawn(Text::new("could\u{2019}ve"));
-        world.spawn(TextSpan::new("2\u{2013}0"));
+        world.spawn((Text::new("could\u{2019}ve"), TextSpan::new("2\u{2013}0")));
         world.spawn(Text2d::new("SF \u{00B7} NY"));
         let failures = unsupported_ui_glyphs(&mut world);
         assert_eq!(

@@ -568,7 +568,7 @@ fn cli_delivery_omits_passing_test_lines_by_default_and_streams_them_with_verbos
         "default delivery should print the compact pre-execution header:\n{stdout}"
     );
     assert!(
-        stdout.contains("Checks to execute now (7);"),
+        stdout.contains("Checks to execute now (8);"),
         "default delivery should print the compact pre-execution counts line:\n{stdout}"
     );
     assert!(

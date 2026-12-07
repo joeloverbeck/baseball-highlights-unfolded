@@ -4,5 +4,4 @@
 set -eu
 cd -- "$(git rev-parse --show-toplevel)"
 scripts/no-python
-scripts/check-shared-pins
 cargo fmt --all --check

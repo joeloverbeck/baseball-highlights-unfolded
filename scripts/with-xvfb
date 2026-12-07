@@ -19,7 +19,7 @@ cleanup() {
     sig=$1
     trap - TERM INT
     if [ -n "$child" ]; then
-        kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+        kill -s TERM -- "-$child" 2>/dev/null || kill -s TERM "$child" 2>/dev/null || true
         wait "$child" 2>/dev/null || true
     fi
     if [ "$sig" = INT ]; then
