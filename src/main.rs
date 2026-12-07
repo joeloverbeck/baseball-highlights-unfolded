@@ -16,6 +16,7 @@ use std::{
 
 const DEFAULT_MANAGER_NAME: &str = "Casey Stengel";
 const TABLE_TALK_CLIENT: &str = "baseball-table-talk";
+const CODEX_LAUNCH_CMD: &str = "codex -m gpt-6.2-sol";
 
 const USAGE: &str = "Usage: baseball-highlights-unfolded [--assets DIRECTORY] [--save FILE] [--recover-from ORIGINAL] [--seed N | --review-buy-round | --review-glove | --review-glove-rulebook | --review-market PAGE] [--seat sf|ny | --agent-seat sf|ny] [--opponent codex [--manager-name NAME] [--socket-dir DIR]] [--manager-dir DIR] [--install-manager-folders]";
 
@@ -297,11 +298,11 @@ Human club:      {human_abbr}
 Opponent club:   {opp_abbr} ({manager_name}, provider: {provider})
 
 Guided Join 1 (Choice role - Terminal 1):
-  1. In bash:           cd \"{choice_codex}\" && codex -m gpt-6.2-sol
+  1. In bash:           cd \"{choice_codex}\" && {codex_cmd}
   2. Paste into Codex:  {choice_client} --socket {choice_sock} join {opp_flag}
 
 Guided Join 2 (Public Talk role - Terminal 2):
-  1. In bash:           cd \"{talk_codex}\" && codex -m gpt-6.2-sol
+  1. In bash:           cd \"{talk_codex}\" && {codex_cmd}
   2. Paste into Codex:  {talk_client} --socket {talk_sock} join
 
 Terminal Talk (owner public baseline):
@@ -323,6 +324,7 @@ Documented Return (reopen after restart):
         opp_abbr = binding.club.abbreviation(),
         manager_name = binding.name,
         choice_codex = ctx.folders.choice_codex().display(),
+        codex_cmd = CODEX_LAUNCH_CMD,
         choice_client = ctx.folders.choice_client().display(),
         choice_sock = config.choice_socket.display(),
         opp_flag = opp_flag,

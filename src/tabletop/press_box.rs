@@ -281,38 +281,16 @@ pub(super) fn status_summary(
     }
 }
 
-/// Normalizes text authored outside the UI (such as manager replies, remarks,
-/// names, notices, or typed/pasted composer text) into printable ASCII supported
-/// by Bevy's built-in `FiraMono-subset.ttf` font, preventing missing-glyph boxes.
-pub(super) fn drawable_text(value: &str) -> String {
-    let normalized = value
-        .replace(" — ", " - ")
-        .replace("— ", " - ")
-        .replace(" —", " - ")
-        .replace('—', " - ")
-        .replace('…', "...")
-        .replace('·', " | ")
-        .replace('×', "x");
-    let mut out = String::with_capacity(normalized.len());
-    for ch in normalized.chars() {
-        match ch {
-            ' '..='~' | '\n' => out.push(ch),
-            '\r' => {}
-            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\u{2032}' => out.push('\''),
-            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{2033}' | '«' | '»' => {
-                out.push('"')
-            }
-            '−' | '\u{2010}'..='\u{2015}' => out.push('-'),
-            '•' => out.push('*'),
-            '→' | '▸' => out.push('>'),
-            '←' => out.push('<'),
-            '▾' => out.push('v'),
-            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' => {}
-            other if other.is_whitespace() => out.push(' '),
-            _ => out.push('?'),
-        }
-    }
-    out
+/// Normalizes Press Box text into printable ASCII supported by Bevy's built-in
+/// default typeface, preserving Baseball's `|` separator for middle dots before
+/// delegating typographic ASCII normalization to `unfolded_tabletop::drawable_text::ascii`.
+fn drawable_text(value: &str) -> String {
+    let with_pipes = value
+        .replace(" · ", " | ")
+        .replace("· ", " | ")
+        .replace(" ·", " | ")
+        .replace('·', " | ");
+    unfolded_tabletop::drawable_text::ascii(&with_pipes)
 }
 
 fn provider_label(raw: &str) -> String {
@@ -1335,7 +1313,7 @@ fn spawn_expanded_dock(
             .with_children(|composer| {
                 composer.spawn((
                     NoticeText,
-                    Text::new(ui.notice.as_deref().map(drawable_text).unwrap_or_default()),
+                    Text::new(notice_display(ui)),
                     TextLayout::linebreak(LineBreak::WordOrCharacter),
                     TextFont {
                         font_size: FontSize::Px(12. * s),
@@ -1482,6 +1460,10 @@ fn composer_display(ui: &PressBoxUi) -> (String, Color) {
     } else {
         ("Click to write a public message...".into(), FIELD_LABEL)
     }
+}
+
+fn notice_display(ui: &PressBoxUi) -> String {
+    ui.notice.as_deref().map(drawable_text).unwrap_or_default()
 }
 
 fn composer_hint(ui: &PressBoxUi) -> String {
@@ -1740,7 +1722,7 @@ pub(super) fn draw(
             text.0 = hint.clone();
         }
     }
-    let notice = ui.notice.as_deref().map(drawable_text).unwrap_or_default();
+    let notice = notice_display(&ui);
     for mut text in &mut widgets.notice_texts {
         if text.0 != notice {
             text.0 = notice.clone();
@@ -2158,7 +2140,7 @@ mod tests {
             drawable_text(
                 "\u{201C}Nice play\u{201D} \u{2014} \u{2018}bold\u{2019}\u{2026} 2\u{00D7}3 \u{00B7} \u{2022} a\u{2014}b \u{200B}ok\u{00A0}⚾"
             ),
-            "\"Nice play\" - 'bold'... 2x3  |  * a - b ok ?"
+            "\"Nice play\" - 'bold'... 2x3 | * a - b ok ?"
         );
     }
 
