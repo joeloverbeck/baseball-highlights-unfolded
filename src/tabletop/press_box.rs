@@ -2235,8 +2235,9 @@ mod tests {
         assert!(stored.iter().any(|text| text == raw_reply));
         assert!(stored.iter().any(|text| text == raw_human));
 
-        // Every rendered Press Box Text entity uses only printable ASCII (supported by Bevy's default font).
+        // Every rendered Press Box Text entity uses only glyphs in Bevy's bundled default font.
         let world = app.world_mut();
+        crate::tabletop::test_support::assert_supported_ui_glyphs(world);
         let mut texts: Vec<String> = world
             .query::<&Text>()
             .iter(world)
@@ -2244,15 +2245,6 @@ mod tests {
             .collect();
         texts.sort();
         assert!(!texts.is_empty());
-        for value in &texts {
-            for ch in value.chars() {
-                assert!(
-                    matches!(ch, ' '..='~' | '\n'),
-                    "Unsupported non-ASCII glyph U+{:04X} ({ch:?}) in rendered Press Box text: {value:?}",
-                    ch as u32
-                );
-            }
-        }
         assert!(
             texts
                 .iter()

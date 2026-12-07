@@ -29,6 +29,7 @@ step "Check formatting" cargo fmt --all --check
 step "Test game rules, saves, and repository data" cargo test --locked --no-default-features
 step "Lint and typecheck the Ubuntu app and the harness" cargo clippy --locked --workspace --all-targets -- -D warnings
 step "Test tabletop input, labels, and playback" cargo test --locked --bin baseball-highlights-unfolded
+step "Verify bare default-run launch" cargo run --locked --quiet -- --help
 step "Test the native smoke harness" cargo test --locked -p baseball-tools
 
 if [ -n "$edited" ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then

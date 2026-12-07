@@ -225,17 +225,7 @@ impl ExtraSeat {
     }
 
     fn observe_settled(&mut self) -> Value {
-        let reply = self.send(json!({ "op": "observe" }));
-        if reply["settled"].as_bool() == Some(true) {
-            return reply;
-        }
-        let settled = self.send(json!({ "op": "settle", "steps": 6 }));
-        assert_eq!(
-            settled["settled"].as_bool(),
-            Some(true),
-            "seat should settle after refresh: {settled}"
-        );
-        settled
+        test_support::observe_settled_with_glyph_check(&mut self.app, &mut self.seat)
     }
 
     fn activate_choice(&mut self, choice: &str) -> Value {

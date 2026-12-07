@@ -292,6 +292,24 @@ impl ObligationCatalog {
                 },
             },
             DeliveryCheck {
+                id: "hosted:default-run".into(),
+                tier: ObligationTier::HostedCpu,
+                label: "Verify bare default-run launch".into(),
+                command_summary: "cargo run --locked --quiet -- --help".into(),
+                prerequisites: Vec::new(),
+                preserves: Vec::new(),
+                kind: CheckKind::Cargo {
+                    args: vec![
+                        "run".into(),
+                        "--locked".into(),
+                        "--quiet".into(),
+                        "--".into(),
+                        "--help".into(),
+                    ],
+                    expect_libtest: false,
+                },
+            },
+            DeliveryCheck {
                 id: "hosted:tools-tests".into(),
                 tier: ObligationTier::HostedCpu,
                 label: "Test the native smoke harness".into(),

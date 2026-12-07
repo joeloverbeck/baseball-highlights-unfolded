@@ -288,7 +288,7 @@ fn qualifying_complete_prior_run_satisfies_all_obligations_with_zero_reexecution
     );
 
     // Every required obligation is satisfied by the prior run BEFORE execution.
-    assert_eq!(plan.hosted.len(), 7);
+    assert_eq!(plan.hosted.len(), 8);
     assert_eq!(plan.native.len(), 3);
     assert!(
         plan.hosted
@@ -306,7 +306,7 @@ fn qualifying_complete_prior_run_satisfies_all_obligations_with_zero_reexecution
         "{plan_text}"
     );
     assert!(
-        plan_text.contains("Earlier evidence used (10)"),
+        plan_text.contains("Earlier evidence used (11)"),
         "{plan_text}"
     );
 
@@ -318,7 +318,7 @@ fn qualifying_complete_prior_run_satisfies_all_obligations_with_zero_reexecution
     let rendered = render_delivery_accounting(&accounting);
     assert!(rendered.contains("Checks executed now (0)"), "{rendered}");
     assert!(
-        rendered.contains("Earlier evidence used (10)"),
+        rendered.contains("Earlier evidence used (11)"),
         "{rendered}"
     );
     assert!(rendered.contains("prior-run-001"), "{rendered}");
@@ -603,7 +603,7 @@ fn complete_passing_shard_set_qualifies_atomically_and_reports_all_shards() {
     let s2 = shard_record(
         "shard-run-2",
         &fp,
-        &all[4..7],
+        &all[4..8],
         2,
         3,
         Some("delivery-shards-42"),
@@ -613,7 +613,7 @@ fn complete_passing_shard_set_qualifies_atomically_and_reports_all_shards() {
     let s3 = shard_record(
         "shard-run-3",
         &fp,
-        &all[7..10],
+        &all[8..],
         3,
         3,
         Some("delivery-shards-42"),
@@ -766,7 +766,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s3",
             &fp,
-            &all[7..10],
+            &all[7..],
             3,
             3,
             Some("grp-failed"),
@@ -830,7 +830,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s3",
             &bad_inputs,
-            &all[7..10],
+            &all[7..],
             3,
             3,
             Some("grp-hash"),
@@ -879,7 +879,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s2",
             &fp,
-            &all[4..8],
+            &all[4..9],
             2,
             3,
             Some("grp-rend"),
@@ -893,7 +893,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s3",
             &bad_renderer,
-            &all[8..10],
+            &all[9..],
             3,
             3,
             Some("grp-rend"),
@@ -1137,7 +1137,7 @@ fn focused_prior_pass_accounts_only_for_exact_exercised_scope() {
             matches!(c.status, PlannedCheckStatus::WillRun).then_some(c.check.id.as_str())
         })
         .collect();
-    assert_eq!(will_run_ids.len(), 8);
+    assert_eq!(will_run_ids.len(), 9);
     assert!(will_run_ids.contains("hosted:core-tests"));
     assert!(will_run_ids.contains("native:buy-round"));
     assert!(will_run_ids.contains("native:stadium"));
@@ -1188,7 +1188,7 @@ fn full_override_ignores_qualifying_prior_evidence_and_runs_all_checks_fresh() {
     assert!(plan_text.contains("[OVERRIDE]"), "{plan_text}");
     assert!(plan_text.contains("qualifying-full-run"), "{plan_text}");
     assert!(
-        plan_text.contains("Checks to execute now (10)"),
+        plan_text.contains("Checks to execute now (11)"),
         "{plan_text}"
     );
     assert!(
@@ -1199,10 +1199,10 @@ fn full_override_ignores_qualifying_prior_evidence_and_runs_all_checks_fresh() {
     let runner = StubDeliveryRunner::new();
     let accounting = execute_delivery(&plan, &runner).unwrap();
     assert_eq!(accounting.verdict, DeliveryVerdict::Passed);
-    assert_eq!(runner.executed_ids().len(), 10);
+    assert_eq!(runner.executed_ids().len(), 11);
 
     let rendered = render_delivery_accounting(&accounting);
-    assert!(rendered.contains("Checks executed now (10)"), "{rendered}");
+    assert!(rendered.contains("Checks executed now (11)"), "{rendered}");
     assert!(rendered.contains("Earlier evidence used (0)"), "{rendered}");
     assert!(rendered.contains("qualifying-full-run"), "{rendered}");
 }
@@ -1297,14 +1297,14 @@ fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting
         &candidates,
     );
 
-    // Pre-execution plan distinctly accounts for all 10 required obligations across all 4 categories:
-    // 3 WillRun (clippy, app-tests, tools-tests)
+    // Pre-execution plan distinctly accounts for all 11 required obligations across all 4 categories:
+    // 4 WillRun (clippy, app-tests, default-run, tools-tests)
     // 3 ReusedEarlierEvidence (no-python, fmt, core-tests)
     // 3 SkippedUnrelated (buy-round, glove, stadium)
     // 1 BlockedMissingPrerequisites (hosted:xvfb-resize)
     let plan_text = render_delivery_plan(&plan);
     assert!(
-        plan_text.contains("Checks to execute now (3)"),
+        plan_text.contains("Checks to execute now (4)"),
         "{plan_text}"
     );
     assert!(
@@ -1325,8 +1325,8 @@ fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting
     let runner = StubDeliveryRunner::new();
     let accounting = execute_delivery(&plan, &runner).unwrap();
     assert_eq!(accounting.verdict, DeliveryVerdict::Incomplete);
-    assert_eq!(runner.executed_ids().len(), 3);
-    assert_eq!(accounting.checks.len(), 10);
+    assert_eq!(runner.executed_ids().len(), 4);
+    assert_eq!(accounting.checks.len(), 11);
 
     let reused_count = accounting
         .checks
@@ -1360,11 +1360,11 @@ fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting
         .count();
     assert_eq!(
         (passed_count, reused_count, skipped_count, outstanding_count),
-        (3, 3, 3, 1)
+        (4, 3, 3, 1)
     );
 
     let rendered = render_delivery_accounting(&accounting);
-    assert!(rendered.contains("Checks executed now (3)"), "{rendered}");
+    assert!(rendered.contains("Checks executed now (4)"), "{rendered}");
     assert!(rendered.contains("Earlier evidence used (3)"), "{rendered}");
     assert!(
         rendered.contains("Explained unrelated skips (3)"),
@@ -1654,7 +1654,7 @@ fn cli_record_and_reuse_qualifying_delivery_evidence_and_full_override_end_to_en
     assert!(log.is_empty(), "expected ZERO re-executions, got:\n{log}");
     assert!(stdout.contains("Checks to execute now (0)"), "{stdout}");
     assert!(stdout.contains("Checks executed now (0)"), "{stdout}");
-    assert!(stdout.contains("Earlier evidence used (10)"), "{stdout}");
+    assert!(stdout.contains("Earlier evidence used (11)"), "{stdout}");
     assert!(stdout.contains("NVIDIA GeForce RTX 2080 Ti"), "{stdout}");
     assert!(stdout.contains("Delivery verdict (PASSED)"), "{stdout}");
 
@@ -1676,7 +1676,7 @@ fn cli_record_and_reuse_qualifying_delivery_evidence_and_full_override_end_to_en
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(stdout.contains("[OVERRIDE]"), "{stdout}");
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
-    assert!(stdout.contains("Checks executed now (10)"), "{stdout}");
+    assert!(stdout.contains("Checks executed now (11)"), "{stdout}");
     assert!(
         stdout.contains("passed tests (1): tests::sample_ok"),
         "{stdout}"
@@ -1724,7 +1724,7 @@ fn cli_changed_renderer_assets_dirty_tree_and_stale_inputs_reject_reuse_end_to_e
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(stdout.contains("WGPU_BACKEND"), "{stdout}");
     assert!(stdout.contains("Checks executed now (3)"), "{stdout}");
-    assert!(stdout.contains("Earlier evidence used (7)"), "{stdout}");
+    assert!(stdout.contains("Earlier evidence used (8)"), "{stdout}");
     assert!(log.contains("script:native-buy-round"), "{log}");
     assert!(log.contains("script:native-glove"), "{log}");
     assert!(log.contains("script:native-stadium"), "{log}");
@@ -1767,7 +1767,7 @@ fn cli_changed_renderer_assets_dirty_tree_and_stale_inputs_reject_reuse_end_to_e
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(stdout.contains("dirty"), "{stdout}");
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
-    assert!(stdout.contains("Checks executed now (10)"), "{stdout}");
+    assert!(stdout.contains("Checks executed now (11)"), "{stdout}");
     assert!(log.contains("script:no-python"), "{log}");
     assert!(log.contains("script:native-buy-round"), "{log}");
 
@@ -1796,7 +1796,7 @@ fn cli_changed_renderer_assets_dirty_tree_and_stale_inputs_reject_reuse_end_to_e
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(stdout.contains("suite_inputs_hash"), "{stdout}");
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
-    assert!(stdout.contains("Checks executed now (10)"), "{stdout}");
+    assert!(stdout.contains("Checks executed now (11)"), "{stdout}");
     assert!(log.contains("script:no-python"), "{log}");
     assert!(log.contains("script:native-buy-round"), "{log}");
 }
@@ -1829,7 +1829,7 @@ fn cli_reuses_native_checks_across_a_documentation_only_rebase() {
         &[],
     );
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
-    assert!(stdout.contains("10 executed passed"), "{stdout}");
+    assert!(stdout.contains("11 executed passed"), "{stdout}");
 
     for path in documents {
         write_repo_file(&fx.root, path, "# Revised guidance\n");
@@ -1844,7 +1844,7 @@ fn cli_reuses_native_checks_across_a_documentation_only_rebase() {
     .concat();
     let (code, stdout, stderr, log) = fx.run_with_env(&reuse, &[]);
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
-    assert!(stdout.contains("7 executed passed, 3 reused"), "{stdout}");
+    assert!(stdout.contains("8 executed passed, 3 reused"), "{stdout}");
     assert!(stdout.contains("documentation-only rebase"), "{stdout}");
     assert!(log.contains("script:no-python"), "{log}");
     assert!(!log.contains("script:native-"), "{log}");
@@ -1855,7 +1855,7 @@ fn cli_reuses_native_checks_across_a_documentation_only_rebase() {
     git(&fx.root, &["commit", "-q", "-m", "change native launcher"]);
     let (code, stdout, stderr, _) = fx.run_with_env(&[reuse.as_slice(), &["--list"]].concat(), &[]);
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
-    assert!(stdout.contains("Checks to execute now (10)"), "{stdout}");
+    assert!(stdout.contains("Checks to execute now (11)"), "{stdout}");
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
 }
 
@@ -1891,7 +1891,7 @@ fn cli_rejects_reuse_across_a_rebase_that_edits_an_embedded_readme() {
         &[],
     );
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
-    assert!(stdout.contains("10 executed passed"), "{stdout}");
+    assert!(stdout.contains("11 executed passed"), "{stdout}");
 
     write_repo_file(&fx.root, "README.md", "# Revised embedded guidance\n");
     git(&fx.root, &["add", "--", "README.md"]);
@@ -1905,7 +1905,7 @@ fn cli_rejects_reuse_across_a_rebase_that_edits_an_embedded_readme() {
         &[],
     );
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
-    assert!(stdout.contains("Checks to execute now (10)"), "{stdout}");
+    assert!(stdout.contains("Checks to execute now (11)"), "{stdout}");
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
 }
 
@@ -1945,7 +1945,7 @@ fn cli_focused_recorded_evidence_never_satisfies_delivery_obligations_end_to_end
     assert!(stdout.contains("[FOCUSED]"), "{stdout}");
     assert!(stdout.contains("tests::sample_ok"), "{stdout}");
     assert!(stdout.contains("Earlier evidence used (0)"), "{stdout}");
-    assert!(stdout.contains("Checks executed now (10)"), "{stdout}");
+    assert!(stdout.contains("Checks executed now (11)"), "{stdout}");
     assert!(log.contains("script:no-python"), "{log}");
     assert!(log.contains("script:native-buy-round"), "{log}");
 }
@@ -2286,7 +2286,7 @@ fn recorded_check_non_passing_status_is_rejected_for_full_records_and_shards() {
     let mut s1 = shard_record(
         "s1-bad-check",
         &fp,
-        &all[0..7],
+        &all[0..8],
         1,
         2,
         Some("grp-check-fail"),
@@ -2297,7 +2297,7 @@ fn recorded_check_non_passing_status_is_rejected_for_full_records_and_shards() {
     let s2 = shard_record(
         "s2-ok",
         &fp,
-        &all[7..10],
+        &all[8..],
         2,
         2,
         Some("grp-check-fail"),
@@ -2370,7 +2370,7 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
     let s1 = shard_record(
         "hosted-headless-1",
         &headless_fp,
-        &all[0..7],
+        &all[0..8],
         1,
         2,
         Some("split-host-1"),
@@ -2380,7 +2380,7 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
     let s2 = shard_record(
         "native-equipped-2",
         &equipped_fp,
-        &all[7..10],
+        &all[8..],
         2,
         2,
         Some("split-host-1"),
@@ -2403,7 +2403,7 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
             .iter()
             .chain(&plan.native)
             .all(|c| matches!(c.status, PlannedCheckStatus::ReusedEarlierEvidence { .. })),
-        "split-host shards with matching suite_inputs_hash should reuse all 10 checks:\n{}",
+        "split-host shards with matching suite_inputs_hash should reuse all 11 checks:\n{}",
         render_delivery_plan(&plan)
     );
     // Native obligations report the equipped shard's verified asset hash and adapter!
@@ -2422,7 +2422,7 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
     let s1 = shard_record(
         "hosted-headless-1",
         &headless_fp,
-        &all[0..7],
+        &all[0..8],
         1,
         2,
         Some("split-host-2"),
@@ -2432,7 +2432,7 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
     let s2 = shard_record(
         "native-stale-assets-2",
         &stale_assets_fp,
-        &all[7..10],
+        &all[8..],
         2,
         2,
         Some("split-host-2"),
