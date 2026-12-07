@@ -281,6 +281,40 @@ pub(super) fn status_summary(
     }
 }
 
+/// Normalizes text authored outside the UI (such as manager replies, remarks,
+/// names, notices, or typed/pasted composer text) into printable ASCII supported
+/// by Bevy's built-in `FiraMono-subset.ttf` font, preventing missing-glyph boxes.
+pub(super) fn drawable_text(value: &str) -> String {
+    let normalized = value
+        .replace(" — ", " - ")
+        .replace("— ", " - ")
+        .replace(" —", " - ")
+        .replace('—', " - ")
+        .replace('…', "...")
+        .replace('·', " | ")
+        .replace('×', "x");
+    let mut out = String::with_capacity(normalized.len());
+    for ch in normalized.chars() {
+        match ch {
+            ' '..='~' | '\n' => out.push(ch),
+            '\r' => {}
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\u{2032}' => out.push('\''),
+            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{2033}' | '«' | '»' => {
+                out.push('"')
+            }
+            '−' | '\u{2010}'..='\u{2015}' => out.push('-'),
+            '•' => out.push('*'),
+            '→' | '▸' => out.push('>'),
+            '←' => out.push('<'),
+            '▾' => out.push('v'),
+            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' => {}
+            other if other.is_whitespace() => out.push(' '),
+            _ => out.push('?'),
+        }
+    }
+    out
+}
+
 fn provider_label(raw: &str) -> String {
     let mut chars = raw.chars();
     match chars.next() {
@@ -641,7 +675,7 @@ fn spawn_message_bubble(parent: &mut ChildSpawnerCommands, msg: &ChatMessage, s:
             bubble.spawn((
                 Text::new(format!(
                     "{} ({}) | Rev {}",
-                    msg.name,
+                    drawable_text(&msg.name),
                     msg.club.abbreviation(),
                     msg.baseball_revision
                 )),
@@ -653,7 +687,7 @@ fn spawn_message_bubble(parent: &mut ChildSpawnerCommands, msg: &ChatMessage, s:
                 Pickable::IGNORE,
             ));
             bubble.spawn((
-                Text::new(msg.text.clone()),
+                Text::new(drawable_text(&msg.text)),
                 TextLayout::linebreak(LineBreak::WordOrCharacter),
                 TextFont {
                     font_size: FontSize::Px(13. * s),
@@ -673,10 +707,12 @@ fn populate_uncertain_banner(
     let Some(first) = uncertain.first() else {
         return;
     };
-    let reason = first
-        .uncertain_reason
-        .as_deref()
-        .unwrap_or("Delivery uncertain after interruption.");
+    let reason = drawable_text(
+        first
+            .uncertain_reason
+            .as_deref()
+            .unwrap_or("Delivery uncertain after interruption."),
+    );
     let label = if uncertain.len() > 1 {
         format!(
             "Uncertain delivery (Ex #{}, +{} more): {reason}",
@@ -1299,7 +1335,7 @@ fn spawn_expanded_dock(
             .with_children(|composer| {
                 composer.spawn((
                     NoticeText,
-                    Text::new(ui.notice.clone().unwrap_or_default()),
+                    Text::new(ui.notice.as_deref().map(drawable_text).unwrap_or_default()),
                     TextLayout::linebreak(LineBreak::WordOrCharacter),
                     TextFont {
                         font_size: FontSize::Px(12. * s),
@@ -1440,9 +1476,9 @@ fn talk_pill_color(summary: &StatusSummary) -> Color {
 
 fn composer_display(ui: &PressBoxUi) -> (String, Color) {
     if ui.composer_focused {
-        (format!("{}|", ui.draft), CREAM)
+        (format!("{}|", drawable_text(&ui.draft)), CREAM)
     } else if !ui.draft.is_empty() {
-        (ui.draft.clone(), PAPER)
+        (drawable_text(&ui.draft), PAPER)
     } else {
         ("Click to write a public message...".into(), FIELD_LABEL)
     }
@@ -1602,9 +1638,9 @@ pub(super) fn draw(
     let muted = record.muted;
     let identity = format!(
         "{} | {} | {}",
-        record.manager.name,
+        drawable_text(&record.manager.name),
         record.manager.club.abbreviation(),
-        provider_label(&record.manager.provider)
+        drawable_text(&provider_label(&record.manager.provider))
     );
 
     let visible = runtime.visible_transcript();
@@ -1704,7 +1740,7 @@ pub(super) fn draw(
             text.0 = hint.clone();
         }
     }
-    let notice = ui.notice.clone().unwrap_or_default();
+    let notice = ui.notice.as_deref().map(drawable_text).unwrap_or_default();
     for mut text in &mut widgets.notice_texts {
         if text.0 != notice {
             text.0 = notice.clone();
@@ -2108,5 +2144,158 @@ mod tests {
             assert!(!summary.waiting_on_play);
             assert_eq!(summary.play_status, "Play: Final (SF 1 - NY 1)");
         }
+    }
+
+    #[test]
+    fn drawable_text_normalizes_typographic_unicode_for_default_font() {
+        assert_eq!(
+            drawable_text(
+                "Thanks, Skip. With two men on, that swing could\u{2019}ve turned our 2\u{2013}0 lead into a 3\u{2013}2 hole. That glove came in mighty handy."
+            ),
+            "Thanks, Skip. With two men on, that swing could've turned our 2-0 lead into a 3-2 hole. That glove came in mighty handy."
+        );
+        assert_eq!(
+            drawable_text(
+                "\u{201C}Nice play\u{201D} \u{2014} \u{2018}bold\u{2019}\u{2026} 2\u{00D7}3 \u{00B7} \u{2022} a\u{2014}b \u{200B}ok\u{00A0}⚾"
+            ),
+            "\"Nice play\" - 'bold'... 2x3  |  * a - b ok ?"
+        );
+    }
+
+    #[test]
+    fn rendered_press_box_text_contains_only_supported_ascii_glyphs() {
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("unicode-press-box.json");
+        let game = Game::open_game_one(&save, Some(53)).unwrap();
+        let companion_path = baseball_highlights_unfolded::manager::companion_path(&save);
+        let binding = baseball_highlights_unfolded::manager::ManagerBinding {
+            club: Seat::NewYork,
+            name: "Casey \u{201C}Ol\u{2019}\u{201D} Stengel".into(),
+            provider: "codex".into(),
+        };
+        let raw_reply = "Thanks, Skip. With two men on, that swing could\u{2019}ve turned our 2\u{2013}0 lead into a 3\u{2013}2 hole.";
+        let raw_human = "That\u{2019}s a 3\u{2013}2 ballgame \u{2014} nice glove\u{2026}";
+        {
+            let public = baseball_highlights_unfolded::manager::PublicSnapshot::from_game(&game);
+            let store = baseball_highlights_unfolded::manager::CompanionStore::open(
+                &companion_path,
+                &public.public.series,
+                binding.clone(),
+            )
+            .unwrap();
+            let mut host = baseball_highlights_unfolded::manager::TalkHost::<u8>::new(store);
+            let now = std::time::Instant::now();
+            let join = host.receive(&public, 1, r#"{"op":"join"}"#, now);
+            let token = join[0].1["session"].as_str().unwrap().to_owned();
+            let remark = serde_json::json!({
+                "op": "remark",
+                "session": token,
+                "remark_id": "rem-unicode-1",
+                "text": raw_reply,
+            })
+            .to_string();
+            let remark_ans = host.receive(&public, 2, &remark, now);
+            assert_eq!(remark_ans[0].1["status"], "remarked");
+            let (ex_id, _) = host.human_say(&public, raw_human, now).unwrap();
+            host.mark_uncertain(ex_id, "Socket closed \u{2014} couldn\u{2019}t confirm.")
+                .unwrap();
+        }
+        let config = super::super::ManagerConfig {
+            choice_socket: dir.path().join("choice.sock"),
+            talk_socket: dir.path().join("talk.sock"),
+            human_talk_socket: dir.path().join("human-talk.sock"),
+            companion_path,
+            binding,
+        };
+        let runtime = ManagerRuntime::open(&game, Seat::SanFrancisco, config, None).unwrap();
+
+        let mut app = App::new();
+        app.insert_resource(Session {
+            game,
+            seat: Seat::SanFrancisco,
+        })
+        .insert_resource(runtime)
+        .insert_resource(PressBoxUi {
+            open: true,
+            composer_focused: true,
+            draft: "Don\u{2019}t blink \u{2014} 2\u{2013}1".into(),
+            notice: Some("Retry\u{2026} couldn\u{2019}t reach talk.".into()),
+            ..default()
+        })
+        .add_systems(Update, draw);
+        app.world_mut().spawn((
+            PrimaryWindow,
+            Window {
+                resolution: (1440, 900).into(),
+                ..default()
+            },
+        ));
+
+        // Frame 1: initial expanded dock render.
+        app.update();
+        // Frame 2: in-place update path with fresh Unicode draft and notice.
+        {
+            let mut ui = app.world_mut().resource_mut::<PressBoxUi>();
+            ui.draft = "Still 3\u{2013}2 \u{2014} let\u{2019}s go!".into();
+            ui.notice = Some("Hold\u{2026} won\u{2019}t block play.".into());
+        }
+        app.update();
+
+        // Raw UTF-8 text stays untouched in the companion transcript store.
+        let stored: Vec<String> = app
+            .world()
+            .resource::<ManagerRuntime>()
+            .record()
+            .transcript
+            .iter()
+            .map(|msg| msg.text.clone())
+            .collect();
+        assert!(stored.iter().any(|text| text == raw_reply));
+        assert!(stored.iter().any(|text| text == raw_human));
+
+        // Every rendered Press Box Text entity uses only printable ASCII (supported by Bevy's default font).
+        let world = app.world_mut();
+        let mut texts: Vec<String> = world
+            .query::<&Text>()
+            .iter(world)
+            .map(|text| text.0.clone())
+            .collect();
+        texts.sort();
+        assert!(!texts.is_empty());
+        for value in &texts {
+            for ch in value.chars() {
+                assert!(
+                    matches!(ch, ' '..='~' | '\n'),
+                    "Unsupported non-ASCII glyph U+{:04X} ({ch:?}) in rendered Press Box text: {value:?}",
+                    ch as u32
+                );
+            }
+        }
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("could've") && t.contains("2-0") && t.contains("3-2")),
+            "expected normalized reply in rendered texts: {texts:#?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Casey \"Ol'\" Stengel")),
+            "expected normalized manager name in rendered texts: {texts:#?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Still 3-2 - let's go!|")),
+            "expected normalized in-place draft in rendered texts: {texts:#?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Hold... won't block play.")),
+            "expected normalized in-place notice in rendered texts: {texts:#?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Socket closed - couldn't confirm.")),
+            "expected normalized uncertain banner reason in rendered texts: {texts:#?}"
+        );
     }
 }

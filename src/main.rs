@@ -296,13 +296,13 @@ Series:          {series}
 Human club:      {human_abbr}
 Opponent club:   {opp_abbr} ({manager_name}, provider: {provider})
 
-Guided Join 1 (Choice role):
-  Codex folder:  {choice_codex}
-  Join command:  {choice_client} --socket {choice_sock} join {opp_flag}
+Guided Join 1 (Choice role - Terminal 1):
+  1. In bash:           cd \"{choice_codex}\" && codex -m gpt-6.2-sol
+  2. Paste into Codex:  {choice_client} --socket {choice_sock} join {opp_flag}
 
-Guided Join 2 (Public Talk role):
-  Codex folder:  {talk_codex}
-  Join command:  {talk_client} --socket {talk_sock} join
+Guided Join 2 (Public Talk role - Terminal 2):
+  1. In bash:           cd \"{talk_codex}\" && codex -m gpt-6.2-sol
+  2. Paste into Codex:  {talk_client} --socket {talk_sock} join
 
 Terminal Talk (owner public baseline):
   Status:        {table_talk} --socket {human_sock} status
@@ -644,11 +644,17 @@ mod tests {
             custom_manager_dir: Some(PathBuf::from("/tmp/mgr-test")),
         };
         let banner = format_startup_banner(&ctx, &config);
-        assert!(banner.contains("/tmp/mgr-test/choice/codex"));
-        assert!(banner.contains("/tmp/mgr-test/choice/bin/baseball-manager-choice --socket /tmp/socks/choice.sock join ny"));
-        assert!(banner.contains("/tmp/mgr-test/talk/codex"));
         assert!(banner.contains(
-            "/tmp/mgr-test/talk/bin/baseball-manager-talk --socket /tmp/socks/talk.sock join"
+            "1. In bash:           cd \"/tmp/mgr-test/choice/codex\" && codex -m gpt-6.2-sol"
+        ));
+        assert!(banner.contains(
+            "2. Paste into Codex:  /tmp/mgr-test/choice/bin/baseball-manager-choice --socket /tmp/socks/choice.sock join ny"
+        ));
+        assert!(banner.contains(
+            "1. In bash:           cd \"/tmp/mgr-test/talk/codex\" && codex -m gpt-6.2-sol"
+        ));
+        assert!(banner.contains(
+            "2. Paste into Codex:  /tmp/mgr-test/talk/bin/baseball-manager-talk --socket /tmp/socks/talk.sock join"
         ));
         assert!(
             banner.contains(
