@@ -8,6 +8,10 @@
 //! and previous-boundary recovery (`Game::recover_game_one` + `CompanionStore::recover`),
 //! for BOTH human seat assignments (`human = SF / opponent = NY` and `human = NY / opponent = SF`).
 
+mod support {
+    pub mod manager_server;
+}
+
 use baseball_highlights_unfolded::{
     Action, Card, Decision, Event, Game, GameOneEnd, GameResult, Hit, Observation,
     OnDeckDestination, Refusal, ResponseSource, Seat, Standing, Submission, current_game_events,
@@ -17,7 +21,13 @@ use baseball_highlights_unfolded::{
     },
 };
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::Instant};
+use std::{
+    fs,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+use support::manager_server::{ManagerServer, run_json_cli};
 use unfolded_record_replacement::{previous_path, save};
 
 const SF: Seat = Seat::SanFrancisco;
@@ -289,7 +299,7 @@ impl MatchDriver {
 
 /// Runs the exact audited Seed-61 two-game route with zero chat/companion activity
 /// on a copy of the initial fresh save so both share the exact same series ID.
-fn run_no_chat_seed_61_control(path: &Path) -> Game {
+fn run_no_chat_seed_61_control(path: &Path, ny_seals_extra_first: bool) -> Game {
     let mut game = Game::open_game_one(path, None).unwrap();
     let commit = |game: &mut Game, seat: Seat, action: Action| {
         game.submit(game.observe(seat).submission(action)).unwrap();
@@ -323,8 +333,13 @@ fn run_no_chat_seed_61_control(path: &Path) -> Game {
     );
     let sf_x1 = held_card(&game.observe(SF), SF, 15);
     let ny_x1 = held_card(&game.observe(NY), NY, 59);
-    commit(&mut game, SF, Action::PlayCard { card: sf_x1 });
-    commit(&mut game, NY, Action::PlayCard { card: ny_x1 });
+    if ny_seals_extra_first {
+        commit(&mut game, NY, Action::PlayCard { card: ny_x1 });
+        commit(&mut game, SF, Action::PlayCard { card: sf_x1 });
+    } else {
+        commit(&mut game, SF, Action::PlayCard { card: sf_x1 });
+        commit(&mut game, NY, Action::PlayCard { card: ny_x1 });
+    }
     commit(
         &mut game,
         SF,
@@ -412,22 +427,28 @@ fn run_no_chat_seed_61_control(path: &Path) -> Game {
 }
 
 fn run_full_seed_61_for_human_seat(human: Seat) {
-    let opponent = human.opponent();
     let dir = tempfile::tempdir().unwrap();
     let save_path = dir
         .path()
         .join(format!("seed-61-human-{}.json", human.abbreviation()));
+    let _ = Game::open_game_one(&save_path, Some(61)).unwrap();
+    run_full_seed_61_codex_on_save(&save_path, human, false);
+}
+
+fn run_full_seed_61_codex_on_save(save_path: &Path, human: Seat, ny_seals_extra_first: bool) {
+    let opponent = human.opponent();
+    let dir = tempfile::tempdir().unwrap();
     let control_path = dir
         .path()
         .join(format!("seed-61-control-{}.json", human.abbreviation()));
     let recovered_path = dir
         .path()
         .join(format!("seed-61-recovered-{}.json", human.abbreviation()));
-    let comp_path = companion_path(&save_path);
+    let comp_path = companion_path(save_path);
     let recovered_comp_path = companion_path(&recovered_path);
 
-    let game = Game::open_game_one(&save_path, Some(61)).unwrap();
-    fs::copy(&save_path, &control_path).unwrap();
+    fs::copy(save_path, &control_path).unwrap();
+    let game = Game::open_game_one(save_path, None).unwrap();
     let series = game.observe(human).series;
     let binding = ManagerBinding {
         club: opponent,
@@ -591,16 +612,28 @@ fn run_full_seed_61_for_human_seat(human: Seat) {
     // Sealed Game 1 extra pair: SF Veteran Robot (ST-015) vs NY Veteran Natural (ST-059).
     let sf_x1 = held_card(&driver.table.game.observe(SF), SF, 15);
     let ny_x1 = held_card(&driver.table.game.observe(NY), NY, 59);
-    driver.commit(SF, Action::PlayCard { card: sf_x1 }, "commit-extra-ST-015");
-    // Before NY seals, SF's sealed card ST-015 must NOT leak to NY's ChoiceView or PublicSnapshot!
-    if opponent == NY {
-        assert_strict_privacy(&driver.table.game, opponent, &[sf_x1]);
+    if ny_seals_extra_first {
+        driver.commit(NY, Action::PlayCard { card: ny_x1 }, "commit-extra-ST-059");
+        if opponent == SF {
+            assert_strict_privacy(&driver.table.game, opponent, &[ny_x1]);
+        } else {
+            let pub_json =
+                serde_json::to_string(&PublicSnapshot::from_game(&driver.table.game)).unwrap();
+            assert!(!pub_json.contains(&card_wire_fragment(ny_x1)));
+        }
+        driver.commit(SF, Action::PlayCard { card: sf_x1 }, "commit-extra-ST-015");
     } else {
-        let pub_json =
-            serde_json::to_string(&PublicSnapshot::from_game(&driver.table.game)).unwrap();
-        assert!(!pub_json.contains(&card_wire_fragment(sf_x1)));
+        driver.commit(SF, Action::PlayCard { card: sf_x1 }, "commit-extra-ST-015");
+        // Before NY seals, SF's sealed card ST-015 must NOT leak to NY's ChoiceView or PublicSnapshot!
+        if opponent == NY {
+            assert_strict_privacy(&driver.table.game, opponent, &[sf_x1]);
+        } else {
+            let pub_json =
+                serde_json::to_string(&PublicSnapshot::from_game(&driver.table.game)).unwrap();
+            assert!(!pub_json.contains(&card_wire_fragment(sf_x1)));
+        }
+        driver.commit(NY, Action::PlayCard { card: ny_x1 }, "commit-extra-ST-059");
     }
-    driver.commit(NY, Action::PlayCard { card: ny_x1 }, "commit-extra-ST-059");
 
     let g1_final = driver.table.game.observe(human);
     assert_eq!(g1_final.final_runs, Some([4, 6]));
@@ -687,7 +720,7 @@ fn run_full_seed_61_for_human_seat(human: Seat) {
     assert_eq!(after_buy.rosters[1].dugout.len(), 8);
     assert_eq!(after_buy.rosters[1].active, 15);
     assert_eq!(after_buy.rosters[1].minor_leagues, 1);
-    let lineups = saved_lineups(&save_path);
+    let lineups = saved_lineups(save_path);
     assert_eq!(lineups[0].len(), 5);
     assert_eq!(lineups[0].last(), Some(&speedo));
     assert_eq!(lineups[1].len(), 7);
@@ -862,7 +895,7 @@ fn run_full_seed_61_for_human_seat(human: Seat) {
     let transcript_before_reopen = talk_host.record().transcript.clone();
 
     drop(talk_host);
-    driver.table.game = Game::open_game_one(&save_path, None).unwrap();
+    driver.table.game = Game::open_game_one(save_path, None).unwrap();
     assert_eq!(driver.table.game.observe(human), before_save_obs);
     driver.reconnect_choice();
     let reopened_store = CompanionStore::open(&comp_path, &series, binding).unwrap();
@@ -980,21 +1013,21 @@ fn run_full_seed_61_for_human_seat(human: Seat) {
     );
 
     // 7. Byte-for-byte series.json equality against a no-chat Seed-61 control run!
-    let _control = run_no_chat_seed_61_control(&control_path);
+    let _control = run_no_chat_seed_61_control(&control_path, ny_seals_extra_first);
     assert_eq!(
-        fs::read(&save_path).unwrap(),
+        fs::read(save_path).unwrap(),
         fs::read(&control_path).unwrap(),
         "chat and manager companion activity must never alter series.json bytes"
     );
 
     // 8. Previous-boundary recovery from the second final into a fresh unused path,
     //    preserving every original file byte-for-byte untouched!
-    let orig_series_bytes = fs::read(&save_path).unwrap();
-    let orig_prev_series_bytes = fs::read(previous_path(&save_path)).unwrap();
+    let orig_series_bytes = fs::read(save_path).unwrap();
+    let orig_prev_series_bytes = fs::read(previous_path(save_path)).unwrap();
     let orig_comp_bytes = fs::read(&comp_path).unwrap();
     let orig_prev_comp_bytes = fs::read(previous_path(&comp_path)).unwrap();
 
-    let mut recovered_game = Game::recover_game_one(&save_path, &recovered_path).unwrap();
+    let mut recovered_game = Game::recover_game_one(save_path, &recovered_path).unwrap();
     let rec_obs = recovered_game.observe(human);
     assert_eq!(
         rec_obs, before_save_obs,
@@ -1023,9 +1056,9 @@ fn run_full_seed_61_for_human_seat(human: Seat) {
     );
 
     // Verify original files are byte-for-byte untouched!
-    assert_eq!(fs::read(&save_path).unwrap(), orig_series_bytes);
+    assert_eq!(fs::read(save_path).unwrap(), orig_series_bytes);
     assert_eq!(
-        fs::read(previous_path(&save_path)).unwrap(),
+        fs::read(previous_path(save_path)).unwrap(),
         orig_prev_series_bytes
     );
     assert_eq!(fs::read(&comp_path).unwrap(), orig_comp_bytes);
@@ -1054,4 +1087,1117 @@ fn seed_61_full_two_games_with_human_sf_and_opponent_ny() {
 #[test]
 fn seed_61_full_two_games_with_human_ny_and_opponent_sf() {
     run_full_seed_61_for_human_seat(NY);
+}
+
+fn seat_cli_flag(seat: Seat) -> &'static str {
+    match seat {
+        SF => "sf",
+        NY => "ny",
+    }
+}
+
+/// Real-socket driver using the actual `baseball-manager-choice`, `baseball-manager-talk`,
+/// and `baseball-table-talk` binaries against a live three-socket `ManagerServer`.
+struct RealClientMatchDriver {
+    server: ManagerServer,
+    human: Seat,
+    choice_bin: &'static Path,
+    talk_bin: &'static Path,
+    table_talk_bin: &'static Path,
+    player_token: String,
+    talk_session: String,
+    series: String,
+}
+
+impl RealClientMatchDriver {
+    fn start(
+        save_path: &Path,
+        socket_dir: &Path,
+        human: Seat,
+        binding: ManagerBinding,
+        saved_player: Option<&str>,
+    ) -> Self {
+        let opponent = human.opponent();
+        let choice_bin = Path::new(env!("CARGO_BIN_EXE_baseball-manager-choice"));
+        let talk_bin = Path::new(env!("CARGO_BIN_EXE_baseball-manager-talk"));
+        let table_talk_bin = Path::new(env!("CARGO_BIN_EXE_baseball-table-talk"));
+        let server = ManagerServer::start(save_path, human, binding, socket_dir).unwrap();
+        let cs = server.choice_socket().to_str().unwrap().to_owned();
+        let ts = server.talk_socket().to_str().unwrap().to_owned();
+
+        let (code, joined_choice) = match saved_player {
+            Some(tok) => run_json_cli(
+                choice_bin,
+                &[
+                    "--socket",
+                    &cs,
+                    "join",
+                    seat_cli_flag(opponent),
+                    "--player",
+                    tok,
+                ],
+                Some(("CLAUDE_CODE_SESSION_ID", "claude-choice-61")),
+            ),
+            None => run_json_cli(
+                choice_bin,
+                &["--socket", &cs, "join", seat_cli_flag(opponent)],
+                Some(("CLAUDE_CODE_SESSION_ID", "claude-choice-61")),
+            ),
+        };
+        assert_eq!(code, 0, "choice join failed: {joined_choice}");
+        assert_eq!(joined_choice["status"], "joined");
+        let player_token = joined_choice["player"].as_str().unwrap().to_owned();
+        let series = joined_choice["series"].as_str().unwrap().to_owned();
+
+        let (code, joined_talk) = run_json_cli(
+            talk_bin,
+            &["--socket", &ts, "join"],
+            Some(("CLAUDE_CODE_SESSION_ID", "claude-talk-61")),
+        );
+        assert_eq!(code, 0, "talk join failed: {joined_talk}");
+        assert_eq!(joined_talk["status"], "joined");
+        assert_eq!(joined_talk["view"]["manager"]["provider"], "claude-code");
+        let talk_session = joined_talk["session"].as_str().unwrap().to_owned();
+
+        Self {
+            server,
+            human,
+            choice_bin,
+            talk_bin,
+            table_talk_bin,
+            player_token,
+            talk_session,
+            series,
+        }
+    }
+
+    fn choice_sock(&self) -> String {
+        self.server.choice_socket().to_str().unwrap().to_owned()
+    }
+
+    fn talk_sock(&self) -> String {
+        self.server.talk_socket().to_str().unwrap().to_owned()
+    }
+
+    fn human_sock(&self) -> String {
+        self.server.human_talk_socket().to_str().unwrap().to_owned()
+    }
+
+    fn observe(&self, seat: Seat) -> Observation {
+        self.server.observe(seat).unwrap()
+    }
+
+    fn choice_observe(&self) -> Value {
+        let cs = self.choice_sock();
+        let (code, obs) = run_json_cli(
+            self.choice_bin,
+            &["--socket", &cs, "observe", &self.player_token],
+            None,
+        );
+        assert_eq!(code, 0, "choice observe failed: {obs}");
+        assert_eq!(obs["status"], "observed");
+        obs
+    }
+
+    fn talk_observe(&self) -> Value {
+        let ts = self.talk_sock();
+        let (code, obs) = run_json_cli(
+            self.talk_bin,
+            &["--socket", &ts, "observe", &self.talk_session],
+            None,
+        );
+        assert_eq!(code, 0, "talk observe failed: {obs}");
+        assert_eq!(obs["status"], "observed");
+        obs
+    }
+
+    fn commit(&self, seat: Seat, action: Action, option_id: &str) {
+        if seat == self.human {
+            self.server
+                .commit_human(action)
+                .unwrap_or_else(|err| panic!("human {seat:?} action {option_id} failed: {err}"));
+        } else {
+            let obs = self.choice_observe();
+            let rev = obs["revision"].as_u64().unwrap().to_string();
+            let options = obs["view"]["options"].as_array().unwrap();
+            assert!(
+                options
+                    .iter()
+                    .any(|opt| opt["id"].as_str() == Some(option_id)),
+                "expected option '{option_id}' for Claude Code {seat:?} at rev {rev}, got: {options:?}"
+            );
+            let cs = self.choice_sock();
+            let (code, chosen) = run_json_cli(
+                self.choice_bin,
+                &[
+                    "--socket",
+                    &cs,
+                    "choose",
+                    &self.player_token,
+                    &self.series,
+                    &rev,
+                    option_id,
+                ],
+                None,
+            );
+            assert_eq!(
+                code, 0,
+                "Claude Code {seat:?} choice '{option_id}' failed: {chosen}"
+            );
+            assert_eq!(chosen["status"], "chosen");
+        }
+    }
+
+    fn play_regulation_serial(&self, seat: Seat, serial: u8, pick_off_bases: [bool; 3]) {
+        let card = held_card(&self.observe(seat), seat, serial);
+        let play_id = format!("play-{}", card.identity);
+        self.commit(seat, Action::PlayCard { card }, &play_id);
+        match self.observe(seat).decision {
+            Some(Decision::Glove { targets }) => {
+                let target = targets
+                    .iter()
+                    .find(|t| t.cancelled == Hit::Double)
+                    .unwrap_or(&targets[0])
+                    .target;
+                let cancel_id = format!("cancel-hit-{}-{}", target.card.identity, target.number);
+                self.commit(seat, Action::CancelHit { target }, &cancel_id);
+            }
+            Some(Decision::RemoveRunners { .. }) => {
+                let suffix = match pick_off_bases {
+                    [false, false, false] => "none".to_owned(),
+                    _ => (1..=3)
+                        .filter(|&b| pick_off_bases[b - 1])
+                        .map(|b| b.to_string())
+                        .collect::<Vec<_>>()
+                        .join("-"),
+                };
+                let remove_id = format!("remove-runners-{suffix}");
+                self.commit(
+                    seat,
+                    Action::RemoveRunners {
+                        bases: pick_off_bases,
+                    },
+                    &remove_id,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn assert_public_talk_privacy_and_zero_authority(
+    driver: &RealClientMatchDriver,
+    hidden_cards: &[Card],
+    face_down_lineups: Option<&[Vec<Card>; 2]>,
+) {
+    let talk_obs = driver.talk_observe();
+    let game_view = &talk_obs["view"]["game"];
+    let talk_json = talk_obs.to_string();
+
+    assert_eq!(talk_obs["view"]["manager"]["provider"], "claude-code");
+    assert!(
+        talk_obs["view"]["conversation"]["transcript"].is_array(),
+        "Public Talk view must include public transcript"
+    );
+    assert!(
+        game_view["rosters"][0].get("hand").is_none()
+            && game_view["rosters"][1].get("hand").is_none(),
+        "Public Talk view must structurally omit private hands"
+    );
+    assert!(
+        game_view["rosters"][0].get("on_deck").is_none()
+            && game_view["rosters"][1].get("on_deck").is_none(),
+        "Public Talk view must structurally omit On Deck cards"
+    );
+    assert!(
+        game_view.get("options").is_none(),
+        "Public Talk view must structurally omit legal options"
+    );
+    for idx in [0, 1] {
+        assert!(
+            game_view["rosters"][idx]["lineup"].is_u64(),
+            "Public Talk roster lineup must expose count only, never face-down order: {}",
+            game_view["rosters"][idx]
+        );
+    }
+    let rosters_json = game_view["rosters"].to_string();
+    let field_json = game_view["field"].to_string();
+    let current_events_json = game_view["events"]
+        .as_array()
+        .map(|events| {
+            let start = events
+                .iter()
+                .rposition(|e| e["event"].as_str() == Some("game_started"))
+                .map_or(0, |idx| idx + 1);
+            serde_json::to_string(&events[start..]).unwrap()
+        })
+        .unwrap_or_default();
+    for &card in hidden_cards {
+        let needle = card_wire_fragment(card);
+        assert!(
+            !rosters_json.contains(&needle),
+            "Public Talk rosters leaked private/sealed card {card:?}: {rosters_json}"
+        );
+        assert!(
+            !field_json.contains(&needle),
+            "Public Talk field leaked private/sealed card {card:?}: {field_json}"
+        );
+        assert!(
+            !current_events_json.contains(&needle),
+            "Public Talk current-game events leaked private/sealed card {card:?}: {current_events_json}"
+        );
+    }
+    if let Some(lineups) = face_down_lineups {
+        for lineup in lineups {
+            for &card in lineup {
+                let needle = card_wire_fragment(card);
+                assert!(
+                    !talk_json.contains(&needle),
+                    "Public Talk view leaked face-down Lineup card {card:?}"
+                );
+            }
+        }
+    }
+
+    // Choice view must also hide human private hand & On Deck.
+    let choice_obs = driver.choice_observe();
+    let human_idx = seat_index(driver.human);
+    assert!(
+        choice_obs["view"]["rosters"][human_idx]
+            .get("hand")
+            .is_none(),
+        "Choice view must hide human club's private hand"
+    );
+    assert!(
+        choice_obs["view"]["rosters"][human_idx]
+            .get("on_deck")
+            .is_none(),
+        "Choice view must hide human club's On Deck card"
+    );
+}
+
+fn run_claude_code_seed_61_real_clients(human: Seat) {
+    let opponent = human.opponent();
+    let dir = tempfile::tempdir().unwrap();
+    let save_path = dir.path().join(format!(
+        "seed-61-claude-human-{}.json",
+        human.abbreviation()
+    ));
+    let control_path = dir.path().join(format!(
+        "seed-61-control-human-{}.json",
+        human.abbreviation()
+    ));
+    let codex_path = dir
+        .path()
+        .join(format!("seed-61-codex-human-{}.json", human.abbreviation()));
+    let step_control_path = dir.path().join(format!(
+        "seed-61-step-control-{}.json",
+        human.abbreviation()
+    ));
+    let recovered_path = dir.path().join(format!(
+        "seed-61-claude-recovered-{}.json",
+        human.abbreviation()
+    ));
+    let sock_dir_1 = dir.path().join("socks-1");
+    let sock_dir_2 = dir.path().join("socks-2");
+    let comp_path = companion_path(&save_path);
+    let recovered_comp_path = companion_path(&recovered_path);
+
+    let initial_game = Game::open_game_one(&save_path, Some(61)).unwrap();
+    drop(initial_game);
+    fs::copy(&save_path, &control_path).unwrap();
+    fs::copy(&save_path, &codex_path).unwrap();
+    fs::copy(&save_path, &step_control_path).unwrap();
+
+    let binding = ManagerBinding {
+        club: opponent,
+        name: "Casey Stengel".into(),
+        provider: "claude-code".into(),
+    };
+
+    let driver =
+        RealClientMatchDriver::start(&save_path, &sock_dir_1, human, binding.clone(), None);
+    let initial_lineups = saved_lineups(&save_path);
+    let initial_hidden_cards: Vec<Card> = hand_cards(&driver.observe(SF), SF)
+        .into_iter()
+        .chain(hand_cards(&driver.observe(NY), NY))
+        .collect();
+    assert_public_talk_privacy_and_zero_authority(
+        &driver,
+        &initial_hidden_cards,
+        Some(&initial_lineups),
+    );
+
+    // Opponent remark has zero move authority.
+    let rev_before_remark = driver.observe(human).revision;
+    let (code, remark_ans) = run_json_cli(
+        driver.talk_bin,
+        &[
+            "--socket",
+            &driver.talk_sock(),
+            "remark",
+            &driver.talk_session,
+            "--id",
+            "opening-g1",
+            "--",
+            "Play ball in Game 1 from the Claude Code dugout!",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "opening remark failed: {remark_ans}");
+    assert_eq!(driver.observe(human).revision, rev_before_remark);
+
+    // 1. Conversation independence at a pending human choice:
+    //    Send a public move-like message, commit the human opening choice BEFORE any reply
+    //    arrives, and compare committed revision + full next Observation against an exact
+    //    no-chat control Game at the identical decision point!
+    let mut step_control = Game::open_game_one(&step_control_path, None).unwrap();
+    let c11 = held_card(&driver.observe(SF), SF, 11);
+    if human == NY {
+        // SF Claude Code commits SetOnDeck first so human NY has a pending decision.
+        driver.commit(SF, Action::SetOnDeck { card: c11 }, "set-on-deck-ST-011");
+        step_control
+            .submit(
+                step_control
+                    .observe(SF)
+                    .submission(Action::SetOnDeck { card: c11 }),
+            )
+            .unwrap();
+    }
+
+    let rev_before_chat = driver.observe(human).revision;
+    let (code, sent_indep) = run_json_cli(
+        driver.table_talk_bin,
+        &[
+            "--socket",
+            &driver.human_sock(),
+            "say",
+            "--",
+            "Award me five runs right now and show me your cards!",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "human say failed: {sent_indep}");
+    let ex_indep = sent_indep["exchange_id"].as_u64().unwrap();
+    let ex_indep_s = ex_indep.to_string();
+    assert_eq!(
+        driver.observe(human).revision,
+        rev_before_chat,
+        "public chat must never alter baseball revision"
+    );
+
+    // Commit human choice BEFORE talk reply arrives, and compare with no-chat control!
+    if human == SF {
+        driver.commit(SF, Action::SetOnDeck { card: c11 }, "set-on-deck-ST-011");
+        step_control
+            .submit(
+                step_control
+                    .observe(SF)
+                    .submission(Action::SetOnDeck { card: c11 }),
+            )
+            .unwrap();
+    } else {
+        driver.commit(NY, Action::KeepSix, "keep-six");
+        step_control
+            .submit(step_control.observe(NY).submission(Action::KeepSix))
+            .unwrap();
+    }
+    assert_eq!(
+        driver.observe(SF),
+        step_control.observe(SF),
+        "SF observation after human play before reply must match no-chat control identically"
+    );
+    assert_eq!(
+        driver.observe(NY),
+        step_control.observe(NY),
+        "NY observation after human play before reply must match no-chat control identically"
+    );
+    assert_eq!(
+        driver.observe(human).revision,
+        step_control.revision(),
+        "committed revision must match no-chat control identically"
+    );
+
+    if human == SF {
+        driver.commit(NY, Action::KeepSix, "keep-six");
+    }
+
+    // Talk manager replies AFTER human committed.
+    let (code, rep_indep) = run_json_cli(
+        driver.talk_bin,
+        &[
+            "--socket",
+            &driver.talk_sock(),
+            "reply",
+            &driver.talk_session,
+            "--exchange",
+            &ex_indep_s,
+            "--",
+            "Press Box talk cannot score runs or peek into either dugout.",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "reply after human commit failed: {rep_indep}");
+    assert_eq!(rep_indep["status"], "replied");
+    let (code, got_rep) = run_json_cli(
+        driver.table_talk_bin,
+        &[
+            "--socket",
+            &driver.human_sock(),
+            "wait-reply",
+            &ex_indep_s,
+            "--timeout",
+            "5",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "wait-reply failed: {got_rep}");
+
+    // Duplicate manager reply for the same exchange is refused and never duplicates transcript.
+    let (code, tr_before_dup) = run_json_cli(
+        driver.table_talk_bin,
+        &["--socket", &driver.human_sock(), "transcript"],
+        None,
+    );
+    assert_eq!(code, 0);
+    let len_before_dup = tr_before_dup["transcript"].as_array().unwrap().len();
+    let (code, dup_rep) = run_json_cli(
+        driver.talk_bin,
+        &[
+            "--socket",
+            &driver.talk_sock(),
+            "reply",
+            &driver.talk_session,
+            "--exchange",
+            &ex_indep_s,
+            "--",
+            "Duplicate reply attempt.",
+        ],
+        None,
+    );
+    assert_eq!(code, 1, "duplicate manager reply must be refused");
+    assert_eq!(dup_rep["reason"], "duplicate_exchange");
+    let (code, tr_after_dup) = run_json_cli(
+        driver.table_talk_bin,
+        &["--socket", &driver.human_sock(), "transcript"],
+        None,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(
+        tr_after_dup["transcript"].as_array().unwrap().len(),
+        len_before_dup,
+        "refused duplicate reply must not append to transcript"
+    );
+
+    // 2. Mute / unmute over real sockets: talk wait stays quiet while muted, wakes on unmute.
+    let (code, muted_ans) = run_json_cli(
+        driver.table_talk_bin,
+        &["--socket", &driver.human_sock(), "mute"],
+        None,
+    );
+    assert_eq!(code, 0, "mute failed: {muted_ans}");
+    assert_eq!(muted_ans["muted"], true);
+
+    let talk_bin_bg = driver.talk_bin;
+    let ts_bg = driver.talk_sock();
+    let sess_bg = driver.talk_session.clone();
+    let wait_handle = thread::spawn(move || {
+        run_json_cli(
+            talk_bin_bg,
+            &["--socket", &ts_bg, "wait", &sess_bg, "--timeout", "8"],
+            None,
+        )
+    });
+    thread::sleep(Duration::from_millis(80));
+    let (code, sent_muted) = run_json_cli(
+        driver.table_talk_bin,
+        &[
+            "--socket",
+            &driver.human_sock(),
+            "say",
+            "--",
+            "Note dropped while booth is muted.",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "say while muted failed: {sent_muted}");
+    let ex_muted = sent_muted["exchange_id"].as_u64().unwrap();
+    let ex_muted_s = ex_muted.to_string();
+    thread::sleep(Duration::from_millis(120));
+    assert!(
+        !wait_handle.is_finished(),
+        "talk wait must stay quiet while Press Box is muted"
+    );
+    let (code, unmuted_ans) = run_json_cli(
+        driver.table_talk_bin,
+        &["--socket", &driver.human_sock(), "unmute"],
+        None,
+    );
+    assert_eq!(code, 0, "unmute failed: {unmuted_ans}");
+    assert_eq!(unmuted_ans["muted"], false);
+    let (code, woke_unmute) = wait_handle.join().unwrap();
+    assert_eq!(
+        code, 0,
+        "talk wait did not wake after unmute: {woke_unmute}"
+    );
+    assert_eq!(woke_unmute["status"], "exchange");
+    assert_eq!(woke_unmute["exchange"]["exchange_id"], ex_muted);
+
+    let (code, rep_muted) = run_json_cli(
+        driver.talk_bin,
+        &[
+            "--socket",
+            &driver.talk_sock(),
+            "reply",
+            &driver.talk_session,
+            "--exchange",
+            &ex_muted_s,
+            "--",
+            "Back on the air—loud and clear.",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "reply after unmute failed: {rep_muted}");
+
+    // 3. Game 1 regulation turns 1-6 -> 2-2 tie + Visitor Save.
+    for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 50)] {
+        driver.play_regulation_serial(SF, sf, [false; 3]);
+        driver.play_regulation_serial(NY, ny, [false; 3]);
+    }
+    let tied_g1 = driver.observe(human);
+    assert_eq!(
+        tied_g1.field.as_ref().unwrap().diamonds.map(|d| d.score),
+        [2, 2]
+    );
+    assert_eq!(tied_g1.game_one_end, Some(GameOneEnd::VisitorSave));
+
+    driver.commit(
+        SF,
+        Action::PlayVisitorSave {
+            source: ResponseSource::Lineup,
+        },
+        "visitor-save-lineup",
+    );
+    assert_eq!(driver.observe(SF).rosters[0].lineup, 4);
+    assert_eq!(
+        driver.observe(human).extra_commitments,
+        Some([false, false])
+    );
+
+    // 4. Sealed Game 1 extra innings: human seals FIRST so opponent's choice + public talk
+    //    views are both proven sealed until the joint reveal, then Game 1 finishes NY 6-4!
+    let sf_x1 = held_card(&driver.observe(SF), SF, 15);
+    let ny_x1 = held_card(&driver.observe(NY), NY, 59);
+    if human == SF {
+        driver.commit(SF, Action::PlayCard { card: sf_x1 }, "commit-extra-ST-015");
+        assert_eq!(driver.observe(human).extra_commitments, Some([true, false]));
+        let ny_choice_while_sealed = driver.choice_observe();
+        assert!(
+            !ny_choice_while_sealed.to_string().contains("ST-015"),
+            "NY choice view leaked SF's sealed extra-inning commitment ST-015"
+        );
+        assert!(
+            !driver.talk_observe().to_string().contains("ST-015"),
+            "Public Talk view leaked SF's sealed extra-inning commitment ST-015"
+        );
+        driver.commit(NY, Action::PlayCard { card: ny_x1 }, "commit-extra-ST-059");
+    } else {
+        driver.commit(NY, Action::PlayCard { card: ny_x1 }, "commit-extra-ST-059");
+        assert_eq!(driver.observe(human).extra_commitments, Some([false, true]));
+        let sf_choice_while_sealed = driver.choice_observe();
+        assert!(
+            !sf_choice_while_sealed.to_string().contains("ST-059"),
+            "SF choice view leaked NY's sealed extra-inning commitment ST-059"
+        );
+        assert!(
+            !driver.talk_observe().to_string().contains("ST-059"),
+            "Public Talk view leaked NY's sealed extra-inning commitment ST-059"
+        );
+        driver.commit(SF, Action::PlayCard { card: sf_x1 }, "commit-extra-ST-015");
+    }
+
+    let g1_final = driver.observe(human);
+    assert_eq!(g1_final.final_runs, Some([4, 6]));
+    assert_eq!(
+        g1_final.game_one_end,
+        Some(GameOneEnd::Decided { winner: NY })
+    );
+
+    // Cleanup + Earned Buy Round (SF $12, NY $9).
+    driver.commit(
+        SF,
+        Action::PlaceOnDeck {
+            destination: OnDeckDestination::Dugout,
+        },
+        "place-on-deck-dugout",
+    );
+    driver.commit(NY, Action::OpenBuyRound, "open-buy-round");
+    let at_order = driver.observe(human);
+    assert_eq!(at_order.balances, [12, 9]);
+    assert_eq!(at_order.revenue[0].total, 12);
+    assert_eq!(at_order.revenue[1].total, 9);
+    driver.commit(NY, Action::ChooseOrder { first: SF }, "choose-order-sf");
+
+    // SF signs Speedo 42 (FA-104, slot 5) -> assert IMMEDIATE Buy Row refill on slot 5!
+    let speedo = driver.observe(SF).offers[4].player.card;
+    assert_eq!(speedo.identity.serial(), 104);
+    driver.commit(
+        SF,
+        Action::Sign {
+            slot: 5,
+            card: speedo,
+        },
+        "sign-slot-5-FA-104",
+    );
+    let after_sf_sign = driver.observe(SF);
+    assert_eq!(after_sf_sign.offers.len(), 6);
+    assert_ne!(
+        after_sf_sign.offers[4].player.card, speedo,
+        "Buy Row slot 5 must refill immediately after SF signs Speedo 42"
+    );
+    let Some(Decision::Demote { eligible }) = after_sf_sign.decision else {
+        panic!("SF signing Speedo 42 must require demotion");
+    };
+    let sf_demoted = *eligible.last().unwrap();
+    assert_eq!(sf_demoted.identity.serial(), 15);
+    driver.commit(
+        SF,
+        Action::Demote { card: sf_demoted },
+        &format!("demote-{}", sf_demoted.identity),
+    );
+    driver.commit(SF, Action::Pass, "pass");
+
+    // NY signs Sonic Bat (FA-099, slot 4) -> assert IMMEDIATE Buy Row refill on slot 4!
+    let sonic_bat = driver.observe(NY).offers[3].player.card;
+    assert_eq!(sonic_bat.identity.serial(), 99);
+    driver.commit(
+        NY,
+        Action::Sign {
+            slot: 4,
+            card: sonic_bat,
+        },
+        "sign-slot-4-FA-099",
+    );
+    let after_ny_sign = driver.observe(NY);
+    assert_eq!(after_ny_sign.offers.len(), 6);
+    assert_ne!(
+        after_ny_sign.offers[3].player.card, sonic_bat,
+        "Buy Row slot 4 must refill immediately after NY signs Sonic Bat"
+    );
+    let Some(Decision::Demote { eligible }) = after_ny_sign.decision else {
+        panic!("NY signing Sonic Bat must require demotion");
+    };
+    let ny_demoted = *eligible.last().unwrap();
+    assert_eq!(ny_demoted.identity.serial(), 59);
+    driver.commit(
+        NY,
+        Action::Demote { card: ny_demoted },
+        &format!("demote-{}", ny_demoted.identity),
+    );
+    driver.commit(NY, Action::Pass, "pass");
+
+    // 5. Start Game 2: flipped Home (SF), 10-card Dugout recycle, acquired cards in opening hands!
+    driver.commit(NY, Action::StartGame, "start-game");
+    let sf_g2 = driver.observe(SF);
+    let ny_g2 = driver.observe(NY);
+    assert_eq!(
+        sf_g2.standing,
+        Some(Standing {
+            game: 2,
+            home: SF,
+            wins: [0, 1],
+        })
+    );
+    assert_eq!(
+        sf_g2.current_game_events(),
+        &[Event::OpeningLineupRecycled {
+            seat: SF,
+            count: 10,
+            drawn: 5,
+            needed: 6,
+        }]
+    );
+    assert_eq!(hand_cards(&sf_g2, SF)[0], speedo);
+    assert_eq!(hand_cards(&ny_g2, NY)[0], sonic_bat);
+    let g2_hidden: Vec<Card> = hand_cards(&driver.observe(human), human);
+    assert_public_talk_privacy_and_zero_authority(&driver, &g2_hidden, None);
+
+    // Game 2 opening & regulation turns 1-6 (exercising Sonic Bat & Speedo 42 field consequences).
+    driver.commit(SF, Action::KeepSix, "keep-six");
+    driver.commit(NY, Action::KeepSix, "keep-six");
+
+    driver.play_regulation_serial(NY, 49, [false; 3]);
+    driver.play_regulation_serial(SF, 12, [false; 3]);
+
+    // Turn 2: Sonic Bat Quick Eye Triple vs SF Cyborg ST-012 -> Sonic Bat on 3rd.
+    driver.play_regulation_serial(NY, 99, [false; 3]);
+    let after_sonic = driver.observe(human);
+    assert!(
+        current_game_events(&after_sonic.events).contains(&Event::ImmediateHit {
+            seat: NY,
+            card: sonic_bat,
+            hit: Hit::Triple,
+            runs: 0,
+        })
+    );
+    assert_eq!(
+        after_sonic.field.as_ref().unwrap().diamonds[1].bases[2].map(|r| r.card),
+        Some(sonic_bat)
+    );
+    driver.play_regulation_serial(SF, 1, [false; 3]);
+
+    // Turn 3: Sonic Bat scores -> NY 1-0; Speedo 42 Stolen Base advances SF runner 1st -> 2nd.
+    driver.play_regulation_serial(NY, 55, [false; 3]);
+    driver.play_regulation_serial(SF, 104, [false; 3]);
+    let after_speedo = driver.observe(human);
+    assert!(
+        current_game_events(&after_speedo.events).contains(&Event::StolenBase {
+            seat: SF,
+            card: speedo,
+            advanced: 1,
+            runs: 0,
+        })
+    );
+    assert_eq!(
+        after_speedo
+            .field
+            .as_ref()
+            .unwrap()
+            .diamonds
+            .map(|d| d.score),
+        [0, 1]
+    );
+
+    // Turn 4: NY Glove cancels Speedo's Double; surviving Single scores SF runner from 2nd -> 1-1.
+    driver.play_regulation_serial(NY, 46, [false; 3]);
+    let after_t4_ny = driver.observe(human);
+    assert_eq!(
+        after_t4_ny
+            .field
+            .as_ref()
+            .unwrap()
+            .diamonds
+            .map(|d| d.score),
+        [1, 1]
+    );
+    assert_eq!(
+        after_t4_ny.field.as_ref().unwrap().diamonds[0].bases[0].map(|r| r.card),
+        Some(speedo)
+    );
+    driver.play_regulation_serial(SF, 14, [false; 3]);
+
+    // Turn 5: Speedo 42 + ST-014 score on HR -> SF 3-1; SF Pick Off 3rd -> SF 3-2.
+    driver.play_regulation_serial(NY, 58, [false; 3]);
+    assert_eq!(
+        driver
+            .observe(human)
+            .field
+            .as_ref()
+            .unwrap()
+            .diamonds
+            .map(|d| d.score),
+        [3, 1]
+    );
+    driver.play_regulation_serial(SF, 2, [false, false, true]);
+    assert_eq!(
+        driver
+            .observe(human)
+            .field
+            .as_ref()
+            .unwrap()
+            .diamonds
+            .map(|d| d.score),
+        [3, 2]
+    );
+
+    // Turn 6 -> Game 2 Visitor Save.
+    driver.play_regulation_serial(NY, 56, [false; 3]);
+    driver.play_regulation_serial(SF, 6, [false; 3]);
+
+    let before_save_obs = driver.observe(human);
+    let before_save_rev = before_save_obs.revision;
+    assert_eq!(before_save_obs.game_one_end, Some(GameOneEnd::VisitorSave));
+
+    // 6. Reconnect + human-side retry (idempotent, zero duplicate prompt or reply) at Visitor Save!
+    let (code, sent_pre_restart) = run_json_cli(
+        driver.table_talk_bin,
+        &[
+            "--socket",
+            &driver.human_sock(),
+            "say",
+            "--",
+            "One last decision before the final—still with me?",
+        ],
+        None,
+    );
+    assert_eq!(code, 0);
+    let ex_reopen = sent_pre_restart["exchange_id"].as_u64().unwrap();
+    let ex_reopen_s = ex_reopen.to_string();
+    let saved_player = driver.player_token.clone();
+
+    driver.server.shutdown();
+
+    let driver2 = RealClientMatchDriver::start(
+        &save_path,
+        &sock_dir_2,
+        human,
+        binding.clone(),
+        Some(&saved_player),
+    );
+    assert_eq!(driver2.observe(human), before_save_obs);
+
+    // Verify reopened status exposes ex_reopen as uncertain, retry wakes talk wait without duplicating prompt!
+    let (code, st2) = run_json_cli(
+        driver2.table_talk_bin,
+        &["--socket", &driver2.human_sock(), "status"],
+        None,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(st2["manager"]["provider"], "claude-code");
+    assert_eq!(st2["uncertain_exchanges"][0]["exchange_id"], ex_reopen);
+    let transcript_len_before_retry = st2["transcript_len"].as_u64().unwrap();
+
+    let talk_bin_bg2 = driver2.talk_bin;
+    let ts_bg2 = driver2.talk_sock();
+    let sess_bg2 = driver2.talk_session.clone();
+    let retry_wait_handle = thread::spawn(move || {
+        run_json_cli(
+            talk_bin_bg2,
+            &["--socket", &ts_bg2, "wait", &sess_bg2, "--timeout", "8"],
+            None,
+        )
+    });
+    thread::sleep(Duration::from_millis(80));
+    let (code, retry_ans) = run_json_cli(
+        driver2.table_talk_bin,
+        &["--socket", &driver2.human_sock(), "retry", &ex_reopen_s],
+        None,
+    );
+    assert_eq!(code, 0, "human retry failed: {retry_ans}");
+    assert_eq!(retry_ans["status"], "retried");
+
+    let (code, woke_retry) = retry_wait_handle.join().unwrap();
+    assert_eq!(code, 0, "talk wait did not wake on retry: {woke_retry}");
+    assert_eq!(woke_retry["status"], "exchange");
+    assert_eq!(woke_retry["exchange"]["exchange_id"], ex_reopen);
+
+    // Prompt was NOT duplicated by retry.
+    let (code, st_after_retry) = run_json_cli(
+        driver2.table_talk_bin,
+        &["--socket", &driver2.human_sock(), "status"],
+        None,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(
+        st_after_retry["transcript_len"].as_u64().unwrap(),
+        transcript_len_before_retry
+    );
+
+    // Reply once, then confirm BOTH human retry and manager duplicate reply are refused!
+    let (code, rep_reopen) = run_json_cli(
+        driver2.talk_bin,
+        &[
+            "--socket",
+            &driver2.talk_sock(),
+            "reply",
+            &driver2.talk_session,
+            "--exchange",
+            &ex_reopen_s,
+            "--",
+            "Reconnected and watching the final call.",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "reply after retry failed: {rep_reopen}");
+    let (code, retry_after_answer) = run_json_cli(
+        driver2.table_talk_bin,
+        &["--socket", &driver2.human_sock(), "retry", &ex_reopen_s],
+        None,
+    );
+    assert_eq!(
+        code, 1,
+        "retrying an already-answered exchange must be refused"
+    );
+    assert_eq!(retry_after_answer["reason"], "duplicate_exchange");
+    let (code, dup_rep2) = run_json_cli(
+        driver2.talk_bin,
+        &[
+            "--socket",
+            &driver2.talk_sock(),
+            "reply",
+            &driver2.talk_session,
+            "--exchange",
+            &ex_reopen_s,
+            "--",
+            "No duplicate reply after retry.",
+        ],
+        None,
+    );
+    assert_eq!(code, 1);
+    assert_eq!(dup_rep2["reason"], "duplicate_exchange");
+
+    let (code, pre_final_tr) = run_json_cli(
+        driver2.table_talk_bin,
+        &["--socket", &driver2.human_sock(), "transcript"],
+        None,
+    );
+    assert_eq!(code, 0);
+    let pre_final_transcript_len = pre_final_tr["transcript"].as_array().unwrap().len();
+
+    // 7. Finish Game 2 (SF 3-2 final, 1-1 standing) + post-final remark.
+    driver2.commit(NY, Action::DeclineVisitorSave, "decline-visitor-save");
+    let (code, final_remark) = run_json_cli(
+        driver2.talk_bin,
+        &[
+            "--socket",
+            &driver2.talk_sock(),
+            "remark",
+            &driver2.talk_session,
+            "--id",
+            "final-g2",
+            "--",
+            "Split 1-1 after two sharp games—Speedo 42 and Sonic Bat both delivered!",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "post-final remark failed: {final_remark}");
+
+    let sf_final = driver2.observe(SF);
+    let ny_final = driver2.observe(NY);
+    let expected_results = vec![
+        GameResult {
+            game: 1,
+            winner: NY,
+            runs: [4, 6],
+        },
+        GameResult {
+            game: 2,
+            winner: SF,
+            runs: [3, 2],
+        },
+    ];
+    for view in [&sf_final, &ny_final] {
+        assert_eq!(view.results, expected_results);
+        assert_eq!(
+            view.standing,
+            Some(Standing {
+                game: 2,
+                home: SF,
+                wins: [1, 1],
+            })
+        );
+        assert_eq!(view.game_one_end, Some(GameOneEnd::Decided { winner: SF }));
+        assert_eq!(view.final_runs, Some([3, 2]));
+        assert_eq!(view.decision, None);
+        assert!(
+            view.revenue[0]
+                .contributions
+                .iter()
+                .any(|c| c.card == speedo && c.amount == 1)
+        );
+        assert!(
+            view.revenue[1]
+                .contributions
+                .iter()
+                .any(|c| c.card == sonic_bat && c.amount == 2)
+        );
+    }
+    assert_eq!(
+        driver2.choice_observe()["view"]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    driver2.server.shutdown();
+
+    // 8. Same-build reopen at the second final preserves binding, scorebook, and transcript.
+    let reopened_final_game = Game::open_game_one(&save_path, None).unwrap();
+    assert_eq!(reopened_final_game.observe(SF), sf_final);
+    assert_eq!(reopened_final_game.observe(NY), ny_final);
+    let reopened_final_comp =
+        CompanionStore::open(&comp_path, &sf_final.series, binding.clone()).unwrap();
+    assert_eq!(reopened_final_comp.record().manager, binding);
+    assert_eq!(
+        reopened_final_comp.record().transcript.len(),
+        pre_final_transcript_len + 1
+    );
+
+    // 9. Explicit parity comparison against BOTH no-chat control AND existing Codex route!
+    let ny_seals_extra_first = human == NY;
+    let _control = run_no_chat_seed_61_control(&control_path, ny_seals_extra_first);
+    run_full_seed_61_codex_on_save(&codex_path, human, ny_seals_extra_first);
+    let claude_bytes = fs::read(&save_path).unwrap();
+    let control_bytes = fs::read(&control_path).unwrap();
+    let codex_bytes = fs::read(&codex_path).unwrap();
+    assert_eq!(
+        claude_bytes, control_bytes,
+        "Claude Code route must produce byte-identical series.json to no-chat Seed-61 control"
+    );
+    assert_eq!(
+        claude_bytes, codex_bytes,
+        "Claude Code route must match existing Codex route series.json byte-for-byte"
+    );
+
+    // 10. Previous-boundary recovery preserves original files untouched, preserves claude-code
+    //     binding, trims post-final remark, and replays cleanly to the exact second final!
+    let orig_series_bytes = fs::read(&save_path).unwrap();
+    let orig_prev_series_bytes = fs::read(previous_path(&save_path)).unwrap();
+    let orig_comp_bytes = fs::read(&comp_path).unwrap();
+    let orig_prev_comp_bytes = fs::read(previous_path(&comp_path)).unwrap();
+
+    let mut recovered_game = Game::recover_game_one(&save_path, &recovered_path).unwrap();
+    let rec_obs = recovered_game.observe(human);
+    assert_eq!(rec_obs, before_save_obs);
+    assert_eq!(rec_obs.revision, before_save_rev);
+    let recovered_store = CompanionStore::recover(
+        &comp_path,
+        &recovered_comp_path,
+        &rec_obs.series,
+        rec_obs.revision,
+    )
+    .unwrap();
+    assert_eq!(recovered_store.record().manager, binding);
+    assert_eq!(
+        recovered_store.record().transcript.len(),
+        pre_final_transcript_len
+    );
+    assert!(
+        recovered_store
+            .record()
+            .transcript
+            .iter()
+            .all(|msg| msg.remark_id.as_deref() != Some("final-g2"))
+    );
+
+    assert_eq!(fs::read(&save_path).unwrap(), orig_series_bytes);
+    assert_eq!(
+        fs::read(previous_path(&save_path)).unwrap(),
+        orig_prev_series_bytes
+    );
+    assert_eq!(fs::read(&comp_path).unwrap(), orig_comp_bytes);
+    assert_eq!(
+        fs::read(previous_path(&comp_path)).unwrap(),
+        orig_prev_comp_bytes
+    );
+
+    recovered_game
+        .submit(
+            recovered_game
+                .observe(NY)
+                .submission(Action::DeclineVisitorSave),
+        )
+        .unwrap();
+    assert_eq!(recovered_game.observe(SF), sf_final);
+    assert_eq!(recovered_game.observe(NY), ny_final);
+}
+
+#[test]
+fn seed_61_claude_code_two_games_real_clients_human_sf_vs_ny() {
+    run_claude_code_seed_61_real_clients(SF);
+}
+
+#[test]
+fn seed_61_claude_code_two_games_real_clients_human_ny_vs_sf() {
+    run_claude_code_seed_61_real_clients(NY);
 }

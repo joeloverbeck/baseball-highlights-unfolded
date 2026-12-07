@@ -214,6 +214,38 @@ impl HeadlessTwoGameSeat {
         }
     }
 
+    fn press_key(&mut self, key: &str) -> Value {
+        let view = self.observe_settled();
+        let revision = view["revision"].as_u64().unwrap();
+        let reply = self.send(json!({
+            "op": "key",
+            "revision": revision,
+            "key": key,
+        }));
+        assert_eq!(
+            reply["status"].as_str(),
+            Some("pressed"),
+            "pressing key {key:?} failed: {reply}"
+        );
+        self.observe_settled()
+    }
+
+    fn press_backspace(&mut self) {
+        let window = self.window;
+        self.app
+            .world_mut()
+            .write_message(KeyboardInput {
+                key_code: KeyCode::Backspace,
+                logical_key: Key::Backspace,
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window,
+            })
+            .unwrap();
+        self.app.update();
+    }
+
     fn all_text_strings(&mut self) -> Vec<String> {
         let mut query = self.app.world_mut().query::<&Text>();
         query
@@ -222,14 +254,71 @@ impl HeadlessTwoGameSeat {
             .collect()
     }
 
-    fn play_sf_regulation_card(&mut self, card_id: &str, remove_base: Option<u8>) {
+    /// Verify the Press Box identity label (`"<name> | <club> | Claude Code"`) is rendered,
+    /// stays strictly inside `dock`, and fits on a single unwrapped line without clipping.
+    fn assert_press_box_identity_fits(
+        &mut self,
+        expected_identity: &str,
+        obs: &Value,
+        context: &str,
+    ) {
+        let pb = &obs["table"]["press_box"];
+        let dock = rect_from_json(&pb["dock_rect"]);
+        let win_size = {
+            let win = self.app.world().get::<Window>(self.window).unwrap();
+            Vec2::new(win.width(), win.height())
+        };
+        let scale = press_box::ui_scale(win_size);
+        let mut query = self
+            .app
+            .world_mut()
+            .query::<(&Text, &ComputedNode, &UiGlobalTransform)>();
+        let found: Vec<(Vec2, Vec2)> = query
+            .iter(self.app.world())
+            .filter(|(text, _, _)| text.0 == expected_identity)
+            .map(|(_, node, tf)| (node.size(), tf.translation))
+            .collect();
+        assert!(
+            !found.is_empty(),
+            "expected Press Box identity label {expected_identity:?} in rendered UI ({context})"
+        );
+        for (size, center) in found {
+            let min = center - size * 0.5;
+            let max = center + size * 0.5;
+            assert!(
+                size.x > 40.0 * scale && size.y > 6.0 * scale,
+                "Press Box identity {expected_identity:?} has degenerate layout size {size:?} ({context})"
+            );
+            assert!(
+                min.x >= dock.min.x - 1.5
+                    && max.x <= dock.max.x + 1.5
+                    && min.y >= dock.min.y - 1.5
+                    && max.y <= dock.max.y + 1.5,
+                "Press Box identity {expected_identity:?} bounds ({min:?}..{max:?}) overflow dock {dock:?} ({context})"
+            );
+            assert!(
+                size.y <= 22.0 * scale,
+                "Press Box identity {expected_identity:?} wrapped to multiple lines (height {:.1}px > {:.1}px at scale {:.2}) ({context})",
+                size.y,
+                22.0 * scale,
+                scale
+            );
+        }
+    }
+
+    fn play_human_regulation_card(
+        &mut self,
+        card_id: &str,
+        remove_base: Option<u8>,
+        prefer_cancel_double: bool,
+    ) {
         let choice = format!("play-{card_id}");
         let view = self.observe_settled();
         if !has_choice(&view, &choice) {
             self.activate_component(&format!("inspect-{card_id}"));
         }
         let after = self.activate_choice(&choice);
-        if let Some(glove_box) = first_component_prefix(&after, "glove-hit-box-") {
+        if let Some(glove_box) = select_glove_box(&after, prefer_cancel_double) {
             self.activate_component(&glove_box);
             self.activate_choice("commit-glove-target");
         } else if has_choice(&after, "commit-runner-targets") {
@@ -238,6 +327,10 @@ impl HeadlessTwoGameSeat {
             }
             self.activate_choice("commit-runner-targets");
         }
+    }
+
+    fn play_sf_regulation_card(&mut self, card_id: &str, remove_base: Option<u8>) {
+        self.play_human_regulation_card(card_id, remove_base, false);
     }
 }
 
@@ -249,6 +342,113 @@ fn has_choice(reply: &Value, choice: &str) -> bool {
                 .iter()
                 .any(|c| c["choice"].as_str() == Some(choice))
         })
+}
+
+fn select_glove_box(reply: &Value, prefer_cancel_double: bool) -> Option<String> {
+    if prefer_cancel_double
+        && let Some(targets) = reply["observation"]["decision"]["targets"].as_array()
+        && let Some(double_num) = targets.iter().find_map(|t| {
+            (t["cancelled"].as_str() == Some("double"))
+                .then(|| t["target"]["number"].as_u64())
+                .flatten()
+        })
+    {
+        let candidate = format!("glove-hit-box-{double_num}");
+        if reply["table"]["controls"]
+            .as_array()
+            .is_some_and(|controls| {
+                controls
+                    .iter()
+                    .any(|c| c["component"].as_str() == Some(candidate.as_str()))
+            })
+        {
+            return Some(candidate);
+        }
+    }
+    first_component_prefix(reply, "glove-hit-box-")
+}
+
+fn choice_positions(obs: &Value) -> Vec<(String, i64, i64)> {
+    let mut positions: Vec<(String, i64, i64)> = obs["table"]["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|control| {
+            let choice = control["choice"].as_str()?.to_owned();
+            let pos = control["position"].as_array()?;
+            let x = pos[0].as_f64()?.round() as i64;
+            let y = pos[1].as_f64()?.round() as i64;
+            Some((choice, x, y))
+        })
+        .collect();
+    positions.sort();
+    positions
+}
+
+fn club_wire_name(seat: Seat) -> &'static str {
+    match seat {
+        SF => "san_francisco",
+        NY => "new_york",
+    }
+}
+
+fn opponent_choose(
+    table: &mut HeadlessTwoGameSeat,
+    choice_sock: &Path,
+    player: &str,
+    option_id: &str,
+) {
+    ny_choose(table, choice_sock, player, option_id);
+}
+
+fn opponent_play_regulation_card(
+    table: &mut HeadlessTwoGameSeat,
+    choice_sock: &Path,
+    player: &str,
+    card_id: &str,
+    remove_base: Option<u8>,
+    prefer_cancel_double: bool,
+) {
+    opponent_choose(table, choice_sock, player, &format!("play-{card_id}"));
+    let obs = socket_call(
+        table,
+        choice_sock,
+        json!({ "op": "observe", "player": player }),
+    );
+    let options = obs["view"]["options"].as_array().unwrap();
+    if options.is_empty() {
+        return;
+    }
+    let follow_id = if let Some(base) = remove_base {
+        let wanted = format!("remove-runners-{base}");
+        assert!(
+            options.iter().any(|o| o["id"].as_str() == Some(&wanted)),
+            "expected {wanted} in options {options:?}"
+        );
+        wanted
+    } else if prefer_cancel_double {
+        options
+            .iter()
+            .find(|o| {
+                o["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("cancel-hit-"))
+                    && o["label"].as_str().is_some_and(|l| l.contains("Double"))
+            })
+            .or_else(|| options.first())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    } else if let Some(none_opt) = options
+        .iter()
+        .find(|o| o["id"].as_str() == Some("remove-runners-none"))
+    {
+        none_opt["id"].as_str().unwrap().to_owned()
+    } else {
+        options[0]["id"].as_str().unwrap().to_owned()
+    };
+    opponent_choose(table, choice_sock, player, &follow_id);
 }
 
 fn first_component_prefix(reply: &Value, prefix: &str) -> Option<String> {
@@ -755,4 +955,579 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
             .len(),
         4
     );
+}
+
+fn run_seed_61_claude_code_press_box(human: Seat) {
+    let opponent = human.opponent();
+    let expected_identity = format!("Casey Stengel | {} | Claude Code", opponent.abbreviation());
+    let dir = tempfile::tempdir().unwrap();
+    let save = dir
+        .path()
+        .join(format!("seed-61-claude-pb-{}.json", human.abbreviation()));
+    let comp = companion_path(&save);
+    let binding = ManagerBinding {
+        club: opponent,
+        name: "Casey Stengel".into(),
+        provider: "claude-code".into(),
+    };
+
+    // Session 1: fresh Seed 61 Game 1 through Game 2 Visitor Save.
+    let c1 = dir.path().join("c1.sock");
+    let t1 = dir.path().join("t1.sock");
+    let h1 = dir.path().join("h1.sock");
+    let opp_player: String;
+    let ex_reopen: u64;
+    {
+        let mut table = HeadlessTwoGameSeat::open(
+            &save,
+            Some(61),
+            human,
+            manager::ManagerConfig {
+                choice_socket: c1.clone(),
+                talk_socket: t1.clone(),
+                human_talk_socket: h1.clone(),
+                companion_path: comp.clone(),
+                binding: binding.clone(),
+            },
+            UVec2::new(1080, 720),
+        );
+
+        // 1. Verify "Claude Code" label fit, glyph support, non-overlap, Tab card focus,
+        //    Buy Row inspection, and Escape behavior at BOTH 1080x720 and 3756x2074!
+        for &(w, h) in &[(1080u32, 720u32), (3756u32, 2074u32)] {
+            table.resize(UVec2::new(w, h));
+            let closed = table.observe_settled();
+            assert_eq!(closed["table"]["press_box"]["open"], false);
+            assert_eq!(
+                closed["table"]["press_box"]["manager"]["provider"],
+                "claude-code"
+            );
+            assert_dock_and_stage_clear(&closed, &format!("claude opening closed {w}x{h}"));
+            table.assert_press_box_identity_fits(
+                &expected_identity,
+                &closed,
+                &format!("claude opening closed {w}x{h}"),
+            );
+
+            let opened = table.activate_component("press-box-toggle");
+            assert_eq!(opened["table"]["press_box"]["open"], true);
+            assert_dock_and_stage_clear(&opened, &format!("claude opening open {w}x{h}"));
+            table.assert_press_box_identity_fits(
+                &expected_identity,
+                &opened,
+                &format!("claude opening open {w}x{h}"),
+            );
+
+            // Tab focuses a card and opens card inspection while dock is open & composer unfocused.
+            let tabbed = table.press_key("Tab");
+            assert!(
+                tabbed["table"]["focus"].is_object(),
+                "Tab must focus a card with Claude Code dock open ({w}x{h})"
+            );
+            assert!(
+                tabbed["table"]["hand_inspection"].is_object(),
+                "card help must open via Tab with Claude Code dock open ({w}x{h})"
+            );
+            let buy_row = table.activate_component("inspect-buy-row");
+            assert!(
+                buy_row["table"]["controls"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["component"].as_str() == Some("close-inspection")),
+                "Buy Row inspection must open with Claude Code dock open ({w}x{h})"
+            );
+            let back = table.press_key("Escape");
+            assert!(
+                back["table"]["controls"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["component"].as_str() == Some("inspect-buy-row")),
+                "Escape must close Buy Row inspection when composer is unfocused ({w}x{h})"
+            );
+            assert_dock_and_stage_clear(&back, &format!("claude opening back {w}x{h}"));
+
+            let closed_again = table.activate_component("press-box-toggle");
+            assert_eq!(closed_again["table"]["press_box"]["open"], false);
+        }
+
+        // Back to 1080x720: test composer keyboard isolation (typing, Backspace, Tab, Escape)
+        // and draft survival across dock toggle!
+        table.resize(UVec2::new(1080, 720));
+        let opened = table.activate_component("press-box-toggle");
+        assert_eq!(opened["table"]["press_box"]["open"], true);
+        let focus_before_typing = table.press_key("Tab")["table"]["focus"].clone();
+        assert!(focus_before_typing.is_object());
+
+        let focused = table.activate_component("press-box-composer");
+        assert_eq!(focused["table"]["press_box"]["composer_focused"], true);
+        table.type_text("Ready for pitch one!");
+        table.press_backspace();
+        let after_tab = table.press_key("Tab");
+        assert_eq!(after_tab["table"]["press_box"]["composer_focused"], true);
+        assert_eq!(
+            after_tab["table"]["focus"], focus_before_typing,
+            "Tab while composer focused must not move card_focus"
+        );
+        table.type_text("?");
+        let blurred = table.press_key("Escape");
+        assert_eq!(blurred["table"]["press_box"]["composer_focused"], false);
+        assert_eq!(blurred["table"]["press_box"]["open"], true);
+        assert_eq!(
+            blurred["table"]["press_box"]["draft"],
+            "Ready for pitch one?"
+        );
+
+        // Join Claude Code choice.sock and talk.sock with session IDs.
+        let joined = socket_call(
+            &mut table,
+            &c1,
+            json!({
+                "op": "join",
+                "club": club_wire_name(opponent),
+                "session": "claude-choice-61",
+            }),
+        );
+        assert_eq!(joined["status"], "joined");
+        opp_player = joined["player"].as_str().unwrap().to_owned();
+
+        let talk_joined = socket_call(
+            &mut table,
+            &t1,
+            json!({
+                "op": "join",
+                "session_id": "claude-talk-61",
+            }),
+        );
+        assert_eq!(talk_joined["status"], "joined");
+        assert_eq!(talk_joined["view"]["manager"]["provider"], "claude-code");
+        let talk_session = talk_joined["session"].as_str().unwrap().to_owned();
+
+        // Send draft via Press Box while human opening decision is pending ->
+        // verify baseball decision stays reachable and human commits BEFORE reply arrives!
+        let after_send = table.activate_component("press-box-send");
+        let ex1 = after_send["table"]["press_box"]["pending_exchanges"][0]["exchange_id"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(
+            after_send["table"]["press_box"]["talk_status"],
+            "Talk: Waiting on reply"
+        );
+        assert_eq!(
+            after_send["table"]["press_box"]["play_status"],
+            "Play: Your turn"
+        );
+        assert_dock_and_stage_clear(&after_send, "human turn while reply pending 1080x720");
+
+        if human == SF {
+            let _ = table.activate_component("inspect-ST-011");
+            let after_commit = table.activate_choice("set-on-deck-ST-011");
+            assert_eq!(
+                after_commit["table"]["press_box"]["play_status"],
+                "Play: Waiting on NY (joined)"
+            );
+            assert_eq!(
+                after_commit["table"]["press_box"]["talk_status"],
+                "Talk: Waiting on reply"
+            );
+            opponent_choose(&mut table, &c1, &opp_player, "keep-six");
+        } else {
+            let after_commit = table.activate_choice("keep-six");
+            assert_eq!(
+                after_commit["table"]["press_box"]["play_status"],
+                "Play: Waiting on SF (joined)"
+            );
+            assert_eq!(
+                after_commit["table"]["press_box"]["talk_status"],
+                "Talk: Waiting on reply"
+            );
+            opponent_choose(&mut table, &c1, &opp_player, "set-on-deck-ST-011");
+        }
+
+        // At first human regulation turn (both 3756x2074 and 1080x720): verify incoming reply
+        // does NOT shift legal baseball control coordinates or disturb active Tab card_focus!
+        if human == NY {
+            opponent_play_regulation_card(&mut table, &c1, &opp_player, "ST-005", None, false);
+        }
+        table.resize(UVec2::new(3756, 2074));
+        let reg_wide = table.observe_settled();
+        assert_dock_and_stage_clear(&reg_wide, "regulation reply pending 3756x2074");
+        table.assert_press_box_identity_fits(
+            &expected_identity,
+            &reg_wide,
+            "regulation reply pending 3756x2074",
+        );
+
+        let first_card_inspect = if human == SF {
+            "inspect-ST-005"
+        } else {
+            "inspect-ST-052"
+        };
+        let _ = table.activate_component(first_card_inspect);
+        let before_reply = table.press_key("Tab");
+        let positions_before = choice_positions(&before_reply);
+        let focus_before = before_reply["table"]["focus"].clone();
+        assert!(!positions_before.is_empty());
+        assert!(focus_before.is_object());
+
+        let rep1 = socket_call(
+            &mut table,
+            &t1,
+            json!({
+                "op": "reply",
+                "session": &talk_session,
+                "exchange_id": ex1,
+                "text": "Claude Code is ready—play ball!"
+            }),
+        );
+        assert_eq!(rep1["status"], "replied");
+
+        let after_reply = table.observe_settled();
+        assert_eq!(
+            choice_positions(&after_reply),
+            positions_before,
+            "incoming Claude Code reply must not shift baseball controls at 3756x2074"
+        );
+        assert_eq!(
+            after_reply["table"]["focus"], focus_before,
+            "incoming Claude Code reply must not disturb card_focus at 3756x2074"
+        );
+        assert_eq!(after_reply["table"]["press_box"]["waiting_on_talk"], false);
+        table.resize(UVec2::new(1080, 720));
+
+        // Exercise mute & unmute via Press Box button.
+        let muted = table.activate_component("press-box-mute");
+        assert_eq!(muted["table"]["press_box"]["muted"], true);
+        assert_eq!(muted["table"]["press_box"]["talk_status"], "Talk: Muted");
+        let unmuted = table.activate_component("press-box-mute");
+        assert_eq!(unmuted["table"]["press_box"]["muted"], false);
+        assert_eq!(unmuted["table"]["press_box"]["talk_status"], "Talk: Ready");
+
+        // Finish Game 1 regulation turns 1-6 -> 2-2 tie.
+        let g1_turns = [
+            ("ST-005", "ST-052"),
+            ("ST-003", "ST-047"),
+            ("ST-002", "ST-053"),
+            ("ST-010", "ST-054"),
+            ("ST-007", "ST-048"),
+            ("ST-004", "ST-050"),
+        ];
+        for (idx, &(sf_id, ny_id)) in g1_turns.iter().enumerate() {
+            if human == SF {
+                table.play_human_regulation_card(sf_id, None, false);
+                opponent_play_regulation_card(&mut table, &c1, &opp_player, ny_id, None, false);
+            } else {
+                if idx > 0 {
+                    opponent_play_regulation_card(&mut table, &c1, &opp_player, sf_id, None, false);
+                }
+                table.play_human_regulation_card(ny_id, None, false);
+            }
+        }
+
+        // Visitor Save + Sealed extra pair -> NY 6-4 + Cleanup + Buy Round!
+        if human == SF {
+            let _ = table.activate_choice("visitor-save-lineup");
+            let _ = table.activate_component("inspect-ST-015");
+            let _ = table.activate_choice("commit-extra-ST-015");
+            opponent_choose(&mut table, &c1, &opp_player, "commit-extra-ST-059");
+            let _ = table.activate_choice("on-deck-to-dugout");
+            opponent_choose(&mut table, &c1, &opp_player, "open-buy-round");
+            opponent_choose(&mut table, &c1, &opp_player, "choose-order-sf");
+
+            let sf_shop = table.observe_settled();
+            let speedo_instance = sf_shop["observation"]["offers"][4]["player"]["card"]["instance"]
+                .as_u64()
+                .unwrap();
+            let _ = table.activate_component("inspect-slot-5");
+            let _ = table.activate_choice(&format!("sign-5-{speedo_instance}"));
+            let with_dem = table.activate_component("inspect-ST-015");
+            let demote_choice = with_dem["table"]["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find_map(|c| {
+                    let name = c["choice"].as_str()?;
+                    name.starts_with("demote-").then(|| name.to_owned())
+                })
+                .expect("demote choice for ST-015");
+            let _ = table.activate_choice(&demote_choice);
+            let _ = table.activate_choice("pass");
+
+            opponent_choose(&mut table, &c1, &opp_player, "sign-slot-4-FA-099");
+            opponent_choose(&mut table, &c1, &opp_player, "demote-ST-059");
+            opponent_choose(&mut table, &c1, &opp_player, "pass");
+            opponent_choose(&mut table, &c1, &opp_player, "start-game");
+        } else {
+            opponent_choose(&mut table, &c1, &opp_player, "visitor-save-lineup");
+            let _ = table.activate_component("inspect-ST-059");
+            let _ = table.activate_choice("commit-extra-ST-059");
+            opponent_choose(&mut table, &c1, &opp_player, "commit-extra-ST-015");
+            opponent_choose(&mut table, &c1, &opp_player, "place-on-deck-dugout");
+
+            let _ = table.activate_choice("open-buy-round");
+            let _ = table.activate_choice("buy-first-sf");
+            opponent_choose(&mut table, &c1, &opp_player, "sign-slot-5-FA-104");
+            opponent_choose(&mut table, &c1, &opp_player, "demote-ST-015");
+            opponent_choose(&mut table, &c1, &opp_player, "pass");
+
+            let ny_shop = table.observe_settled();
+            let sonic_instance = ny_shop["observation"]["offers"][3]["player"]["card"]["instance"]
+                .as_u64()
+                .unwrap();
+            assert_eq!(
+                ny_shop["observation"]["offers"][3]["player"]["card"]["identity"].as_str(),
+                Some("FA-099")
+            );
+            let _ = table.activate_component("inspect-slot-4");
+            let _ = table.activate_choice(&format!("sign-4-{sonic_instance}"));
+            let with_dem = table.activate_component("inspect-ST-059");
+            let demote_choice = with_dem["table"]["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find_map(|c| {
+                    let name = c["choice"].as_str()?;
+                    name.starts_with("demote-").then(|| name.to_owned())
+                })
+                .expect("demote choice for ST-059");
+            let _ = table.activate_choice(&demote_choice);
+            let _ = table.activate_choice("pass");
+            let _ = table.activate_choice("start-game-two");
+        }
+
+        // Game 2 opening: both KeepSix.
+        let _ = table.activate_choice("keep-six");
+        opponent_choose(&mut table, &c1, &opp_player, "keep-six");
+
+        // Game 2 regulation turns 1-6 (NY acts first).
+        let g2_turns: [(&str, &str, Option<u8>, bool); 6] = [
+            ("ST-049", "ST-012", None, false),
+            ("FA-099", "ST-001", None, false),
+            ("ST-055", "FA-104", None, false),
+            ("ST-046", "ST-014", None, true),
+            ("ST-058", "ST-002", Some(3), false),
+            ("ST-056", "ST-006", None, false),
+        ];
+        for (ny_id, sf_id, sf_remove, ny_cancel_double) in g2_turns {
+            if human == SF {
+                opponent_play_regulation_card(
+                    &mut table,
+                    &c1,
+                    &opp_player,
+                    ny_id,
+                    None,
+                    ny_cancel_double,
+                );
+                table.play_human_regulation_card(sf_id, sf_remove, false);
+            } else {
+                table.play_human_regulation_card(ny_id, None, ny_cancel_double);
+                opponent_play_regulation_card(
+                    &mut table,
+                    &c1,
+                    &opp_player,
+                    sf_id,
+                    sf_remove,
+                    false,
+                );
+            }
+        }
+
+        // Leave one unanswered message at Game 2 Visitor Save to exercise reopen + press-box-retry!
+        let _ = table.activate_component("press-box-composer");
+        table.type_text("Back after the stretch?");
+        let pending_before_restart = table.activate_component("press-box-send");
+        ex_reopen =
+            pending_before_restart["table"]["press_box"]["pending_exchanges"][0]["exchange_id"]
+                .as_u64()
+                .unwrap();
+        assert_eq!(
+            pending_before_restart["observation"]["game_one_end"],
+            json!({ "status": "visitor_save" })
+        );
+    }
+
+    // Session 2 (reopen at Game 2 Visitor Save): exercise reconnect, press-box-retry,
+    // idempotent duplicate refusal, second final Scorebook, and "Claude Code" label fit
+    // at BOTH 1080x720 and 3756x2074 (both open dock and closed compact strip)!
+    let c2 = dir.path().join("c2.sock");
+    let t2 = dir.path().join("t2.sock");
+    let h2 = dir.path().join("h2.sock");
+    {
+        let mut reopened = HeadlessTwoGameSeat::open(
+            &save,
+            None,
+            human,
+            manager::ManagerConfig {
+                choice_socket: c2.clone(),
+                talk_socket: t2.clone(),
+                human_talk_socket: h2.clone(),
+                companion_path: comp.clone(),
+                binding: binding.clone(),
+            },
+            UVec2::new(1080, 720),
+        );
+
+        let joined2 = socket_call(
+            &mut reopened,
+            &c2,
+            json!({
+                "op": "join",
+                "club": club_wire_name(opponent),
+                "player": &opp_player,
+                "session": "claude-choice-61",
+            }),
+        );
+        assert_eq!(joined2["status"], "joined");
+        let opp_player2 = joined2["player"].as_str().unwrap().to_owned();
+        let talk2 = socket_call(
+            &mut reopened,
+            &t2,
+            json!({ "op": "join", "session_id": "claude-talk-61" }),
+        );
+        assert_eq!(talk2["status"], "joined");
+        let talk_session2 = talk2["session"].as_str().unwrap().to_owned();
+
+        // Uncertain exchange from restart exposes press-box-retry; retry + single reply works cleanly!
+        let opened2 = reopened.activate_component("press-box-toggle");
+        assert_eq!(
+            opened2["table"]["press_box"]["uncertain_exchanges"][0]["exchange_id"],
+            ex_reopen
+        );
+        let after_retry = reopened.activate_component("press-box-retry");
+        assert!(
+            after_retry["table"]["press_box"]["uncertain_exchanges"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let rep2 = socket_call(
+            &mut reopened,
+            &t2,
+            json!({
+                "op": "reply",
+                "session": &talk_session2,
+                "exchange_id": ex_reopen,
+                "text": "Back in the booth for the final decision."
+            }),
+        );
+        assert_eq!(rep2["status"], "replied");
+        let dup_rep2 = socket_call(
+            &mut reopened,
+            &t2,
+            json!({
+                "op": "reply",
+                "session": &talk_session2,
+                "exchange_id": ex_reopen,
+                "text": "No duplicate reply."
+            }),
+        );
+        assert_eq!(dup_rep2["status"], "refused");
+        assert_eq!(dup_rep2["reason"], "duplicate_exchange");
+
+        // Decline Game 2 Visitor Save -> second final Scorebook (SF 3-2, 1-1 standing)!
+        if human == NY {
+            let _ = reopened.activate_choice("decline-visitor-save");
+        } else {
+            opponent_choose(&mut reopened, &c2, &opp_player2, "decline-visitor-save");
+        }
+
+        for &(w, h) in &[(1080u32, 720u32), (3756u32, 2074u32)] {
+            reopened.resize(UVec2::new(w, h));
+            let final_open = reopened.observe_settled();
+            assert_eq!(
+                final_open["table"]["stadium"]["prompt"].as_str(),
+                Some("Game two final")
+            );
+            assert_eq!(
+                final_open["observation"]["results"],
+                json!([
+                    { "game": 1, "winner": "new_york", "runs": [4, 6] },
+                    { "game": 2, "winner": "san_francisco", "runs": [3, 2] },
+                ])
+            );
+            assert_eq!(
+                final_open["observation"]["standing"],
+                json!({ "game": 2, "home": "san_francisco", "wins": [1, 1] })
+            );
+            assert_eq!(
+                final_open["table"]["press_box"]["play_status"].as_str(),
+                Some("Play: Final (SF 1 - NY 1)")
+            );
+            assert_dock_and_stage_clear(&final_open, &format!("claude final open {w}x{h}"));
+            reopened.assert_press_box_identity_fits(
+                &expected_identity,
+                &final_open,
+                &format!("claude final open {w}x{h}"),
+            );
+
+            let final_closed = reopened.activate_component("press-box-toggle");
+            assert_eq!(final_closed["table"]["press_box"]["open"], false);
+            assert_dock_and_stage_clear(&final_closed, &format!("claude final closed {w}x{h}"));
+            reopened.assert_press_box_identity_fits(
+                &expected_identity,
+                &final_closed,
+                &format!("claude final closed {w}x{h}"),
+            );
+            for text in reopened.all_text_strings() {
+                assert!(
+                    !text.contains('\u{00b7}'),
+                    "Claude Code Press Box must not contain U+00B7 ({w}x{h}): {text:?}"
+                );
+            }
+
+            // Reopen dock for next resolution iteration.
+            let _ = reopened.activate_component("press-box-toggle");
+        }
+    }
+
+    // Session 3 (reopen at second final): verify Scorebook, "Claude Code" label & transcript persist!
+    let mut final_reopen = HeadlessTwoGameSeat::open(
+        &save,
+        None,
+        human,
+        manager::ManagerConfig {
+            choice_socket: dir.path().join("c3.sock"),
+            talk_socket: dir.path().join("t3.sock"),
+            human_talk_socket: dir.path().join("h3.sock"),
+            companion_path: comp,
+            binding,
+        },
+        UVec2::new(1080, 720),
+    );
+    let persisted = final_reopen.observe_settled();
+    assert_eq!(
+        persisted["table"]["stadium"]["prompt"].as_str(),
+        Some("Game two final")
+    );
+    assert_eq!(
+        persisted["table"]["press_box"]["manager"]["provider"],
+        "claude-code"
+    );
+    assert_eq!(
+        persisted["table"]["press_box"]["play_status"].as_str(),
+        Some("Play: Final (SF 1 - NY 1)")
+    );
+    assert_eq!(
+        persisted["table"]["press_box"]["visible_transcript"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    final_reopen.assert_press_box_identity_fits(
+        &expected_identity,
+        &persisted,
+        "claude final reopen compact 1080x720",
+    );
+}
+
+#[test]
+fn seed_61_claude_code_two_games_press_box_human_sf_at_both_sizes() {
+    run_seed_61_claude_code_press_box(SF);
+}
+
+#[test]
+fn seed_61_claude_code_two_games_press_box_human_ny_at_both_sizes() {
+    run_seed_61_claude_code_press_box(NY);
 }

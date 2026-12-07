@@ -1127,7 +1127,7 @@ fn spawn_expanded_dock(
                     Text::new(identity.to_owned()),
                     TextLayout::linebreak(LineBreak::WordOrCharacter),
                     TextFont {
-                        font_size: FontSize::Px(13. * s),
+                        font_size: FontSize::Px(12. * s),
                         ..default()
                     },
                     TextColor(CREAM),

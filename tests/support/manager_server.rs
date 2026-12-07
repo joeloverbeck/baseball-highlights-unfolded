@@ -7,7 +7,7 @@
 //! `baseball-manager-talk`, and `baseball-table-talk` binaries end to end.
 
 use baseball_highlights_unfolded::{
-    Action, Game, Refusal, Seat, Submission,
+    Action, Game, Observation, Refusal, Seat, Submission,
     manager::{
         ChoiceHost, CompanionStore, ManagerBinding, PublicSnapshot, Table, TalkHost, companion_path,
     },
@@ -32,6 +32,7 @@ static EXEC_INSTALL_LOCK: Mutex<()> = Mutex::new(());
 
 /// Shared lock held from executable installation through execution so parallel
 /// test threads cannot inherit a writable file descriptor (`ETXTBSY`).
+#[allow(dead_code)]
 pub fn exec_install_lock() -> MutexGuard<'static, ()> {
     EXEC_INSTALL_LOCK
         .lock()
@@ -73,6 +74,10 @@ enum ServerMsg {
     HumanCommit {
         action: Action,
         reply: mpsc::Sender<Result<u64, String>>,
+    },
+    Observe {
+        seat: Seat,
+        reply: mpsc::Sender<Observation>,
     },
     Stop,
 }
@@ -192,6 +197,9 @@ impl ManagerServer {
                         send_all(choice_host.poll(&table, now));
                         let _ = reply.send(res);
                     }
+                    Ok(ServerMsg::Observe { seat, reply }) => {
+                        let _ = reply.send(table.game.observe(seat));
+                    }
                     Ok(ServerMsg::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                         send_all(choice_host.close("Server stopped."));
                         send_all(talk_host.close("Server stopped."));
@@ -239,6 +247,17 @@ impl ManagerServer {
             .map_err(|_| "ManagerServer stopped before human commit.".to_owned())?;
         rrx.recv_timeout(Duration::from_secs(10))
             .map_err(|_| "Timed out waiting for human commit.".to_owned())?
+    }
+
+    /// Observe the live table from `seat` without modifying game state.
+    #[allow(dead_code)]
+    pub fn observe(&self, seat: Seat) -> Result<Observation, String> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(ServerMsg::Observe { seat, reply: rtx })
+            .map_err(|_| "ManagerServer stopped before observe.".to_owned())?;
+        rrx.recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "Timed out waiting for observe.".to_owned())
     }
 
     /// Cleanly stop the server and remove its socket files.
