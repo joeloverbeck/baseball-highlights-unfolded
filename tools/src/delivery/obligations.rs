@@ -58,6 +58,23 @@ pub enum CheckKind {
 }
 
 impl CheckKind {
+    /// Arguments passed to `xvfb-run` for an [`CheckKind::XvfbExactTest`].
+    pub fn xvfb_args<'a>(package: &'a str, test_name: &'a str) -> [&'a str; 11] {
+        [
+            "-a",
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            package,
+            "--lib",
+            "--",
+            "--include-ignored",
+            "--exact",
+            test_name,
+        ]
+    }
+
     /// Canonical shell command line derived from this check kind.
     pub fn command_summary(&self) -> String {
         match self {
@@ -71,11 +88,16 @@ impl CheckKind {
                     format!("{path} {}", args.join(" "))
                 }
             }
-            CheckKind::Cargo { args, .. } => format!("cargo {}", args.join(" ")),
-            CheckKind::XvfbExactTest { package, test_name } => format!(
-                "xvfb-run -a cargo test --locked -p {package} --lib -- --include-ignored \
-                 --exact {test_name}"
-            ),
+            CheckKind::Cargo { args, .. } => {
+                if args.is_empty() {
+                    "cargo".into()
+                } else {
+                    format!("cargo {}", args.join(" "))
+                }
+            }
+            CheckKind::XvfbExactTest { package, test_name } => {
+                format!("xvfb-run {}", Self::xvfb_args(package, test_name).join(" "))
+            }
         }
     }
 }
@@ -397,6 +419,21 @@ impl ObligationCatalog {
             required_native,
             optional_catalog,
         }
+    }
+
+    /// Total required hosted obligations (CPU + Xvfb).
+    pub fn hosted_count(&self) -> usize {
+        self.hosted_cpu.len() + self.hosted_xvfb.len()
+    }
+
+    /// Total required equipped-machine native obligations.
+    pub fn native_count(&self) -> usize {
+        self.required_native.len()
+    }
+
+    /// Total required delivery obligations across hosted and native tiers.
+    pub fn required_count(&self) -> usize {
+        self.hosted_count() + self.native_count()
     }
 
     /// Checks whether all prerequisites for `check` are satisfied on the current host,

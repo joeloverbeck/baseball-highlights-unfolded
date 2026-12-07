@@ -19,13 +19,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// `(hosted, native, total)` required obligations in `catalog`.
-fn catalog_counts(catalog: &ObligationCatalog) -> (usize, usize, usize) {
-    let hosted = catalog.hosted_cpu.len() + catalog.hosted_xvfb.len();
-    let native = catalog.required_native.len();
-    (hosted, native, hosted + native)
-}
-
 struct StubProbe {
     commands: BTreeSet<String>,
     assets: AssetsStatus,
@@ -295,9 +288,8 @@ fn qualifying_complete_prior_run_satisfies_all_obligations_with_zero_reexecution
     );
 
     // Every required obligation is satisfied by the prior run BEFORE execution.
-    let (hosted_count, native_count, total_count) = catalog_counts(&catalog);
-    assert_eq!(plan.hosted.len(), hosted_count);
-    assert_eq!(plan.native.len(), native_count);
+    assert_eq!(plan.hosted.len(), catalog.hosted_count());
+    assert_eq!(plan.native.len(), catalog.native_count());
     assert!(
         plan.hosted
             .iter()
@@ -314,7 +306,10 @@ fn qualifying_complete_prior_run_satisfies_all_obligations_with_zero_reexecution
         "{plan_text}"
     );
     assert!(
-        plan_text.contains(&format!("Earlier evidence used ({total_count})")),
+        plan_text.contains(&format!(
+            "Earlier evidence used ({})",
+            catalog.required_count()
+        )),
         "{plan_text}"
     );
 
@@ -326,7 +321,10 @@ fn qualifying_complete_prior_run_satisfies_all_obligations_with_zero_reexecution
     let rendered = render_delivery_accounting(&accounting);
     assert!(rendered.contains("Checks executed now (0)"), "{rendered}");
     assert!(
-        rendered.contains(&format!("Earlier evidence used ({total_count})")),
+        rendered.contains(&format!(
+            "Earlier evidence used ({})",
+            catalog.required_count()
+        )),
         "{rendered}"
     );
     assert!(rendered.contains("prior-run-001"), "{rendered}");
@@ -597,11 +595,13 @@ fn complete_passing_shard_set_qualifies_atomically_and_reports_all_shards() {
         .chain(&catalog.hosted_xvfb)
         .chain(&catalog.required_native)
         .collect();
-    // Split 10 required checks across 3 shards (1/3, 2/3, 3/3) (#216).
+    // Split required checks across 3 shards (1/3, 2/3, 3/3) (#216).
+    let hosted_count = catalog.hosted_count();
+    let mid_hosted = hosted_count / 2;
     let s1 = shard_record(
         "shard-run-1",
         &fp,
-        &all[0..4],
+        &all[..mid_hosted],
         1,
         3,
         Some("delivery-shards-42"),
@@ -611,7 +611,7 @@ fn complete_passing_shard_set_qualifies_atomically_and_reports_all_shards() {
     let s2 = shard_record(
         "shard-run-2",
         &fp,
-        &all[4..8],
+        &all[mid_hosted..hosted_count],
         2,
         3,
         Some("delivery-shards-42"),
@@ -621,7 +621,7 @@ fn complete_passing_shard_set_qualifies_atomically_and_reports_all_shards() {
     let s3 = shard_record(
         "shard-run-3",
         &fp,
-        &all[8..],
+        &all[hosted_count..],
         3,
         3,
         Some("delivery-shards-42"),
@@ -692,13 +692,15 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
     };
 
     // Case 1: Only shards 1/3 and 2/3 present (missing 3/3) -> 0 reused!
+    let hosted_count = catalog.hosted_count();
+    let mid_hosted = hosted_count / 2;
     let dir1 = tempfile::tempdir().unwrap();
     write_evidence_record(
         &dir1.path().join("shard-1.json"),
         &shard_record(
             "s1",
             &fp,
-            &all[0..4],
+            &all[..mid_hosted],
             1,
             3,
             Some("grp-partial"),
@@ -712,7 +714,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s2",
             &fp,
-            &all[4..7],
+            &all[mid_hosted..hosted_count],
             2,
             3,
             Some("grp-partial"),
@@ -746,7 +748,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s1",
             &fp,
-            &all[0..4],
+            &all[..mid_hosted],
             1,
             3,
             Some("grp-failed"),
@@ -760,7 +762,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s2",
             &fp,
-            &all[4..7],
+            &all[mid_hosted..hosted_count],
             2,
             3,
             Some("grp-failed"),
@@ -774,7 +776,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s3",
             &fp,
-            &all[7..],
+            &all[hosted_count..],
             3,
             3,
             Some("grp-failed"),
@@ -810,7 +812,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s1",
             &fp,
-            &all[0..4],
+            &all[..mid_hosted],
             1,
             3,
             Some("grp-hash"),
@@ -824,7 +826,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s2",
             &fp,
-            &all[4..7],
+            &all[mid_hosted..hosted_count],
             2,
             3,
             Some("grp-hash"),
@@ -838,7 +840,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s3",
             &bad_inputs,
-            &all[7..],
+            &all[hosted_count..],
             3,
             3,
             Some("grp-hash"),
@@ -865,7 +867,6 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
     assert!(text.contains("suite_inputs_hash"), "{text}");
 
     // Case 4: Two hardware-covering shards disagree on renderer -> 0 reused!
-    let (hosted_count, _, _) = catalog_counts(&catalog);
     let first_native_end = hosted_count + 1;
     let dir4 = tempfile::tempdir().unwrap();
     let mut bad_renderer = fp.clone();
@@ -875,7 +876,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s1",
             &fp,
-            &all[0..4],
+            &all[..mid_hosted],
             1,
             3,
             Some("grp-rend"),
@@ -889,7 +890,7 @@ fn partial_failed_or_disagreeing_shards_are_rejected_atomically() {
         &shard_record(
             "s2",
             &fp,
-            &all[4..first_native_end],
+            &all[mid_hosted..first_native_end],
             2,
             3,
             Some("grp-rend"),
@@ -1147,8 +1148,10 @@ fn focused_prior_pass_accounts_only_for_exact_exercised_scope() {
             matches!(c.status, PlannedCheckStatus::WillRun).then_some(c.check.id.as_str())
         })
         .collect();
-    let (_, _, total_count) = catalog_counts(&catalog);
-    assert_eq!(will_run_ids.len(), total_count - reused_ids.len());
+    assert_eq!(
+        will_run_ids.len(),
+        catalog.required_count() - reused_ids.len()
+    );
     assert!(will_run_ids.contains("hosted:core-tests"));
     assert!(will_run_ids.contains("native:buy-round"));
     assert!(will_run_ids.contains("native:stadium"));
@@ -1198,7 +1201,7 @@ fn full_override_ignores_qualifying_prior_evidence_and_runs_all_checks_fresh() {
     let plan_text = render_delivery_plan(&plan);
     assert!(plan_text.contains("[OVERRIDE]"), "{plan_text}");
     assert!(plan_text.contains("qualifying-full-run"), "{plan_text}");
-    let (_, _, total_count) = catalog_counts(&catalog);
+    let total_count = catalog.required_count();
     assert!(
         plan_text.contains(&format!("Checks to execute now ({total_count})")),
         "{plan_text}"
@@ -1315,7 +1318,8 @@ fn combined_scenario_reports_all_four_distinct_categories_in_plan_and_accounting
     // Pre-execution plan distinctly accounts for all required obligations across all 4 categories:
     // remaining hosted_cpu checks WillRun, first 3 hosted_cpu checks ReusedEarlierEvidence,
     // all required_native routes SkippedUnrelated, and hosted_xvfb BlockedMissingPrerequisites.
-    let (_, native_count, total_count) = catalog_counts(&catalog);
+    let native_count = catalog.native_count();
+    let total_count = catalog.required_count();
     let reused_expected = partial_hosted.checks.len();
     let will_run_expected = catalog.hosted_cpu.len() - reused_expected;
     let xvfb_expected = catalog.hosted_xvfb.len();
@@ -1684,7 +1688,7 @@ fn cli_record_and_reuse_qualifying_delivery_evidence_and_full_override_end_to_en
     );
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(log.is_empty(), "expected ZERO re-executions, got:\n{log}");
-    let (_, _, total_count) = catalog_counts(&ObligationCatalog::baseball());
+    let total_count = ObligationCatalog::baseball().required_count();
     assert!(stdout.contains("Checks to execute now (0)"), "{stdout}");
     assert!(stdout.contains("Checks executed now (0)"), "{stdout}");
     assert!(
@@ -1760,7 +1764,12 @@ fn cli_changed_renderer_assets_dirty_tree_and_stale_inputs_reject_reuse_end_to_e
         ],
         &[("WGPU_BACKEND", "gl")],
     );
-    let (hosted_count, native_count, total_count) = catalog_counts(&ObligationCatalog::baseball());
+    let catalog = ObligationCatalog::baseball();
+    let (hosted_count, native_count, total_count) = (
+        catalog.hosted_count(),
+        catalog.native_count(),
+        catalog.required_count(),
+    );
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(stdout.contains("WGPU_BACKEND"), "{stdout}");
     assert!(
@@ -1880,7 +1889,12 @@ fn cli_reuses_native_checks_across_a_documentation_only_rebase() {
         .concat(),
         &[],
     );
-    let (hosted_count, native_count, total_count) = catalog_counts(&ObligationCatalog::baseball());
+    let catalog = ObligationCatalog::baseball();
+    let (hosted_count, native_count, total_count) = (
+        catalog.hosted_count(),
+        catalog.native_count(),
+        catalog.required_count(),
+    );
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(
         stdout.contains(&format!("{total_count} executed passed")),
@@ -1954,7 +1968,7 @@ fn cli_rejects_reuse_across_a_rebase_that_edits_an_embedded_readme() {
         .concat(),
         &[],
     );
-    let (_, _, total_count) = catalog_counts(&ObligationCatalog::baseball());
+    let total_count = ObligationCatalog::baseball().required_count();
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(
         stdout.contains(&format!("{total_count} executed passed")),
@@ -2012,7 +2026,7 @@ fn cli_focused_recorded_evidence_never_satisfies_delivery_obligations_end_to_end
         ],
         &[],
     );
-    let (_, _, total_count) = catalog_counts(&ObligationCatalog::baseball());
+    let total_count = ObligationCatalog::baseball().required_count();
     assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
     assert!(stdout.contains("[FOCUSED]"), "{stdout}");
     assert!(stdout.contains("tests::sample_ok"), "{stdout}");
@@ -2358,10 +2372,11 @@ fn recorded_check_non_passing_status_is_rejected_for_full_records_and_shards() {
         .chain(&catalog.hosted_xvfb)
         .chain(&catalog.required_native)
         .collect();
+    let hosted_count = catalog.hosted_count();
     let mut s1 = shard_record(
         "s1-bad-check",
         &fp,
-        &all[0..8],
+        &all[..hosted_count],
         1,
         2,
         Some("grp-check-fail"),
@@ -2372,7 +2387,7 @@ fn recorded_check_non_passing_status_is_rejected_for_full_records_and_shards() {
     let s2 = shard_record(
         "s2-ok",
         &fp,
-        &all[8..],
+        &all[hosted_count..],
         2,
         2,
         Some("grp-check-fail"),
@@ -2440,12 +2455,13 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
         },
     };
 
-    // 1. Shard 1/2 (headless, hosted checks) + Shard 2/2 (equipped, native checks) -> ALL 10 reused!
+    // 1. Shard 1/2 (headless, hosted checks) + Shard 2/2 (equipped, native checks) -> ALL reused!
+    let hosted_count = catalog.hosted_count();
     let dir_ok = tempfile::tempdir().unwrap();
     let s1 = shard_record(
         "hosted-headless-1",
         &headless_fp,
-        &all[0..8],
+        &all[..hosted_count],
         1,
         2,
         Some("split-host-1"),
@@ -2455,7 +2471,7 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
     let s2 = shard_record(
         "native-equipped-2",
         &equipped_fp,
-        &all[8..],
+        &all[hosted_count..],
         2,
         2,
         Some("split-host-1"),
@@ -2478,7 +2494,8 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
             .iter()
             .chain(&plan.native)
             .all(|c| matches!(c.status, PlannedCheckStatus::ReusedEarlierEvidence { .. })),
-        "split-host shards with matching suite_inputs_hash should reuse all 11 checks:\n{}",
+        "split-host shards with matching suite_inputs_hash should reuse all {} checks:\n{}",
+        catalog.required_count(),
         render_delivery_plan(&plan)
     );
     // Native obligations report the equipped shard's verified asset hash and adapter!
@@ -2497,7 +2514,7 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
     let s1 = shard_record(
         "hosted-headless-1",
         &headless_fp,
-        &all[0..8],
+        &all[..hosted_count],
         1,
         2,
         Some("split-host-2"),
@@ -2507,7 +2524,7 @@ fn split_host_shards_allow_headless_hosted_shard_with_equipped_native_shard() {
     let s2 = shard_record(
         "native-stale-assets-2",
         &stale_assets_fp,
-        &all[8..],
+        &all[hosted_count..],
         2,
         2,
         Some("split-host-2"),

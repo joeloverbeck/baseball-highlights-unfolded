@@ -56,19 +56,7 @@ impl DeliveryRunner for RealDeliveryRunner {
             }
             CheckKind::XvfbExactTest { package, test_name } => {
                 let mut cmd = Command::new("xvfb-run");
-                cmd.args([
-                    "-a",
-                    "cargo",
-                    "test",
-                    "--locked",
-                    "-p",
-                    package,
-                    "--lib",
-                    "--",
-                    "--include-ignored",
-                    "--exact",
-                    test_name,
-                ]);
+                cmd.args(CheckKind::xvfb_args(package, test_name));
                 cmd
             }
             CheckKind::NativeRoute {
