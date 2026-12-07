@@ -413,14 +413,14 @@ fn push_save_deny_rules(
 ) -> Result<(), String> {
     if abs_save.starts_with(abs_root) || canon_root.is_some_and(|root| abs_save.starts_with(root)) {
         return Err(format!(
-            "Custom --save path {} must not be inside the manager folder {}.",
+            "Custom save path {} must not be inside the manager folder {}.",
             abs_save.display(),
             abs_root.display()
         ));
     }
     let parent = abs_save.parent().ok_or_else(|| {
         format!(
-            "Custom --save path {} must name a file inside a directory.",
+            "Custom save path {} must name a file inside a directory.",
             abs_save.display()
         )
     })?;

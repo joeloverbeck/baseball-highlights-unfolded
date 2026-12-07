@@ -439,6 +439,7 @@ fn real_launcher_prints_verbatim_conflict_commands_and_refuses_invalid_recover_f
  {
     use std::process::Command;
 
+    let _exec_guard = exec_install_lock();
     let launcher_bin = Path::new(env!("CARGO_BIN_EXE_baseball-highlights-unfolded"));
 
     for (stored_provider, wrong_provider) in [("claude-code", "codex"), ("codex", "claude-code")] {
