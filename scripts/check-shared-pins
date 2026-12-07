@@ -1,0 +1,53 @@
+#!/bin/sh
+# Fail unless every Cargo.toml tracked by Git that declares a dependency or patch
+# on github.com/joeloverbeck/unfolded-tabletop uses one full 40-character hex rev.
+# Runs before Cargo in scripts/check so partial pin moves fail even when Cargo.lock
+# no longer matches the manifests. tools/tests/shared_pins.rs tests this guard.
+set -eu
+
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+manifests=$(git -c core.quotePath=false ls-files -- 'Cargo.toml' ':(glob)**/Cargo.toml')
+if [ -z "$manifests" ]; then
+    printf 'No tracked Cargo.toml files found.\n' >&2
+    exit 1
+fi
+
+matches=$(printf '%s\n' "$manifests" | while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    awk -v file="$file" '
+        {
+            line = $0
+            sub(/#.*/, "", line)
+            if (index(line, "github.com/joeloverbeck/unfolded-tabletop") > 0) {
+                if (match(line, /rev[ \t]*=[ \t]*"[0-9a-fA-F]{40}"/)) {
+                    token = substr(line, RSTART, RLENGTH)
+                    sub(/^rev[ \t]*=[ \t]*"/, "", token)
+                    sub(/"$/, "", token)
+                    printf "OK\t%s\t%s:%d\n", tolower(token), file, NR
+                } else {
+                    printf "BAD\t%s:%d\t%s\n", file, NR, $0
+                }
+            }
+        }
+    ' "$file"
+done)
+
+bad=$(printf '%s\n' "$matches" | awk -F '\t' '$1 == "BAD" { print $2 ": " $3 }')
+if [ -n "$bad" ]; then
+    printf 'unfolded-tabletop pins must specify a 40-character hex rev on the same line:\n%s\n' "$bad" >&2
+    exit 1
+fi
+
+ok=$(printf '%s\n' "$matches" | awk -F '\t' '$1 == "OK" { print $2 "\t" $3 }')
+if [ -z "$ok" ]; then
+    printf 'No unfolded-tabletop pins found in tracked Cargo.toml files.\n' >&2
+    exit 1
+fi
+
+distinct=$(printf '%s\n' "$ok" | cut -f1 | sort -u)
+count=$(printf '%s\n' "$distinct" | wc -l)
+if [ "$count" -ne 1 ]; then
+    printf 'unfolded-tabletop pins disagree across tracked Cargo.toml files:\n' >&2
+    printf '%s\n' "$ok" | awk -F '\t' '{ printf "  %s: %s\n", $2, $1 }' >&2
+    exit 1
+fi

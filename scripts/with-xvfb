@@ -1,7 +1,8 @@
 #!/bin/sh
 # Run an ad-hoc command on an isolated X11 screen under a kill-after deadline
 # with stdin closed so xvfb-run's `stty size` never hangs on SIGTTIN in
-# backgrounded PTYs.
+# backgrounded PTYs. Signals the child process group on TERM/INT so stopping
+# a background task releases Unix sockets cleanly.
 set -eu
 
 if [ "$#" -lt 3 ]; then
@@ -13,5 +14,23 @@ deadline=$1
 size=$2
 shift 2
 
-exec timeout -k 5 "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 ${size}x24 -dpi 96" \
-    "$@" </dev/null
+child=
+cleanup() {
+    sig=$1
+    trap - TERM INT
+    if [ -n "$child" ]; then
+        kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+        wait "$child" 2>/dev/null || true
+    fi
+    if [ "$sig" = INT ]; then
+        exit 130
+    fi
+    exit 143
+}
+trap 'cleanup TERM' TERM
+trap 'cleanup INT' INT
+
+timeout -k 5 "$deadline" xvfb-run -a -e /dev/stderr -s "-screen 0 ${size}x24 -dpi 96" \
+    "$@" </dev/null &
+child=$!
+wait "$child"

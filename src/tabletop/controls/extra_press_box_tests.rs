@@ -226,15 +226,18 @@ impl ExtraSeat {
 
     fn observe_settled(&mut self) -> Value {
         let reply = self.send(json!({ "op": "observe" }));
-        if reply["settled"].as_bool() == Some(true) {
-            return reply;
-        }
-        let settled = self.send(json!({ "op": "settle", "steps": 6 }));
-        assert_eq!(
-            settled["settled"].as_bool(),
-            Some(true),
-            "seat should settle after refresh: {settled}"
-        );
+        let settled = if reply["settled"].as_bool() == Some(true) {
+            reply
+        } else {
+            let settled = self.send(json!({ "op": "settle", "steps": 6 }));
+            assert_eq!(
+                settled["settled"].as_bool(),
+                Some(true),
+                "seat should settle after refresh: {settled}"
+            );
+            settled
+        };
+        test_support::assert_supported_ui_glyphs(self.app.world_mut());
         settled
     }
 

@@ -51,3 +51,70 @@ pub(super) fn press(app: &mut App, window: Entity, key_code: KeyCode, logical_ke
         })
         .unwrap();
 }
+
+/// Every non-whitespace character in rendered `Text`, `TextSpan`, or `Text2d`
+/// entities that Bevy's bundled default font (`DEFAULT_FONT_DATA`) lacks a glyph
+/// for. Baseball uses only the default font face for UI text, so any hit renders
+/// as a missing-glyph tofu box at runtime.
+pub(crate) fn unsupported_ui_glyphs(world: &mut World) -> Vec<String> {
+    use skrifa::{FontRef, MetadataProvider};
+
+    let font = FontRef::new(bevy::text::DEFAULT_FONT_DATA).expect("bundled Bevy default font");
+    let glyphs = font.charmap();
+    let mut query = world.query::<(Entity, Option<&Text>, Option<&TextSpan>, Option<&Text2d>)>();
+    let mut failures = Vec::new();
+    for (entity, text, span, world_text) in query.iter(world) {
+        let Some(value) = text
+            .map(|value| value.0.as_str())
+            .or_else(|| span.map(|value| value.0.as_str()))
+            .or_else(|| world_text.map(|value| value.0.as_str()))
+        else {
+            continue;
+        };
+        for ch in value.chars().filter(|ch| !ch.is_whitespace()) {
+            if glyphs.map(ch).is_none() {
+                failures.push(format!(
+                    "{entity:?}: U+{:04X} ({ch:?}) missing from default font in {value:?}",
+                    ch as u32
+                ));
+            }
+        }
+    }
+    failures
+}
+
+/// Asserts that every rendered `Text`, `TextSpan`, and `Text2d` entity in `world`
+/// uses only glyphs present in Bevy's bundled default font.
+pub(crate) fn assert_supported_ui_glyphs(world: &mut World) {
+    let failures = unsupported_ui_glyphs(world);
+    assert!(
+        failures.is_empty(),
+        "Unsupported glyphs rendered in UI text:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_ui_glyphs_accepts_ascii_and_flags_missing_unicode_across_text_components() {
+        let mut world = World::new();
+        world.spawn(Text::new("SF 3 - NY 2 | Rev 42\nPlay: Ready"));
+        assert!(unsupported_ui_glyphs(&mut world).is_empty());
+
+        world.spawn(Text::new("could\u{2019}ve"));
+        world.spawn(TextSpan::new("2\u{2013}0"));
+        world.spawn(Text2d::new("SF \u{00B7} NY"));
+        let failures = unsupported_ui_glyphs(&mut world);
+        assert_eq!(
+            failures.len(),
+            3,
+            "expected 3 missing glyphs: {failures:#?}"
+        );
+        assert!(failures.iter().any(|msg| msg.contains("U+2019")));
+        assert!(failures.iter().any(|msg| msg.contains("U+2013")));
+        assert!(failures.iter().any(|msg| msg.contains("U+00B7")));
+    }
+}
