@@ -368,7 +368,7 @@ fn workspace_trees<'a>(sources: &'a dyn Sources, layout: &WorkspaceLayout) -> Re
             Target::Lib | Target::Bin(_) => Class::Game,
             Target::ToolsLib => Class::Harness,
             Target::Example(_) => Class::Example,
-            Target::Test(_) | Target::ToolsTest(_) => Class::Test,
+            Target::Test(_) | Target::TabletopTest(_) | Target::ToolsTest(_) => Class::Test,
         };
         trees.visit(&ModuleAt::root(&spec.root_file), class)?;
     }

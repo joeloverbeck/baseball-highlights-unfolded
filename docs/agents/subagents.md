@@ -12,3 +12,4 @@ Before launching, relaunching or resuming any subagent, present each job, recomm
 
 - Jon's standing choice for `/code-review` (2026-12-02): both the Standards reviewer and the Spec reviewer run on `inherit`.
 - Jon's standing choice for `/implement-spec` (2026-12-03): read-only exploration and clean merges run on `flash`; ticket implementers, conflict merges and review fixes run on `inherit`.
+- Run host-privileged interactive live probes (`claude`, `Xvfb`, `screen`, `xdotool`) directly from the coordinator via one scratch Bash helper script (`bash <scratch>/ops.sh <subcmd>`) rather than a background subagent, so `BypassSandbox` prompts stay visible and prefix-matchable; reserve isolated `Workspace: "share"` subagents for code-editing tickets and reviews.

@@ -38,6 +38,7 @@ pub trait Sources {
 pub enum Target {
     Lib,
     Test(String),
+    TabletopTest(String),
     Example(String),
     Bin(String),
     ToolsLib,
@@ -58,6 +59,9 @@ impl Target {
                     "--test".into(),
                     name.clone(),
                 ]);
+            }
+            Target::TabletopTest(name) => {
+                args.extend(["--test".into(), name.clone()]);
             }
             Target::Example(name) => {
                 args.extend([
@@ -89,7 +93,7 @@ impl fmt::Display for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Target::Lib => f.write_str("lib"),
-            Target::Test(name) => write!(f, "test:{name}"),
+            Target::Test(name) | Target::TabletopTest(name) => write!(f, "test:{name}"),
             Target::Example(name) => write!(f, "example:{name}"),
             Target::Bin(name) => write!(f, "bin:{name}"),
             Target::ToolsLib => f.write_str("tools:lib"),
@@ -135,8 +139,15 @@ impl WorkspaceLayout {
             });
         }
         for (stem, rel) in discover_integration_tests(root, "tests")? {
+            let needs_tabletop = std::fs::read_to_string(root.join(&rel))
+                .is_ok_and(|src| src.contains("feature = \"tabletop\""));
+            let target = if needs_tabletop {
+                Target::TabletopTest(stem)
+            } else {
+                Target::Test(stem)
+            };
             targets.push(TargetSpec {
-                target: Target::Test(stem),
+                target,
                 root_file: rel,
                 whole_crate_is_tests: true,
             });

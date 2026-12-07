@@ -10,7 +10,16 @@ use baseball_highlights_unfolded::{
     },
 };
 use serde_json::{Value, json};
-use std::{fs, time::Instant};
+use std::{
+    fs,
+    sync::{Mutex, MutexGuard},
+    time::Instant,
+};
+
+fn exec_install_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 use support::seed_61_regulation::{
     NY, SF, held_card, open_extra_inning_ny_sealed, open_extra_inning_sf_sealed,
     open_regulation_ny_to_act, open_regulation_sf_to_act, submit,
@@ -1406,6 +1415,7 @@ fn manager_folders_install_isolates_roles_embeds_codex_wait_and_refuses_foreign_
     use baseball_highlights_unfolded::manager::ManagerFolders;
     use unfolded_agent_players::folder::CODEX_WAIT;
 
+    let _exec_guard = exec_install_lock();
     let dir = tempfile::tempdir().unwrap();
     let fake_choice_bin = dir.path().join("built-choice");
     let fake_talk_bin = dir.path().join("built-talk");
@@ -1750,6 +1760,7 @@ fn talk_host_wait_reply_respects_mute_and_delivers_on_unmute() {
 
 #[test]
 fn three_client_binaries_end_to_end_exit_codes_waits_talk_and_reopen_reconnect() {
+    let _exec_guard = exec_install_lock();
     use std::{
         io::{BufRead, BufReader, Write},
         os::unix::net::{UnixListener, UnixStream},
@@ -2529,6 +2540,7 @@ fn manager_folders_install_configures_claude_code_roles_instructions_and_custom_
     use baseball_highlights_unfolded::manager::ManagerFolders;
     use unfolded_agent_players::folder::CODEX_WAIT;
 
+    let _exec_guard = exec_install_lock();
     let dir = tempfile::tempdir().unwrap();
     let fake_choice_bin = dir.path().join("built-choice");
     let fake_talk_bin = dir.path().join("built-talk");

@@ -8,7 +8,7 @@ If the library already provides the behavior, consume its immutable revision. If
 
 Use Rust for application code, automated tests, and maintained repository tools. Use Bash for command orchestration. Use shader languages where GPU work calls for them, and a tool's own embedded scripting, such as Blender's Python, only where that tool offers no other interface. Add no new Python files, including owner-local recipes and one-off evidence scripts; write those in Rust or Bash.
 
-A Rust test that writes an executable and then runs it holds a lock shared by every such test, from the write through the run. Otherwise a process forked by another test thread can inherit the file while it is open for writing, and the run fails with "Text file busy".
+A Rust test that writes an executable and then runs it holds a lock shared by every such test, from the write through the run (enforced by `executable_installing_tests_hold_shared_exec_lock` in `tests/named_paths.rs`). Otherwise a process forked by another test thread can inherit the file while it is open for writing, and the run fails with "Text file busy".
 
 Extend the headless `AgentTable` harness in `src/tabletop/controls/seat_tests.rs` for checked-in JSON-lines `--agent-seat` verification inside `scripts/check`, and use `scripts/native-capture --save FILE --size 1280x800` for ad-hoc X11 visual captures instead of writing disposable Bash/FIFO drivers or manual `xvfb-run` capture scripts.
 

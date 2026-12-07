@@ -1386,6 +1386,9 @@ mod tests {
 
     #[test]
     fn claude_code_recover_from_preflight_and_scope_protect_both_save_and_original() {
+        let _exec_guard = EXEC_SCRIPT_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let fake_choice = dir.path().join("built-choice");
         let fake_talk = dir.path().join("built-talk");
