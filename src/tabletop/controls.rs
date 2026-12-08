@@ -658,7 +658,8 @@ pub fn draw(
     let title = shuffle
         .and_then(super::shuffle::Playback::title)
         .or_else(|| play_motion.and_then(play_motion::Playback::title));
-    let outcome_held = play_motion.is_some_and(play_motion::Playback::holds_outcome);
+    let outcome_held = play_motion.is_some_and(play_motion::Playback::holds_outcome)
+        || shuffle.is_some_and(|pb| pb.pending_draw().is_some());
     let view = session.game.observe(session.seat);
     let event_limit = field::visible_event_limit(&view, shuffle, play_motion);
     let layout = (stage_rect.min, size, title, outcome_held, event_limit);

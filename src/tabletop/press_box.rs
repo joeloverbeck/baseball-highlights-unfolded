@@ -1591,6 +1591,7 @@ pub(super) fn draw(
     runtime: Option<Res<ManagerRuntime>>,
     press_box: Option<ResMut<PressBoxUi>>,
     play_motion: Option<Res<super::play_motion::Playback>>,
+    shuffle: Option<Res<super::shuffle::Playback>>,
     window: Single<&Window, With<PrimaryWindow>>,
     existing: Query<Entity, With<PressBoxRoot>>,
     transcript_lists: Query<(Entity, Option<&Children>), With<TranscriptList>>,
@@ -1622,7 +1623,11 @@ pub(super) fn draw(
     let key = ShellKey::from_rect(dock, s, expanded);
     let outcome_held = play_motion
         .as_deref()
-        .is_some_and(super::play_motion::Playback::holds_outcome);
+        .is_some_and(super::play_motion::Playback::holds_outcome)
+        || shuffle
+            .as_deref()
+            .and_then(super::shuffle::Playback::pending_draw)
+            .is_some();
     let summary = status_summary_with_hold(
         &session.game,
         session.seat,

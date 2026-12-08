@@ -16,6 +16,8 @@ mod press_box;
 mod revenue;
 mod score_ribbon;
 #[cfg(test)]
+mod score_ribbon_regulation_tests;
+#[cfg(test)]
 mod score_ribbon_settlement_tests;
 mod shelves;
 mod shuffle;

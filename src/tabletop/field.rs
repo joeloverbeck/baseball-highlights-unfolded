@@ -1517,7 +1517,7 @@ fn adjacent(
     {
         let top = if matches!(view.decision, Some(Decision::Glove { .. })) {
             glove::RECENT_TOP
-        } else if view.game_one_end == Some(GameOneEnd::VisitorSave) {
+        } else if view.game_one_end.is_some() || game.extra_pair.is_some() {
             350.
         } else if game.glove_pending {
             325.
@@ -1593,7 +1593,8 @@ pub fn draw(
         .with_children(|root| {
             let draw = playback.and_then(shuffle::Playback::pending_draw);
             let visible_field = draw.map_or(field, |draw| &draw.field);
-            let outcome_held = runners.is_some_and(play_motion::Playback::holds_outcome);
+            let outcome_held =
+                runners.is_some_and(play_motion::Playback::holds_outcome) || draw.is_some();
             let visible_scores = runners.map_or(
                 [
                     visible_field.diamonds[0].score,
