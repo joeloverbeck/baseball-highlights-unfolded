@@ -1105,6 +1105,45 @@ impl Playback {
             .and_then(|(beat, _)| beat.route.as_ref())
     }
 
+    #[cfg(test)]
+    pub(super) fn has_deferred(&self) -> bool {
+        self.deferred.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn scoring_arrivals(&self) -> Vec<(Seat, f32)> {
+        let Some(seq) = &self.sequence else {
+            return Vec::new();
+        };
+        let mut offset = 0.0_f32;
+        let mut out = Vec::new();
+        for beat in &seq.beats {
+            for track in &beat.runners {
+                if track.scores() {
+                    out.push((beat.resolution.seat, offset + track.finish_time));
+                }
+            }
+            offset += beat.total_duration();
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub(super) fn total_duration(&self) -> f32 {
+        self.sequence.as_ref().map_or(0.0, |seq| {
+            seq.beats.iter().map(BoxBeat::total_duration).sum()
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_for_test(&mut self, beats: Vec<BoxBeat>, prior_events: usize) {
+        self.start(PendingPlay {
+            beats,
+            shelves: Vec::new(),
+            prior_events,
+        });
+    }
+
     pub(super) fn skip(&mut self) {
         self.sequence = None;
         self.deferred = None;
