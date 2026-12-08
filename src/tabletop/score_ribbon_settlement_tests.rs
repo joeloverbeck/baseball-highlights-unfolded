@@ -1,18 +1,20 @@
 //! Settlement, interruption, refresh, reopen, multi-crossing frame, and next-game
 //! verification for the field-edge score ribbon and desktop playback (Spec #291, Ticket #294).
 use super::{
-    Session, card_focus, controls,
-    pins::{self, PinScenes, Pins, RunnerPin},
-    play_motion::{
-        self, AnimatedPin, AnimatedProp, Playback, Skip, seed_61_deciding_extra_pair_checkpoint,
-    },
+    Session, controls,
+    pins::RunnerPin,
+    play_motion::{AnimatedPin, AnimatedProp, Playback, Skip},
     press_box::PressBoxUi,
-    score_ribbon::{self, HeaderRuns, RibbonRoot, RibbonText},
-    shuffle, stage,
-    test_support::{assert_supported_ui_glyphs, tabletop},
+    score_ribbon::seat_index,
+    score_ribbon_test_helpers::{
+        all_ui_texts, header_scores, held_card, ribbon_snapshot,
+        seed_61_deciding_extra_pair_checkpoint, seed_61_extra_innings_10_10, setup_desktop_app,
+        step_app, submit_play,
+    },
+    test_support::assert_supported_ui_glyphs,
 };
 use accesskit::Action as AccessibleAction;
-use baseball_highlights_unfolded::{Action, Card, CardId, Decision, Game, PinchHitSource, Seat};
+use baseball_highlights_unfolded::{Action, Card, Decision, Game, Seat};
 use bevy::{
     a11y::ActionRequest,
     camera::NormalizedRenderTarget,
@@ -25,111 +27,8 @@ use bevy::{
 };
 use std::{fs, path::Path, time::Duration};
 
-fn seat_index(seat: Seat) -> usize {
-    match seat {
-        Seat::SanFrancisco => 0,
-        Seat::NewYork => 1,
-    }
-}
-
-fn held_card(game: &Game, seat: Seat, serial: u8) -> Card {
-    game.observe(seat).rosters[seat_index(seat)]
-        .hand
-        .as_ref()
-        .unwrap()
-        .iter()
-        .copied()
-        .find(|card| card.identity.serial() == serial)
-        .unwrap()
-}
-
-fn all_faces() -> impl Iterator<Item = CardId> {
-    (1_u8..=120).map(|serial| {
-        let prefix = if serial <= 60 { "ST" } else { "FA" };
-        format!("{prefix}-{serial:03}").parse().unwrap()
-    })
-}
-
 fn setup_settlement_app(game: Game, seat: Seat) -> App {
-    let playback = Playback::new(&game, seat);
-    let shuffle_pb = shuffle::Playback::new(&game, seat);
-    let (mut app, _) = tabletop(game, seat, all_faces());
-    app.insert_resource(playback)
-        .insert_resource(shuffle_pb)
-        .insert_resource(Pins::Ready(PinScenes::dummy()))
-        .init_resource::<ButtonInput<KeyCode>>()
-        .init_resource::<PressBoxUi>()
-        .add_message::<ActionRequest>()
-        .add_systems(
-            Update,
-            (
-                controls::refresh,
-                shuffle::advance,
-                play_motion::advance,
-                controls::draw,
-                stage::draw,
-                play_motion::draw,
-                play_motion::animate,
-                play_motion::status,
-                score_ribbon::sync,
-                card_focus::interact,
-                pins::present_ticket,
-            )
-                .chain(),
-        );
-    app.update();
-    app
-}
-
-fn step_app(app: &mut App, secs: f32) {
-    app.world_mut()
-        .resource_mut::<Time>()
-        .advance_by(Duration::from_secs_f32(secs));
-    app.update();
-}
-
-fn header_scores(app: &mut App) -> [String; 2] {
-    let mut out = [String::new(), String::new()];
-    for (HeaderRuns(team), text) in app
-        .world_mut()
-        .query::<(&HeaderRuns, &Text)>()
-        .iter(app.world())
-    {
-        out[seat_index(*team)] = text.0.clone();
-    }
-    out
-}
-
-fn ribbon_snapshot(app: &mut App) -> (Visibility, String, String, String) {
-    let vis = *app
-        .world_mut()
-        .query_filtered::<&Visibility, With<RibbonRoot>>()
-        .single(app.world())
-        .expect("RibbonRoot must exist on match field");
-    let mut sf = String::new();
-    let mut tally = String::new();
-    let mut ny = String::new();
-    for (slot, text) in app
-        .world_mut()
-        .query::<(&RibbonText, &Text)>()
-        .iter(app.world())
-    {
-        match slot {
-            RibbonText::SfRuns => sf = text.0.clone(),
-            RibbonText::Tally => tally = text.0.clone(),
-            RibbonText::NyRuns => ny = text.0.clone(),
-            _ => {}
-        }
-    }
-    (vis, sf, tally, ny)
-}
-
-fn all_ui_texts(app: &mut App) -> Vec<String> {
-    app.world_mut()
-        .query::<&Text>()
-        .iter(app.world())
-        .map(|t| t.0.clone())
-        .collect()
+    setup_desktop_app(game, seat, None)
 }
 
 fn settled_pins(app: &mut App) -> Vec<(Seat, u8, Card)> {
@@ -466,74 +365,7 @@ fn seed_61_tied_scoring_extra_pair_checkpoint(
     dir: &Path,
 ) -> (Vec<u8>, u8, u8, [u16; 2], [u16; 2], u8) {
     let path = dir.join("tied-extra-builder.json");
-    let mut game = Game::open_game_one(&path, Some(61)).unwrap();
-    let sf_reserve = held_card(&game, Seat::SanFrancisco, 11);
-    game.submit(
-        game.observe(Seat::SanFrancisco)
-            .submission(Action::SetOnDeck { card: sf_reserve }),
-    )
-    .unwrap();
-    game.submit(game.observe(Seat::NewYork).submission(Action::KeepSix))
-        .unwrap();
-    for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 50)] {
-        for (seat, serial) in [(Seat::SanFrancisco, sf), (Seat::NewYork, ny)] {
-            let card = held_card(&game, seat, serial);
-            game.submit(game.observe(seat).submission(Action::PlayCard { card }))
-                .unwrap();
-            let view = game.observe(seat);
-            let action = match &view.decision {
-                Some(Decision::Glove { targets }) => Action::CancelHit {
-                    target: targets[0].target,
-                },
-                Some(Decision::RemoveRunners { .. }) => Action::RemoveRunners { bases: [false; 3] },
-                _ => continue,
-            };
-            game.submit(view.submission(action)).unwrap();
-        }
-    }
-    game.submit(
-        game.observe(Seat::SanFrancisco)
-            .submission(Action::DeclineVisitorSave),
-    )
-    .unwrap();
-    let extra_play = |game: &mut Game, seat: Seat, serial: u8, pinch: Option<PinchHitSource>| {
-        let card = held_card(game, seat, serial);
-        let action = match pinch {
-            Some(source) => Action::PinchHit { card, source },
-            None => Action::PlayCard { card },
-        };
-        game.submit(game.observe(seat).submission(action)).unwrap();
-    };
-    extra_play(&mut game, Seat::SanFrancisco, 15, None);
-    extra_play(&mut game, Seat::NewYork, 59, Some(PinchHitSource::Lineup));
-    game.submit(
-        game.observe(Seat::NewYork)
-            .submission(Action::RemoveRunners {
-                bases: [false, true, false],
-            }),
-    )
-    .unwrap();
-    for (sf, ny) in [(9, 57), (13, 51), (8, 55), (14, 49), (1, 58)] {
-        extra_play(
-            &mut game,
-            Seat::SanFrancisco,
-            sf,
-            (sf == 14).then_some(PinchHitSource::Lineup),
-        );
-        extra_play(
-            &mut game,
-            Seat::NewYork,
-            ny,
-            (ny == 58).then_some(PinchHitSource::Lineup),
-        );
-    }
-    extra_play(
-        &mut game,
-        Seat::SanFrancisco,
-        6,
-        Some(PinchHitSource::OnDeck),
-    );
-    extra_play(&mut game, Seat::NewYork, 59, None);
+    let mut game = seed_61_extra_innings_10_10(&path);
 
     let pairs = [
         (12_u8, 58_u8),
@@ -552,8 +384,8 @@ fn seed_61_tied_scoring_extra_pair_checkpoint(
             before_field.diamonds[0].score,
             before_field.diamonds[1].score,
         ];
-        extra_play(&mut game, Seat::SanFrancisco, sf, None);
-        extra_play(&mut game, Seat::NewYork, ny, None);
+        submit_play(&mut game, Seat::SanFrancisco, sf, None);
+        submit_play(&mut game, Seat::NewYork, ny, None);
         let after_obs = game.observe(Seat::SanFrancisco);
         let after_field = after_obs.field.unwrap();
         let after_scores = [after_field.diamonds[0].score, after_field.diamonds[1].score];

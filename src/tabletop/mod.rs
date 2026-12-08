@@ -19,6 +19,8 @@ mod score_ribbon;
 mod score_ribbon_regulation_tests;
 #[cfg(test)]
 mod score_ribbon_settlement_tests;
+#[cfg(test)]
+mod score_ribbon_test_helpers;
 mod shelves;
 mod shuffle;
 mod stage;

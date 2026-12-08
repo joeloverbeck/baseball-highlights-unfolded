@@ -1,5 +1,5 @@
 //! The opening hand and its read-only inspections.
-use super::{Layout, club_name, hand, index, position};
+use super::{Layout, VisiblePlayback, club_name, hand, index, position};
 use crate::tabletop::{
     Prints,
     card_focus::{Part, Region, Source, Target},
@@ -9,7 +9,7 @@ use crate::tabletop::{
 };
 use accesskit::{Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
-    Action, Card, Decision, Event, FieldView, Observation, Player, Seat, Standing,
+    Action, Card, Decision, Event, FieldView, Observation, Player, Seat,
 };
 use bevy::{a11y::AccessibilityNode, picking::prelude::Pickable, prelude::*};
 use unfolded_tabletop::seat::Name;
@@ -109,10 +109,6 @@ const PENNANT_GAP: f32 = 4.;
 /// The runs row's box from x 288, ending short of the series wins at 639.
 const ROW_WIDTH: f32 = 340.;
 
-fn runs_text(team: Seat, runs: u16) -> String {
-    format!("{}  {runs}", team.abbreviation())
-}
-
 /// An entry in the opening header's runs row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum RunsEntry {
@@ -146,9 +142,7 @@ fn header(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
     view: &Observation,
-    field: &FieldView,
-    visible_scores: [u16; 2],
-    standing: Option<Standing>,
+    visible: &VisiblePlayback<'_>,
     prints: &Prints,
 ) {
     let s = layout.scale;
@@ -168,7 +162,7 @@ fn header(
     ));
     let title = format!(
         "EXPERT / GAME {}",
-        standing.map_or(1, |standing| standing.game)
+        visible.standing.map_or(1, |standing| standing.game)
     );
     label(
         root,
@@ -194,7 +188,7 @@ fn header(
         Pickable::IGNORE,
     ))
     .with_children(|row| {
-        for (entry, gap) in runs_row(field.home) {
+        for (entry, gap) in runs_row(visible.field.home) {
             let entry_node = |top: f32| Node {
                 margin: UiRect {
                     left: px(gap * s),
@@ -206,12 +200,12 @@ fn header(
             };
             match entry {
                 RunsEntry::Runs(team) => {
-                    let runs = visible_scores[index(team)];
+                    let runs = visible.scores[index(team)];
                     row.spawn((entry_node(2.), Pickable::IGNORE))
                         .with_children(|cell| {
                             cell.spawn((
                                 score_ribbon::HeaderRuns(team),
-                                Text::new(runs_text(team, runs)),
+                                Text::new(score_ribbon::header_runs_text(team, runs)),
                                 TextFont::from_font_size(FontSize::Px(RUNS_SIZE * s)),
                                 TextColor(PALE),
                                 Pickable::IGNORE,
@@ -246,7 +240,7 @@ fn header(
             }
         }
     });
-    if let Some(standing) = standing {
+    if let Some(standing) = visible.standing {
         label(
             root,
             layout.place(639. + series_x, 7., 151., 15.),
@@ -510,20 +504,18 @@ fn price(root: &mut ChildSpawnerCommands, badge: Rect, s: f32, cost: u8) {
 /// Draws the opening hand and its inspections. Later game-one positions (pinch
 /// hit, extra inning, extra pair, runner choice) also draw their Buy Row, On Deck
 /// and Dugout inspections here: see `reading` in `Layout::for_view`.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
     view: &Observation,
-    field: &FieldView,
-    visible_scores: [u16; 2],
-    standing: Option<Standing>,
+    visible: &VisiblePlayback<'_>,
     prints: &Prints,
     ui: &Interface,
 ) {
+    let field = visible.field;
     let s = layout.scale;
     let market = ui.selection == Some(Selection::BuyRow);
-    header(root, layout, view, field, visible_scores, standing, prints);
+    header(root, layout, view, visible, prints);
     table_readings(root, layout, view, market);
     let title = match ui.selection {
         Some(Selection::BuyRow) => "Buy Row".to_owned(),
@@ -805,7 +797,8 @@ pub(super) fn disclose(
 #[cfg(test)]
 mod tests {
     use super::{
-        HOME_SIZE, PENNANT_GAP, PENNANT_SIZE, ROW_WIDTH, RUNS_SIZE, RunsEntry, runs_row, runs_text,
+        HOME_SIZE, PENNANT_GAP, PENNANT_SIZE, ROW_WIDTH, RUNS_SIZE, RunsEntry, runs_row,
+        score_ribbon::header_runs_text,
     };
     use baseball_highlights_unfolded::Seat;
 
@@ -823,7 +816,7 @@ mod tests {
             let left = x + gap;
             let right = left
                 + match entry {
-                    RunsEntry::Runs(team) => width(&runs_text(team, runs), RUNS_SIZE),
+                    RunsEntry::Runs(team) => width(&header_runs_text(team, runs), RUNS_SIZE),
                     RunsEntry::Home => PENNANT_SIZE + PENNANT_GAP + width("Home", HOME_SIZE),
                 };
             placed.push((entry, left, right));
