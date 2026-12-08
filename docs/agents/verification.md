@@ -106,7 +106,7 @@ The baseline comparison grades the same captures with the old and new checks. Fo
 )
 ```
 
-For changes to grader output, check the [baseline reader](../../tools/src/frame_check/baseline.rs) and [frame-check CLI tests](../../tools/tests/frame_check.rs), then run `cargo test --locked -p baseball-tools`.
+For changes to grader output, check the [baseline reader](../../tools/src/frame_check/baseline.rs) and [frame-check CLI tests](../../tools/tests/frame_check.rs), then run `cargo test --locked -p baseball-tools`. The native harness keeps its own independent study coordinates ([tools/Cargo.toml](../../tools/Cargo.toml)) rather than importing `src/tabletop/` layout; when shifting match or extra-inning desk geometry, update all matching constants in `tools/src/stadium.rs`, `tools/src/glove.rs`, `tools/src/game_one/save.rs`, `tools/src/game_one/late.rs`, and `tools/tests/` together.
 
 ### One-off native replay
 
