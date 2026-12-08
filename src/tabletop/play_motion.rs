@@ -989,6 +989,7 @@ pub(super) struct Playback {
     revision: u64,
     seen_resolutions: usize,
     committed_events: usize,
+    committed_game: Option<u8>,
     committed_diamonds: [Diamond; 2],
     committed_field: Option<FieldView>,
     next_generation: u64,
@@ -1012,6 +1013,7 @@ impl Playback {
             revision: view.revision,
             seen_resolutions,
             committed_events: view.events.len(),
+            committed_game: view.standing.map(|s| s.game),
             committed_diamonds,
             committed_field: view.field,
             next_generation: 1,
@@ -1207,15 +1209,18 @@ pub(super) fn advance(
         let prev_revision = playback.revision;
         let prev_seen = playback.seen_resolutions;
         let prev_events = playback.committed_events;
+        let prev_game = playback.committed_game;
         let prev_diamonds = playback.committed_diamonds;
         let prev_field = playback.committed_field.clone();
+        let next_game = view.standing.map(|s| s.game);
 
         // Immediately settle any prior motion so a second play never duplicates pins or props.
         playback.skip();
 
         if let Some(field) = view.field.as_ref() {
             let sequential = prev_revision.checked_add(1) == Some(revision);
-            if sequential && field.resolutions.len() > prev_seen {
+            let same_game = prev_field.is_none() || prev_game == next_game;
+            if sequential && same_game && field.resolutions.len() > prev_seen {
                 let prior_steps = &field.resolutions[..prev_seen];
                 let new_steps = &field.resolutions[prev_seen..];
                 let game_number = view.standing.map_or(0, |s| s.game);
@@ -1249,6 +1254,7 @@ pub(super) fn advance(
             playback.committed_field = None;
         }
         playback.committed_events = view.events.len();
+        playback.committed_game = next_game;
         playback.revision = revision;
         return;
     }
@@ -1663,6 +1669,9 @@ pub(super) fn status(playback: Res<Playback>, mut text: Query<&mut Text, With<St
         text.0 = label;
     }
 }
+
+#[cfg(test)]
+pub(super) use tests::seed_61_deciding_extra_pair_checkpoint;
 
 #[cfg(test)]
 mod tests {
