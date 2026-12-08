@@ -35,6 +35,11 @@ const FINISH_PAIRS: [[Extra; 2]; 7] = [
 ];
 /// The finish's save digest after each manager choice, in a checkpoint.
 pub(super) const CHOICES: &str = "choices.json";
+/// The deciding pair (`[ST-015, ST-058]`) plays 8.83 s of base-running and ball flight
+/// before the final Scorebook settles; give software rendering headroom beyond `TIMEOUT`.
+const FINAL_SETTLE_TIMEOUT: Duration = Duration::from_secs(25);
+/// Saved pre-reveal checkpoint at SF 13 - NY 13 right before the deciding extra pair.
+pub(super) const PRE_REVEAL_DECIDING: &str = "pre-reveal-13-13.json";
 
 /// How soon after a moment before the commit was saved the blind pinch hit's
 /// recycle could end by itself, in wall time. The route checks that the commit
@@ -310,6 +315,9 @@ pub(super) fn late_extra_managers(run: &Run, root: &Path, case: Late) -> Result<
             pending = fs::read(save)?;
             let mut digests = Vec::new();
             for cards in FINISH_PAIRS {
+                if cards.map(|(card, ..)| card) == ["ST-015", "ST-058"] {
+                    fs::write(root.join(PRE_REVEAL_DECIDING), fs::read(save)?)?;
+                }
                 for (seat, (card, ..)) in [&mut *sf, &mut *ny].into_iter().zip(cards) {
                     after = extra_view(seat, card, None)?;
                     digests.push(format!("\"{}\"", digest(save)?));
@@ -410,7 +418,16 @@ fn late_extra_desktop(
             let prior = before[team.index()]
                 .as_ref()
                 .context("Missing pre-input frame for final Scorebook")?;
-            window.capture_from(&format!("{}-final", team.name()), FINAL_TICKETS, prior)?;
+            let path = window.path(&format!("{}-final", team.name()));
+            prior.save(wait::before_path(&path))?;
+            wait::capture_when(
+                &path,
+                FINAL_TICKETS,
+                Some(prior),
+                false,
+                FINAL_SETTLE_TIMEOUT,
+                || window.desktop.frame(size),
+            )?;
             window.desktop.close()?;
         }
     } else {
@@ -579,7 +596,7 @@ impl PairHelp {
         let left = desk.field + 56.0;
         let face = ((desk.width - left - 46.0) / 3.0).floor();
         let top = 220.0 + round(face * 1.393) as f64;
-        let thumbnail_top = 143.0 + round(desk.field * 7.0 / 12.0) as f64;
+        let thumbnail_top = 174.0 + round(desk.field * 7.0 / 12.0) as f64;
         let ((help_left, help_top), (right, bottom)) =
             (desk.at(left, top), desk.at(desk.width - 22.0, top + 60.0));
         let rows = |x, ys: [f64; 2]| ys.map(|y| desk.at(x, thumbnail_top + y));

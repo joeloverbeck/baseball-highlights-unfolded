@@ -156,12 +156,12 @@ pub fn noise(image: &mut image::RgbImage, (left, top): (u32, u32), (right, botto
 }
 
 /// A 1080 × 720 regulation desk as `capture_review` waits for it: the lower board at
-/// (10, 636), both face borders at (78, 510) and (548, 510) and a rendered park
+/// (10, 636), both face borders at (78, 529) and (548, 529) and a rendered park
 /// (22, 143)–(604, 483).
 pub fn desk() -> image::RgbImage {
     let mut image = image::RgbImage::from_pixel(1080, 720, BOARD);
     for x in [78, 548] {
-        image.put_pixel(x, 510, FRAME);
+        image.put_pixel(x, 529, FRAME);
     }
     noise(&mut image, (22, 143), (604, 483));
     image

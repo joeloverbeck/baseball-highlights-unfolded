@@ -4,6 +4,7 @@ use crate::tabletop::{
     card_focus::{Source, Target},
     card_help,
     controls::{CREAM, DARK, FIELD_LABEL, GOLD, INK, Input, Interface, PAPER, picture, text},
+    score_ribbon,
 };
 use baseball_highlights_unfolded::{Action, Decision, FieldView, Observation, Player, Seat};
 use bevy::{picking::prelude::Pickable, prelude::*};
@@ -82,10 +83,18 @@ impl Desk {
         self.field_width * 7. / 12.
     }
 
+    pub(super) fn score_ribbon(&self) -> Rect {
+        let width = self.field_width.min(score_ribbon::ART_W);
+        let height = (width * score_ribbon::ART_H / score_ribbon::ART_W).round();
+        let left = FIELD_LEFT + ((self.field_width - width) / 2.).round();
+        let top = FIELD_TOP + self.field_height().round() + 8.;
+        self.layout.rect(left, top, width, height)
+    }
+
     pub(super) fn previous_pair(&self) -> (Layout, f32, f32) {
         (
             self.layout,
-            FIELD_TOP + self.field_height().round() + 17.,
+            FIELD_TOP + self.field_height().round() + 48.,
             self.field_width + 20.,
         )
     }
@@ -396,6 +405,7 @@ mod tests {
             let desk = Desk::new(stage_size);
             let header = desk.header().rect(0., 0., desk.header().design.x, 96.);
             let stadium = desk.stadium();
+            let ribbon = desk.score_ribbon();
             let (prev_layout, prev_top, prev_w) = desk.previous_pair();
             let prev_rect = prev_layout.rect(18., prev_top, prev_w, 153.);
             let hand_panel =
@@ -417,6 +427,26 @@ mod tests {
             assert!(
                 rect_inside(stadium, stage),
                 "{label}: stadium outside stage"
+            );
+            assert!(
+                rect_inside(ribbon, stage),
+                "{label}: score_ribbon outside stage"
+            );
+            assert!(
+                rects_disjoint(stadium, ribbon),
+                "{label}: score_ribbon overlaps stadium"
+            );
+            assert!(
+                rects_disjoint(ribbon, prev_rect),
+                "{label}: score_ribbon overlaps previous_pair"
+            );
+            assert!(
+                rects_disjoint(ribbon, hand_panel),
+                "{label}: score_ribbon overlaps hand_panel"
+            );
+            assert!(
+                rects_disjoint(ribbon, footer),
+                "{label}: score_ribbon overlaps footer"
             );
             assert!(
                 rect_inside(prev_rect, stage),

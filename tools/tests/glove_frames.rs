@@ -29,7 +29,7 @@ const HELP: Rgb<u8> = Rgb([248, 238, 217]);
 fn resolved() -> RgbImage {
     let mut image = RgbImage::from_pixel(1080, 720, BOARD);
     for x in [78, 548] {
-        image.put_pixel(x, 510, FRAME);
+        image.put_pixel(x, 529, FRAME);
     }
     for y in 143..483 {
         for x in 22..604 {
@@ -103,7 +103,7 @@ fn keyboard_focus_and_help_are_read_at_their_own_points() {
     grades("glove.keyboard_box_2", &focused, "reject", Some("ready"));
 
     let mut help = pending();
-    help.put_pixel(548, 508, FOCUS);
+    help.put_pixel(548, 525, FOCUS);
     help.put_pixel(593, 205, HELP);
     let help = save(evidence.path(), "sf-batter-help.png", &help);
     grades("glove.batter_help", &help, "accept", None);

@@ -14,6 +14,7 @@ mod pins;
 mod play_motion;
 mod press_box;
 mod revenue;
+mod score_ribbon;
 mod shelves;
 mod shuffle;
 mod stage;
@@ -112,6 +113,7 @@ struct Prints {
     card_symbols: [Handle<Image>; 4],
     autograph: Handle<Image>,
     transfer_card: Handle<Image>,
+    score_ribbon: Handle<Image>,
 }
 
 impl Prints {
@@ -138,6 +140,7 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
     shelves::load(app);
     equipment::load(app);
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+    let score_ribbon = images.add(score_ribbon::build_frame_image());
     let mut texture =
         |image: image::DynamicImage| images.add(Image::from_dynamic(image, true, default()));
     let prints = Prints {
@@ -147,6 +150,7 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
         card_symbols: art.card_symbols.map(&mut texture),
         autograph: texture(art.autograph),
         transfer_card: texture(art.transfer_card),
+        score_ribbon,
         faces: art
             .faces
             .into_iter()
@@ -185,6 +189,7 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
                 play_motion::draw,
                 play_motion::animate,
                 play_motion::status,
+                score_ribbon::sync,
                 shelves::sync_hover,
                 card_focus::interact,
                 revenue::present,

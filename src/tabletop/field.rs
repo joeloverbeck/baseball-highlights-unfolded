@@ -11,11 +11,11 @@ use super::{
         Board, CREAM, DARK, FIELD_LABEL, GOLD, INK, Interface, PAPER, Selection, col, picture, row,
         text,
     },
-    play_motion, revenue, shelves, shuffle,
+    play_motion, revenue, score_ribbon, shelves, shuffle,
 };
 use baseball_highlights_unfolded::{
     Action, Card, Decision, Diamond, Event, FieldView, GameOneEnd, GameResult, Hit, Observation,
-    OnDeckDestination, Player, ResponseSource, Seat, current_game_events,
+    OnDeckDestination, Player, ResponseSource, Seat, Standing, current_game_events,
 };
 use bevy::{a11y::AccessibilityNode, picking::prelude::Pickable, prelude::*};
 
@@ -280,6 +280,18 @@ impl Layout {
         }
     }
 
+    /// Dedicated field-edge score ribbon space below the stadium (match and
+    /// compact extra-inning layouts).
+    pub(super) fn score_ribbon(self) -> Option<Rect> {
+        if self.extra {
+            Some(extra::Desk::new(self.size).score_ribbon())
+        } else if self.opening {
+            None
+        } else {
+            Some(self.rect(313.5, 764., 485., 52.))
+        }
+    }
+
     /// Left edge of the opening content beside the park column: titles,
     /// inspected faces and the pinch-hit rail.
     pub(super) fn content_x(self) -> f32 {
@@ -370,7 +382,7 @@ impl Layout {
         }
     }
 
-    fn rect(self, x: f32, y: f32, width: f32, height: f32) -> Rect {
+    pub(super) fn rect(self, x: f32, y: f32, width: f32, height: f32) -> Rect {
         let top = self.origin + Vec2::new(x, y) * self.scale;
         Rect::from_corners(top, top + Vec2::new(width, height) * self.scale)
     }
@@ -905,15 +917,41 @@ fn recent_plays_before(view: &Observation, limit: usize) -> Vec<String> {
     .collect()
 }
 
+pub(super) fn visible_event_limit(
+    view: &Observation,
+    playback: Option<&shuffle::Playback>,
+    runners: Option<&play_motion::Playback>,
+) -> usize {
+    let draw_limit = playback
+        .and_then(shuffle::Playback::pending_draw)
+        .map_or(view.events.len(), |draw| draw.history_len);
+    let play_limit = runners.map_or(view.events.len(), |pb| pb.visible_event_limit(&view.events));
+    draw_limit.min(play_limit).min(view.events.len())
+}
+
+fn visible_standing(view: &Observation, outcome_held: bool) -> Option<Standing> {
+    let mut standing = view.standing?;
+    if outcome_held
+        && matches!(view.game_one_end, Some(GameOneEnd::Decided { .. }))
+        && let Some(current) = view.current_result()
+    {
+        let side = index(current.winner);
+        standing.wins[side] = standing.wins[side].saturating_sub(1);
+    }
+    Some(standing)
+}
+
 fn game_header(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
     view: &Observation,
     game: &FieldView,
+    visible_scores: [u16; 2],
+    standing: Option<Standing>,
     prints: &Prints,
 ) {
     let s = layout.scale;
-    let title = match view.standing {
+    let title = match standing {
         Some(standing) => format!("Expert / Game {}", standing.game),
         None => "Glove practice".into(),
     };
@@ -940,14 +978,15 @@ fn game_header(
                 })
                 .with_children(|scores| {
                     for team in [Seat::SanFrancisco, Seat::NewYork] {
-                        let runs = game.diamonds[index(team)].score;
+                        let runs = visible_scores[index(team)];
                         let host = team == game.home;
-                        text(
-                            scores,
-                            format!("{}  {runs}", team.abbreviation()),
-                            38. * s,
-                            CREAM,
-                        );
+                        scores.spawn((
+                            score_ribbon::HeaderRuns(team),
+                            Text::new(format!("{}  {runs}", team.abbreviation())),
+                            TextFont::from_font_size(FontSize::Px(38. * s)),
+                            TextColor(CREAM),
+                            Pickable::IGNORE,
+                        ));
                         scores
                             .spawn((
                                 Node {
@@ -972,7 +1011,7 @@ fn game_header(
                     }
                 });
         });
-        if let Some(standing) = view.standing {
+        if let Some(standing) = standing {
             header.spawn(col(2. * s)).with_children(|series| {
                 text(series, "SERIES WINS", 19. * s, FIELD_LABEL);
                 text(
@@ -1327,6 +1366,8 @@ fn adjacent(
     glove_textures: &mut glove::Textures,
     ui: &Interface,
     draw: Option<&shuffle::PendingDraw>,
+    outcome_held: bool,
+    event_limit: usize,
 ) {
     let s = layout.scale;
     if layout.extra && ui.pinch_card.is_none() {
@@ -1334,10 +1375,9 @@ fn adjacent(
         return;
     }
     let visible_field = draw.map_or(game, |draw| &draw.field);
-    let recent = match draw {
-        Some(draw) => visible_recent_plays_before(view, visible_field, draw.history_len),
-        None => visible_recent_plays_before(view, visible_field, view.events.len()),
-    };
+    let recent = visible_recent_plays_before(view, visible_field, event_limit);
+    let decided_visible =
+        matches!(view.game_one_end, Some(GameOneEnd::Decided { .. })) && !outcome_held;
     root.spawn((
         Node {
             border: UiRect::all(px(2. * s)),
@@ -1403,6 +1443,10 @@ fn adjacent(
                     heading,
                     if ui.pinch_card.is_some() {
                         "Pinch hit".into()
+                    } else if outcome_held
+                        && matches!(view.game_one_end, Some(GameOneEnd::Decided { .. }))
+                    {
+                        "Play in progress".into()
                     } else {
                         prompt(view, game)
                     },
@@ -1459,7 +1503,7 @@ fn adjacent(
         }
         _ => {}
     }
-    if matches!(view.game_one_end, Some(GameOneEnd::Decided { .. })) {
+    if decided_visible {
         let current = view
             .current_result()
             .expect("decided mini-game has a recorded final");
@@ -1468,7 +1512,7 @@ fn adjacent(
     if game.runner_choice.is_none()
         && !matches!(view.decision, Some(Decision::PlayCard { .. }))
         && !matches!(view.decision, Some(Decision::VisitorSave { .. }))
-        && !matches!(view.game_one_end, Some(GameOneEnd::Decided { .. }))
+        && !decided_visible
         && !recent.is_empty()
     {
         let top = if matches!(view.decision, Some(Decision::Glove { .. })) {
@@ -1547,25 +1591,69 @@ pub fn draw(
             Pickable::IGNORE,
         ))
         .with_children(|root| {
+            let draw = playback.and_then(shuffle::Playback::pending_draw);
+            let visible_field = draw.map_or(field, |draw| &draw.field);
+            let outcome_held = runners.is_some_and(play_motion::Playback::holds_outcome);
+            let visible_scores = runners.map_or(
+                [
+                    visible_field.diamonds[0].score,
+                    visible_field.diamonds[1].score,
+                ],
+                |pb| pb.visible_scores(visible_field),
+            );
+            let standing = visible_standing(view, outcome_held);
+            let event_limit = visible_event_limit(view, playback, runners);
             if layout.opening {
                 if ui.selection == Some(Selection::BuyRow) {
                     area(root, Vec2::ZERO, layout.size, opening::BACKGROUND);
                 } else {
                     surround_stadium(root, layout, opening::BACKGROUND);
                 }
-                opening::draw(root, layout, view, field, prints, ui);
+                opening::draw(
+                    root,
+                    layout,
+                    view,
+                    visible_field,
+                    visible_scores,
+                    standing,
+                    prints,
+                    ui,
+                );
             } else {
                 surround_stadium(root, layout, BACKGROUND);
-                let draw = playback.and_then(shuffle::Playback::pending_draw);
-                let visible_field = draw.map_or(field, |draw| &draw.field);
                 let header = if layout.extra {
                     extra::Desk::new(layout.size).header()
                 } else {
                     layout
                 };
-                game_header(root, header, view, visible_field, prints);
+                game_header(
+                    root,
+                    header,
+                    view,
+                    visible_field,
+                    visible_scores,
+                    standing,
+                    prints,
+                );
                 ballpark(root, layout);
-                glove::draw_faces(root, layout, view, field, prints, draw);
+                if let Some(ribbon_rect) = layout.score_ribbon() {
+                    score_ribbon::draw(
+                        root,
+                        ribbon_rect,
+                        prints,
+                        runners.and_then(play_motion::Playback::score_cue),
+                    );
+                }
+                glove::draw_faces(
+                    root,
+                    layout,
+                    view,
+                    field,
+                    prints,
+                    draw,
+                    outcome_held,
+                    event_limit,
+                );
                 adjacent(
                     root,
                     layout,
@@ -1576,6 +1664,8 @@ pub fn draw(
                     glove_textures,
                     ui,
                     draw,
+                    outcome_held,
+                    event_limit,
                 );
             }
             if let Some(title) = playback.and_then(shuffle::Playback::title) {

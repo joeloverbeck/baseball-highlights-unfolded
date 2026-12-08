@@ -41,7 +41,7 @@ type Study = (f64, f64, f64, f64);
 /// above the paired home-gate shelves.
 const LIVE_FIELD: Study = (0.0, 0.0, 1073.0, 635.0);
 /// What a native preview must leave alone below the stadium: the public In Play faces.
-const LIVE_FACES: Study = (0.0, 758.0, 1073.0, 1040.0);
+const LIVE_FACES: Study = (0.0, 758.0, 1073.0, 1074.0);
 /// The paired home-gate shelves band, where a Glove preview highlights the matching
 /// 3D Score disc.
 const SHELVES: Study = (39.0, 635.0, 1073.0, 758.0);
@@ -109,7 +109,7 @@ pub fn border_at(image: &RgbImage, x: f64, y: f64, colours: &[[u8; 3]]) -> bool 
 pub fn faces_visible(image: &RgbImage) -> bool {
     [138.0, 974.0]
         .into_iter()
-        .all(|x| border_at(image, x, 806.0, &[FRAME, FOCUS, GOLD]))
+        .all(|x| border_at(image, x, 840.0, &[FRAME, FOCUS, GOLD]))
 }
 
 pub fn no_choices(image: &RgbImage) -> bool {
@@ -216,7 +216,7 @@ pub const PENDING: &[Part] = review!(selection::<0>);
 /// `SELECTED[n - 1]`: box `n` previewed.
 pub const SELECTED: [&[Part]; 2] = [review!(selection::<1>), review!(selection::<2>)];
 pub const BATTER_HELP: &[Part] =
-    review!(|image| { border_at(image, 974.0, 800.0, &[FOCUS]) && help_at(image, 1055.0, 265.0) });
+    review!(|image| { border_at(image, 974.0, 834.0, &[FOCUS]) && help_at(image, 1055.0, 265.0) });
 pub const BATTER_DISMISSED: &[Part] = review!(|image| !help_at(image, 1055.0, 265.0));
 pub const DEFENDER_HELP: &[Part] = review!(|image| help_at(image, 506.0, 266.0));
 /// Python's bare `selection_is(image, None)`, which the game-two route waits on
@@ -786,7 +786,7 @@ impl Branch<'_> {
             sf.key(&["Escape"])
         })?;
         after(&sf, "sf-defender-help.png", DEFENDER_HELP, &|| {
-            sf.click(design_point(size, 138.0, 913.0), 1)
+            sf.click(design_point(size, 138.0, 947.0), 1)
         })?;
         sf.focus()?;
         let live_field = study(size, LIVE_FIELD);
