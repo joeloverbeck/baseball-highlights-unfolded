@@ -216,6 +216,16 @@ pub(super) fn status_summary(
     runtime: &ManagerRuntime,
     unread_replies: usize,
 ) -> StatusSummary {
+    status_summary_with_hold(game, human_seat, runtime, unread_replies, false)
+}
+
+fn status_summary_with_hold(
+    game: &Game,
+    human_seat: Seat,
+    runtime: &ManagerRuntime,
+    unread_replies: usize,
+    outcome_held: bool,
+) -> StatusSummary {
     let opponent = human_seat.opponent();
     let human_obs = game.observe(human_seat);
     let human_has_decision = human_obs.decision.is_some();
@@ -226,8 +236,10 @@ pub(super) fn status_summary(
     let has_uncertain = !runtime.uncertain_exchanges().is_empty();
     let waiting_on_play = !human_has_decision && opponent_has_decision;
     let waiting_on_talk = !record.muted && !record.pending_exchanges.is_empty();
-    let series_complete =
-        !human_has_decision && !opponent_has_decision && human_obs.results.len() >= 2;
+    let series_complete = !outcome_held
+        && !human_has_decision
+        && !opponent_has_decision
+        && human_obs.results.len() >= 2;
 
     let joined_word = if choice_connected {
         "joined"
@@ -1578,6 +1590,7 @@ pub(super) fn draw(
     session: Res<Session>,
     runtime: Option<Res<ManagerRuntime>>,
     press_box: Option<ResMut<PressBoxUi>>,
+    play_motion: Option<Res<super::play_motion::Playback>>,
     window: Single<&Window, With<PrimaryWindow>>,
     existing: Query<Entity, With<PressBoxRoot>>,
     transcript_lists: Query<(Entity, Option<&Children>), With<TranscriptList>>,
@@ -1607,7 +1620,16 @@ pub(super) fn draw(
     let s = ui_scale(size);
     let expanded = ui.open && !compact_only;
     let key = ShellKey::from_rect(dock, s, expanded);
-    let summary = status_summary(&session.game, session.seat, &runtime, ui.unread_replies);
+    let outcome_held = play_motion
+        .as_deref()
+        .is_some_and(super::play_motion::Playback::holds_outcome);
+    let summary = status_summary_with_hold(
+        &session.game,
+        session.seat,
+        &runtime,
+        ui.unread_replies,
+        outcome_held,
+    );
     let record = runtime.record();
     let muted = record.muted;
     let identity = format!(

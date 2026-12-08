@@ -16,7 +16,7 @@ const COMMIT: (u32, u32) = (855, 666);
 const SKIP: (u32, u32) = (267, 77);
 const FIRST: (u32, u32) = (388, 533);
 const SECOND: (u32, u32) = (388, 563);
-const OUTLINES: [(u32, u32); 2] = [(26, 390), (26, 445)];
+const OUTLINES: [(u32, u32); 2] = [(26, 421), (26, 476)];
 
 /// The 1080 × 720 board with each of `points` painted.
 fn painted(points: &[((u32, u32), Rgb<u8>)]) -> RgbImage {

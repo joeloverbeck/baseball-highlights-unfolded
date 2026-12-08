@@ -646,7 +646,7 @@ pub fn draw(
     play_motion: Option<Res<play_motion::Playback>>,
     manager_runtime: Option<Res<manager::ManagerRuntime>>,
     press_box_ui: Option<Res<press_box::PressBoxUi>>,
-    mut last_layout: Local<(Vec2, Vec2, Option<&'static str>)>,
+    mut last_layout: Local<(Vec2, Vec2, Option<&'static str>, bool, usize)>,
 ) {
     let window_size = Vec2::new(window.width(), window.height());
     let manager_active = manager_runtime.is_some();
@@ -658,7 +658,10 @@ pub fn draw(
     let title = shuffle
         .and_then(super::shuffle::Playback::title)
         .or_else(|| play_motion.and_then(play_motion::Playback::title));
-    let layout = (stage_rect.min, size, title);
+    let outcome_held = play_motion.is_some_and(play_motion::Playback::holds_outcome);
+    let view = session.game.observe(session.seat);
+    let event_limit = field::visible_event_limit(&view, shuffle, play_motion);
+    let layout = (stage_rect.min, size, title, outcome_held, event_limit);
     if !session.is_changed() && !ui.is_changed() && *last_layout == layout {
         return;
     }
@@ -666,7 +669,6 @@ pub fn draw(
     for entity in &existing {
         commands.entity(entity).despawn();
     }
-    let view = session.game.observe(session.seat);
     if let Some(position) = &view.field {
         field::draw(
             &mut commands,

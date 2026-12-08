@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use unfolded_tabletop::seat::Name;
 
 const CARD_LEFT: [f32; 2] = [61., 897.];
-const CARD_TOP: f32 = 806.;
+const CARD_TOP: f32 = 840.;
 const CARD_WIDTH: f32 = 154.;
 const CARD_HEIGHT: f32 = 214.;
 const FRAME: Color = Color::srgb_u8(81, 107, 101);
@@ -596,6 +596,7 @@ fn previous_result(events: &[Event], card: Card) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_previous_pair(
     root: &mut ChildSpawnerCommands,
     desk: &extra::Desk,
@@ -603,6 +604,8 @@ fn draw_previous_pair(
     game: &FieldView,
     prints: &Prints,
     draw: Option<&PendingDraw>,
+    outcome_held: bool,
+    event_limit: usize,
 ) {
     let (layout, top, width) = desk.previous_pair();
     let s = layout.scale;
@@ -632,7 +635,7 @@ fn draw_previous_pair(
         BackgroundColor(DIVIDER),
         Pickable::IGNORE,
     ));
-    let public_events = &view.events[..draw.map_or(view.events.len(), |draw| draw.history_len)];
+    let public_events = &view.events[..event_limit.min(view.events.len())];
     for (slot, (team, player)) in matchup(view, game).into_iter().enumerate() {
         let side = index(team);
         let row = top + 36. + side as f32 * 55.;
@@ -675,7 +678,10 @@ fn draw_previous_pair(
                 13. * s,
                 CREAM,
             );
-            if reveal && let Some(player) = player {
+            if reveal
+                && !outcome_held
+                && let Some(player) = player
+            {
                 text(
                     caption,
                     previous_result(public_events, player.card),
@@ -687,6 +693,7 @@ fn draw_previous_pair(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_faces(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
@@ -694,6 +701,8 @@ pub(super) fn draw_faces(
     game: &FieldView,
     prints: &Prints,
     draw: Option<&PendingDraw>,
+    outcome_held: bool,
+    event_limit: usize,
 ) {
     if layout.extra {
         draw_previous_pair(
@@ -703,6 +712,8 @@ pub(super) fn draw_faces(
             game,
             prints,
             draw,
+            outcome_held,
+            event_limit,
         );
         return;
     }
@@ -716,7 +727,7 @@ pub(super) fn draw_faces(
                 UiRect::all(px(2. * s))
             },
             border_radius: BorderRadius::all(px(10. * s)),
-            ..layout.place(39., 786., 1034., 254.)
+            ..layout.place(39., 820., 1034., 254.)
         },
         BackgroundColor(PANEL),
         BorderColor::all(if joint_reveal { GOLD } else { FRAME }),
@@ -728,11 +739,11 @@ pub(super) fn draw_faces(
         } else {
             "Joint reveal"
         };
-        root.spawn((layout.place(39., 756., 501., 30.), Pickable::IGNORE))
+        root.spawn((layout.place(39., 784., 260., 30.), Pickable::IGNORE))
             .with_children(|row| text(row, title, 23. * s, GOLD));
     }
     root.spawn((
-        layout.place(555., 809., 2., 208.),
+        layout.place(555., 843., 2., 208.),
         BackgroundColor(DIVIDER),
         Pickable::IGNORE,
     ));
@@ -794,7 +805,7 @@ pub(super) fn draw_faces(
                 Pickable::IGNORE,
             ));
         }
-        let heading_top = 870.;
+        let heading_top = 904.;
         let justify = if side == 0 {
             Justify::Left
         } else {
@@ -804,7 +815,7 @@ pub(super) fn draw_faces(
             Node {
                 flex_direction: FlexDirection::Column,
                 row_gap: px(3. * s),
-                ..layout.place([239., 563.][side], heading_top, 312., 1020. - heading_top)
+                ..layout.place([239., 563.][side], heading_top, 312., 1054. - heading_top)
             },
             Pickable::IGNORE,
         ))
@@ -2026,7 +2037,16 @@ mod tests {
             let mut commands = world.commands();
             let layout = Layout::new(Vec2::new(1920., 1080.), false);
             commands.spawn(Node::default()).with_children(|root| {
-                draw_faces(root, layout, &view, field_view, &prints, None);
+                draw_faces(
+                    root,
+                    layout,
+                    &view,
+                    field_view,
+                    &prints,
+                    None,
+                    false,
+                    view.events.len(),
+                );
             });
         }
         world.flush();
@@ -2052,7 +2072,16 @@ mod tests {
             let mut commands = world.commands();
             let desk = extra::Desk::new(Vec2::new(1080., 720.));
             commands.spawn(Node::default()).with_children(|root| {
-                draw_previous_pair(root, &desk, &view, field_view, &prints, None);
+                draw_previous_pair(
+                    root,
+                    &desk,
+                    &view,
+                    field_view,
+                    &prints,
+                    None,
+                    false,
+                    view.events.len(),
+                );
             });
         }
         world.flush();
@@ -2255,7 +2284,16 @@ mod tests {
                 let mut commands = world.commands();
                 let desk = extra::Desk::new(Vec2::new(1080., 720.));
                 commands.spawn(Node::default()).with_children(|root| {
-                    draw_previous_pair(root, &desk, view, field_view, &prints, None);
+                    draw_previous_pair(
+                        root,
+                        &desk,
+                        view,
+                        field_view,
+                        &prints,
+                        None,
+                        false,
+                        view.events.len(),
+                    );
                 });
             }
             world.flush();

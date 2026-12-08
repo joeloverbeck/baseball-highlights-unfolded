@@ -5,10 +5,11 @@ use crate::tabletop::{
     card_focus::{Part, Region, Source, Target},
     card_help,
     controls::{self, Input, Interface, Selection, col, picture, text},
+    score_ribbon,
 };
 use accesskit::{Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
-    Action, Card, Decision, Event, FieldView, Observation, Player, Seat,
+    Action, Card, Decision, Event, FieldView, Observation, Player, Seat, Standing,
 };
 use bevy::{a11y::AccessibilityNode, picking::prelude::Pickable, prelude::*};
 use unfolded_tabletop::seat::Name;
@@ -146,6 +147,8 @@ fn header(
     layout: Layout,
     view: &Observation,
     field: &FieldView,
+    visible_scores: [u16; 2],
+    standing: Option<Standing>,
     prints: &Prints,
 ) {
     let s = layout.scale;
@@ -165,7 +168,7 @@ fn header(
     ));
     let title = format!(
         "EXPERT / GAME {}",
-        view.standing.map_or(1, |standing| standing.game)
+        standing.map_or(1, |standing| standing.game)
     );
     label(
         root,
@@ -203,14 +206,17 @@ fn header(
             };
             match entry {
                 RunsEntry::Runs(team) => {
-                    let runs = field.diamonds[index(team)].score;
-                    label(
-                        row,
-                        entry_node(2.),
-                        runs_text(team, runs),
-                        RUNS_SIZE * s,
-                        PALE,
-                    );
+                    let runs = visible_scores[index(team)];
+                    row.spawn((entry_node(2.), Pickable::IGNORE))
+                        .with_children(|cell| {
+                            cell.spawn((
+                                score_ribbon::HeaderRuns(team),
+                                Text::new(runs_text(team, runs)),
+                                TextFont::from_font_size(FontSize::Px(RUNS_SIZE * s)),
+                                TextColor(PALE),
+                                Pickable::IGNORE,
+                            ));
+                        });
                 }
                 RunsEntry::Home => {
                     row.spawn((entry_node(0.), Pickable::IGNORE))
@@ -240,7 +246,7 @@ fn header(
             }
         }
     });
-    if let Some(standing) = view.standing {
+    if let Some(standing) = standing {
         label(
             root,
             layout.place(639. + series_x, 7., 151., 15.),
@@ -504,17 +510,20 @@ fn price(root: &mut ChildSpawnerCommands, badge: Rect, s: f32, cost: u8) {
 /// Draws the opening hand and its inspections. Later game-one positions (pinch
 /// hit, extra inning, extra pair, runner choice) also draw their Buy Row, On Deck
 /// and Dugout inspections here: see `reading` in `Layout::for_view`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
     view: &Observation,
     field: &FieldView,
+    visible_scores: [u16; 2],
+    standing: Option<Standing>,
     prints: &Prints,
     ui: &Interface,
 ) {
     let s = layout.scale;
     let market = ui.selection == Some(Selection::BuyRow);
-    header(root, layout, view, field, prints);
+    header(root, layout, view, field, visible_scores, standing, prints);
     table_readings(root, layout, view, market);
     let title = match ui.selection {
         Some(Selection::BuyRow) => "Buy Row".to_owned(),
