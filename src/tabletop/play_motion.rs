@@ -15,7 +15,7 @@ use super::{
     field, harbor,
     hit_route::{self, HitRoute, PreviousRoute, RouteContext, geometry::smoothstep},
     pins::{self, OwnershipCollar, PIN_HEIGHT, PinScenes, Pins},
-    score_ribbon::{DECAY_FADE_SECS, DECAY_HOLD_SECS, SETTLED_MIN_HOLD_SECS, ScoreCue},
+    score_ribbon::{ActiveCue, ScoreCue, seat_index},
     shelves::{self, DiscSlot, ShelfAssets, Shelves},
     shuffle,
 };
@@ -538,10 +538,6 @@ impl BoxBeat {
     }
 }
 
-fn seat_index(seat: Seat) -> usize {
-    usize::from(seat == Seat::NewYork)
-}
-
 fn shared_base(diamonds: &[Diamond; 2], base: usize) -> bool {
     diamonds[0].bases[base].is_some() && diamonds[1].bases[base].is_some()
 }
@@ -830,53 +826,6 @@ struct PlaySequence {
     crossed_runs: usize,
     // Identifies the whole sequence, including all of its beats.
     generation: u64,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ActiveCue {
-    runs: [u16; 2],
-    scorer: Seat,
-    tally: u16,
-    since_crossing: f32,
-    settled_age: f32,
-    in_motion: bool,
-}
-
-impl ActiveCue {
-    fn fade_over(self) -> f32 {
-        if self.in_motion {
-            return 0.0;
-        }
-        (self.since_crossing - DECAY_HOLD_SECS)
-            .min(self.settled_age - SETTLED_MIN_HOLD_SECS)
-            .max(0.0)
-    }
-
-    fn is_expired(self) -> bool {
-        !self.in_motion && self.fade_over() >= DECAY_FADE_SECS
-    }
-
-    fn to_score_cue(self) -> ScoreCue {
-        let opacity = if self.in_motion {
-            1.0
-        } else {
-            let t = (self.fade_over() / DECAY_FADE_SECS).clamp(0.0, 1.0);
-            1.0 - smoothstep(0.0, 1.0, t)
-        };
-        let highlight = if self.since_crossing <= 0.7 {
-            1.0
-        } else {
-            let t = ((self.since_crossing - 0.7) / 0.5).clamp(0.0, 1.0);
-            1.0 - 0.22 * smoothstep(0.0, 1.0, t)
-        };
-        ScoreCue {
-            runs: self.runs,
-            scorer: self.scorer,
-            tally: self.tally,
-            opacity,
-            highlight,
-        }
-    }
 }
 
 struct SequenceScoring {
@@ -1326,31 +1275,24 @@ pub(super) fn advance(
         if scored.crossed_runs > sequence.crossed_runs {
             sequence.crossed_runs = scored.crossed_runs;
             if let Some((scorer, tally)) = scored.last_scorer {
-                playback.score_cue = Some(ActiveCue {
-                    runs: scored.runs,
+                playback.score_cue = Some(ActiveCue::on_crossing(
+                    scored.runs,
                     scorer,
                     tally,
-                    since_crossing: 0.0,
-                    settled_age: 0.0,
-                    in_motion: !finished,
-                });
+                    !finished,
+                ));
             }
         } else if let Some(cue) = &mut playback.score_cue {
-            cue.since_crossing += dt;
-            cue.in_motion = !finished;
+            cue.advance_in_sequence(dt, !finished);
         }
         if finished {
             playback.sequence = None;
         }
     } else if playback.deferred.is_none()
         && let Some(cue) = &mut playback.score_cue
+        && cue.advance_settled(dt)
     {
-        cue.in_motion = false;
-        cue.since_crossing += dt;
-        cue.settled_age += dt;
-        if cue.is_expired() {
-            playback.score_cue = None;
-        }
+        playback.score_cue = None;
     }
 }
 
@@ -1710,19 +1652,18 @@ pub(super) fn status(playback: Res<Playback>, mut text: Query<&mut Text, With<St
 }
 
 #[cfg(test)]
-pub(super) use tests::seed_61_deciding_extra_pair_checkpoint;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::tabletop::{
         card_focus, controls,
         pins::{RunnerPin, ScorekeeperTicket},
-        stage,
-        test_support::tabletop,
+        score_ribbon_test_helpers::{
+            all_ui_texts, header_scores, held_card, ribbon_state,
+            seed_61_deciding_extra_pair_checkpoint, seed_61_pending_regulation_glove,
+            setup_motion_app, step_app,
+        },
     };
     use baseball_highlights_unfolded::{Action, Card, Decision, GloveReview, Hit, HitBox, Threat};
-    use std::time::Duration;
 
     fn make_runner(id: &str, instance: u8, speed: RunnerSpeed) -> Runner {
         Runner {
@@ -1995,43 +1936,6 @@ mod tests {
         assert!((beat.runners[0].finish_time - 1.28).abs() < 1e-4);
         assert!((beat.runners[1].start_time - 0.14).abs() < 1e-4);
         assert!((beat.runners[1].finish_time - 1.18).abs() < 1e-4);
-    }
-
-    fn setup_motion_app(game: Game, seat: Seat) -> App {
-        let faces = (1_u8..=120).map(|serial| {
-            let prefix = if serial <= 60 { "ST" } else { "FA" };
-            format!("{prefix}-{serial:03}").parse().unwrap()
-        });
-        let playback = Playback::new(&game, seat);
-        let (mut app, _) = tabletop(game, seat, faces);
-        app.insert_resource(playback)
-            .insert_resource(Pins::Ready(PinScenes::dummy()))
-            .init_resource::<ButtonInput<KeyCode>>()
-            .add_message::<ActionRequest>()
-            .add_systems(
-                Update,
-                (
-                    advance,
-                    controls::draw,
-                    stage::draw,
-                    draw,
-                    animate,
-                    status,
-                    crate::tabletop::score_ribbon::sync,
-                    card_focus::interact,
-                    pins::present_ticket,
-                )
-                    .chain(),
-            );
-        app.update();
-        app
-    }
-
-    fn step_app(app: &mut App, secs: f32) {
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(Duration::from_secs_f32(secs));
-        app.update();
     }
 
     fn settled_pins(app: &mut App) -> Vec<(Seat, u8, Card, Vec3)> {
@@ -3848,65 +3752,6 @@ mod tests {
         game
     }
 
-    fn seed_61_pending_regulation_glove(path: &std::path::Path) -> Game {
-        // Real ordinary Game 1 (seed 61) where SF holds ST-005 (Glove) for NY's ST-054 (1B/1B)
-        // with runners already on base, private hands still held by both clubs, and NY's real
-        // next PlayCard decision waiting immediately after SF commits Glove.
-        let mut game = Game::open_game_one(path, Some(61)).unwrap();
-        let held = |game: &Game, seat: Seat, serial: u8| -> Card {
-            game.observe(seat).rosters[seat_index(seat)]
-                .hand
-                .as_ref()
-                .unwrap()
-                .iter()
-                .copied()
-                .find(|c| c.identity.serial() == serial)
-                .unwrap()
-        };
-        let sf_reserve = held(&game, Seat::SanFrancisco, 11);
-        game.submit(
-            game.observe(Seat::SanFrancisco)
-                .submission(Action::SetOnDeck { card: sf_reserve }),
-        )
-        .unwrap();
-        let ny_reserve = held(&game, Seat::NewYork, 50);
-        game.submit(
-            game.observe(Seat::NewYork)
-                .submission(Action::SetOnDeck { card: ny_reserve }),
-        )
-        .unwrap();
-        for (sf, ny) in [(3, 52), (2, 47), (10, 54)] {
-            for (seat, serial) in [(Seat::SanFrancisco, sf), (Seat::NewYork, ny)] {
-                let card = held(&game, seat, serial);
-                game.submit(game.observe(seat).submission(Action::PlayCard { card }))
-                    .unwrap();
-                let view = game.observe(seat);
-                let action = match &view.decision {
-                    Some(Decision::Glove { targets }) => Action::CancelHit {
-                        target: targets[0].target,
-                    },
-                    Some(Decision::RemoveRunners { .. }) => {
-                        Action::RemoveRunners { bases: [false; 3] }
-                    }
-                    _ => continue,
-                };
-                game.submit(view.submission(action)).unwrap();
-            }
-        }
-        // SF plays ST-005 (Glove) against NY's ST-054 (two threatened singles).
-        let sf_glove = held(&game, Seat::SanFrancisco, 5);
-        game.submit(
-            game.observe(Seat::SanFrancisco)
-                .submission(Action::PlayCard { card: sf_glove }),
-        )
-        .unwrap();
-        assert!(matches!(
-            game.observe(Seat::SanFrancisco).decision,
-            Some(Decision::Glove { ref targets }) if targets.len() == 2
-        ));
-        game
-    }
-
     fn settled_shelves(app: &mut App) -> Vec<(Seat, HitBox)> {
         let mut out: Vec<_> = app
             .world_mut()
@@ -4647,121 +4492,6 @@ mod tests {
         assert!(!beat.sample_runner(0, beat.duration + 0.01).visible);
     }
 
-    /// Reusable seed-61 Game 1 pre-reveal checkpoint at SF 13 - NY 13 (matching
-    /// `tools/src/game_one/late.rs` `Late::Finish` before `FINISH_PAIRS[6] = [ST-015, ST-058]`).
-    /// Both seats have legal extra-inning choices ready to seal and reveal the deciding pair.
-    pub(crate) fn seed_61_deciding_extra_pair_checkpoint(path: &std::path::Path) -> Game {
-        use baseball_highlights_unfolded::PinchHitSource;
-
-        let mut game = Game::open_game_one(path, Some(61)).unwrap();
-        let held = |game: &Game, seat: Seat, serial: u8| -> Card {
-            game.observe(seat).rosters[seat_index(seat)]
-                .hand
-                .as_ref()
-                .unwrap()
-                .iter()
-                .copied()
-                .find(|c| c.identity.serial() == serial)
-                .unwrap()
-        };
-        let sf_reserve = held(&game, Seat::SanFrancisco, 11);
-        game.submit(
-            game.observe(Seat::SanFrancisco)
-                .submission(Action::SetOnDeck { card: sf_reserve }),
-        )
-        .unwrap();
-        game.submit(game.observe(Seat::NewYork).submission(Action::KeepSix))
-            .unwrap();
-        for (sf, ny) in [(5, 52), (3, 47), (2, 53), (10, 54), (7, 48), (4, 50)] {
-            for (seat, serial) in [(Seat::SanFrancisco, sf), (Seat::NewYork, ny)] {
-                let card = held(&game, seat, serial);
-                game.submit(game.observe(seat).submission(Action::PlayCard { card }))
-                    .unwrap();
-                let view = game.observe(seat);
-                let action = match &view.decision {
-                    Some(Decision::Glove { targets }) => Action::CancelHit {
-                        target: targets[0].target,
-                    },
-                    Some(Decision::RemoveRunners { .. }) => {
-                        Action::RemoveRunners { bases: [false; 3] }
-                    }
-                    _ => continue,
-                };
-                game.submit(view.submission(action)).unwrap();
-            }
-        }
-        game.submit(
-            game.observe(Seat::SanFrancisco)
-                .submission(Action::DeclineVisitorSave),
-        )
-        .unwrap();
-        let extra_play =
-            |game: &mut Game, seat: Seat, serial: u8, pinch: Option<PinchHitSource>| {
-                let card = held(game, seat, serial);
-                let action = match pinch {
-                    Some(source) => Action::PinchHit { card, source },
-                    None => Action::PlayCard { card },
-                };
-                game.submit(game.observe(seat).submission(action)).unwrap();
-            };
-        // Pair 1: SF ST-015, NY ST-059 (lineup PH) -> NY removes runner on 2B.
-        extra_play(&mut game, Seat::SanFrancisco, 15, None);
-        extra_play(&mut game, Seat::NewYork, 59, Some(PinchHitSource::Lineup));
-        game.submit(
-            game.observe(Seat::NewYork)
-                .submission(Action::RemoveRunners {
-                    bases: [false, true, false],
-                }),
-        )
-        .unwrap();
-        // Pairs through 7-7 refill.
-        for (sf, ny) in [(9, 57), (13, 51), (8, 55), (14, 49), (1, 58)] {
-            extra_play(
-                &mut game,
-                Seat::SanFrancisco,
-                sf,
-                (sf == 14).then_some(PinchHitSource::Lineup),
-            );
-            extra_play(
-                &mut game,
-                Seat::NewYork,
-                ny,
-                (ny == 58).then_some(PinchHitSource::Lineup),
-            );
-        }
-        // Pair to 10-10 checkpoint.
-        extra_play(
-            &mut game,
-            Seat::SanFrancisco,
-            6,
-            Some(PinchHitSource::OnDeck),
-        );
-        extra_play(&mut game, Seat::NewYork, 59, None);
-        // Six finish pairs to reach SF 13 - NY 13 right before the deciding pair [ST-015, ST-058].
-        for (sf, ny) in [(12, 58), (14, 60), (13, 49), (9, 57), (8, 46), (1, 60)] {
-            extra_play(&mut game, Seat::SanFrancisco, sf, None);
-            extra_play(&mut game, Seat::NewYork, ny, None);
-        }
-        let field = game.observe(Seat::SanFrancisco).field.unwrap();
-        assert_eq!([field.diamonds[0].score, field.diamonds[1].score], [13, 13]);
-        assert_eq!(
-            game.observe(Seat::SanFrancisco).extra_commitments,
-            Some([false, false])
-        );
-        game
-    }
-
-    fn held_card(game: &Game, seat: Seat, serial: u8) -> Card {
-        game.observe(seat).rosters[seat_index(seat)]
-            .hand
-            .as_ref()
-            .unwrap()
-            .iter()
-            .copied()
-            .find(|c| c.identity.serial() == serial)
-            .unwrap()
-    }
-
     #[test]
     fn deciding_extra_pair_timeline_tracks_each_arrival_tally_and_event_gating() {
         let dir = tempfile::tempdir().unwrap();
@@ -4935,7 +4665,7 @@ mod tests {
     #[test]
     fn deciding_extra_pair_ui_sync_anti_spoiler_and_layout_match_from_both_seats() {
         use crate::tabletop::{
-            score_ribbon::{HeaderRuns, RibbonRoot, RibbonText},
+            score_ribbon::{RibbonRoot, RibbonText},
             test_support::assert_supported_ui_glyphs,
         };
 
@@ -4943,56 +4673,6 @@ mod tests {
         let path = dir.path().join("deciding-ui-13-13.json");
         let _base = seed_61_deciding_extra_pair_checkpoint(&path);
         let pre_reveal_bytes = std::fs::read(&path).unwrap();
-
-        let all_ui_texts = |app: &mut App| -> Vec<String> {
-            app.world_mut()
-                .query::<&Text>()
-                .iter(app.world())
-                .map(|t| t.0.clone())
-                .collect()
-        };
-        let header_scores = |app: &mut App| -> [String; 2] {
-            let mut out = [String::new(), String::new()];
-            for (HeaderRuns(team), text) in app
-                .world_mut()
-                .query::<(&HeaderRuns, &Text)>()
-                .iter(app.world())
-            {
-                out[seat_index(*team)] = text.0.clone();
-            }
-            out
-        };
-        let ribbon_state = |app: &mut App| -> (Visibility, String, String, String, Color, Color) {
-            let vis = *app
-                .world_mut()
-                .query_filtered::<&Visibility, With<RibbonRoot>>()
-                .single(app.world())
-                .expect("RibbonRoot must exist on match field");
-            let mut sf = String::new();
-            let mut ny = String::new();
-            let mut tally = String::new();
-            let mut sf_color = Color::NONE;
-            let mut ny_color = Color::NONE;
-            for (slot, text, color) in app
-                .world_mut()
-                .query::<(&RibbonText, &Text, &TextColor)>()
-                .iter(app.world())
-            {
-                match slot {
-                    RibbonText::SfRuns => {
-                        sf = text.0.clone();
-                        sf_color = color.0;
-                    }
-                    RibbonText::NyRuns => {
-                        ny = text.0.clone();
-                        ny_color = color.0;
-                    }
-                    RibbonText::Tally => tally = text.0.clone(),
-                    _ => {}
-                }
-            }
-            (vis, sf, tally, ny, sf_color, ny_color)
-        };
 
         for viewer in [Seat::SanFrancisco, Seat::NewYork] {
             let run_path = dir

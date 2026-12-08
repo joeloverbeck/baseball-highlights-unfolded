@@ -1,7 +1,7 @@
 //! Approved D · Field-edge score ribbon state, procedural brass-and-enamel frame,
 //! and live synchronization with the permanent RUNS header during playback.
-use super::{Prints, Session, play_motion, shuffle};
-use baseball_highlights_unfolded::Seat;
+use super::{Prints, Session, hit_route::geometry::smoothstep, play_motion, shuffle};
+use baseball_highlights_unfolded::{FieldView, Seat};
 use bevy::{
     asset::RenderAssetUsages,
     picking::prelude::Pickable,
@@ -14,9 +14,9 @@ pub(super) const ART_W: f32 = 280.;
 pub(super) const ART_H: f32 = 30.;
 
 /// Smooth post-crossing decay timings (purely visual; add zero hold to playback or legal choices).
-pub(super) const DECAY_HOLD_SECS: f32 = 1.1;
-pub(super) const DECAY_FADE_SECS: f32 = 0.55;
-pub(super) const SETTLED_MIN_HOLD_SECS: f32 = 0.25;
+const DECAY_HOLD_SECS: f32 = 1.1;
+const DECAY_FADE_SECS: f32 = 0.55;
+const SETTLED_MIN_HOLD_SECS: f32 = 0.25;
 
 /// Supersampling factor for the procedural brass-and-enamel frame texture (1120 × 120 px).
 const FRAME_SCALE: u32 = 4;
@@ -96,6 +96,78 @@ impl ScoreCue {
     }
 }
 
+/// Transient cue state tracking post-crossing hold and smooth fade decay.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ActiveCue {
+    runs: [u16; 2],
+    scorer: Seat,
+    tally: u16,
+    since_crossing: f32,
+    settled_age: f32,
+    in_motion: bool,
+}
+
+impl ActiveCue {
+    pub(super) fn on_crossing(runs: [u16; 2], scorer: Seat, tally: u16, in_motion: bool) -> Self {
+        Self {
+            runs,
+            scorer,
+            tally,
+            since_crossing: 0.0,
+            settled_age: 0.0,
+            in_motion,
+        }
+    }
+
+    pub(super) fn advance_in_sequence(&mut self, dt: f32, in_motion: bool) {
+        self.since_crossing += dt;
+        self.in_motion = in_motion;
+    }
+
+    /// Advances a settled cue by `dt` seconds and returns `true` once it expires.
+    pub(super) fn advance_settled(&mut self, dt: f32) -> bool {
+        self.in_motion = false;
+        self.since_crossing += dt;
+        self.settled_age += dt;
+        self.is_expired()
+    }
+
+    fn fade_over(self) -> f32 {
+        if self.in_motion {
+            return 0.0;
+        }
+        (self.since_crossing - DECAY_HOLD_SECS)
+            .min(self.settled_age - SETTLED_MIN_HOLD_SECS)
+            .max(0.0)
+    }
+
+    pub(super) fn is_expired(self) -> bool {
+        !self.in_motion && self.fade_over() >= DECAY_FADE_SECS
+    }
+
+    pub(super) fn to_score_cue(self) -> ScoreCue {
+        let opacity = if self.in_motion {
+            1.0
+        } else {
+            let t = (self.fade_over() / DECAY_FADE_SECS).clamp(0.0, 1.0);
+            1.0 - smoothstep(0.0, 1.0, t)
+        };
+        let highlight = if self.since_crossing <= 0.7 {
+            1.0
+        } else {
+            let t = ((self.since_crossing - 0.7) / 0.5).clamp(0.0, 1.0);
+            1.0 - 0.22 * smoothstep(0.0, 1.0, t)
+        };
+        ScoreCue {
+            runs: self.runs,
+            scorer: self.scorer,
+            tally: self.tally,
+            opacity,
+            highlight,
+        }
+    }
+}
+
 /// Attached to the permanent RUNS header text entity for each club so playback
 /// can advance it on the exact frame a scoring runner crosses home plate.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,11 +191,36 @@ pub(super) enum RibbonText {
     NyRuns,
 }
 
-fn seat_index(seat: Seat) -> usize {
+pub(super) fn seat_index(seat: Seat) -> usize {
     match seat {
         Seat::SanFrancisco => 0,
         Seat::NewYork => 1,
     }
+}
+
+pub(super) fn header_runs_text(team: Seat, score: u16) -> String {
+    format!("{}  {score}", team.abbreviation())
+}
+
+pub(super) fn outcome_held(
+    play_motion: Option<&play_motion::Playback>,
+    shuffle: Option<&shuffle::Playback>,
+) -> bool {
+    play_motion.is_some_and(play_motion::Playback::holds_outcome)
+        || shuffle.is_some_and(|pb| pb.pending_draw().is_some())
+}
+
+pub(super) fn visible_scores(
+    visible_field: &FieldView,
+    play_motion: Option<&play_motion::Playback>,
+) -> [u16; 2] {
+    play_motion.map_or(
+        [
+            visible_field.diamonds[0].score,
+            visible_field.diamonds[1].score,
+        ],
+        |pb| pb.visible_scores(visible_field),
+    )
 }
 
 fn lerp_srgba(a: Color, b: Color, t: f32) -> Color {
@@ -295,15 +392,9 @@ pub(super) fn sync(
         .as_deref()
         .and_then(shuffle::Playback::pending_draw)
         .map_or(field, |draw| &draw.field);
-    let scores = playback.as_deref().map_or(
-        [
-            visible_field.diamonds[0].score,
-            visible_field.diamonds[1].score,
-        ],
-        |pb| pb.visible_scores(visible_field),
-    );
+    let scores = visible_scores(visible_field, playback.as_deref());
     for (HeaderRuns(team), mut text) in &mut header_runs {
-        let next = format!("{}  {}", team.abbreviation(), scores[seat_index(*team)]);
+        let next = header_runs_text(*team, scores[seat_index(*team)]);
         if text.0 != next {
             text.0 = next;
         }

@@ -1,11 +1,13 @@
 //! Public In Play faces and the Glove decision beside the live stadium.
-use super::{BACKGROUND, BASES, DIVIDER, HELP_TOP, Layout, PANEL, extra, hand, index, runners};
+use super::{
+    BACKGROUND, BASES, DIVIDER, HELP_TOP, Layout, PANEL, VisiblePlayback, extra, hand, index,
+    runners,
+};
 use crate::tabletop::{
     Prints, Session,
     card_focus::{self, Interaction, Part, Region, Source, Target},
     card_help,
     controls::{self, CREAM, DARK, FIELD_LABEL, GOLD, INK, Input, PAPER, Selection, picture, text},
-    shuffle::PendingDraw,
 };
 use baseball_highlights_unfolded::{
     Action, Card, Event, FieldView, GameOneEnd, GlovePreview, Hit, Observation, Player,
@@ -596,16 +598,13 @@ fn previous_result(events: &[Event], card: Card) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_previous_pair(
     root: &mut ChildSpawnerCommands,
     desk: &extra::Desk,
     view: &Observation,
     game: &FieldView,
     prints: &Prints,
-    draw: Option<&PendingDraw>,
-    outcome_held: bool,
-    event_limit: usize,
+    visible: &VisiblePlayback<'_>,
 ) {
     let (layout, top, width) = desk.previous_pair();
     let s = layout.scale;
@@ -635,12 +634,13 @@ fn draw_previous_pair(
         BackgroundColor(DIVIDER),
         Pickable::IGNORE,
     ));
-    let public_events = &view.events[..event_limit.min(view.events.len())];
+    let public_events = &view.events[..visible.event_limit.min(view.events.len())];
     for (slot, (team, player)) in matchup(view, game).into_iter().enumerate() {
         let side = index(team);
         let row = top + 36. + side as f32 * 55.;
-        let drawing =
-            draw.is_some_and(|draw| player.is_some_and(|player| player.card == draw.card));
+        let drawing = visible
+            .draw
+            .is_some_and(|draw| player.is_some_and(|player| player.card == draw.card));
         let player = player.filter(|_| !drawing);
         let role = if team == game.home { "Home" } else { "Visitor" };
         if let Some(player) = player {
@@ -679,7 +679,7 @@ fn draw_previous_pair(
                 CREAM,
             );
             if reveal
-                && !outcome_held
+                && !visible.outcome_held
                 && let Some(player) = player
             {
                 text(
@@ -693,16 +693,13 @@ fn draw_previous_pair(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_faces(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
     view: &Observation,
     game: &FieldView,
     prints: &Prints,
-    draw: Option<&PendingDraw>,
-    outcome_held: bool,
-    event_limit: usize,
+    visible: &VisiblePlayback<'_>,
 ) {
     if layout.extra {
         draw_previous_pair(
@@ -711,9 +708,7 @@ pub(super) fn draw_faces(
             view,
             game,
             prints,
-            draw,
-            outcome_held,
-            event_limit,
+            visible,
         );
         return;
     }
@@ -748,8 +743,9 @@ pub(super) fn draw_faces(
         Pickable::IGNORE,
     ));
     for (slot, (team, player)) in matchup(view, game).into_iter().enumerate() {
-        let drawing =
-            draw.is_some_and(|draw| player.is_some_and(|player| player.card == draw.card));
+        let drawing = visible
+            .draw
+            .is_some_and(|draw| player.is_some_and(|player| player.card == draw.card));
         let player = player.filter(|_| !drawing);
         let side = index(team);
         let zone = if joint_reveal {
@@ -2036,17 +2032,9 @@ mod tests {
         {
             let mut commands = world.commands();
             let layout = Layout::new(Vec2::new(1920., 1080.), false);
+            let visible = VisiblePlayback::from_playback(&view, field_view, None, None);
             commands.spawn(Node::default()).with_children(|root| {
-                draw_faces(
-                    root,
-                    layout,
-                    &view,
-                    field_view,
-                    &prints,
-                    None,
-                    false,
-                    view.events.len(),
-                );
+                draw_faces(root, layout, &view, field_view, &prints, &visible);
             });
         }
         world.flush();
@@ -2071,17 +2059,9 @@ mod tests {
         {
             let mut commands = world.commands();
             let desk = extra::Desk::new(Vec2::new(1080., 720.));
+            let visible = VisiblePlayback::from_playback(&view, field_view, None, None);
             commands.spawn(Node::default()).with_children(|root| {
-                draw_previous_pair(
-                    root,
-                    &desk,
-                    &view,
-                    field_view,
-                    &prints,
-                    None,
-                    false,
-                    view.events.len(),
-                );
+                draw_previous_pair(root, &desk, &view, field_view, &prints, &visible);
             });
         }
         world.flush();
@@ -2283,17 +2263,9 @@ mod tests {
             {
                 let mut commands = world.commands();
                 let desk = extra::Desk::new(Vec2::new(1080., 720.));
+                let visible = VisiblePlayback::from_playback(view, field_view, None, None);
                 commands.spawn(Node::default()).with_children(|root| {
-                    draw_previous_pair(
-                        root,
-                        &desk,
-                        view,
-                        field_view,
-                        &prints,
-                        None,
-                        false,
-                        view.events.len(),
-                    );
+                    draw_previous_pair(root, &desk, view, field_view, &prints, &visible);
                 });
             }
             world.flush();

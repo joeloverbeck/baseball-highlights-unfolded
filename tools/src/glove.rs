@@ -47,6 +47,10 @@ const LIVE_FACES: Study = (0.0, 758.0, 1073.0, 1074.0);
 const SHELVES: Study = (39.0, 635.0, 1073.0, 758.0);
 /// The park, which must not move while the Glove resolves.
 pub const PARK: Study = (42.0, 158.0, 1070.0, 440.0);
+/// Public In Play card face centers in the 1920 × 1080 match study (`CARD_TOP = 840`, `CARD_HEIGHT = 214`).
+const DEFENDER_CENTER_X: f64 = 138.0;
+const BATTER_CENTER_X: f64 = 974.0;
+const FACE_CENTER_Y: f64 = 947.0;
 
 /// The client box of `study` at `size`.
 pub fn study(size: (u32, u32), (left, top, right, bottom): Study) -> Bounds {
@@ -786,7 +790,7 @@ impl Branch<'_> {
             sf.key(&["Escape"])
         })?;
         after(&sf, "sf-defender-help.png", DEFENDER_HELP, &|| {
-            sf.click(design_point(size, 138.0, 947.0), 1)
+            sf.click(design_point(size, DEFENDER_CENTER_X, FACE_CENTER_Y), 1)
         })?;
         sf.focus()?;
         let live_field = study(size, LIVE_FIELD);
@@ -903,8 +907,14 @@ impl Branch<'_> {
         let geometry = [
             ("client", json!([size.0, size.1])),
             ("stadium", json!([left, top, right, bottom])),
-            ("batter", point(design_point(size, 974.0, 913.0))),
-            ("defender", point(design_point(size, 138.0, 913.0))),
+            (
+                "batter",
+                point(design_point(size, BATTER_CENTER_X, FACE_CENTER_Y)),
+            ),
+            (
+                "defender",
+                point(design_point(size, DEFENDER_CENTER_X, FACE_CENTER_Y)),
+            ),
             (
                 "outcomes",
                 json!(HitBox::BOTH.map(|box_| point(box_.point(size, false)))),
