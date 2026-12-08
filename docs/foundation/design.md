@@ -30,6 +30,16 @@ The owner selected **Field and cards** for the opening hand and **Full desk** fo
 
 For wider windows the owner selected **D · Full-size paired desk** for the opening hand on November 30. Give spare width to the park column. When the client reaches 1.76:1, put the symbol help and club readings side by side below the park. Keep the printed faces at full size where they fit, and never shrink them by more than 5%. At 1080 × 720 the approved layout is unchanged. After playtesting, the owner asked that the read-only Buy Row's deck, readings and help rail share the right edge of **Back to hand** on wider clients, with its price badges widened to 43 units. [On Deck width review](../../art/manager-review/wide-layout/REVIEW.md)
 
+## Selected run scoring presentation
+
+The owner selected **D · Field-edge score** on December 8, 2026. Put a short, brass-framed score ribbon just below the field in its own space. Keep San Francisco on the left and New York on the right, matching their threat shelves for both managers. The ribbon and the permanent RUNS header advance together on the frame each scoring runner reaches home plate. Light the scoring side and update one tally in place for successive runners on the same hit. Start a fresh tally for the next hit or scoring club. Use the same ribbon through the play. A second center-screen recap would split attention after the score is already in view.
+
+Keep the ball, gloves, runners and threat shelves visible while they are in play. The final Scorebook, winner and series-win tick appear after the full play settles, including a late throw home. Show the score of each club as its runs cross during a joint reveal, then show the result after both clubs finish. Hold any play summary that would give away a run ahead of its arrival. Keep legal actions accessible. Skip / Space settles directly to the committed result, and reopening lands on that committed position.
+
+The [280 × 30 score study](../../art/manager-review/run-scoring/field-edge-score.png) shows the two-run update. The editable [VectorCraft frame](../../art/manager-review/run-scoring/field-edge-frame.vectorcraft) and [FigCraft score states](../../art/manager-review/run-scoring/field-edge-score.figcraft) carry the selected visual into specification. The 1080 × 720 review used motion studies and retained native captures. Evaluate clearance in live playback at compact and wide sizes, including close camera positions, an occupied threat shelf and a late relay.
+
+<!-- Decision consulted WORK-1/2/3/5, EVID-3/4/5, REP-1/2, FID-1/4, AGENT-3/5, GOV-1, AUTH-1/2/3, ADOPT-1/2, OPS-5/6/7 and PUB-1. -->
+
 ## Authoring tools
 
 Start a trusted Codex session or Claude Code from the project root. The project configuration registers VectorCraft, FigCraft, EffectCraft and PhotoCraft by game name, reads the checkout and writes editable art under art/. Use PhotoCraft for [card extraction](content.md#extract-card-artwork-in-photocraft). Blender uses the shared local Blender MCP bridge (mcp-for-blender 2.3.1, uvx, Python 3.11). Enable the companion in the intended Blender session before scene work. Reopen the project client to load newly added MCP definitions. Keep private reference imports and exports under owner custody.
