@@ -10,11 +10,11 @@ mod common;
 use common::{BOARD, GOLD, PANEL, PAPER, SCOREBOOK_POINTS, expect, fill, paint_scorebook};
 use image::RgbImage;
 
-/// The shared regulation desk with the Scorebook's gold border at (169, 498), here
+/// The shared regulation desk with the Scorebook's gold border at (169, 518), here
 /// two pixels below it.
 fn desk() -> RgbImage {
     let mut image = common::desk();
-    image.put_pixel(169, 500, GOLD);
+    image.put_pixel(169, 520, GOLD);
     image
 }
 
@@ -22,13 +22,13 @@ fn desk() -> RgbImage {
 /// client row 463.
 fn singles() -> RgbImage {
     let mut image = common::targets(463);
-    image.put_pixel(169, 500, GOLD);
+    image.put_pixel(169, 520, GOLD);
     image
 }
 
 /// Without the gold border, every extra-inning capture's `ready` fails.
 fn without_border(mut image: RgbImage) -> RgbImage {
-    image.put_pixel(169, 500, BOARD);
+    image.put_pixel(169, 520, BOARD);
     image
 }
 
@@ -37,10 +37,10 @@ fn the_visitor_observes_the_reveal_with_no_choices() {
     expect("game_one.extra_reveal", &desk(), "accept", None);
     // The border may sit two pixels above or below its point.
     let mut raised = without_border(desk());
-    raised.put_pixel(169, 496, GOLD);
+    raised.put_pixel(169, 516, GOLD);
     expect("game_one.extra_reveal", &raised, "accept", None);
     let mut beyond = without_border(desk());
-    beyond.put_pixel(169, 495, GOLD);
+    beyond.put_pixel(169, 515, GOLD);
     expect("game_one.extra_reveal", &beyond, "reject", Some("ready"));
     let mut offered = desk();
     offered.put_pixel(894, 259, PAPER);

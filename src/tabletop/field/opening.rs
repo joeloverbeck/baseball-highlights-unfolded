@@ -1,10 +1,11 @@
 //! The opening hand and its read-only inspections.
-use super::{Layout, club_name, hand, index, position};
+use super::{Layout, VisiblePlayback, club_name, hand, index, position};
 use crate::tabletop::{
     Prints,
     card_focus::{Part, Region, Source, Target},
     card_help,
     controls::{self, Input, Interface, Selection, col, picture, text},
+    score_ribbon,
 };
 use accesskit::{Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
@@ -108,10 +109,6 @@ const PENNANT_GAP: f32 = 4.;
 /// The runs row's box from x 288, ending short of the series wins at 639.
 const ROW_WIDTH: f32 = 340.;
 
-fn runs_text(team: Seat, runs: u16) -> String {
-    format!("{}  {runs}", team.abbreviation())
-}
-
 /// An entry in the opening header's runs row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum RunsEntry {
@@ -145,7 +142,7 @@ fn header(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
     view: &Observation,
-    field: &FieldView,
+    visible: &VisiblePlayback<'_>,
     prints: &Prints,
 ) {
     let s = layout.scale;
@@ -165,7 +162,7 @@ fn header(
     ));
     let title = format!(
         "EXPERT / GAME {}",
-        view.standing.map_or(1, |standing| standing.game)
+        visible.standing.map_or(1, |standing| standing.game)
     );
     label(
         root,
@@ -191,7 +188,7 @@ fn header(
         Pickable::IGNORE,
     ))
     .with_children(|row| {
-        for (entry, gap) in runs_row(field.home) {
+        for (entry, gap) in runs_row(visible.field.home) {
             let entry_node = |top: f32| Node {
                 margin: UiRect {
                     left: px(gap * s),
@@ -203,14 +200,17 @@ fn header(
             };
             match entry {
                 RunsEntry::Runs(team) => {
-                    let runs = field.diamonds[index(team)].score;
-                    label(
-                        row,
-                        entry_node(2.),
-                        runs_text(team, runs),
-                        RUNS_SIZE * s,
-                        PALE,
-                    );
+                    let runs = visible.scores[index(team)];
+                    row.spawn((entry_node(2.), Pickable::IGNORE))
+                        .with_children(|cell| {
+                            cell.spawn((
+                                score_ribbon::HeaderRuns(team),
+                                Text::new(score_ribbon::header_runs_text(team, runs)),
+                                TextFont::from_font_size(FontSize::Px(RUNS_SIZE * s)),
+                                TextColor(PALE),
+                                Pickable::IGNORE,
+                            ));
+                        });
                 }
                 RunsEntry::Home => {
                     row.spawn((entry_node(0.), Pickable::IGNORE))
@@ -240,7 +240,7 @@ fn header(
             }
         }
     });
-    if let Some(standing) = view.standing {
+    if let Some(standing) = visible.standing {
         label(
             root,
             layout.place(639. + series_x, 7., 151., 15.),
@@ -508,13 +508,14 @@ pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
     layout: Layout,
     view: &Observation,
-    field: &FieldView,
+    visible: &VisiblePlayback<'_>,
     prints: &Prints,
     ui: &Interface,
 ) {
+    let field = visible.field;
     let s = layout.scale;
     let market = ui.selection == Some(Selection::BuyRow);
-    header(root, layout, view, field, prints);
+    header(root, layout, view, visible, prints);
     table_readings(root, layout, view, market);
     let title = match ui.selection {
         Some(Selection::BuyRow) => "Buy Row".to_owned(),
@@ -796,7 +797,8 @@ pub(super) fn disclose(
 #[cfg(test)]
 mod tests {
     use super::{
-        HOME_SIZE, PENNANT_GAP, PENNANT_SIZE, ROW_WIDTH, RUNS_SIZE, RunsEntry, runs_row, runs_text,
+        HOME_SIZE, PENNANT_GAP, PENNANT_SIZE, ROW_WIDTH, RUNS_SIZE, RunsEntry, runs_row,
+        score_ribbon::header_runs_text,
     };
     use baseball_highlights_unfolded::Seat;
 
@@ -814,7 +816,7 @@ mod tests {
             let left = x + gap;
             let right = left
                 + match entry {
-                    RunsEntry::Runs(team) => width(&runs_text(team, runs), RUNS_SIZE),
+                    RunsEntry::Runs(team) => width(&header_runs_text(team, runs), RUNS_SIZE),
                     RunsEntry::Home => PENNANT_SIZE + PENNANT_GAP + width("Home", HOME_SIZE),
                 };
             placed.push((entry, left, right));

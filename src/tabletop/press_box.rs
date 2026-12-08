@@ -10,7 +10,7 @@ use super::{
     manager::ManagerRuntime,
 };
 use baseball_highlights_unfolded::{
-    Game, Seat,
+    Game, GameOneEnd, Seat,
     manager::{ChatMessage, LONGEST_MESSAGE, PendingExchange, Speaker, provider_display_label},
 };
 use bevy::{
@@ -216,25 +216,41 @@ pub(super) fn status_summary(
     runtime: &ManagerRuntime,
     unread_replies: usize,
 ) -> StatusSummary {
+    status_summary_with_hold(game, human_seat, runtime, unread_replies, false)
+}
+
+fn status_summary_with_hold(
+    game: &Game,
+    human_seat: Seat,
+    runtime: &ManagerRuntime,
+    unread_replies: usize,
+    outcome_held: bool,
+) -> StatusSummary {
     let opponent = human_seat.opponent();
     let human_obs = game.observe(human_seat);
-    let human_has_decision = human_obs.decision.is_some();
-    let opponent_has_decision = game.observe(opponent).decision.is_some();
+    let decided_held =
+        outcome_held && matches!(human_obs.game_one_end, Some(GameOneEnd::Decided { .. }));
+    let human_has_decision = !decided_held && human_obs.decision.is_some();
+    let opponent_has_decision = !decided_held && game.observe(opponent).decision.is_some();
     let choice_connected = runtime.choice_connected();
     let talk_connected = runtime.talk_connected();
     let record = runtime.record();
     let has_uncertain = !runtime.uncertain_exchanges().is_empty();
     let waiting_on_play = !human_has_decision && opponent_has_decision;
     let waiting_on_talk = !record.muted && !record.pending_exchanges.is_empty();
-    let series_complete =
-        !human_has_decision && !opponent_has_decision && human_obs.results.len() >= 2;
+    let series_complete = !outcome_held
+        && !human_has_decision
+        && !opponent_has_decision
+        && human_obs.results.len() >= 2;
 
     let joined_word = if choice_connected {
         "joined"
     } else {
         "not joined"
     };
-    let play_status = if human_has_decision {
+    let play_status = if decided_held {
+        "Play: Play in progress".to_owned()
+    } else if human_has_decision {
         "Play: Your turn".to_owned()
     } else if waiting_on_play {
         format!(
@@ -1578,6 +1594,8 @@ pub(super) fn draw(
     session: Res<Session>,
     runtime: Option<Res<ManagerRuntime>>,
     press_box: Option<ResMut<PressBoxUi>>,
+    play_motion: Option<Res<super::play_motion::Playback>>,
+    shuffle: Option<Res<super::shuffle::Playback>>,
     window: Single<&Window, With<PrimaryWindow>>,
     existing: Query<Entity, With<PressBoxRoot>>,
     transcript_lists: Query<(Entity, Option<&Children>), With<TranscriptList>>,
@@ -1607,7 +1625,15 @@ pub(super) fn draw(
     let s = ui_scale(size);
     let expanded = ui.open && !compact_only;
     let key = ShellKey::from_rect(dock, s, expanded);
-    let summary = status_summary(&session.game, session.seat, &runtime, ui.unread_replies);
+    let outcome_held =
+        super::score_ribbon::outcome_held(play_motion.as_deref(), shuffle.as_deref());
+    let summary = status_summary_with_hold(
+        &session.game,
+        session.seat,
+        &runtime,
+        ui.unread_replies,
+        outcome_held,
+    );
     let record = runtime.record();
     let muted = record.muted;
     let identity = format!(
@@ -2320,5 +2346,152 @@ mod tests {
                 .any(|t| t == "Casey Stengel | NY | Claude Code"),
             "expected Claude Code identity header in Press Box texts: {texts:#?}"
         );
+    }
+
+    #[test]
+    fn game_one_decided_status_hides_winner_and_held_turn_until_playback_settles() {
+        use super::super::score_ribbon_test_helpers::{
+            held_card, seed_61_deciding_extra_pair_checkpoint,
+        };
+        use baseball_highlights_unfolded::{Action, GameOneEnd};
+
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("deciding-game-one.json");
+        let _base = seed_61_deciding_extra_pair_checkpoint(&save);
+        let pre_reveal = std::fs::read(&save).unwrap();
+
+        for human in [Seat::SanFrancisco, Seat::NewYork] {
+            let run_save = dir
+                .path()
+                .join(format!("deciding-{}.json", human.abbreviation()));
+            std::fs::write(&run_save, &pre_reveal).unwrap();
+            let game = Game::open_game_one(&run_save, Some(61)).unwrap();
+
+            let sub = dir.path().join(format!("rt-{}", human.abbreviation()));
+            let config = super::super::ManagerConfig {
+                choice_socket: sub.join("choice.sock"),
+                talk_socket: sub.join("talk.sock"),
+                human_talk_socket: sub.join("human-talk.sock"),
+                companion_path: sub.join("series.manager.json"),
+                binding: baseball_highlights_unfolded::manager::ManagerBinding {
+                    club: human.opponent(),
+                    name: "Casey Stengel".into(),
+                    provider: "codex".into(),
+                },
+            };
+            let runtime = ManagerRuntime::open(&game, human, config, None).unwrap();
+            let playback = super::super::play_motion::Playback::new(&game, human);
+
+            let mut app = App::new();
+            app.insert_resource(Session { game, seat: human })
+                .insert_resource(runtime)
+                .insert_resource(playback)
+                .init_resource::<Time>()
+                .insert_resource(PressBoxUi {
+                    open: true,
+                    ..default()
+                })
+                .add_systems(Update, (super::super::play_motion::advance, draw).chain());
+            app.world_mut().spawn((
+                PrimaryWindow,
+                Window {
+                    resolution: (1280, 800).into(),
+                    ..default()
+                },
+            ));
+            app.update();
+
+            // Seal both deciding extra-inning cards to enter GameOneEnd::Decided with active playback.
+            for (seat, serial) in [(Seat::SanFrancisco, 15), (Seat::NewYork, 58)] {
+                let card = held_card(&app.world().resource::<Session>().game, seat, serial);
+                let submission = app
+                    .world()
+                    .resource::<Session>()
+                    .game
+                    .observe(seat)
+                    .submission(Action::PlayCard { card });
+                app.world_mut()
+                    .resource_mut::<Session>()
+                    .game
+                    .submit(submission)
+                    .unwrap();
+                app.update();
+            }
+
+            {
+                let game = &app.world().resource::<Session>().game;
+                let runtime = app.world().resource::<ManagerRuntime>();
+                let playback = app
+                    .world()
+                    .resource::<super::super::play_motion::Playback>();
+                assert!(
+                    matches!(
+                        game.observe(human).game_one_end,
+                        Some(GameOneEnd::Decided {
+                            winner: Seat::SanFrancisco
+                        })
+                    ),
+                    "expected Game 1 decided for SF"
+                );
+                assert!(
+                    playback.holds_outcome(),
+                    "deciding playback must hold the Game 1 outcome"
+                );
+
+                // Direct status_summary_with_hold check while held: no winner/turn spoiler.
+                let held = status_summary_with_hold(game, human, runtime, 0, true);
+                assert!(!held.human_turn, "seat {human:?}: turn must be held");
+                assert!(
+                    !held.waiting_on_play,
+                    "seat {human:?}: waiting_on_play must not spoil winner"
+                );
+                assert_eq!(held.play_status, "Play: Play in progress");
+
+                // Settled status_summary_with_hold check once !outcome_held.
+                let settled = status_summary_with_hold(game, human, runtime, 0, false);
+                match human {
+                    Seat::SanFrancisco => {
+                        assert!(settled.human_turn);
+                        assert!(!settled.waiting_on_play);
+                        assert_eq!(settled.play_status, "Play: Your turn");
+                    }
+                    Seat::NewYork => {
+                        assert!(!settled.human_turn);
+                        assert!(settled.waiting_on_play);
+                        assert_eq!(settled.play_status, "Play: Waiting on SF (not joined)");
+                    }
+                }
+            }
+
+            // Live rendered Press Box must show non-spoiling status while playback is held...
+            let play_text = app
+                .world_mut()
+                .query_filtered::<&Text, With<PlayStatusText>>()
+                .single(app.world())
+                .unwrap()
+                .0
+                .clone();
+            assert_eq!(play_text, "Play: Play in progress");
+            crate::tabletop::test_support::assert_supported_ui_glyphs(app.world_mut());
+
+            // ...and flip to the settled decision status as soon as playback settles.
+            app.world_mut()
+                .resource_mut::<super::super::play_motion::Playback>()
+                .skip();
+            app.update();
+            let settled_text = app
+                .world_mut()
+                .query_filtered::<&Text, With<PlayStatusText>>()
+                .single(app.world())
+                .unwrap()
+                .0
+                .clone();
+            let expected_settled = match human {
+                Seat::SanFrancisco => "Play: Your turn",
+                Seat::NewYork => "Play: Waiting on SF (not joined)",
+            };
+            assert_eq!(settled_text, expected_settled);
+            crate::tabletop::test_support::assert_supported_ui_glyphs(app.world_mut());
+        }
     }
 }

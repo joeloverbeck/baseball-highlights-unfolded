@@ -15,12 +15,13 @@ use super::{
     field, harbor,
     hit_route::{self, HitRoute, PreviousRoute, RouteContext, geometry::smoothstep},
     pins::{self, OwnershipCollar, PIN_HEIGHT, PinScenes, Pins},
+    score_ribbon::{ActiveCue, ScoreCue, seat_index},
     shelves::{self, DiscSlot, ShelfAssets, Shelves},
     shuffle,
 };
 use accesskit::Action as AccessibleAction;
 use baseball_highlights_unfolded::{
-    Diamond, FieldView, Game, HitBox, PlayResolution, Player, ResolutionKind, Runner,
+    Diamond, Event, FieldView, Game, HitBox, PlayResolution, Player, ResolutionKind, Runner,
     RunnerAdvance, RunnerSpeed, Seat,
 };
 use bevy::{
@@ -537,10 +538,6 @@ impl BoxBeat {
     }
 }
 
-fn seat_index(seat: Seat) -> usize {
-    usize::from(seat == Seat::NewYork)
-}
-
 fn shared_base(diamonds: &[Diamond; 2], base: usize) -> bool {
     diamonds[0].bases[base].is_some() && diamonds[1].bases[base].is_some()
 }
@@ -817,15 +814,99 @@ fn build_playback_shelves(
 struct PendingPlay {
     beats: Vec<BoxBeat>,
     shelves: Vec<PlaybackShelf>,
+    prior_events: usize,
 }
 
 struct PlaySequence {
     beats: Vec<BoxBeat>,
     shelves: Vec<PlaybackShelf>,
+    prior_events: usize,
     index: usize,
     elapsed: f32,
+    crossed_runs: usize,
     // Identifies the whole sequence, including all of its beats.
     generation: u64,
+}
+
+struct SequenceScoring {
+    runs: [u16; 2],
+    crossed_runs: usize,
+    last_scorer: Option<(Seat, u16)>,
+}
+
+fn evaluate_sequence_scoring(beats: &[BoxBeat], index: usize, elapsed: f32) -> SequenceScoring {
+    let mut runs = beats.first().map_or([0, 0], |beat| {
+        [beat.before_diamonds[0].score, beat.before_diamonds[1].score]
+    });
+    let mut crossed_runs = 0_usize;
+    let mut last_beat: Option<(usize, Seat)> = None;
+    let mut tally = 0_u16;
+    for (beat_idx, beat) in beats.iter().enumerate() {
+        if beat_idx > index {
+            break;
+        }
+        let seat = beat.resolution.seat;
+        let side = seat_index(seat);
+        for track in &beat.runners {
+            if !track.scores() {
+                continue;
+            }
+            let crossed = beat_idx < index || (beat_idx == index && elapsed >= track.finish_time);
+            if !crossed {
+                continue;
+            }
+            runs[side] += 1;
+            crossed_runs += 1;
+            if last_beat == Some((beat_idx, seat)) {
+                tally += 1;
+            } else {
+                last_beat = Some((beat_idx, seat));
+                tally = 1;
+            }
+        }
+    }
+    SequenceScoring {
+        runs,
+        crossed_runs,
+        last_scorer: last_beat.map(|(_, seat)| (seat, tally)),
+    }
+}
+
+fn beat_matches_event(beat: &BoxBeat, event: Event) -> bool {
+    match (beat.resolution.kind, event) {
+        (
+            ResolutionKind::StolenBase { card },
+            Event::StolenBase {
+                seat,
+                card: e_card,
+                runs,
+                ..
+            },
+        ) => seat == beat.resolution.seat && e_card == card && runs == beat.resolution.runs,
+        (
+            ResolutionKind::ImmediateHit { card, hit, .. },
+            Event::ImmediateHit {
+                seat,
+                card: e_card,
+                hit: e_hit,
+                runs,
+            },
+        ) => {
+            seat == beat.resolution.seat
+                && e_card == card
+                && e_hit == hit
+                && runs == beat.resolution.runs
+        }
+        (
+            ResolutionKind::Hit { threat },
+            Event::HitResolved {
+                seat,
+                threat: e_threat,
+                runs,
+            },
+        ) => seat == beat.resolution.seat && e_threat == threat && runs == beat.resolution.runs,
+        _ => false,
+    }
 }
 
 impl PlaySequence {
@@ -856,11 +937,14 @@ impl PlaySequence {
 pub(super) struct Playback {
     revision: u64,
     seen_resolutions: usize,
+    committed_events: usize,
+    committed_game: Option<u8>,
     committed_diamonds: [Diamond; 2],
     committed_field: Option<FieldView>,
     next_generation: u64,
     sequence: Option<PlaySequence>,
     deferred: Option<PendingPlay>,
+    score_cue: Option<ActiveCue>,
 }
 
 impl Playback {
@@ -877,16 +961,79 @@ impl Playback {
         Self {
             revision: view.revision,
             seen_resolutions,
+            committed_events: view.events.len(),
+            committed_game: view.standing.map(|s| s.game),
             committed_diamonds,
             committed_field: view.field,
             next_generation: 1,
             sequence: None,
             deferred: None,
+            score_cue: None,
         }
     }
 
     pub(super) fn moving(&self) -> bool {
         self.sequence.is_some()
+    }
+
+    pub(super) fn holds_outcome(&self) -> bool {
+        self.sequence.is_some() || self.deferred.is_some()
+    }
+
+    pub(super) fn visible_scores(&self, field: &FieldView) -> [u16; 2] {
+        if let Some(deferred) = &self.deferred
+            && let Some(first) = deferred.beats.first()
+        {
+            return [
+                first.before_diamonds[0].score,
+                first.before_diamonds[1].score,
+            ];
+        }
+        if let Some(sequence) = &self.sequence {
+            return evaluate_sequence_scoring(&sequence.beats, sequence.index, sequence.elapsed)
+                .runs;
+        }
+        [field.diamonds[0].score, field.diamonds[1].score]
+    }
+
+    pub(super) fn score_cue(&self) -> Option<ScoreCue> {
+        self.score_cue
+            .filter(|cue| !cue.is_expired())
+            .map(ActiveCue::to_score_cue)
+    }
+
+    pub(super) fn visible_event_limit(&self, events: &[Event]) -> usize {
+        if let Some(deferred) = &self.deferred {
+            return deferred.prior_events.min(events.len());
+        }
+        let Some(sequence) = &self.sequence else {
+            return events.len();
+        };
+        let mut cursor = sequence.prior_events.min(events.len());
+        for (beat_idx, beat) in sequence.beats.iter().enumerate() {
+            if beat.resolution.runs == 0 {
+                continue;
+            }
+            let Some(offset) = events[cursor..]
+                .iter()
+                .position(|&event| beat_matches_event(beat, event))
+            else {
+                return sequence.prior_events.min(events.len());
+            };
+            let event_idx = cursor + offset;
+            let all_crossed = beat_idx < sequence.index
+                || (beat_idx == sequence.index
+                    && beat
+                        .runners
+                        .iter()
+                        .filter(|track| track.scores())
+                        .all(|track| sequence.elapsed >= track.finish_time));
+            if !all_crossed {
+                return event_idx;
+            }
+            cursor = event_idx + 1;
+        }
+        events.len()
     }
 
     pub(super) fn title(&self) -> Option<&'static str> {
@@ -907,9 +1054,49 @@ impl Playback {
             .and_then(|(beat, _)| beat.route.as_ref())
     }
 
+    #[cfg(test)]
+    pub(super) fn has_deferred(&self) -> bool {
+        self.deferred.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn scoring_arrivals(&self) -> Vec<(Seat, f32)> {
+        let Some(seq) = &self.sequence else {
+            return Vec::new();
+        };
+        let mut offset = 0.0_f32;
+        let mut out = Vec::new();
+        for beat in &seq.beats {
+            for track in &beat.runners {
+                if track.scores() {
+                    out.push((beat.resolution.seat, offset + track.finish_time));
+                }
+            }
+            offset += beat.total_duration();
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub(super) fn total_duration(&self) -> f32 {
+        self.sequence.as_ref().map_or(0.0, |seq| {
+            seq.beats.iter().map(BoxBeat::total_duration).sum()
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_for_test(&mut self, beats: Vec<BoxBeat>, prior_events: usize) {
+        self.start(PendingPlay {
+            beats,
+            shelves: Vec::new(),
+            prior_events,
+        });
+    }
+
     pub(super) fn skip(&mut self) {
         self.sequence = None;
         self.deferred = None;
+        self.score_cue = None;
     }
 
     fn start(&mut self, pending: PendingPlay) {
@@ -919,11 +1106,14 @@ impl Playback {
         }
         let generation = self.next_generation;
         self.next_generation += 1;
+        self.score_cue = None;
         self.sequence = Some(PlaySequence {
             beats: pending.beats,
             shelves: pending.shelves,
+            prior_events: pending.prior_events,
             index: 0,
             elapsed: 0.0,
+            crossed_runs: 0,
             generation,
         });
     }
@@ -1006,15 +1196,19 @@ pub(super) fn advance(
         let view = session.game.observe(session.seat);
         let prev_revision = playback.revision;
         let prev_seen = playback.seen_resolutions;
+        let prev_events = playback.committed_events;
+        let prev_game = playback.committed_game;
         let prev_diamonds = playback.committed_diamonds;
         let prev_field = playback.committed_field.clone();
+        let next_game = view.standing.map(|s| s.game);
 
         // Immediately settle any prior motion so a second play never duplicates pins or props.
         playback.skip();
 
         if let Some(field) = view.field.as_ref() {
             let sequential = prev_revision.checked_add(1) == Some(revision);
-            if sequential && field.resolutions.len() > prev_seen {
+            let same_game = prev_field.is_none() || prev_game == next_game;
+            if sequential && same_game && field.resolutions.len() > prev_seen {
                 let prior_steps = &field.resolutions[..prev_seen];
                 let new_steps = &field.resolutions[prev_seen..];
                 let game_number = view.standing.map_or(0, |s| s.game);
@@ -1027,7 +1221,11 @@ pub(super) fn advance(
                 );
                 if !beats.is_empty() {
                     let shelves = build_playback_shelves(prev_field.as_ref(), field, &beats);
-                    let pending = PendingPlay { beats, shelves };
+                    let pending = PendingPlay {
+                        beats,
+                        shelves,
+                        prior_events: prev_events,
+                    };
                     if shuffle_holding {
                         playback.deferred = Some(pending);
                     } else {
@@ -1043,6 +1241,8 @@ pub(super) fn advance(
             playback.committed_diamonds = [Diamond::default(); 2];
             playback.committed_field = None;
         }
+        playback.committed_events = view.events.len();
+        playback.committed_game = next_game;
         playback.revision = revision;
         return;
     }
@@ -1059,20 +1259,40 @@ pub(super) fn advance(
         playback.start(pending);
     }
 
-    let Some(sequence) = &mut playback.sequence else {
-        return;
-    };
-    sequence.elapsed += time.delta_secs();
-    while let Some(beat) = sequence.beats.get(sequence.index) {
-        let total = beat.total_duration();
-        if sequence.elapsed < total {
-            break;
+    let dt = time.delta_secs();
+    if let Some(sequence) = &mut playback.sequence {
+        sequence.elapsed += dt;
+        while let Some(beat) = sequence.beats.get(sequence.index) {
+            let total = beat.total_duration();
+            if sequence.elapsed < total {
+                break;
+            }
+            sequence.elapsed -= total;
+            sequence.index += 1;
         }
-        sequence.elapsed -= total;
-        sequence.index += 1;
-    }
-    if sequence.index >= sequence.beats.len() {
-        playback.sequence = None;
+        let finished = sequence.index >= sequence.beats.len();
+        let scored = evaluate_sequence_scoring(&sequence.beats, sequence.index, sequence.elapsed);
+        if scored.crossed_runs > sequence.crossed_runs {
+            sequence.crossed_runs = scored.crossed_runs;
+            if let Some((scorer, tally)) = scored.last_scorer {
+                playback.score_cue = Some(ActiveCue::on_crossing(
+                    scored.runs,
+                    scorer,
+                    tally,
+                    !finished,
+                ));
+            }
+        } else if let Some(cue) = &mut playback.score_cue {
+            cue.advance_in_sequence(dt, !finished);
+        }
+        if finished {
+            playback.sequence = None;
+        }
+    } else if playback.deferred.is_none()
+        && let Some(cue) = &mut playback.score_cue
+        && cue.advance_settled(dt)
+    {
+        playback.score_cue = None;
     }
 }
 
@@ -1437,11 +1657,13 @@ mod tests {
     use crate::tabletop::{
         card_focus, controls,
         pins::{RunnerPin, ScorekeeperTicket},
-        stage,
-        test_support::tabletop,
+        score_ribbon_test_helpers::{
+            all_ui_texts, header_scores, held_card, ribbon_state,
+            seed_61_deciding_extra_pair_checkpoint, seed_61_pending_regulation_glove,
+            setup_motion_app, step_app,
+        },
     };
     use baseball_highlights_unfolded::{Action, Card, Decision, GloveReview, Hit, HitBox, Threat};
-    use std::time::Duration;
 
     fn make_runner(id: &str, instance: u8, speed: RunnerSpeed) -> Runner {
         Runner {
@@ -1714,41 +1936,6 @@ mod tests {
         assert!((beat.runners[0].finish_time - 1.28).abs() < 1e-4);
         assert!((beat.runners[1].start_time - 0.14).abs() < 1e-4);
         assert!((beat.runners[1].finish_time - 1.18).abs() < 1e-4);
-    }
-
-    fn setup_motion_app(game: Game, seat: Seat) -> App {
-        let faces = (1_u8..=120).map(|serial| {
-            let prefix = if serial <= 60 { "ST" } else { "FA" };
-            format!("{prefix}-{serial:03}").parse().unwrap()
-        });
-        let playback = Playback::new(&game, seat);
-        let (mut app, _) = tabletop(game, seat, faces);
-        app.insert_resource(playback)
-            .insert_resource(Pins::Ready(PinScenes::dummy()))
-            .init_resource::<ButtonInput<KeyCode>>()
-            .add_message::<ActionRequest>()
-            .add_systems(
-                Update,
-                (
-                    advance,
-                    controls::draw,
-                    stage::draw,
-                    draw,
-                    animate,
-                    card_focus::interact,
-                    pins::present_ticket,
-                )
-                    .chain(),
-            );
-        app.update();
-        app
-    }
-
-    fn step_app(app: &mut App, secs: f32) {
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(Duration::from_secs_f32(secs));
-        app.update();
     }
 
     fn settled_pins(app: &mut App) -> Vec<(Seat, u8, Card, Vec3)> {
@@ -3128,6 +3315,7 @@ mod tests {
             .start(PendingPlay {
                 beats: bounce_beats,
                 shelves: Vec::new(),
+                prior_events: 0,
             });
         step_app(&mut app_bounce, 0.01);
         let glove_count = app_bounce
@@ -3177,6 +3365,7 @@ mod tests {
             .start(PendingPlay {
                 beats: wall_beats,
                 shelves: Vec::new(),
+                prior_events: 0,
             });
         let wall_t = wall_route.first_bounce_time.unwrap();
         step_app(&mut app_wall, wall_t);
@@ -3292,6 +3481,7 @@ mod tests {
             .start(PendingPlay {
                 beats: scrape_beats,
                 shelves: Vec::new(),
+                prior_events: 0,
             });
         step_app(&mut app_scrape, 0.01);
         assert_eq!(
@@ -3332,6 +3522,7 @@ mod tests {
             .start(PendingPlay {
                 beats: pole_beats,
                 shelves: Vec::new(),
+                prior_events: 0,
             });
         let pole_t = pole_route.first_bounce_time.unwrap();
         step_app(&mut app_pole, pole_t);
@@ -3364,6 +3555,7 @@ mod tests {
             .start(PendingPlay {
                 beats: inside_beats,
                 shelves: Vec::new(),
+                prior_events: 0,
             });
         let pickup_t = inside_route.pickup_time.unwrap();
         let occ_t = pickup_t + hit_route::POCKET_HOLD_SECS * 0.5;
@@ -3557,65 +3749,6 @@ mod tests {
                 game.submit(view.submission(action)).unwrap();
             }
         }
-        game
-    }
-
-    fn seed_61_pending_regulation_glove(path: &std::path::Path) -> Game {
-        // Real ordinary Game 1 (seed 61) where SF holds ST-005 (Glove) for NY's ST-054 (1B/1B)
-        // with runners already on base, private hands still held by both clubs, and NY's real
-        // next PlayCard decision waiting immediately after SF commits Glove.
-        let mut game = Game::open_game_one(path, Some(61)).unwrap();
-        let held = |game: &Game, seat: Seat, serial: u8| -> Card {
-            game.observe(seat).rosters[seat_index(seat)]
-                .hand
-                .as_ref()
-                .unwrap()
-                .iter()
-                .copied()
-                .find(|c| c.identity.serial() == serial)
-                .unwrap()
-        };
-        let sf_reserve = held(&game, Seat::SanFrancisco, 11);
-        game.submit(
-            game.observe(Seat::SanFrancisco)
-                .submission(Action::SetOnDeck { card: sf_reserve }),
-        )
-        .unwrap();
-        let ny_reserve = held(&game, Seat::NewYork, 50);
-        game.submit(
-            game.observe(Seat::NewYork)
-                .submission(Action::SetOnDeck { card: ny_reserve }),
-        )
-        .unwrap();
-        for (sf, ny) in [(3, 52), (2, 47), (10, 54)] {
-            for (seat, serial) in [(Seat::SanFrancisco, sf), (Seat::NewYork, ny)] {
-                let card = held(&game, seat, serial);
-                game.submit(game.observe(seat).submission(Action::PlayCard { card }))
-                    .unwrap();
-                let view = game.observe(seat);
-                let action = match &view.decision {
-                    Some(Decision::Glove { targets }) => Action::CancelHit {
-                        target: targets[0].target,
-                    },
-                    Some(Decision::RemoveRunners { .. }) => {
-                        Action::RemoveRunners { bases: [false; 3] }
-                    }
-                    _ => continue,
-                };
-                game.submit(view.submission(action)).unwrap();
-            }
-        }
-        // SF plays ST-005 (Glove) against NY's ST-054 (two threatened singles).
-        let sf_glove = held(&game, Seat::SanFrancisco, 5);
-        game.submit(
-            game.observe(Seat::SanFrancisco)
-                .submission(Action::PlayCard { card: sf_glove }),
-        )
-        .unwrap();
-        assert!(matches!(
-            game.observe(Seat::SanFrancisco).decision,
-            Some(Decision::Glove { ref targets }) if targets.len() == 2
-        ));
         game
     }
 
@@ -4357,5 +4490,509 @@ mod tests {
         // At t = 0 the scoring runner is visible at 3rd; after finish_time it vanishes cleanly at home.
         assert!(beat.sample_runner(0, 0.0).visible);
         assert!(!beat.sample_runner(0, beat.duration + 0.01).visible);
+    }
+
+    #[test]
+    fn deciding_extra_pair_timeline_tracks_each_arrival_tally_and_event_gating() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deciding-13-13.json");
+        let base = seed_61_deciding_extra_pair_checkpoint(&path);
+        let pre_reveal_bytes = std::fs::read(&path).unwrap();
+
+        for viewer in [Seat::SanFrancisco, Seat::NewYork] {
+            let run_path = dir
+                .path()
+                .join(format!("run-{}.json", viewer.abbreviation()));
+            std::fs::write(&run_path, &pre_reveal_bytes).unwrap();
+            let game = Game::open_game_one(&run_path, Some(61)).unwrap();
+            assert_eq!(game.revision(), base.revision());
+            let mut app = setup_motion_app(game, viewer);
+
+            // 1. Seal SF ST-015 first: must stay sealed with no playback and score 13-13.
+            let sf_card = held_card(
+                &app.world().resource::<Session>().game,
+                Seat::SanFrancisco,
+                15,
+            );
+            let sub = app
+                .world()
+                .resource::<Session>()
+                .game
+                .observe(Seat::SanFrancisco)
+                .submission(Action::PlayCard { card: sf_card });
+            app.world_mut()
+                .resource_mut::<Session>()
+                .game
+                .submit(sub)
+                .unwrap();
+            app.update();
+            {
+                let pb = app.world().resource::<Playback>();
+                let view = app.world().resource::<Session>().game.observe(viewer);
+                assert!(!pb.moving());
+                assert!(!pb.holds_outcome());
+                assert_eq!(pb.visible_scores(view.field.as_ref().unwrap()), [13, 13]);
+                assert!(pb.score_cue().is_none());
+            }
+
+            // 2. Seal NY ST-058: triggers joint reveal and deciding pair playback!
+            let ny_card = held_card(&app.world().resource::<Session>().game, Seat::NewYork, 58);
+            let sub = app
+                .world()
+                .resource::<Session>()
+                .game
+                .observe(Seat::NewYork)
+                .submission(Action::PlayCard { card: ny_card });
+            app.world_mut()
+                .resource_mut::<Session>()
+                .game
+                .submit(sub)
+                .unwrap();
+            app.update();
+
+            // Measure exact arrival times and total duration from the planned sequence.
+            let (arrivals, total_duration) = {
+                let pb = app.world().resource::<Playback>();
+                assert!(pb.moving(), "Deciding pair must start playback");
+                assert!(pb.holds_outcome(), "Deciding pair must hold final outcome");
+                let seq = pb.sequence.as_ref().unwrap();
+                let mut offset = 0.0_f32;
+                let mut arrivals = Vec::new();
+                for beat in &seq.beats {
+                    for track in &beat.runners {
+                        if track.scores() {
+                            arrivals.push((beat.resolution.seat, offset + track.finish_time));
+                        }
+                    }
+                    offset += beat.total_duration();
+                }
+                (arrivals, offset)
+            };
+            assert_eq!(
+                arrivals.len(),
+                4,
+                "Deciding pair must have 4 scoring arrivals (NY +1, SF +1, SF +1, SF +2); total_duration={total_duration:.3}s"
+            );
+
+            // Step through each of the 4 arrivals: frame-before keeps previous score;
+            // first rendered frame at/after arrival updates score & tally identically.
+            let expected = [
+                ([13_u16, 13], [13_u16, 14], Seat::NewYork, 1_u16),
+                ([13, 14], [14, 14], Seat::SanFrancisco, 1),
+                ([14, 14], [15, 14], Seat::SanFrancisco, 1),
+                ([15, 14], [16, 14], Seat::SanFrancisco, 2),
+            ];
+            let mut clock = 0.0_f32;
+            for (idx, ((seat, arrival_t), (prev_score, next_score, exp_seat, exp_tally))) in
+                arrivals.iter().zip(expected).enumerate()
+            {
+                assert_eq!(*seat, exp_seat);
+                let before_t = (arrival_t - 0.02).max(clock + 0.001);
+                step_app(&mut app, before_t - clock);
+                clock = before_t;
+                {
+                    let pb = app.world().resource::<Playback>();
+                    let view = app.world().resource::<Session>().game.observe(viewer);
+                    let field = view.field.as_ref().unwrap();
+                    assert_eq!(
+                        pb.visible_scores(field),
+                        prev_score,
+                        "Seat {:?} frame before arrival #{idx} must still show {:?}",
+                        viewer,
+                        prev_score
+                    );
+                    assert!(
+                        pb.holds_outcome(),
+                        "Outcome must stay held before arrival #{idx}"
+                    );
+                    let limit = pb.visible_event_limit(&view.events);
+                    assert!(
+                        limit < view.events.len(),
+                        "Summaries must withhold uncrossed scoring events before arrival #{idx}"
+                    );
+                }
+
+                // Cross arrival_t cleanly on the next rendered frame.
+                let at_t = arrival_t + 0.005;
+                step_app(&mut app, at_t - clock);
+                clock = at_t;
+                {
+                    let pb = app.world().resource::<Playback>();
+                    let view = app.world().resource::<Session>().game.observe(viewer);
+                    let field = view.field.as_ref().unwrap();
+                    assert_eq!(
+                        pb.visible_scores(field),
+                        next_score,
+                        "Seat {:?} first frame at arrival #{idx} must show {:?}",
+                        viewer,
+                        next_score
+                    );
+                    let cue = pb
+                        .score_cue()
+                        .expect("Score cue must be active on arrival frame");
+                    assert_eq!(cue.runs, next_score);
+                    assert_eq!(cue.scorer, exp_seat);
+                    assert_eq!(cue.tally, exp_tally);
+                    assert!((cue.opacity - 1.0).abs() < 1e-4);
+                }
+            }
+
+            // Finish remaining playback (if any) without adding any cue hold.
+            if clock < total_duration + 0.05 {
+                step_app(&mut app, (total_duration + 0.05 - clock).max(0.01));
+            }
+            {
+                let pb = app.world().resource::<Playback>();
+                let view = app.world().resource::<Session>().game.observe(viewer);
+                assert!(!pb.moving(), "Playback must settle with zero added hold");
+                assert!(
+                    !pb.holds_outcome(),
+                    "Final outcome must release at settlement"
+                );
+                assert_eq!(pb.visible_scores(view.field.as_ref().unwrap()), [16, 14]);
+                assert_eq!(pb.visible_event_limit(&view.events), view.events.len());
+            }
+
+            // Advance past decay tail and confirm ribbon clears cleanly.
+            step_app(&mut app, 2.0);
+            assert!(
+                app.world().resource::<Playback>().score_cue().is_none(),
+                "Cue must decay smoothly to hidden after settlement"
+            );
+        }
+    }
+
+    #[test]
+    fn deciding_extra_pair_ui_sync_anti_spoiler_and_layout_match_from_both_seats() {
+        use crate::tabletop::{
+            score_ribbon::{RibbonRoot, RibbonText},
+            test_support::assert_supported_ui_glyphs,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deciding-ui-13-13.json");
+        let _base = seed_61_deciding_extra_pair_checkpoint(&path);
+        let pre_reveal_bytes = std::fs::read(&path).unwrap();
+
+        for viewer in [Seat::SanFrancisco, Seat::NewYork] {
+            let run_path = dir
+                .path()
+                .join(format!("ui-run-{}.json", viewer.abbreviation()));
+            std::fs::write(&run_path, &pre_reveal_bytes).unwrap();
+            let game = Game::open_game_one(&run_path, Some(61)).unwrap();
+            let mut app = setup_motion_app(game, viewer);
+
+            // Resize primary window to 1080x720 to test compact canonical layout too.
+            app.world_mut()
+                .query::<&mut Window>()
+                .single_mut(app.world_mut())
+                .unwrap()
+                .resolution
+                .set(1080., 720.);
+            app.update();
+
+            // 1. Seal SF ST-015: commitments stay sealed, header stays 13-13, ribbon hidden.
+            let sf_card = held_card(
+                &app.world().resource::<Session>().game,
+                Seat::SanFrancisco,
+                15,
+            );
+            let sub = app
+                .world()
+                .resource::<Session>()
+                .game
+                .observe(Seat::SanFrancisco)
+                .submission(Action::PlayCard { card: sf_card });
+            app.world_mut()
+                .resource_mut::<Session>()
+                .game
+                .submit(sub)
+                .unwrap();
+            app.update();
+            assert_eq!(header_scores(&mut app), ["SF  13", "NY  13"]);
+            assert_eq!(ribbon_state(&mut app).0, Visibility::Hidden);
+
+            // 2. Seal NY ST-058: triggers joint reveal.
+            let ny_card = held_card(&app.world().resource::<Session>().game, Seat::NewYork, 58);
+            let sub = app
+                .world()
+                .resource::<Session>()
+                .game
+                .observe(Seat::NewYork)
+                .submission(Action::PlayCard { card: ny_card });
+            app.world_mut()
+                .resource_mut::<Session>()
+                .game
+                .submit(sub)
+                .unwrap();
+            app.update();
+
+            // Verify ribbon geometry is below stadium, disjoint from stadium, Joint reveal, and faces,
+            // and SF is strictly left of NY for both viewing seats.
+            {
+                let layout = *app
+                    .world_mut()
+                    .query::<&field::Layout>()
+                    .single(app.world())
+                    .unwrap();
+                let stadium = layout.stadium();
+                let ribbon = layout.score_ribbon().expect("match layout has ribbon");
+                assert!(
+                    ribbon.min.y >= stadium.max.y + 3.0,
+                    "Ribbon top ({}) must leave >= 3px BOARD clearance below stadium ({})",
+                    ribbon.min.y,
+                    stadium.max.y
+                );
+                let (root_node, root_pick) = app
+                    .world_mut()
+                    .query_filtered::<(&Node, &Pickable), With<RibbonRoot>>()
+                    .single(app.world())
+                    .unwrap();
+                assert_eq!(*root_pick, Pickable::IGNORE);
+                assert_eq!(root_node.left, Val::Px(ribbon.min.x));
+                assert_eq!(root_node.top, Val::Px(ribbon.min.y));
+
+                // Verify SF stays left and NY stays right in the ribbon for either viewing seat,
+                // and verify disjointness against Joint reveal, draw_faces, and the right panel.
+                let mut slot_lefts = [0.0_f32; 5];
+                for (slot, parent) in app
+                    .world_mut()
+                    .query::<(&RibbonText, &ChildOf)>()
+                    .iter(app.world())
+                {
+                    let cell = app.world().get::<Node>(parent.parent()).unwrap();
+                    let Val::Px(left) = cell.left else {
+                        panic!("Ribbon slot must have pixel left offset");
+                    };
+                    let idx = match slot {
+                        RibbonText::SfLabel => 0,
+                        RibbonText::SfRuns => 1,
+                        RibbonText::Tally => 2,
+                        RibbonText::NyLabel => 3,
+                        RibbonText::NyRuns => 4,
+                    };
+                    slot_lefts[idx] = left;
+                }
+                assert!(
+                    slot_lefts.windows(2).all(|w| w[0] < w[1]),
+                    "SF must stay left of tally and NY right for seat {:?}: {slot_lefts:?}",
+                    viewer
+                );
+                let joint_reveal = layout.rect(39., 784., 260., 30.);
+                let faces_panel = layout.rect(39., 820., 1034., 254.);
+                let right_panel = layout.rect(1109., 130., 789., 910.);
+                assert!(
+                    joint_reveal.max.x < ribbon.min.x,
+                    "Joint reveal ({joint_reveal:?}) must clear ribbon ({ribbon:?})"
+                );
+                assert!(
+                    ribbon.max.y < faces_panel.min.y,
+                    "Ribbon ({ribbon:?}) must clear draw_faces ({faces_panel:?})"
+                );
+                assert!(
+                    ribbon.max.x < right_panel.min.x,
+                    "Ribbon ({ribbon:?}) must clear right panel ({right_panel:?})"
+                );
+            }
+
+            let (arrivals, total_duration) = {
+                let pb = app.world().resource::<Playback>();
+                let seq = pb.sequence.as_ref().unwrap();
+                let mut offset = 0.0_f32;
+                let mut arrivals = Vec::new();
+                for beat in &seq.beats {
+                    for track in &beat.runners {
+                        if track.scores() {
+                            arrivals.push((beat.resolution.seat, offset + track.finish_time));
+                        }
+                    }
+                    offset += beat.total_duration();
+                }
+                (arrivals, offset)
+            };
+            assert!(
+                total_duration > 8.0 && total_duration < 10.0,
+                "Expected seed-61 deciding pair duration near 8.83s, got {total_duration:.3}s"
+            );
+
+            let expected = [
+                ([13_u16, 13], [13_u16, 14], "NY +1", Seat::NewYork),
+                ([13, 14], [14, 14], "SF +1", Seat::SanFrancisco),
+                ([14, 14], [15, 14], "SF +1", Seat::SanFrancisco),
+                ([15, 14], [16, 14], "SF +2", Seat::SanFrancisco),
+            ];
+            let lit = Color::srgb_u8(0xFF, 0xD4, 0x7C);
+            let idle = Color::srgb_u8(0xFD, 0xF0, 0xDC);
+
+            let mut clock = 0.0_f32;
+            for (idx, ((_, arrival_t), (prev, next, exp_tally, exp_seat))) in
+                arrivals.iter().zip(expected).enumerate()
+            {
+                let before_t = (arrival_t - 0.02).max(clock + 0.001);
+                step_app(&mut app, before_t - clock);
+                clock = before_t;
+
+                // Frame before arrival: previous score in header (and ribbon once visible),
+                // zero outcome spoilers!
+                assert_eq!(
+                    header_scores(&mut app),
+                    [format!("SF  {}", prev[0]), format!("NY  {}", prev[1])],
+                    "seat {:?} header before arrival #{idx}",
+                    viewer
+                );
+                let (vis, r_sf, _, r_ny, _, _) = ribbon_state(&mut app);
+                if idx == 0 {
+                    assert_eq!(
+                        vis,
+                        Visibility::Hidden,
+                        "Ribbon hidden before first crossing"
+                    );
+                } else {
+                    assert_eq!(vis, Visibility::Visible);
+                    assert_eq!(r_sf, prev[0].to_string());
+                    assert_eq!(r_ny, prev[1].to_string());
+                }
+                let texts = all_ui_texts(&mut app);
+                assert!(
+                    texts.iter().any(|t| t == "SF  0     NY  0"),
+                    "SERIES WINS must stay 0-0 before settlement (arrival #{idx}): {texts:?}"
+                );
+                assert!(
+                    !texts.iter().any(|t| t.contains("wins game one")
+                        || t == "Game one final"
+                        || t == "1 series win"),
+                    "Final Scorebook / winner must not appear before settlement (arrival #{idx}): {texts:?}"
+                );
+                if idx < 3 {
+                    assert!(
+                        !texts.iter().any(|t| t.contains("scoring 2 runs")),
+                        "2-run summary must wait until both runs cross (arrival #{idx}): {texts:?}"
+                    );
+                }
+
+                // Exact first rendered frame at/after arrival!
+                let at_t = arrival_t + 0.005;
+                step_app(&mut app, at_t - clock);
+                clock = at_t;
+
+                assert_eq!(
+                    header_scores(&mut app),
+                    [format!("SF  {}", next[0]), format!("NY  {}", next[1])],
+                    "seat {:?} header on arrival #{idx}",
+                    viewer
+                );
+                let (vis, r_sf, r_tally, r_ny, sf_c, ny_c) = ribbon_state(&mut app);
+                assert_eq!(vis, Visibility::Visible);
+                assert_eq!(r_sf, next[0].to_string());
+                assert_eq!(r_ny, next[1].to_string());
+                assert_eq!(r_tally, exp_tally);
+                if exp_seat == Seat::SanFrancisco {
+                    assert_eq!(sf_c, lit);
+                    assert_eq!(ny_c, idle);
+                } else {
+                    assert_eq!(sf_c, idle);
+                    assert_eq!(ny_c, lit);
+                }
+                assert_supported_ui_glyphs(app.world_mut());
+            }
+
+            // Settle remaining sequence (if any) without added cue hold.
+            if clock < total_duration + 0.05 {
+                step_app(&mut app, (total_duration + 0.05 - clock).max(0.01));
+            }
+            let settled_texts = all_ui_texts(&mut app);
+            assert_eq!(header_scores(&mut app), ["SF  16", "NY  14"]);
+            assert!(
+                settled_texts.iter().any(|t| t == "SF  1     NY  0"),
+                "SERIES WINS must tick to 1-0 at settlement: {settled_texts:?}"
+            );
+            assert!(
+                settled_texts
+                    .iter()
+                    .any(|t| t == "San Francisco wins game one."),
+                "Winner wording must appear at settlement: {settled_texts:?}"
+            );
+            assert!(
+                settled_texts.iter().any(|t| t == "Game one final"),
+                "Game one final prompt must appear at settlement: {settled_texts:?}"
+            );
+            assert!(
+                settled_texts.iter().any(|t| t == "16 runs")
+                    && settled_texts.iter().any(|t| t == "14 runs"),
+                "Final Scorebook rows must appear at settlement: {settled_texts:?}"
+            );
+            assert_supported_ui_glyphs(app.world_mut());
+
+            // Exact-replay reopen lands on the exact committed score/result with ribbon hidden.
+            let reopened = Game::open_game_one(&run_path, Some(61)).unwrap();
+            let mut reopen_app = setup_motion_app(reopened, viewer);
+            assert_eq!(header_scores(&mut reopen_app), ["SF  16", "NY  14"]);
+            assert_eq!(ribbon_state(&mut reopen_app).0, Visibility::Hidden);
+            let reopen_texts = all_ui_texts(&mut reopen_app);
+            assert!(reopen_texts.iter().any(|t| t == "SF  1     NY  0"));
+            assert!(
+                reopen_texts
+                    .iter()
+                    .any(|t| t == "San Francisco wins game one.")
+            );
+        }
+    }
+
+    #[test]
+    fn single_frame_jump_crossing_multiple_beats_and_arrivals_credits_each_run_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jump-13-13.json");
+        let _ = seed_61_deciding_extra_pair_checkpoint(&path);
+        let game = Game::open_game_one(&path, Some(61)).unwrap();
+        let mut app = setup_motion_app(game, Seat::SanFrancisco);
+
+        for (seat, serial) in [(Seat::SanFrancisco, 15), (Seat::NewYork, 58)] {
+            let card = held_card(&app.world().resource::<Session>().game, seat, serial);
+            let sub = app
+                .world()
+                .resource::<Session>()
+                .game
+                .observe(seat)
+                .submission(Action::PlayCard { card });
+            app.world_mut()
+                .resource_mut::<Session>()
+                .game
+                .submit(sub)
+                .unwrap();
+            app.update();
+        }
+
+        // Single huge frame crossing NY's 13-14 AND SF's 14-14 across two beats.
+        step_app(&mut app, 6.0);
+        {
+            let pb = app.world().resource::<Playback>();
+            let view = app
+                .world()
+                .resource::<Session>()
+                .game
+                .observe(Seat::SanFrancisco);
+            assert_eq!(pb.visible_scores(view.field.as_ref().unwrap()), [14, 14]);
+            let cue = pb.score_cue().expect("cue visible after multi-beat jump");
+            assert_eq!(cue.runs, [14, 14]);
+            assert_eq!(cue.scorer, Seat::SanFrancisco);
+            assert_eq!(cue.tally, 1);
+        }
+
+        // Single huge frame crossing BOTH runs of SF's final 2-run hit (14-14 -> 16-14) to settlement.
+        step_app(&mut app, 4.0);
+        {
+            let pb = app.world().resource::<Playback>();
+            let view = app
+                .world()
+                .resource::<Session>()
+                .game
+                .observe(Seat::SanFrancisco);
+            assert!(!pb.moving());
+            assert_eq!(pb.visible_scores(view.field.as_ref().unwrap()), [16, 14]);
+            let cue = pb.score_cue().expect("final cue visible on arrival frame");
+            assert_eq!(cue.runs, [16, 14]);
+            assert_eq!(cue.scorer, Seat::SanFrancisco);
+            assert_eq!(cue.tally, 2);
+        }
     }
 }

@@ -632,6 +632,15 @@ pub fn refresh(
     }
 }
 
+#[derive(Default, PartialEq)]
+pub(super) struct DrawKey {
+    stage_min: Vec2,
+    stage_size: Vec2,
+    title: Option<&'static str>,
+    outcome_held: bool,
+    event_limit: usize,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     mut commands: Commands,
@@ -646,7 +655,7 @@ pub fn draw(
     play_motion: Option<Res<play_motion::Playback>>,
     manager_runtime: Option<Res<manager::ManagerRuntime>>,
     press_box_ui: Option<Res<press_box::PressBoxUi>>,
-    mut last_layout: Local<(Vec2, Vec2, Option<&'static str>)>,
+    mut last_layout: Local<DrawKey>,
 ) {
     let window_size = Vec2::new(window.width(), window.height());
     let manager_active = manager_runtime.is_some();
@@ -658,7 +667,16 @@ pub fn draw(
     let title = shuffle
         .and_then(super::shuffle::Playback::title)
         .or_else(|| play_motion.and_then(play_motion::Playback::title));
-    let layout = (stage_rect.min, size, title);
+    let outcome_held = super::score_ribbon::outcome_held(play_motion, shuffle);
+    let view = session.game.observe(session.seat);
+    let event_limit = field::visible_event_limit(&view, shuffle, play_motion);
+    let layout = DrawKey {
+        stage_min: stage_rect.min,
+        stage_size: size,
+        title,
+        outcome_held,
+        event_limit,
+    };
     if !session.is_changed() && !ui.is_changed() && *last_layout == layout {
         return;
     }
@@ -666,7 +684,6 @@ pub fn draw(
     for entity in &existing {
         commands.entity(entity).despawn();
     }
-    let view = session.game.observe(session.seat);
     if let Some(position) = &view.field {
         field::draw(
             &mut commands,

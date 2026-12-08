@@ -1175,11 +1175,11 @@ pub const SAVE_GLOVE_SELECTED: &[Part] = review!(targets::<SAVE_ACTION_ROW, 2>);
 pub const SAVE_FINAL: &[Part] = review!(final_scorebook);
 
 /// The extra-inning desktop's `take`: [`review!`] whose `ready` first needs the
-/// Scorebook's gold border at match-study (300, 786).
+/// Scorebook's gold border at match-study (300, 820).
 macro_rules! scorebook {
     ($ready:expr) => {
         review!(|image| {
-            glove::border_at(image, 300.0, 786.0, &[crate::checks::GOLD]) && $ready(image)
+            glove::border_at(image, 300.0, 820.0, &[crate::checks::GOLD]) && $ready(image)
         })
     };
 }
