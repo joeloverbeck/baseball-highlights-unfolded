@@ -12,7 +12,7 @@ pub use field::{
 pub use series::{
     Action, BuyRoundFixture, Contribution, Decision, EXTRA_HAND_SIZE, Event, ExtraRecycleSource,
     Game, GameOneEnd, GameResult, MarketPage, NextGame, Observation, Offer, OnDeckDestination,
-    Refusal, ResponseSource, ResponseSources, Revenue, Roster, Seat, Standing, Submission,
-    current_game_events,
+    REQUIRED_WINS, Refusal, ResponseSource, ResponseSources, Revenue, Roster, Seat, Standing,
+    Submission, current_game_events,
 };
 pub use series::{ResponseSource as PinchHitSource, ResponseSources as PinchHitOptions};

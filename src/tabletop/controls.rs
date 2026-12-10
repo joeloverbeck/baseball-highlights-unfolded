@@ -721,6 +721,7 @@ pub fn draw(
             between_games::draw(
                 root,
                 size,
+                press_box::ui_scale(window_size),
                 &view,
                 next_game,
                 &prints,
