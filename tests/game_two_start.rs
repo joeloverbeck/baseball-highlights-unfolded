@@ -147,6 +147,7 @@ fn seed_61_starts_game_two_from_short_lineups_with_private_opening_choices_and_r
     let ny_between = game.observe(NY);
     let game_one = GameResult {
         game: 1,
+        home: NY,
         winner: SF,
         runs: [16, 14],
     };

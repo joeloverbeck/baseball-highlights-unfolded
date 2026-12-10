@@ -931,11 +931,13 @@ fn run_full_seed_61_codex_on_save(save_path: &Path, human: Seat, ny_seals_extra_
     let expected_results = vec![
         GameResult {
             game: 1,
+            home: NY,
             winner: NY,
             runs: [4, 6],
         },
         GameResult {
             game: 2,
+            home: SF,
             winner: SF,
             runs: [3, 2],
         },
@@ -952,11 +954,14 @@ fn run_full_seed_61_codex_on_save(save_path: &Path, human: Seat, ny_seals_extra_
         );
         assert_eq!(view.game_one_end, Some(GameOneEnd::Decided { winner: SF }));
         assert_eq!(view.final_runs, Some([3, 2]));
+        // The series continues at 1-1: Game 2's winner opens the next Buy Round.
         assert_eq!(
-            view.decision, None,
-            "series must stop at second final with no Game 3"
+            view.decision,
+            (view.seat == SF).then_some(Decision::OpenBuyRound),
+            "the series continues after Game 2"
         );
-        assert_eq!(view.acting_manager, None);
+        assert_eq!(view.acting_manager, Some(SF));
+        assert!(!view.series_over);
         assert!(
             view.revenue[0]
                 .contributions
@@ -1006,10 +1011,21 @@ fn run_full_seed_61_codex_on_save(save_path: &Path, human: Seat, ny_seals_extra_
         &mut driver.table,
         json!({ "op": "observe", "player": &driver.player_token }),
     );
+    let expected_options = if opponent == SF {
+        json!([{ "id": "open-buy-round" }])
+    } else {
+        json!([])
+    };
+    let offered: Vec<Value> = opp_final_obs["view"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| json!({ "id": option["id"] }))
+        .collect();
     assert_eq!(
-        opp_final_obs["view"]["options"].as_array().unwrap().len(),
-        0,
-        "opposing manager must see zero legal options after Game 2 final"
+        Value::from(offered),
+        expected_options,
+        "only Game 2's winner may open the next Buy Round"
     );
 
     // 7. Byte-for-byte series.json equality against a no-chat Seed-61 control run!
@@ -2050,11 +2066,13 @@ fn run_claude_code_seed_61_real_clients(human: Seat) {
     let expected_results = vec![
         GameResult {
             game: 1,
+            home: NY,
             winner: NY,
             runs: [4, 6],
         },
         GameResult {
             game: 2,
+            home: SF,
             winner: SF,
             runs: [3, 2],
         },
@@ -2071,7 +2089,10 @@ fn run_claude_code_seed_61_real_clients(human: Seat) {
         );
         assert_eq!(view.game_one_end, Some(GameOneEnd::Decided { winner: SF }));
         assert_eq!(view.final_runs, Some([3, 2]));
-        assert_eq!(view.decision, None);
+        assert_eq!(
+            view.decision,
+            (view.seat == SF).then_some(Decision::OpenBuyRound)
+        );
         assert!(
             view.revenue[0]
                 .contributions
@@ -2090,7 +2111,8 @@ fn run_claude_code_seed_61_real_clients(human: Seat) {
             .as_array()
             .unwrap()
             .len(),
-        0
+        usize::from(human == NY),
+        "only Game 2's winner, SF, may open the next Buy Round"
     );
     driver2.server.shutdown();
 
