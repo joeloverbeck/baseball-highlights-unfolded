@@ -111,7 +111,20 @@ pub struct PublicTable {
 }
 
 impl PublicTable {
+    /// What a manager role reads of the committed table, kept one game long so an
+    /// eleven-game series stays readable in one answer (#304):
+    ///
+    /// - `events` holds the current game's play-by-play, led in by the previous game's
+    ///   final and the Buy Round after it; `results` and `standing` carry every game.
+    /// - `field` holds the live diamonds, play and threats, without `resolutions`, the
+    ///   desktop's per-step runner record. Each step's hit, steal or removal, its club and
+    ///   its runs are the matching event's; each step's diamonds follow from the steps
+    ///   before it; the current diamonds are `field.diamonds`.
     fn from_observation(observation: Observation) -> (Self, Seat, u8, [Roster; 2]) {
+        let field = observation.field.map(|mut field| {
+            field.resolutions = Vec::new();
+            field
+        });
         let public = Self {
             series: observation.series,
             revision: observation.revision,
@@ -129,12 +142,12 @@ impl PublicTable {
             final_runs: observation.final_runs,
             results: observation.results,
             extra_commitments: observation.extra_commitments,
-            events: observation.events,
+            events: lead_in_and_current_game(observation.events),
             standing: observation.standing,
             next_game: observation.next_game,
             series_winner: observation.series_winner,
             series_over: observation.series_over,
-            field: observation.field,
+            field,
         };
         (
             public,
@@ -169,8 +182,7 @@ impl ChoiceView {
 
     pub fn from_observation(observation: Observation) -> Self {
         let options = legal_options(&observation);
-        let (mut public, seat, balance, [sf, ny]) = PublicTable::from_observation(observation);
-        public.events = lead_in_and_current_game(public.events);
+        let (public, seat, balance, [sf, ny]) = PublicTable::from_observation(observation);
         Self {
             public,
             seat,
@@ -183,7 +195,7 @@ impl ChoiceView {
 }
 
 /// The current game's play-by-play, led in by the previous game's final and the Buy Round
-/// after it, so the Choice view stays one game long across an eleven-game series.
+/// after it, so a role's view stays one game long across an eleven-game series.
 /// `results` and `standing` carry every game's outcome.
 fn lead_in_and_current_game(mut events: Vec<Event>) -> Vec<Event> {
     let Some(started) = events
@@ -200,6 +212,56 @@ fn lead_in_and_current_game(mut events: Vec<Event>) -> Vec<Event> {
     events
 }
 
+/// A card named by its printed player, without the printed fields.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct NamedCard {
+    pub card: Card,
+    pub name: &'static str,
+}
+
+/// Public roster for the conversation authority, every card by name.
+///
+/// Like [`PublicRoster`], structurally omits `hand` and `on_deck` for BOTH clubs. Naming
+/// the In Play and Dugout cards keeps a long series' talk view readable in one answer
+/// (#304): the play-by-play says what each card did, `field.play` describes the current
+/// matchup in full, and `offers` describes the Free Agents in full.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct TalkRoster {
+    pub seat: Seat,
+    pub lineup: usize,
+    pub in_play: Vec<NamedCard>,
+    pub dugout: Vec<NamedCard>,
+    pub active: usize,
+    pub minor_leagues: usize,
+    pub hand_count: usize,
+    pub on_deck_count: usize,
+}
+
+impl TalkRoster {
+    fn from_roster(roster: Roster) -> Self {
+        let public = PublicRoster::from_roster(roster);
+        let named = |players: Vec<Player>| {
+            players
+                .into_iter()
+                .map(|player| NamedCard {
+                    card: player.card,
+                    name: player.name,
+                })
+                .collect()
+        };
+        Self {
+            seat: public.seat,
+            lineup: public.lineup,
+            in_play: named(public.in_play),
+            dugout: named(public.dugout),
+            active: public.active,
+            minor_leagues: public.minor_leagues,
+            hand_count: public.hand_count,
+            on_deck_count: public.on_deck_count,
+        }
+    }
+}
+
 /// Strictly public committed game facts for the isolated conversation authority.
 ///
 /// Structurally carries NO `hand`, NO `on_deck`, NO hidden draw orders, NO legal
@@ -209,7 +271,7 @@ fn lead_in_and_current_game(mut events: Vec<Event>) -> Vec<Event> {
 pub struct PublicSnapshot {
     #[serde(flatten)]
     pub public: PublicTable,
-    pub rosters: [PublicRoster; 2],
+    pub rosters: [TalkRoster; 2],
 }
 
 impl PublicSnapshot {
@@ -219,7 +281,7 @@ impl PublicSnapshot {
             PublicTable::from_observation(game.observe(Seat::SanFrancisco));
         Self {
             public,
-            rosters: [PublicRoster::from_roster(sf), PublicRoster::from_roster(ny)],
+            rosters: [TalkRoster::from_roster(sf), TalkRoster::from_roster(ny)],
         }
     }
 }

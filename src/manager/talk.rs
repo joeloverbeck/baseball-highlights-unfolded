@@ -14,6 +14,11 @@ use unfolded_record_replacement::{lock_path, previous_path, save};
 /// Maximum length of a single public Press Box message, in characters.
 pub const LONGEST_MESSAGE: usize = 600;
 
+/// How many of the latest Press Box messages a talk view carries beside every message of a
+/// pending exchange. The whole conversation stays in the Press Box record and on the
+/// desktop; the view stays readable in one answer across an eleven-game series (#304).
+pub const RECENT_TALK: usize = 6;
+
 /// Identity of the opposing manager bound to a series.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ManagerBinding {
@@ -413,8 +418,16 @@ pub struct PublicTalkView<'a> {
 #[derive(Clone, Debug, Serialize)]
 pub struct ConversationView<'a> {
     pub muted: bool,
-    pub transcript: &'a [ChatMessage],
+    /// How many earlier messages the view leaves out of `transcript`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub earlier_messages: usize,
+    /// The latest [`RECENT_TALK`] messages and every message of a pending exchange, in order.
+    pub transcript: Vec<&'a ChatMessage>,
     pub pending_exchanges: &'a [PendingExchange],
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Deserialize)]
@@ -1858,12 +1871,27 @@ fn public_view<'a>(
     record: &'a ConversationRecord,
     public: &'a PublicSnapshot,
 ) -> PublicTalkView<'a> {
+    let recent = record.transcript.len().saturating_sub(RECENT_TALK);
+    let transcript: Vec<&ChatMessage> = record
+        .transcript
+        .iter()
+        .enumerate()
+        .filter(|(index, message)| {
+            *index >= recent
+                || record
+                    .pending_exchanges
+                    .iter()
+                    .any(|pending| pending.exchange_id == message.exchange_id)
+        })
+        .map(|(_, message)| message)
+        .collect();
     PublicTalkView {
         manager: &record.manager,
         game: public,
         conversation: ConversationView {
             muted: record.muted,
-            transcript: &record.transcript,
+            earlier_messages: record.transcript.len() - transcript.len(),
+            transcript,
             pending_exchanges: &record.pending_exchanges,
         },
     }
