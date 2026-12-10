@@ -2,6 +2,30 @@
 //! builds, launches or writes evidence, with argparse's exit status 2.
 use std::process::Command;
 
+#[test]
+fn the_xvfb_wrapper_rejects_malformed_screen_sizes_before_launching() {
+    let wrapper = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/with-xvfb");
+    for (size, command) in [
+        ("1280", "800"),
+        ("1280X800", "/bin/true"),
+        ("1280x800x24", "/bin/true"),
+        ("1280x0", "/bin/true"),
+    ] {
+        let output = Command::new("/bin/sh")
+            .args([wrapper, "1s", size, command])
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{size}: {stderr}");
+        assert_eq!(
+            stderr,
+            "Screen size must be WIDTHxHEIGHT with positive decimal dimensions.\n"
+        );
+        assert!(output.stdout.is_empty());
+    }
+}
+
 fn refuse(args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
         .args(args)
