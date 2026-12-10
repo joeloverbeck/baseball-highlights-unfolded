@@ -4,6 +4,14 @@
 # named `baseball-*delivery*` that builds its WorkingDirectory's live tree, so an
 # edit made during it lands in the run and invalidates its record (#322, #327).
 # Probe: .claude/hooks/tests/no-edit-during-delivery.sh
+#
+# For Bash it is best effort, refusing only a path it can resolve into the
+# checkout. It follows quoting, heredocs, cd and pushd, variables the command
+# sets, and wrappers (sudo, env, nice, timeout, xargs, find -exec, bash -c).
+# Known limits, allowed: file names arriving on stdin (`git ls-files | xargs
+# sed -i`), paths behind expansions it cannot resolve, writers it does not list
+# (dd, patch, ln, git checkout-index, scripts and builds that write), and other
+# agents and editors, which Claude Code hooks do not see.
 set -uo pipefail
 export LC_ALL=C
 
@@ -321,48 +329,62 @@ tokenize() { # S
 }
 
 # --- Checking one simple command. check_command copies cmd_words[] and
-# cmd_kinds[] from its caller into w[] and wk[], and runs at directory cmd_cwd,
-# which a cd or pushd changes for the commands after it.
+# cmd_kinds[] from its caller into words[] and word_kinds[], and runs at
+# directory cmd_cwd, which a cd or pushd changes for the commands after it.
+# The helpers below read words[] and word_kinds[] through dynamic scoping, and
+# return results in the caller's `resolved`, `operands` and `target_dir`.
 
-# Drop leading options from w[]; VALUE_OPTIONS lists the letters of the short
-# options that read the next word.
+drop_words() { # COUNT
+    words=("${words[@]:$1}") word_kinds=("${word_kinds[@]:$1}")
+}
+
+# Drop leading options from words[]; VALUE_OPTIONS lists the letters of the
+# short options that read the next word.
 drop_options() { # VALUE_OPTIONS
-    while ((${#w[@]})) && [[ ${w[0]} == -?* ]]; do
-        if [[ ${w[0]} == -- ]]; then
+    while ((${#words[@]})) && [[ ${words[0]} == -?* ]]; do
+        if [[ ${words[0]} == -- ]]; then
             drop_words 1
             return
         fi
-        if [[ -n $1 && ${w[0]} == -[$1] ]]; then drop_words 2; else drop_words 1; fi
+        if [[ -n $1 && ${words[0]} == -[$1] ]]; then drop_words 2; else drop_words 1; fi
     done
 }
 
-drop_words() { # COUNT
-    w=("${w[@]:$1}") wk=("${wk[@]:$1}")
+# Succeed when OPTION is one of words[FROM...], before any `--` unless PAST_DASHES
+# is given (cargo fmt hands the words after `--` to rustfmt). Whole words only,
+# so a commit message that mentions --help is not the --help option.
+has_option() { # OPTION FROM [PAST_DASHES]
+    local j
+    for ((j = $2; j < ${#words[@]}; j++)); do
+        [[ ${words[j]} == -- && -z ${3:-} ]] && return 1
+        [[ ${words[j]} == "$1" ]] && return 0
+    done
+    return 1
 }
 
-# Set `operands` to the indices of w[]'s operands, and `target_dir` to a
+# Set `operands` to the indices of words[]'s operands, and `target_dir` to a
 # -t/--target-directory value. VALUE_OPTIONS as for drop_options.
 find_operands() { # VALUE_OPTIONS
     local j options_done=0
     operands=() target_dir=""
-    for ((j = 1; j < ${#w[@]}; j++)); do
-        if ((options_done)) || [[ ${w[j]} != -?* ]]; then
+    for ((j = 1; j < ${#words[@]}; j++)); do
+        if ((options_done)) || [[ ${words[j]} != -?* ]]; then
             operands+=("$j")
-        elif [[ ${w[j]} == -- ]]; then
+        elif [[ ${words[j]} == -- ]]; then
             options_done=1
-        elif [[ ${w[j]} == --target-directory=* ]]; then
-            [[ ${wk[j]} == word ]] && target_dir=${w[j]#*=}
-        elif [[ ${w[j]} == -t || ${w[j]} == --target-directory ]]; then
+        elif [[ ${words[j]} == --target-directory=* ]]; then
+            [[ ${word_kinds[j]} == word ]] && target_dir=${words[j]#*=}
+        elif [[ ${words[j]} == -t || ${words[j]} == --target-directory ]]; then
             j=$((j + 1))
-            [[ ${wk[j]:-unknown} == word ]] && target_dir=${w[j]}
-        elif [[ ${w[j]} != --* && -n $1 && ${w[j]: -1} == ["$1"] ]]; then
+            [[ ${word_kinds[j]:-unknown} == word ]] && target_dir=${words[j]}
+        elif [[ ${words[j]} != --* && -n $1 && ${words[j]: -1} == ["$1"] ]]; then
             j=$((j + 1))
         fi
     done
 }
 
 guard_operand() { # INDEX WHAT
-    [[ ${wk[$1]} == word ]] && guard_path "${w[$1]}" "$cmd_cwd" "$2 ${w[$1]}"
+    [[ ${word_kinds[$1]} == word ]] && guard_path "${words[$1]}" "$cmd_cwd" "$2 ${words[$1]}"
     return 0
 }
 
@@ -371,8 +393,8 @@ guard_operand() { # INDEX WHAT
 find_in_place_operands() { # sed|perl
     local j opt c p script_given=0
     in_place=0 operands=()
-    for ((j = 1; j < ${#w[@]}; j++)); do
-        opt=${w[j]}
+    for ((j = 1; j < ${#words[@]}; j++)); do
+        opt=${words[j]}
         if [[ $opt != -?* ]]; then
             operands+=("$j")
         elif [[ $opt == --in-place* ]]; then
@@ -403,39 +425,40 @@ find_in_place_operands() { # sed|perl
 # Change cmd_cwd as `cd DIR` or `pushd DIR` would.
 change_directory() {
     local resolved
-    if [[ ${wk[1]:-word} == unknown || ${w[1]:-} == - ]]; then
+    if [[ ${word_kinds[1]:-word} == unknown || ${words[1]:-} == - ]]; then
         cmd_cwd=""
     else
-        resolve "${w[1]:-$HOME}" "$cmd_cwd"
+        resolve "${words[1]:-$HOME}" "$cmd_cwd"
         [[ -z $resolved ]] || resolved=$(realpath -m -- "$resolved")
         cmd_cwd=$resolved
     fi
 }
 
 check_git() {
-    local dir=$cmd_cwd sub="" j resolved value
-    for ((j = 1; j < ${#w[@]}; j++)); do
-        case ${w[j]} in
+    local base=$cmd_cwd git_dir="" work_tree="" explicit=0 sub="" j option value resolved
+    for ((j = 1; j < ${#words[@]}; j++)); do
+        option=${words[j]}
+        case $option in
         -C | --work-tree | --git-dir | --work-tree=* | --git-dir=*)
-            if [[ ${w[j]} == *=* ]]; then
-                value=${w[j]#*=}
+            if [[ $option == *=* ]]; then
+                value=${option#*=} option=${option%%=*}
             else
                 j=$((j + 1))
-                value=${w[j]:-}
+                value=${words[j]:-}
             fi
-            if [[ ${wk[j]:-unknown} == unknown ]]; then
-                dir=""
-                continue
-            fi
-            resolve "$value" "$dir"
-            dir=$resolved
+            resolved=""
+            [[ ${word_kinds[j]:-unknown} == word ]] && resolve "$value" "$base"
+            case $option in
+            -C) base=$resolved ;;
+            --work-tree) work_tree=$resolved explicit=1 ;;
             # A git directory's working tree is the directory holding it.
-            [[ ${w[j]} == --git-dir* || ${w[j - 1]} == --git-dir ]] && dir=${dir%/*}
+            --git-dir) git_dir=${resolved%/*} explicit=1 ;;
+            esac
             ;;
-        -c) j=$((j + 1)) ;;
+        -c | --namespace | --exec-path | --config-env) j=$((j + 1)) ;;
         -*) ;;
         *)
-            sub=${w[j]}
+            sub=$option
             break
             ;;
         esac
@@ -443,59 +466,144 @@ check_git() {
     # Subcommands that change the working tree, the index or HEAD.
     case $sub in
     checkout | restore | commit | switch | reset | merge | rebase | cherry-pick | revert | \
-        pull | am | clean | mv | rm) ;;
-    apply) [[ " ${w[*]:j+1} " =~ \ --(check|stat|numstat|summary)\  ]] && return 0 ;;
-    stash) [[ ${w[j + 1]:-} == list || ${w[j + 1]:-} == show ]] && return 0 ;;
+        pull | am | mv | rm) ;;
+    clean)
+        for ((j = j + 1; j < ${#words[@]}; j++)); do
+            [[ ${words[j]} == -- ]] && break
+            [[ ${words[j]} == --dry-run || (${words[j]} == -[!-]* && ${words[j]} == *n*) ]] && return 0
+        done
+        ;;
+    apply)
+        for option in --check --stat --numstat --summary; do
+            has_option "$option" $((j + 1)) && return 0
+        done
+        ;;
+    stash) [[ ${words[j + 1]:-} == list || ${words[j + 1]:-} == show ]] && return 0 ;;
     *) return 0 ;;
     esac
-    [[ " ${w[*]:j+1} " =~ \ (--dry-run|--help|-h)\  ]] && return 0
-    [[ -n $dir ]] && guard_path "$dir" "" "git $sub"
+    for option in --dry-run --help -h; do
+        has_option "$option" $((j + 1)) && return 0
+    done
+    if ((explicit)); then
+        [[ -n $git_dir ]] && guard_path "$git_dir" "" "git $sub"
+        [[ -n $work_tree ]] && guard_path "$work_tree" "" "git $sub"
+    else
+        [[ -n $base ]] && guard_path "$base" "" "git $sub"
+    fi
     return 0
 }
 
 check_cargo() {
-    local j sub what=""
-    for ((j = 1; j < ${#w[@]}; j++)); do
-        [[ ${w[j]} == [+-]* ]] || break
+    local j sub="" dir=$cmd_cwd what="" resolved
+    for ((j = 1; j < ${#words[@]}; j++)); do
+        case ${words[j]} in
+        --manifest-path=* | --manifest-path)
+            if [[ ${words[j]} == *=* ]]; then
+                resolved=${words[j]#*=}
+            else
+                j=$((j + 1))
+                resolved=${words[j]:-}
+            fi
+            if [[ ${word_kinds[j]:-unknown} == word ]]; then
+                resolve "$resolved" "$cmd_cwd"
+                dir=${resolved%/*}
+            else
+                dir=""
+            fi
+            ;;
+        --config | --color | -Z | --target-dir) j=$((j + 1)) ;;
+        --) break ;;
+        [+-]*) ;;
+        *) [[ -n $sub ]] || sub=${words[j]} ;;
+        esac
     done
-    sub=${w[j]:-}
     case $sub in
-    fmt) [[ " ${w[*]:j+1} " == *" --check "* ]] || what="cargo fmt" ;;
+    fmt) has_option --check 1 past-dashes || what="cargo fmt" ;;
     fix) what="cargo fix" ;;
-    clippy) [[ " ${w[*]:j+1} " == *" --fix "* ]] && what="cargo clippy --fix" ;;
+    clippy) has_option --fix 1 && what="cargo clippy --fix" ;;
     esac
-    [[ -n $what && -n $cmd_cwd ]] && guard_path "$cmd_cwd" "" "$what"
+    [[ -n $what && -n $dir ]] && guard_path "$dir" "" "$what"
     return 0
 }
 
-# Check the words after find's -exec (or -execdir, -ok) as a command of their
-# own, with {} standing for find's first starting point.
-check_find_exec() {
-    local start=. j in_exec=0
-    local -a cmd_words=() cmd_kinds=()
-    [[ ${w[1]:-} == [!-\(\!]* && ${wk[1]} == word ]] && start=${w[1]}
-    for ((j = 1; j < ${#w[@]}; j++)); do
+check_rustfmt() {
+    local j
+    has_option --check 1 && return 0
+    for ((j = 1; j < ${#words[@]}; j++)); do
+        case ${words[j]} in
+        --emit=stdout) return 0 ;;
+        --emit)
+            [[ ${words[j + 1]:-} == stdout ]] && return 0
+            j=$((j + 1))
+            ;;
+        --edition | --style-edition | --config | --config-path | --color) j=$((j + 1)) ;;
+        -*) ;;
+        *) guard_operand "$j" "rustfmt on" ;;
+        esac
+    done
+}
+
+# find -delete deletes under its starting points; find -exec (or -execdir, -ok)
+# runs the words after it as a command of their own, once for each starting
+# point standing in for {}.
+check_find() {
+    local j k start in_exec=0
+    local -a starts=() template=() template_kinds=() cmd_words cmd_kinds
+    for ((j = 1; j < ${#words[@]}; j++)); do
+        [[ ${words[j]} == [-\(\)\!]* ]] && break
+        [[ ${word_kinds[j]} == word ]] && starts+=("${words[j]}")
+    done
+    ((${#starts[@]})) || starts=(.)
+    for (( ; j < ${#words[@]}; j++)); do
         if ((in_exec)); then
-            if [[ ${w[j]} == ';' || ${w[j]} == + ]]; then
-                check_command
-                cmd_words=() cmd_kinds=() in_exec=0
-            elif [[ ${w[j]} == '{}' ]]; then
-                cmd_words+=("$start") && cmd_kinds+=(word)
+            if [[ ${words[j]} == ';' || ${words[j]} == + ]]; then
+                for start in "${starts[@]}"; do
+                    cmd_words=() cmd_kinds=()
+                    for k in "${!template[@]}"; do
+                        if [[ ${template[k]} == '{}' ]]; then
+                            cmd_words+=("$start") && cmd_kinds+=(word)
+                        else
+                            cmd_words+=("${template[k]}") && cmd_kinds+=("${template_kinds[k]}")
+                        fi
+                    done
+                    check_command
+                done
+                template=() template_kinds=() in_exec=0
             else
-                cmd_words+=("${w[j]}") && cmd_kinds+=("${wk[j]}")
+                template+=("${words[j]}") && template_kinds+=("${word_kinds[j]}")
             fi
-        elif [[ ${w[j]} =~ ^-(exec|execdir|ok|okdir)$ ]]; then
+        elif [[ ${words[j]} =~ ^-(exec|execdir|ok|okdir)$ ]]; then
             in_exec=1
+        elif [[ ${words[j]} == -delete ]]; then
+            for start in "${starts[@]}"; do
+                guard_path "$start" "$cmd_cwd" "find -delete in $start"
+            done
         fi
     done
 }
 
+# bash -c SCRIPT and the like: check SCRIPT as a command of its own.
+check_shell() {
+    local j
+    for ((j = 1; j < ${#words[@]}; j++)); do
+        case ${words[j]} in
+        -o | +o | -O | +O) j=$((j + 1)) ;;
+        -*c)
+            [[ ${word_kinds[j + 1]:-unknown} == word ]] && check_bash "${words[j + 1]}" "$cmd_cwd"
+            return 0
+            ;;
+        [-+]*) ;;
+        *) return 0 ;; # a script file
+        esac
+    done
+}
+
 check_command() {
-    local -a w=("${cmd_words[@]}") wk=("${cmd_kinds[@]}") operands
+    local -a words=("${cmd_words[@]}") word_kinds=("${cmd_kinds[@]}") operands
     local cmd j in_place target_dir
     # Keywords, assignments and wrappers that run the command after them.
-    while ((${#w[@]})); do
-        case ${w[0]} in
+    while ((${#words[@]})); do
+        case ${words[0]} in
         if | then | else | elif | do | while | until | '!' | '{' | '}' | time | command | \
             builtin | exec | nohup | export)
             drop_words 1
@@ -517,59 +625,50 @@ check_command() {
             drop_options ks
             drop_words 1 # the duration
             ;;
-        xargs)
-            # The files come on stdin, so they are taken to be in cmd_cwd.
+        xargs) # file names arriving on stdin are not seen
             drop_words 1
             drop_options IadELnPs
-            ((${#w[@]})) && w+=(.) && wk+=(word)
             ;;
         [A-Za-z_]*=*) # recorded by the tokenizer
-            [[ ${w[0]%%=*} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || break
+            [[ ${words[0]%%=*} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || break
             drop_words 1
             ;;
         *) break ;;
         esac
     done
-    ((${#w[@]})) || return 0
+    ((${#words[@]})) || return 0
 
-    cmd=${w[0]##*/}
+    cmd=${words[0]##*/}
     case $cmd in
     cd | pushd) change_directory ;;
     popd) cmd_cwd="" ;;
     git) check_git ;;
     cargo) check_cargo ;;
-    find) check_find_exec ;;
-    bash | sh | dash | zsh)
-        for ((j = 1; j < ${#w[@]}; j++)); do
-            if [[ ${w[j]} == -*c ]]; then
-                [[ ${wk[j + 1]:-unknown} == word ]] && check_bash "${w[j + 1]}" "$cmd_cwd"
-                break
-            fi
-            [[ ${w[j]} == -* ]] || break
-        done
-        ;;
-    rustfmt)
-        [[ " ${w[*]} " == *" --check "* ]] && return 0
-        find_operands ""
-        for j in "${operands[@]}"; do guard_operand "$j" "rustfmt on"; done
-        ;;
+    rustfmt) check_rustfmt ;;
+    find) check_find ;;
+    bash | sh | dash | zsh) check_shell ;;
     sed | perl)
         find_in_place_operands "$cmd"
         ((in_place)) || return 0
         for j in "${operands[@]}"; do guard_operand "$j" "$cmd -i on"; done
         ;;
-    tee | cp | mv | rm | touch)
+    cp | install) # the destination is -t DIR or the last operand
+        if [[ $cmd == cp ]]; then find_operands S; else find_operands mogS; fi
+        if [[ -n $target_dir ]]; then
+            guard_path "$target_dir" "$cmd_cwd" "$cmd into $target_dir"
+        elif ((${#operands[@]})); then
+            guard_operand "${operands[-1]}" "$cmd into"
+        fi
+        ;;
+    tee | mv | rm | touch | truncate) # every operand is written or removed
         case $cmd in
         touch) find_operands dtr ;;
-        cp | mv) find_operands S ;;
+        truncate) find_operands sr ;;
+        mv) find_operands S ;;
         *) find_operands "" ;;
         esac
         [[ -n $target_dir ]] && guard_path "$target_dir" "$cmd_cwd" "$cmd into $target_dir"
-        if [[ $cmd == cp ]]; then
-            [[ -z $target_dir && ${#operands[@]} -gt 0 ]] && guard_operand "${operands[-1]}" "cp into"
-        else
-            for j in "${operands[@]}"; do guard_operand "$j" "$cmd on"; done
-        fi
+        for j in "${operands[@]}"; do guard_operand "$j" "$cmd on"; done
         ;;
     esac
     return 0

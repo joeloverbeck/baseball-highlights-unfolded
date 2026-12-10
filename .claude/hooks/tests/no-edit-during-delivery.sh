@@ -119,6 +119,13 @@ refuse "git -C into this checkout from elsewhere" "$(bash_json "git -C $repo com
 refuse "git --work-tree into this checkout" \
     "$(bash_json "git --work-tree=$repo checkout -- README.md" "$scratch")"
 refuse "git --no-pager reset" "$(bash_json 'git --no-pager reset --hard HEAD')"
+refuse "git --namespace NAME commit" "$(bash_json 'git --namespace ns commit -m x')"
+refuse "git commit whose message mentions --help or -h" \
+    "$(bash_json 'git commit -m "Document the --help flag"; git commit -am "Drop -h alias"')"
+refuse "git with --git-dir here and --work-tree elsewhere" \
+    "$(bash_json "git --git-dir=$repo/.git --work-tree=$other commit -m x" "$scratch")"
+refuse "cargo --manifest-path into this checkout, then fmt" \
+    "$(bash_json "cargo --manifest-path $repo/Cargo.toml fmt" "$scratch")"
 refuse "cargo fmt" "$(bash_json 'cargo fmt --all')" "cargo fmt"
 refuse "cargo +toolchain fmt" "$(bash_json 'cargo +stable fmt')"
 refuse "cargo fix" "$(bash_json 'cargo fix --allow-dirty')" "cargo fix"
@@ -130,6 +137,11 @@ refuse "pushd into the checkout, then >" "$(bash_json "pushd $repo && echo x > o
 expect allow "git stash list, git apply --check" "$(bash_json 'git stash list; git apply --check fix.patch')"
 expect allow "git commit --dry-run, git rebase --help" \
     "$(bash_json 'git commit --dry-run; git rebase --help; git reset -h')"
+expect allow "git clean -n" "$(bash_json 'git clean -n; git clean --dry-run -d')"
+expect allow "rustfmt option values, rustfmt --emit stdout" \
+    "$(bash_json "rustfmt --edition 2021 $scratch/x.rs; rustfmt --emit stdout src/main.rs")"
+expect allow "pushd, then popd to a directory the hook cannot follow" \
+    "$(bash_json "pushd $repo; popd; echo x > README.md" "$scratch")"
 expect allow "git commit in another checkout via -C" "$(bash_json "git -C $other commit -m x")"
 expect allow "git commit in another checkout via --git-dir" \
     "$(bash_json "git --git-dir=$other/.git commit -m x")"
@@ -149,6 +161,10 @@ refuse "cp into the checkout" "$(bash_json "cp $scratch/x.rs src/x.rs")" "cp"
 refuse "mv a tracked file" "$(bash_json 'mv README.md README.old')"
 refuse "rm a checkout file" "$(bash_json 'rm -f src/old.rs')"
 refuse "touch a checkout file" "$(bash_json 'touch src/new.rs')"
+refuse "install into the checkout" "$(bash_json "install -m644 $scratch/x README.md")" "install"
+refuse "truncate a checkout file" "$(bash_json 'truncate -s0 README.md')" "truncate"
+refuse "cp -t into the checkout" "$(bash_json "cp -t src $scratch/x.rs")"
+refuse "find -delete in the checkout" "$(bash_json "find src -name '*.orig' -delete")" "find -delete"
 expect allow "sed -i in the scratch directory" "$(bash_json "sed -i 's/README.md/x/' $scratch/f.txt")"
 expect allow "sed -n and perl -ne read" "$(bash_json "sed -n '1,5p' README.md; perl -MList::Util -ne 'print' README.md")"
 expect allow "cp from the checkout to scratch" "$(bash_json "cp README.md $scratch/")"
@@ -159,12 +175,18 @@ refuse "bash -c with a redirect into the checkout" "$(bash_json "bash -c 'echo x
 refuse "sh -c with git commit" "$(bash_json 'sh -c "git commit -m x"')" "git commit"
 refuse "sudo tee into the checkout" "$(bash_json 'echo x | sudo tee README.md')"
 refuse "timeout git commit" "$(bash_json 'timeout 60 git commit -m x')"
+refuse "bash -o pipefail -c with a redirect" "$(bash_json "bash -o pipefail -c 'echo x > README.md'")"
+refuse "env and nice before git commit" \
+    "$(bash_json 'env GIT_EDITOR=true git commit; nice -n 5 git commit -m x')"
 refuse "find -exec sed -i in the checkout" "$(bash_json "find . -name '*.rs' -exec sed -i s/a/b/ {} +")"
-refuse "xargs sed -i in the checkout" "$(bash_json 'git ls-files | xargs sed -i s/a/b/')"
+refuse "find -exec sed -i, checkout as a later starting point" \
+    "$(bash_json "find $scratch . -name '*.rs' -exec sed -i s/a/b/ {} +")"
+refuse "xargs sed -i naming a checkout file" "$(bash_json 'echo | xargs sed -i s/a/b/ README.md')"
 expect allow "bash -c with a redirect to /dev/null" "$(bash_json "bash -c 'echo x > /dev/null'")"
 expect allow "find -exec sed -i in the scratch directory" \
     "$(bash_json "find $scratch -name '*.rs' -exec sed -i s/a/b/ {} +")"
-expect allow "xargs sed -i from the scratch directory" "$(bash_json 'ls | xargs sed -i s/a/b/' "$scratch")"
+expect allow "xargs over file names from stdin" \
+    "$(bash_json "find $scratch -print0 | xargs -0 rm -f; ls $scratch | xargs -I{} cp $scratch/{} $scratch/backup/")"
 expect allow "find -exec grep reads" "$(bash_json "find . -name '*.rs' -exec grep -l foo {} +")"
 stop_unit "$unit"
 

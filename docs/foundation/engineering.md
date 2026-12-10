@@ -6,7 +6,7 @@ If the library already provides the behavior, consume its immutable revision. If
 
 ## Implementation languages
 
-Use Rust for application code, automated tests, and maintained repository tools. Use Bash for command orchestration. Use shader languages where GPU work calls for them, and a tool's own embedded scripting, such as Blender's Python, only where that tool offers no other interface. Add no new Python files, including owner-local recipes and one-off evidence scripts; write those in Rust or Bash. Write Claude Code hooks and their probes in Bash: a hook must run with no build step, because a hook that cannot run lets the tool call through.
+Use Rust for application code, automated tests, and maintained repository tools. Use Bash for command orchestration. Use shader languages where GPU work calls for them, and a tool's own embedded scripting, such as Blender's Python, only where that tool offers no other interface. Add no new Python files, including owner-local recipes and one-off evidence scripts; write those in Rust or Bash. Write Claude Code hooks, and the probes that run them, in Bash: a hook must run with no build step, because a hook that cannot run lets the tool call through.
 
 A Rust test that writes an executable and then runs it holds a lock shared by every such test, from the write through the run (enforced by `executable_installing_tests_hold_shared_exec_lock` in `tests/named_paths.rs`). Otherwise a process forked by another test thread can inherit the file while it is open for writing, and the run fails with "Text file busy".
 
