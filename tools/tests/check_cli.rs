@@ -287,6 +287,55 @@ mod unit_tests {
 }
 
 #[test]
+fn changed_since_fails_on_a_clippy_lint_in_code_whose_tests_pass() {
+    let _guard = common::scripts();
+    let (scratch, base) = real_git_cargo_fixture();
+    let root = scratch.path();
+    let target_dir = tempfile::tempdir().unwrap();
+
+    // The lint that reached delivery in #322: the test passes, Clippy refuses it.
+    write_file(
+        root,
+        FIXTURE_GAME_RULES,
+        r#"#[path = "support/helpers.rs"]
+mod helpers;
+
+use mini_game::runs_scored;
+
+#[test]
+fn three_hits_score_three() {
+    assert_eq!(runs_scored(3), helpers::expected_runs());
+}
+
+#[test]
+fn zero_hits_score_zero() {
+    let hits = [0, 0];
+    for index in 0..hits.len() {
+        assert_eq!(runs_scored(hits[index]), 0);
+    }
+}
+"#,
+    );
+
+    let (code, stdout, stderr) = run_check_cli(
+        root,
+        target_dir.path(),
+        &["--changed-since", &base, "--list"],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("cargo clippy"), "{stdout}");
+
+    let (code, stdout, stderr) =
+        run_check_cli(root, target_dir.path(), &["--changed-since", &base]);
+    assert!(stdout.contains("zero_hits_score_zero ... ok"), "{stdout}");
+    assert_ne!(code, 0, "a Clippy lint MUST fail\nstdout: {stdout}");
+    assert!(
+        stderr.contains("needless_range_loop"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+}
+
+#[test]
 fn cli_refuses_misspelled_selectors_and_zero_matching_changed_since() {
     let _guard = common::scripts();
     let (scratch, base) = real_git_cargo_fixture();

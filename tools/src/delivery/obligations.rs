@@ -350,15 +350,7 @@ impl ObligationCatalog {
             hosted_cargo_check(
                 "hosted:clippy",
                 "Lint and typecheck the Ubuntu app and the harness",
-                &[
-                    "clippy",
-                    "--locked",
-                    "--workspace",
-                    "--all-targets",
-                    "--",
-                    "-D",
-                    "warnings",
-                ],
+                crate::select::lint::CLIPPY_ARGS,
                 false,
             ),
             hosted_cargo_check(
