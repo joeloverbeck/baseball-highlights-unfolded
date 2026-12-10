@@ -19,7 +19,7 @@ See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for mocking g
 
 A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
 
-Choose seams within the approved scope using delegated implementation judgment (`AGENT-5`). Before writing a test, name the observed behavior, what the seam leaves unproved, and the independent source of the expected result. When the build path or runtime environment supplies an input, verify the normal entry point with that input in place. Record the seams and evidence in the pull request.
+Choose seams within the approved scope using delegated implementation judgment (`AGENT-5`). Before writing a test, name the actual entry point, the expected result with its independent source, and what the seam leaves unproved. When the claim depends on build-time or runtime configuration, verify through the normal entry point with all relevant inputs in place together. Record the seams and evidence in the pull request.
 
 When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), call the Skill tool with "codebase-design" for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
 
