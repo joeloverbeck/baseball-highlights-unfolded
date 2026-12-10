@@ -72,6 +72,7 @@ Issue both sub-agent calls together, in the foreground, and aggregate the report
 - The diff command and commit list.
 - The path or fetched contents of the spec.
 - The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding. Under 400 words."
+- For a heuristic recognizer whose spec closes its corpus (see the triage skill's agent brief), add: "Inputs outside the spec's corpus are known-limit candidates: list a few representative ones separately, not as findings."
 
 If the spec is missing, skip the Spec sub-agent and note this in the final report.
 

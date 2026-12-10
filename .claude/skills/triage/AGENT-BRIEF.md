@@ -32,9 +32,15 @@ The agent needs to know when it's done. Every agent brief must have concrete, te
 - **Good:** "Running `gh issue list --label needs-triage` returns issues that have been through initial classification"
 - **Bad:** "Triage should work correctly"
 
+A brief for a **heuristic recognizer** (a shell-command parser, a pattern matcher, a classifier over an open set of inputs) closes its corpus. The criteria list the inputs it must match and the inputs it must pass; every other input is a known limit, recorded with the change. An open corpus lets each review pass find new edge cases, and the work never converges (#327).
+
 ### Explicit scope boundaries
 
 State what is out of scope. This prevents the agent from gold-plating or making assumptions about adjacent features.
+
+### Consistent with the repository's standards
+
+Check every language, location or tool the brief names against `docs/foundation/engineering.md`. A brief that contradicts a standard surfaces only at review, as a decision for the owner in the middle of implementation (#327).
 
 ## Template
 

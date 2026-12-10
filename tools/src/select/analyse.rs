@@ -445,6 +445,8 @@ pub fn analyse(
         }
     }
 
+    select_tracked_file_scanners(sources, layout, &mut report)?;
+
     report
         .run
         .sort_by(|a, b| a.target.cmp(&b.target).then_with(|| a.name.cmp(&b.name)));
@@ -455,6 +457,55 @@ pub fn analyse(
     report.other.sort();
     report.other.dedup();
     Ok(report)
+}
+
+/// A test target whose root file runs `git ls-files` checks text anywhere in the tree,
+/// such as `tests/named_paths.rs`, so a present change outside test sources selects
+/// every runnable test of that target (#327).
+fn select_tracked_file_scanners(
+    sources: &dyn Sources,
+    layout: &WorkspaceLayout,
+    report: &mut SelectionReport,
+) -> Result<()> {
+    let mut trigger = None;
+    for path in &report.other {
+        if sources.present(path)? {
+            trigger = Some(path.clone());
+            break;
+        }
+    }
+    let Some(trigger) = trigger else {
+        return Ok(());
+    };
+    let tests = discover_tests(sources, layout)?;
+    for spec in &layout.targets {
+        let lists_tracked = sources
+            .current(&spec.root_file)?
+            .is_some_and(|text| text.contains("ls-files"));
+        if !lists_tracked {
+            continue;
+        }
+        for test in tests
+            .iter()
+            .filter(|t| t.target == spec.target && !t.ignored)
+        {
+            let selected = report
+                .run
+                .iter()
+                .any(|s| s.target == test.target && s.name == test.name);
+            if !selected {
+                report.run.push(SelectedTest {
+                    target: test.target.clone(),
+                    name: test.name.clone(),
+                    reason: format!(
+                        "{} lists tracked files, and {trigger} changed outside test sources",
+                        spec.root_file
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn qualified_name(module: &[String], name: &str) -> String {

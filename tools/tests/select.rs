@@ -8,7 +8,7 @@ use baseball_tools::select::{
 };
 use std::collections::HashMap;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MemorySources {
     current: HashMap<String, String>,
     base: HashMap<String, String>,
@@ -280,6 +280,75 @@ fn transitive_and_shared_helper_changes_select_all_reaching_tests_without_false_
         ]
     );
     assert!(report.uncertain.is_empty(), "{:?}", report.uncertain);
+}
+
+#[test]
+fn a_change_outside_test_sources_selects_every_test_of_a_target_that_lists_tracked_files() {
+    // tests/named_paths.rs scans every tracked file, so a docs or script change can fail it;
+    // in #327 a probe naming missing paths was first caught by a delivery run.
+    // LIST becomes the git subcommand at runtime, so this file does not itself read as a
+    // target that lists tracked files.
+    const GAMMA_RS: &str = r#"
+fn tracked() -> Vec<String> {
+    let out = std::process::Command::new("git").args(["LIST"]).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().lines().map(String::from).collect()
+}
+
+#[test]
+fn named_paths_exist() {
+    assert!(!tracked().is_empty());
+}
+
+#[test]
+fn lists_nothing_else() {
+    assert_eq!(1, 1);
+}
+"#;
+    // Synthetic fixture paths (#327).
+    let mut layout = fixture_layout();
+    layout.targets.push(TargetSpec {
+        target: Target::Test("gamma".into()),
+        root_file: "tests/gamma.rs".into(),
+        whole_crate_is_tests: true,
+    });
+    let base = base_sources().both(
+        "tests/gamma.rs",
+        &GAMMA_RS.replace("LIST", &["ls", "files"].join("-")),
+    );
+
+    // Synthetic fixture paths (#327).
+    let sources = base.clone().now("docs/agents/notes.md", "# Notes\n");
+    let report = analyse(&sources, &layout, &["docs/agents/notes.md".into()]).unwrap();
+    assert_eq!(
+        selected_pairs(&report),
+        vec![
+            ("test:gamma".into(), "lists_nothing_else".into()),
+            ("test:gamma".into(), "named_paths_exist".into()),
+        ]
+    );
+    assert!(
+        report
+            .run
+            .iter()
+            .all(|s| s.reason.contains("tests/gamma.rs")
+                && s.reason.contains("docs/agents/notes.md")),
+        "{:?}",
+        report.run
+    );
+    assert_eq!(report.other, vec!["docs/agents/notes.md"]);
+
+    // A change inside test sources alone selects only what it reaches (synthetic fixture
+    // paths, #327).
+    let changed = ALPHA_RS.replace(
+        "assert_eq!(middle_helper(), 2);",
+        "assert_eq!(middle_helper(), 2 + 0);",
+    );
+    let sources = base.now("tests/alpha.rs", &changed);
+    let report = analyse(&sources, &layout, &["tests/alpha.rs".into()]).unwrap();
+    assert_eq!(
+        selected_pairs(&report),
+        vec![("test:alpha".into(), "alpha_transitive".into())]
+    );
 }
 
 #[test]

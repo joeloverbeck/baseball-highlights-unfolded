@@ -450,6 +450,94 @@ fn unrelated_markdown_doc_and_test_only_edits_classify_unrelated_while_noting_ho
 }
 
 #[test]
+fn agent_client_configuration_classifies_unrelated_while_noting_hosted_checks() {
+    // Agent clients alone read these; a hook-only change ran the native suite four times in #327.
+    for path in [
+        ".claude/hooks/no-edit-during-delivery.sh",
+        ".claude/settings.json",
+        ".claude/skills/implement/SKILL.md",
+        ".agents/skills/implement/SKILL.md",
+        ".codex/config.toml",
+        ".mcp.json",
+    ] {
+        let sources = synthetic_sources().now(path, "changed");
+        let report = classify_delivery(
+            &sources,
+            &synthetic_layout(),
+            resolved_base(),
+            false,
+            &[path.into()],
+        )
+        .unwrap();
+        assert_eq!(
+            report.impact,
+            DeliveryImpact::Unrelated,
+            "{path} must classify Unrelated: {report:?}"
+        );
+        assert!(
+            report
+                .unrelated_reasons
+                .iter()
+                .any(|r| r.contains(path) && r.contains("agent client")),
+            "{:?}",
+            report.unrelated_reasons
+        );
+        assert!(
+            report
+                .hosted_notes
+                .iter()
+                .any(|n| n.contains(path) && n.contains("hosted:core-tests")),
+            "{:?}",
+            report.hosted_notes
+        );
+    }
+}
+
+/// Agent client configuration classifies Unrelated because no build input, script or
+/// harness reads it. A new file that names one of these paths must be reviewed: if it
+/// reads the checkout's agent configuration, that configuration became a delivery input.
+#[test]
+fn only_known_files_name_agent_client_configuration() {
+    // src/manager names `.claude/settings.json` and `.codex/` files inside the manager
+    // role folders it generates, never the checkout's own; the delivery code names the
+    // paths to classify them.
+    const KNOWN: [&str; 4] = [
+        "src/main.rs",
+        "src/manager/folders.rs",
+        "tools/src/delivery/classify.rs",
+        "tools/src/delivery/evidence.rs",
+    ];
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let listed = Command::new("git")
+        .args(["ls-files", "-z", "--", "src", "tools/src", "scripts"])
+        .current_dir(repo_root)
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    let mut unexpected = Vec::new();
+    for file in String::from_utf8(listed.stdout).unwrap().split('\0') {
+        if file.is_empty() || KNOWN.contains(&file) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(repo_root.join(file)) else {
+            continue;
+        };
+        if [".claude/", ".agents/", ".codex/", ".mcp.json"]
+            .iter()
+            .any(|name| text.contains(name))
+        {
+            unexpected.push(file.to_string());
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "these files name agent client configuration; if one reads the checkout's own, \
+         classify that path as a delivery input in tools/src/delivery/classify.rs, \
+         otherwise add it to KNOWN with the reason: {unexpected:?}"
+    );
+}
+
+#[test]
 fn embedded_files_runtime_assets_shaders_pins_game_and_harness_code_classify_native_impacting() {
     let layout = synthetic_layout();
 
