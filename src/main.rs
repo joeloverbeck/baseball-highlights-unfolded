@@ -20,7 +20,7 @@ const TABLE_TALK_CLIENT: &str = "baseball-table-talk";
 const CODEX_LAUNCH_CMD: &str = "codex -m gpt-6.2-sol";
 const CLAUDE_CODE_LAUNCH_CMD: &str = "claude";
 
-const USAGE: &str = "Usage: baseball-highlights-unfolded [--assets DIRECTORY] [--save FILE] [--recover-from ORIGINAL] [--seed N | --review-buy-round | --review-glove | --review-glove-rulebook | --review-market PAGE] [--seat sf|ny | --agent-seat sf|ny] [--opponent codex|claude-code [--manager-name NAME] [--socket-dir DIR]] [--manager-dir DIR] [--install-manager-folders]";
+const USAGE: &str = "Usage: baseball-highlights-unfolded [--assets DIRECTORY] [--save FILE] [--recover-from ORIGINAL] [--seed N | --review-buy-round | --review-glove | --review-glove-rulebook | --review-market PAGE | --review-last-free-agent] [--seat sf|ny | --agent-seat sf|ny] [--opponent codex|claude-code [--manager-name NAME] [--socket-dir DIR]] [--manager-dir DIR] [--install-manager-folders]";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Launch {
@@ -29,6 +29,7 @@ enum Launch {
     BuyRound,
     Glove(GloveReview),
     Market(MarketPage),
+    LastFreeAgent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +126,9 @@ impl CliOptions {
                         .and_then(|page| page.to_str()?.parse::<u8>().ok());
                     opts.launch = Launch::Market(MarketPage::try_from(page.unwrap_or(0))?);
                 }
+                Some("--review-last-free-agent") if matches!(opts.launch, Launch::GameOne) => {
+                    opts.launch = Launch::LastFreeAgent;
+                }
                 Some("--seat" | "--agent-seat") => {
                     if opts.desktop_seat.is_some() || opts.agent.is_some() {
                         return Err(USAGE.into());
@@ -188,6 +192,9 @@ impl CliOptions {
     fn validate(&self) -> Result<(), String> {
         if matches!(self.launch, Launch::Market(_)) && self.save.is_none() {
             return Err("--review-market requires --save FILE.".into());
+        }
+        if self.launch == Launch::LastFreeAgent && self.save.is_none() {
+            return Err("--review-last-free-agent requires --save FILE.".into());
         }
         if self.seed.is_some()
             && (!matches!(self.launch, Launch::GameOne) || self.recover_from.is_some())
@@ -553,7 +560,9 @@ fn run() -> Result<(), String> {
                 Launch::BuyRound => "expert-buy-round.json",
                 Launch::Glove(GloveReview::Rulebook) => "glove-review-rulebook.json",
                 Launch::Glove(_) => "glove-review.json",
-                Launch::Market(_) => unreachable!("market review requires an explicit save"),
+                Launch::Market(_) | Launch::LastFreeAgent => {
+                    unreachable!("market reviews require an explicit save")
+                }
             };
             state.join("baseball-highlights-unfolded").join(filename)
         }
@@ -604,6 +613,9 @@ fn run() -> Result<(), String> {
             Launch::Glove(review) => Game::open_glove_review(&save, review),
             Launch::Market(page) => {
                 Game::open_buy_round_fixture(&save, BuyRoundFixture::MarketReview { page })
+            }
+            Launch::LastFreeAgent => {
+                Game::open_buy_round_fixture(&save, BuyRoundFixture::LastFreeAgent)
             }
             Launch::BuyRound => Game::open(&save),
         }
@@ -682,6 +694,9 @@ fn recover_game_with_companion(
     let recovered = match launch {
         Launch::GameOne => Game::recover_game_one(original, save),
         Launch::Market(page) => Game::recover_market_review(original, save, page),
+        Launch::LastFreeAgent => {
+            Game::recover_buy_round_fixture(original, save, BuyRoundFixture::LastFreeAgent)
+        }
         Launch::BuyRound | Launch::Glove(_) => Game::recover(original, save, requested_review),
     };
     let game = recovered.map_err(|error| {
@@ -832,6 +847,16 @@ mod tests {
         // --opponent only applies to Game One.
         assert!(parse(&["--review-buy-round", "--opponent", "codex"]).is_err());
         assert!(parse(&["--opponent", "codex", "--manager-name", "   "]).is_err());
+    }
+
+    #[test]
+    fn last_free_agent_review_needs_its_own_save_and_excludes_other_reviews() {
+        let review = parse(&["--review-last-free-agent", "--save", "/tmp/last.json"]).unwrap();
+        assert_eq!(review.launch, Launch::LastFreeAgent);
+        let missing_save = parse(&["--review-last-free-agent"]).unwrap_err();
+        assert!(missing_save.contains("--save FILE"));
+        assert!(parse(&["--review-market", "2", "--review-last-free-agent"]).is_err());
+        assert!(parse(&["--review-last-free-agent", "--opponent", "codex"]).is_err());
     }
 
     #[test]
