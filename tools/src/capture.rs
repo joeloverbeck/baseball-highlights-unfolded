@@ -48,6 +48,9 @@ pub struct Args {
     /// Open a scratch copy of this save
     #[arg(long)]
     save: Option<PathBuf>,
+    /// A review option the save needs to reopen, such as --review-last-free-agent; repeatable
+    #[arg(long = "launch-option", requires = "save", allow_hyphen_values = true)]
+    launch_options: Vec<String>,
     /// Client size such as 1080x720; repeat for several (default 1080x720)
     #[arg(long, value_parser = size)]
     size: Vec<(u32, u32)>,
@@ -165,7 +168,7 @@ fn open_and_capture(
                 .expect("clap requires --seed or --save");
             fs::copy(source, &save)
                 .with_context(|| format!("Cannot copy the save {}", source.display()))?;
-            vec![]
+            args.launch_options.iter().map(String::as_str).collect()
         }
     };
     let log = root.join("desktop.log");

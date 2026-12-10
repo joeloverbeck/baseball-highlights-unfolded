@@ -2422,7 +2422,11 @@ mod threat_copy_tests {
             },
         );
         for _ in 0..2 {
-            let card = game.observe(Seat::NewYork).offers[4].player.card;
+            let card = game.observe(Seat::NewYork).offers[4]
+                .as_ref()
+                .unwrap()
+                .player
+                .card;
             submit(&mut game, Seat::NewYork, Action::Sign { slot: 5, card });
             let Some(Decision::Demote { eligible }) = game.observe(Seat::NewYork).decision else {
                 panic!("demotion pending");
@@ -2681,7 +2685,11 @@ mod threat_copy_tests {
             },
         );
         for (seat, slot) in [(Seat::NewYork, 3u8), (Seat::SanFrancisco, 2u8)] {
-            let card = game.observe(seat).offers[usize::from(slot - 1)].player.card;
+            let card = game.observe(seat).offers[usize::from(slot - 1)]
+                .as_ref()
+                .unwrap()
+                .player
+                .card;
             submit(&mut game, seat, Action::Sign { slot, card });
             let Some(Decision::Demote { eligible }) = game.observe(seat).decision else {
                 panic!("demotion pending");

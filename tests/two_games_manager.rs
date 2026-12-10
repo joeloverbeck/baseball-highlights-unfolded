@@ -350,7 +350,7 @@ fn run_no_chat_seed_61_control(path: &Path, ny_seals_extra_first: bool) -> Game 
     commit(&mut game, NY, Action::OpenBuyRound);
     commit(&mut game, NY, Action::ChooseOrder { first: SF });
 
-    let speedo = game.observe(SF).offers[4].player.card;
+    let speedo = game.observe(SF).offers[4].as_ref().unwrap().player.card;
     commit(
         &mut game,
         SF,
@@ -371,7 +371,7 @@ fn run_no_chat_seed_61_control(path: &Path, ny_seals_extra_first: bool) -> Game 
     );
     commit(&mut game, SF, Action::Pass);
 
-    let sonic_bat = game.observe(NY).offers[3].player.card;
+    let sonic_bat = game.observe(NY).offers[3].as_ref().unwrap().player.card;
     commit(
         &mut game,
         NY,
@@ -664,7 +664,11 @@ fn run_full_seed_61_codex_on_save(save_path: &Path, human: Seat, ny_seals_extra_
     driver.commit(NY, Action::ChooseOrder { first: SF }, "choose-order-sf");
 
     // SF signs Speedo 42 (FA-104, $6, slot 5), demotes last In Play Veteran Robot (ST-015), passes.
-    let speedo = driver.table.game.observe(SF).offers[4].player.card;
+    let speedo = driver.table.game.observe(SF).offers[4]
+        .as_ref()
+        .unwrap()
+        .player
+        .card;
     assert_eq!(speedo.identity.serial(), 104);
     driver.commit(
         SF,
@@ -687,7 +691,11 @@ fn run_full_seed_61_codex_on_save(save_path: &Path, human: Seat, ny_seals_extra_
     driver.commit(SF, Action::Pass, "pass");
 
     // NY signs Sonic Bat (FA-099, $5, slot 4), demotes last In Play Veteran Natural (ST-059), passes.
-    let sonic_bat = driver.table.game.observe(NY).offers[3].player.card;
+    let sonic_bat = driver.table.game.observe(NY).offers[3]
+        .as_ref()
+        .unwrap()
+        .player
+        .card;
     assert_eq!(sonic_bat.identity.serial(), 99);
     driver.commit(
         NY,
@@ -1743,7 +1751,7 @@ fn run_claude_code_seed_61_real_clients(human: Seat) {
     driver.commit(NY, Action::ChooseOrder { first: SF }, "choose-order-sf");
 
     // SF signs Speedo 42 (FA-104, slot 5) -> assert IMMEDIATE Buy Row refill on slot 5!
-    let speedo = driver.observe(SF).offers[4].player.card;
+    let speedo = driver.observe(SF).offers[4].as_ref().unwrap().player.card;
     assert_eq!(speedo.identity.serial(), 104);
     driver.commit(
         SF,
@@ -1756,7 +1764,8 @@ fn run_claude_code_seed_61_real_clients(human: Seat) {
     let after_sf_sign = driver.observe(SF);
     assert_eq!(after_sf_sign.offers.len(), 6);
     assert_ne!(
-        after_sf_sign.offers[4].player.card, speedo,
+        after_sf_sign.offers[4].as_ref().unwrap().player.card,
+        speedo,
         "Buy Row slot 5 must refill immediately after SF signs Speedo 42"
     );
     let Some(Decision::Demote { eligible }) = after_sf_sign.decision else {
@@ -1772,7 +1781,7 @@ fn run_claude_code_seed_61_real_clients(human: Seat) {
     driver.commit(SF, Action::Pass, "pass");
 
     // NY signs Sonic Bat (FA-099, slot 4) -> assert IMMEDIATE Buy Row refill on slot 4!
-    let sonic_bat = driver.observe(NY).offers[3].player.card;
+    let sonic_bat = driver.observe(NY).offers[3].as_ref().unwrap().player.card;
     assert_eq!(sonic_bat.identity.serial(), 99);
     driver.commit(
         NY,
@@ -1785,7 +1794,8 @@ fn run_claude_code_seed_61_real_clients(human: Seat) {
     let after_ny_sign = driver.observe(NY);
     assert_eq!(after_ny_sign.offers.len(), 6);
     assert_ne!(
-        after_ny_sign.offers[3].player.card, sonic_bat,
+        after_ny_sign.offers[3].as_ref().unwrap().player.card,
+        sonic_bat,
         "Buy Row slot 4 must refill immediately after NY signs Sonic Bat"
     );
     let Some(Decision::Demote { eligible }) = after_ny_sign.decision else {

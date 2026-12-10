@@ -181,7 +181,7 @@ fn seed_61_completed_buy_round(path: &Path) -> Game {
     .unwrap();
     for seat in [SF, NY] {
         let shopping = game.observe(seat);
-        let offer = &shopping.offers[4];
+        let offer = shopping.offers[4].as_ref().unwrap();
         game.submit(shopping.submission(Action::Sign {
             slot: 5,
             card: offer.player.card,
@@ -359,6 +359,7 @@ fn seed_53_earned_buy_round_to_game_two_with_same_opposing_manager() {
         && let Some(offer) = sf_shop
             .offers
             .iter()
+            .flatten()
             .find(|o| affordable.contains(&o.player.card))
     {
         let bought_serial = offer.player.card.identity.serial();
@@ -468,8 +469,8 @@ fn interrupt_after_signing_reopen_uncertain_delivery_retry_dismiss_and_previous_
     .unwrap();
     let rev_before_sign = game.revision();
     let balance_before_sign = game.observe(NY).balance;
-    let slot5_card = game.observe(NY).offers[4].player.card;
-    let slot5_cost = game.observe(NY).offers[4].cost;
+    let slot5_card = game.observe(NY).offers[4].as_ref().unwrap().player.card;
+    let slot5_cost = game.observe(NY).offers[4].as_ref().unwrap().cost;
     let series = game.observe(SF).series;
     let binding = ManagerBinding {
         club: NY,
@@ -542,7 +543,16 @@ fn interrupt_after_signing_reopen_uncertain_delivery_retry_dismiss_and_previous_
     assert_eq!(reopened_game.revision(), rev_after_sign);
     let ny_reopened = reopened_game.observe(NY);
     assert_eq!(ny_reopened.balance, balance_before_sign - slot5_cost);
-    assert_eq!(ny_reopened.offers[4].player.card.identity.serial(), 65);
+    assert_eq!(
+        ny_reopened.offers[4]
+            .as_ref()
+            .unwrap()
+            .player
+            .card
+            .identity
+            .serial(),
+        65
+    );
     assert!(matches!(
         ny_reopened.decision,
         Some(Decision::Demote { .. })
@@ -713,7 +723,16 @@ fn interrupt_after_signing_reopen_uncertain_delivery_retry_dismiss_and_previous_
         .unwrap();
     let ny_replayed = recovered_game.observe(NY);
     assert_eq!(ny_replayed.balance, balance_before_sign - slot5_cost);
-    assert_eq!(ny_replayed.offers[4].player.card.identity.serial(), 65);
+    assert_eq!(
+        ny_replayed.offers[4]
+            .as_ref()
+            .unwrap()
+            .player
+            .card
+            .identity
+            .serial(),
+        65
+    );
     assert!(matches!(
         ny_replayed.decision,
         Some(Decision::Demote { .. })
@@ -976,7 +995,7 @@ fn companion_recovery_preserves_committed_reply_trims_rolled_back_remark_and_fal
     );
 
     // Pure-baseball move advances game to rev N+1 without touching the companion store.
-    let slot5_card = game.observe(NY).offers[4].player.card;
+    let slot5_card = game.observe(NY).offers[4].as_ref().unwrap().player.card;
     game.submit(game.observe(NY).submission(Action::Sign {
         slot: 5,
         card: slot5_card,

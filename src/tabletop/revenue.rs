@@ -45,6 +45,22 @@ fn text(
     ));
 }
 
+/// The plain outline of an empty Buy Row slot or Free Agent Deck.
+fn outline(parent: &mut ChildSpawnerCommands, m: StageMetrics, height: f32) {
+    parent.spawn((
+        Node {
+            height: m.vh(height),
+            aspect_ratio: Some(1. / 1.393),
+            margin: UiRect::all(m.vh(0.4)),
+            border: UiRect::all(m.vh(0.25)),
+            border_radius: BorderRadius::all(m.vh(0.6)),
+            ..default()
+        },
+        BorderColor::all(FIELD_LABEL),
+        Pickable::IGNORE,
+    ));
+}
+
 fn face(
     parent: &mut ChildSpawnerCommands,
     m: StageMetrics,
@@ -92,17 +108,24 @@ fn market(root: &mut ChildSpawnerCommands, m: StageMetrics, view: &Observation, 
                 ..vertical(m, 0.6)
             })
             .with_children(|deck| {
-                face(deck, m, prints.back.clone(), 18., 7.);
+                if view.free_agent_deck == 0 {
+                    outline(deck, m, 18.);
+                } else {
+                    face(deck, m, prints.back.clone(), 18., 7.);
+                }
                 text(deck, m, "Free Agent Deck", 1.7, CREAM);
-                text(
-                    deck,
-                    m,
-                    format!("{} remaining", view.free_agent_deck),
-                    1.6,
-                    FIELD_LABEL,
-                );
+                let remaining = match view.free_agent_deck {
+                    0 => "Empty".to_owned(),
+                    count => format!("{count} remaining"),
+                };
+                text(deck, m, remaining, 1.6, FIELD_LABEL);
             });
         for offer in &view.offers {
+            let Some(offer) = offer else {
+                // A slot the empty Free Agent Deck could not refill.
+                outline(market, m, 27.);
+                continue;
+            };
             market
                 .spawn((
                     Node {

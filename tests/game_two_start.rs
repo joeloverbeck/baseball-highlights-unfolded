@@ -116,7 +116,7 @@ fn seed_61_completed_buy_round(path: &Path) -> Game {
     .unwrap();
     for seat in [SF, NY] {
         let shopping = game.observe(seat);
-        let offer = &shopping.offers[4];
+        let offer = shopping.offers[4].as_ref().unwrap();
         game.submit(shopping.submission(Action::Sign {
             slot: 5,
             card: offer.player.card,
@@ -444,7 +444,7 @@ fn seed_53_starts_game_two_without_shuffling_for_actual_purchases_and_pass_branc
     .unwrap();
     for (purchase, demote) in [(114, 55), (65, 58)] {
         let shopping = game.observe(NY);
-        let offer = &shopping.offers[4];
+        let offer = shopping.offers[4].as_ref().unwrap();
         assert_eq!(offer.player.card.identity.serial(), purchase);
         game.submit(shopping.submission(Action::Sign {
             slot: 5,

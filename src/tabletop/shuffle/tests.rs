@@ -298,7 +298,7 @@ fn finish_seed_61_earned_buy_round(path: &Path) -> Game {
     .unwrap();
     for seat in [SF, NY] {
         let shopping = game.observe(seat);
-        let offer = &shopping.offers[4];
+        let offer = shopping.offers[4].as_ref().unwrap();
         game.submit(shopping.submission(Action::Sign {
             slot: 5,
             card: offer.player.card,
@@ -347,7 +347,7 @@ fn finish_seed_53_earned_buy_round(path: &Path) -> Game {
     .unwrap();
     for _ in 0..2 {
         let shopping = game.observe(NY);
-        let offer = &shopping.offers[4];
+        let offer = shopping.offers[4].as_ref().unwrap();
         game.submit(shopping.submission(Action::Sign {
             slot: 5,
             card: offer.player.card,
@@ -448,7 +448,12 @@ fn seat_faces(view: &Observation) -> Vec<baseball_highlights_unfolded::CardId> {
         .filter_map(|club| club.hand.as_ref())
         .flatten()
         .map(|card| card.identity)
-        .chain(view.offers.iter().map(|offer| offer.player.card.identity))
+        .chain(
+            view.offers
+                .iter()
+                .flatten()
+                .map(|offer| offer.player.card.identity),
+        )
         .collect()
 }
 
@@ -660,7 +665,11 @@ fn game_two_extra_inning_refill_plays_extra_draw_recycle_and_skips_cleanly() {
     )
     .unwrap();
     for (seat, slot) in [(NY, 3u8), (SF, 2u8)] {
-        let card = game.observe(seat).offers[usize::from(slot - 1)].player.card;
+        let card = game.observe(seat).offers[usize::from(slot - 1)]
+            .as_ref()
+            .unwrap()
+            .player
+            .card;
         game.submit(game.observe(seat).submission(Action::Sign { slot, card }))
             .unwrap();
         let Some(Decision::Demote { eligible }) = game.observe(seat).decision else {
