@@ -575,7 +575,14 @@ pub(super) fn draw(
         DARK,
     );
     root.commands().entity(header).with_children(|head| {
-        text(head, "Expert / Game 1 Buy Round", 23. * s, CREAM);
+        // A Buy Round follows the game its standing names.
+        let game = view.standing.map_or(1, |standing| standing.game);
+        text(
+            head,
+            format!("Expert / Game {game} Buy Round"),
+            23. * s,
+            CREAM,
+        );
         text(
             head,
             format!("Viewing {}", club_name(view.seat)),

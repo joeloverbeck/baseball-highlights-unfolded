@@ -264,8 +264,9 @@ pub(super) fn order_reason(view: &Observation) -> String {
     }
 }
 
-pub(super) fn final_score([sf, ny]: [u16; 2]) -> String {
-    format!("Game one final  SF {sf} | NY {ny}")
+pub(super) fn final_score(game: u8, [sf, ny]: [u16; 2]) -> String {
+    let game = super::field::game_number_word(game);
+    format!("Game {game} final  SF {sf} | NY {ny}")
 }
 
 pub(super) fn present(
@@ -422,9 +423,10 @@ pub(super) fn draw(
         })
         .with_children(|heading| {
             heading.spawn(vertical(m, 0.2)).with_children(|heading| {
-                let series = view
-                    .final_runs
-                    .map_or_else(|| "Expert / Game 1 Buy Round".into(), final_score);
+                let series = view.current_result().map_or_else(
+                    || "Expert / Game 1 Buy Round".into(),
+                    |result| final_score(result.game, result.runs),
+                );
                 text(heading, m, series, 1.8, FIELD_LABEL);
                 text(heading, m, "Who buys first?", 4.2, CREAM);
             });

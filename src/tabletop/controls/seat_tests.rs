@@ -526,15 +526,15 @@ fn agent_seat_json_lines_plays_game_two_through_extras_scorebook_reopen_and_stal
         assert_eq!(
             view["observation"]["results"],
             json!([
-                { "game": 1, "winner": "san_francisco", "runs": [4, 3] },
-                { "game": 2, "winner": "new_york", "runs": [7, 8] }
+                { "game": 1, "home": "san_francisco", "winner": "san_francisco", "runs": [4, 3] },
+                { "game": 2, "home": "new_york", "winner": "new_york", "runs": [7, 8] }
             ])
         );
+        assert_eq!(view["observation"]["series_over"], json!(false));
         assert_eq!(
             view["table"]["stadium"]["prompt"].as_str(),
             Some("Game two final")
         );
-        assert!(!has_choice(view, "open-buy-round"));
         let finished_games: Vec<Value> = view["observation"]["events"]
             .as_array()
             .unwrap()
@@ -564,6 +564,62 @@ fn agent_seat_json_lines_plays_game_two_through_extras_scorebook_reopen_and_stal
     assert_eq!(
         ny_reopened.send(json!({ "op": "quit" }))["status"].as_str(),
         Some("bye")
+    );
+    assert!(
+        !has_choice(&sf_final, "open-buy-round"),
+        "only the winner opens it"
+    );
+
+    // 7. The series continues: NY won Game 2 and opens its Buy Round, then Game 3's Visitor
+    // (Game 2's Home, NY) is offered "Start Game 3".
+    let mut game = Game::open_game_one(&path, None).unwrap();
+    let submit = |game: &mut Game, seat: Seat, action: Action| {
+        game.submit(game.observe(seat).submission(action)).unwrap();
+    };
+    for seat in [Seat::SanFrancisco, Seat::NewYork] {
+        if let Some(Decision::PlaceOnDeck { .. }) = game.observe(seat).decision {
+            let destination = baseball_highlights_unfolded::OnDeckDestination::Dugout;
+            submit(&mut game, seat, Action::PlaceOnDeck { destination });
+        }
+    }
+    assert_eq!(
+        game.observe(Seat::NewYork).decision,
+        Some(Decision::OpenBuyRound)
+    );
+    submit(&mut game, Seat::NewYork, Action::OpenBuyRound);
+    let chooser = game.observe(Seat::NewYork).order_chooser.unwrap();
+    submit(
+        &mut game,
+        chooser,
+        Action::ChooseOrder {
+            first: Seat::SanFrancisco,
+        },
+    );
+    submit(&mut game, Seat::SanFrancisco, Action::Pass);
+    submit(&mut game, Seat::NewYork, Action::Pass);
+    drop(game);
+
+    let mut sf_between = HeadlessSeat::open(&path, Seat::SanFrancisco);
+    let mut ny_between = HeadlessSeat::open(&path, Seat::NewYork);
+    let sf_view = sf_between.observe_settled();
+    assert!(!has_choice(&sf_view, "start-game-two"));
+    let ny_view = ny_between.observe_settled();
+    assert_eq!(ny_view["observation"]["next_game"]["game"], json!(3));
+    assert_eq!(
+        ny_view["observation"]["next_game"]["home"],
+        json!("san_francisco")
+    );
+    let start = ny_view["table"]["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|control| control["choice"].as_str() == Some("start-game-two"))
+        .expect("NY starts Game 3");
+    assert_eq!(start["label"].as_str(), Some("Start Game 3"));
+    let started = ny_between.activate_choice("start-game-two");
+    assert_eq!(
+        started["observation"]["standing"],
+        json!({ "game": 3, "home": "san_francisco", "wins": [1, 1] })
     );
 }
 
