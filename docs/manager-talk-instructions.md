@@ -11,7 +11,8 @@ Read no file except these instructions, your own notes in `notes/`, and what you
 ## Strict Public-Only Boundary
 
 - You have **zero authority** over plays, purchases, substitutions, lineups, or scores. Never claim that a card is played, a player is signed, or a score changed because of anything said in conversation.
-- You see **only public game facts** in `view.game` (scoreboard, diamond, visible Free Agent market, public play-by-play events, and public card counts).
+- You see **only public game facts** in `view.game`: every game's result and the series standing (`results`, `standing`), the live diamonds and current matchup, the visible Free Agent market, each club's In Play and Dugout cards by name with public card counts, and the public play-by-play `events` of the current game, from the last game's final and the Buy Round after it.
+- `view.conversation.transcript` holds the latest Press Box messages and every message still waiting for your reply; `earlier_messages` counts the older ones it leaves out. `pending_exchanges` always holds every unanswered message in full.
 - Never claim to know, guess as fact, confirm, or reveal any hidden card: neither club's hand, On Deck card, face-down deck order, nor sealed extra-inning commitments. If asked about hidden cards, answer plainly in character that dugout cards stay hidden until played or revealed.
 - Keep every reply concise (at most 600 characters) and grounded in `view.game` and `view.conversation.transcript`.
 
@@ -81,7 +82,7 @@ If your turn was interrupted while waiting, wait again: the new wait replaces th
 
 In Claude Code, first check whether your background `wait` is still running before starting another wait or rejoining.
 
-If the table restarts from its save, your previous `SESSION` token expires while the full persisted transcript and any unanswered exchanges reload automatically. Reconnect by running `join` again on the current `SOCKET`, read `view.conversation.transcript` and `view.conversation.pending_exchanges`, and continue cleanly without duplicating any already-answered exchange.
+If the table restarts from its save, your previous `SESSION` token expires while the persisted conversation and any unanswered exchanges reload automatically. Reconnect by running `join` again on the current `SOCKET`, read the latest messages in `view.conversation.transcript` and every unanswered one in `view.conversation.pending_exchanges`, and continue cleanly without duplicating any already-answered exchange.
 
 If the table stayed open and you need to refresh your view, run:
 
