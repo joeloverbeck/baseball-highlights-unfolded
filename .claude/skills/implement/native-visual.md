@@ -16,7 +16,7 @@ Before editing a native decision transition, record the choices and inspections 
 
 ## One-off native replay
 
-For a one-off native replay, use the [capture command for clicks or the named route's launcher for timed keyboard input](../../../docs/agents/verification.md#one-off-native-replay). Start with [`ManagerSeat::observe`](../../../tools/src/seat.rs) to settle before reading controls, and [`Desktop::resize_sync` and `Desktop::click`](../../../tools/src/desktop.rs) to wait for redraw and deliver a press. If a click on a visible control fails to commit, follow the [native wait guidance](../../../docs/agents/verification.md#native-wait-timings).
+For a one-off native replay, use the [replay command or mixed-input example](../../../docs/agents/verification.md#one-off-native-replay). Settle any manager seat with [`ManagerSeat::observe`](../../../tools/src/seat.rs) before reading its controls. Before exact review, exercise the input transitions in the ticket and verify their effects with the [native wait guidance](../../../docs/agents/verification.md#native-wait-timings).
 
 ## Animated transitions
 

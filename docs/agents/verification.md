@@ -77,6 +77,8 @@ Game-one evidence retains the executable and collection manifest. Run its `open.
 
 Set `BASEBALL_NATIVE_TIMINGS=1` to report elapsed time for manager readiness, windows, frames and save checks. Start with the first failed check in a frame timeout. For a frame following input, use `capture_after` in [the desktop harness](../../tools/src/desktop.rs) or give `capture_when` the before frame in [the wait helpers](../../tools/src/wait.rs). The before frame must reject a check intended to show the input's effect. Use `found_after` or `checked_after` for a local pixel wait. If the settled result can match the pre-input frame, bound the time from the motion's actual beats and use a mutation probe that removes the input's effect, as in [the late-game routes](../../tools/src/game_one/late.rs).
 
+For an input that should preserve part of the view, first verify a visible effect of the input, then compare the region that should stay in place. In the Press Box, verify the focus border changes on Escape and refocus before comparing the draft's reading position.
+
 If the save wait times out after a click on a live board, check that the retained frame shows the intended control at the click point and that the save is still at the preceding commitment. In that case, try [`Desktop::press_directly`](../../tools/src/desktop.rs#L718) to wait for the pointer arrival to render before pressing. Wait for the expected save before moving the pointer again, as in the [Game 1 regulation replay](../../tools/src/game_one/save.rs#L511).
 
 ### Frame checks
@@ -113,7 +115,38 @@ For changes to grader output, check the [baseline reader](../../tools/src/frame_
 
 Use `scripts/native-capture --seed N` or `--save FILE`, with `--size` for each client size. It writes captures to the printed evidence directory and uses a scratch copy of any supplied save. For a click, pass `--click X,Y` in client pixels and a single `--size`. `--allow-change` permits a save change. A review save reopens only in its own review: pass its option with `--launch-option`, for example `--launch-option --review-last-free-agent`. Use `--crop header` for strips without card faces, `--seat ny` for NY, and `--assets DIRECTORY` or `--executable PATH` to select the inputs. To capture late in a World Series, write its saves with `scripts/stage-world-series DIRECTORY` ([playtest instructions](../playtesting.md#start-late-in-a-world-series)) and pass one with `--save`.
 
-For timed keyboard input, start with the closest named route's launcher in the harness. Pass the route's window title pattern without anchors to `Launch::new`. The launcher anchors it on the isolated display and checks the process. [Game-one launcher](../../tools/src/game_one.rs) · [Desktop launcher](../../tools/src/desktop.rs)
+For timed typing, keys, or wheel input, start with the closest named route's launcher. Pass its window title pattern without anchors to `Launch::new`. The launcher anchors it on the isolated display and checks the process. Use `Desktop::resize_sync` and wait for the intended control to render before acting. Verify each input with the [native wait guidance](#native-wait-timings).
+
+Run the [Press Box replay example](examples/press-box-replay.rs) from an equipped checkout. It opens Game 1 at 1280 × 800, types a long scratch draft, scrolls up, and compares the reading position through Escape and refocus. Cargo builds the example in a disposable copy using the repository lockfile. The example creates a short socket directory under `/tmp` and keeps the captures and scratch save with the run.
+
+```bash
+(
+    set -euo pipefail
+    cd "$(git rev-parse --show-toplevel)"
+    replay_dir=$(mktemp -d "${TMPDIR:-/tmp}/baseball-replay.XXXXXXXX")
+    printf 'Replay evidence in %s\n' "$replay_dir"
+    mkdir -p "$replay_dir/checkout"
+    git archive HEAD | tar -x -C "$replay_dir/checkout"
+    mkdir -p "$replay_dir/checkout/tools/examples"
+    cp docs/agents/examples/press-box-replay.rs \
+        "$replay_dir/checkout/tools/examples/press_box_replay.rs"
+
+    game=$(cargo build --locked --quiet --bin baseball-highlights-unfolded \
+        --message-format=json-render-diagnostics |
+        sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
+    replay=$(CARGO_BUILD_BUILD_DIR="$replay_dir/build" cargo build --locked --quiet \
+        --manifest-path "$replay_dir/checkout/Cargo.toml" --target-dir "$replay_dir/target" \
+        -p baseball-tools --example press_box_replay --message-format=json-render-diagnostics |
+        sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
+    test -x "$game"
+    test -x "$replay"
+    git rev-parse HEAD > "$replay_dir/source.txt"
+    git status --porcelain --untracked-files=no > "$replay_dir/source-status.txt"
+    sha256sum "$game" > "$replay_dir/executable.sha256"
+    BASEBALL_NATIVE_TIMINGS=1 scripts/with-xvfb 75s 1280x800 "$replay" \
+        "$game" "$PWD/local/issue-43/assets" "$replay_dir"
+)
+```
 
 ### Live provider probes
 
