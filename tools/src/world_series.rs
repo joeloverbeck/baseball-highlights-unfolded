@@ -1,5 +1,6 @@
 //! `scripts/native-world-series` (#306): the World Series screens as a manager sees
-//! them, from both seats at 1080 × 720 and 3756 × 2074, with OS-delivered input.
+//! them, from both seats at 1080 × 720, the default 1280 × 800 window (#322) and
+//! 3756 × 2074, with OS-delivered input.
 //!
 //! Every position is staged by the deterministic `ELEVEN_GAMES` trace
 //! ([`staged_series`]): New York leads 4-3 between Games 7 and 8 and wins the World
@@ -14,13 +15,20 @@
 //!   result page;
 //! - requires none of this to change the save, since the page and the desk are views.
 //!
+//! On every one of these screens the closed Press Box strip must show its background
+//! above and below its Play and Talk chips. At 1280 × 800, the Press Box's fractional
+//! scale once wrapped the chips' text, and an overflowing chip ran from under the
+//! strip's top border off the bottom of the window: both chips between games, the Talk
+//! chip alone on the result page (#313).
+//!
 //! It also opens the `--review-last-free-agent` Buy Round (#301) after New York's
 //! purchases have emptied the Free Agent Deck, and requires slot 5 to stay empty.
 //!
 //! The points below are the harness's own study coordinates: the selected design's
 //! measurements (`art/manager-review/world-series/REVIEW.md`) for the result page and
-//! the ticket, and the accepted #306 captures for the desk and the market. Nothing
-//! here reads the game's layout code.
+//! the ticket, and the accepted #306 captures for the desk and the market, with the
+//! 1280 × 800 points read from #322's captures. Nothing here reads the game's layout
+//! code.
 use crate::{
     checks::{CONTROL_PAPER, DUGOUT_PAPER, Part, pixel},
     desktop::{self, Desktop, Launch},
@@ -38,8 +46,9 @@ use std::{
 use unfolded_dev_tools::digest;
 
 const LAUNCHER: &str = "scripts/native-world-series";
-/// The client sizes, smallest first: the review's two sizes.
-pub const SIZES: [(u32, u32); 2] = [(1080, 720), (3756, 2074)];
+/// The client sizes, smallest first: the review's two sizes and, between them, the
+/// default window, where the Press Box scale is a fractional 1.11 (#313, #322).
+pub const SIZES: [(u32, u32); 3] = [(1080, 720), (1280, 800), (3756, 2074)];
 const SEATS: [&str; 2] = ["sf", "ny"];
 /// The window of a series save, whatever game it has reached.
 const SERIES_TITLE: &str = "Baseball Highlights / Expert Game 1";
@@ -58,51 +67,83 @@ const START: [u8; 3] = [245, 199, 122];
 const SF_WON: [u8; 3] = [230, 186, 123];
 const NY_WON: [u8; 3] = [161, 187, 184];
 
-/// A point at each of [`SIZES`].
-type Study = [(i64, i64); 2];
+/// The closed Press Box strip's background.
+const STRIP: [u8; 3] = [24, 42, 48];
 
-/// The point of `study` for `image`'s size: the larger one for any frame wider than
-/// the smaller size.
+/// A point at each of [`SIZES`].
+type Study = [(i64, i64); SIZES.len()];
+
+/// Which of [`SIZES`] a frame `width` pixels wide was captured at: the widest size no
+/// wider than it.
+pub fn size_index(width: u32) -> usize {
+    SIZES.iter().rposition(|size| size.0 <= width).unwrap_or(0)
+}
+
+/// The point of `study` for `image`'s size.
 fn at(image: &RgbImage, study: Study) -> (i64, i64) {
-    study[usize::from(image.width() > SIZES[0].0)]
+    study[size_index(image.width())]
 }
 
 fn shows(image: &RgbImage, study: Study, colour: [u8; 3]) -> bool {
     pixel(image, at(image, study)) == Some(colour)
 }
 
+/// The closed Press Box strip shows only its background in the row just under its top
+/// border and in the window's bottom row, so no Play or Talk chip has grown out of it
+/// (#313). The strip is the bottom 38 design pixels, under a 2-pixel border, scaled by
+/// the Press Box UI scale, min(width / 1080, height / 720) and at least 1. Before the
+/// #313 fix, at 1280 × 800, an overflowing chip ran from the border's lower edge off the
+/// bottom of the window. After it, the chips leave 6 rows clear of each checked row,
+/// and the strip's buttons 4.
+fn strip_clear(image: &RgbImage) -> bool {
+    let (width, height) = image.dimensions();
+    let scale = (f64::from(width) / 1080.)
+        .min(f64::from(height) / 720.)
+        .max(1.);
+    // The first whole row under the border, and one more for its rounding.
+    let under_border = (f64::from(height) - 36. * scale).ceil() as u32 + 1;
+    [under_border, height - 1]
+        .into_iter()
+        .all(|y| (0..width).all(|x| image.get_pixel(x, y).0 == STRIP))
+}
+
+/// The closed Press Box strip with every chip inside it.
+const PRESS_BOX_STRIP: Part = ("press box chips inside the strip", strip_clear);
+
 // The result page is the review's 1080 × 682 frame above the Press Box strip: at
-// 1080 × 720 as drawn, at 3756 × 2074 scaled by the Press Box UI scale 2.8806 and
-// centred, x' = 322.5 + 2.8806 x and y' = 2.8806 y.
+// 1080 × 720 as drawn, and otherwise scaled by the Press Box UI scale s and centred,
+// x' = (width - 1080 s) / 2 + s x and y' = s y. At 1280 × 800, s = 1.1111 and
+// x' = 40 + 1.1111 x; at 3756 × 2074, s = 2.8806 and x' = 322.5 + 2.8806 x.
 
 /// **Back to the final play**: the centre of the button, (430, 494) in the design.
-pub const BACK: Study = [(430, 494), (1561, 1423)];
+pub const BACK: Study = [(430, 494), (518, 549), (1561, 1423)];
 /// The button's paper left of its label, (340, 494).
-const BACK_PAPER: Study = [(340, 494), (1302, 1423)];
+const BACK_PAPER: Study = [(340, 494), (418, 549), (1302, 1423)];
 /// **Leave the ballpark** left of its label, (560, 494).
-const LEAVE_FILL: Study = [(560, 494), (1936, 1423)];
+const LEAVE_FILL: Study = [(560, 494), (662, 549), (1936, 1423)];
 /// The ticket's paper beside the Game label, (60, 240).
-const RESULT_TICKET: Study = [(60, 240), (495, 691)];
+const RESULT_TICKET: Study = [(60, 240), (107, 267), (495, 691)];
 /// The page below the Dugout buttons, (540, 620).
-const BELOW_ACTIONS: Study = [(540, 620), (1878, 1786)];
+const BELOW_ACTIONS: Study = [(540, 620), (640, 689), (1878, 1786)];
 
 /// **Open World Series result** on the deciding game's Scorebook: the centre of the
 /// button, and its fill left of its label.
-pub const OPEN: Study = [(845, 557), (2862, 1680)];
-const OPEN_FILL: Study = [(650, 557), (2216, 1680)];
+pub const OPEN: Study = [(845, 557), (1001, 635), (2862, 1680)];
+const OPEN_FILL: Study = [(650, 557), (800, 635), (2216, 1680)];
 
-// The between-games ticket is 1.2 times the 536 × 100 design at (218, 548) at
-// 1080 × 720, and 3.4567 times it at (951.6, 1578.5) at 3756 × 2074.
+// The between-games ticket is 1.2 s times the 536 × 100 design, centred, at y = 548 s:
+// at (218, 548) at 1080 × 720, (282.7, 608.9) at 1280 × 800, and (951.6, 1578.5) at
+// 3756 × 2074.
 
 /// The ticket's paper at both ends of its SF row, design (5.8, 60) and (530.8, 60).
-const TICKET_LEFT: Study = [(225, 620), (972, 1786)];
-const TICKET_RIGHT: Study = [(855, 620), (2786, 1786)];
+const TICKET_LEFT: Study = [(225, 620), (290, 689), (972, 1786)];
+const TICKET_RIGHT: Study = [(855, 620), (990, 689), (2786, 1786)];
 /// Game 1's SF runs, which San Francisco won, design (53.3, 45).
-const GAME_ONE_SF: Study = [(282, 602), (1136, 1734)];
+const GAME_ONE_SF: Study = [(282, 602), (354, 669), (1136, 1734)];
 /// Game 2's NY runs, which New York won, design (91.7, 76.7).
-const GAME_TWO_NY: Study = [(328, 640), (1268, 1844)];
+const GAME_TWO_NY: Study = [(328, 640), (405, 711), (1268, 1844)];
 /// Start Game 8 left of its flag.
-const START_FILL: Study = [(440, 463), (1502, 1334)];
+const START_FILL: Study = [(440, 463), (529, 514), (1502, 1334)];
 
 /// The result page from either seat.
 pub const RESULT_PAGE: &[Part] = &[
@@ -116,6 +157,7 @@ pub const RESULT_PAGE: &[Part] = &[
     ("page below the actions", |image| {
         shows(image, BELOW_ACTIONS, PAGE)
     }),
+    PRESS_BOX_STRIP,
 ];
 
 /// The deciding game's final desk: **Open World Series result** where the Scorebook
@@ -127,6 +169,7 @@ pub const DECIDING_DESK: &[Part] = &[
     ("no result page", |image| {
         !shows(image, BACK_PAPER, DUGOUT_PAPER)
     }),
+    PRESS_BOX_STRIP,
 ];
 
 /// The series ticket between Games 7 and 8, whichever seat.
@@ -147,6 +190,7 @@ fn between_ticket(image: &RgbImage) -> Option<&'static str> {
 pub const BETWEEN_SF: &[Part] = &[
     ("series ticket", |image| between_ticket(image).is_none()),
     ("start game 8 lit", |image| shows(image, START_FILL, START)),
+    PRESS_BOX_STRIP,
 ];
 /// Between Games 7 and 8 from NY, which waits for SF to start it.
 pub const BETWEEN_NY: &[Part] = &[
@@ -154,6 +198,7 @@ pub const BETWEEN_NY: &[Part] = &[
     ("start game 8 not lit", |image| {
         !shows(image, START_FILL, START)
     }),
+    PRESS_BOX_STRIP,
 ];
 
 #[derive(clap::Args)]
@@ -174,7 +219,7 @@ struct Staged {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
-    desktop::check_display(LAUNCHER, SIZES[1])?;
+    desktop::check_display(LAUNCHER, SIZES[SIZES.len() - 1])?; // the largest
     let built = Executable::select(args.executable.as_deref(), None)?;
     let evidence = evidence_directory("baseball-world-series.")?;
     println!("World Series evidence {}", evidence.display());
@@ -300,7 +345,7 @@ impl Route<'_> {
         let path = |step: &str| self.capture(&format!("{label}-{step}"));
         let desktop = self.open(&save, size, seat, &name, &[])?;
         desktop.capture_settled(size, &path("1-result-reopened"), RESULT_PAGE)?;
-        let point = |study: Study| study[usize::from(size.0 > SIZES[0].0)];
+        let point = |study: Study| study[size_index(size.0)];
         desktop.capture_after(size, &path("2-deciding-desk"), DECIDING_DESK, || {
             desktop.click(point(BACK), 1)
         })?;
@@ -346,12 +391,12 @@ impl Route<'_> {
 // The Buy Row as the #306 captures of `--review-last-free-agent` show it.
 
 /// The middle of slot 5's outline, and below it where an offer's price would be.
-const SLOT_FIVE: Study = [(820, 220), (2843, 685)];
-const SLOT_FIVE_PRICE: Study = [(820, 330), (2843, 1064)];
+const SLOT_FIVE: Study = [(820, 220), (971, 253), (2843, 685)];
+const SLOT_FIVE_PRICE: Study = [(820, 330), (971, 385), (2843, 1064)];
 /// Slot 4's face, a printed card.
-const SLOT_FOUR_FACE: Study = [(663, 200), (2283, 656)];
+const SLOT_FOUR_FACE: Study = [(663, 200), (782, 230), (2283, 656)];
 /// The middle of the Free Agent Deck pile.
-const FREE_AGENT_DECK: Study = [(64, 246), (185, 817)];
+const FREE_AGENT_DECK: Study = [(64, 246), (71, 292), (185, 817)];
 
 /// Slot 5 left empty by the exhausted Free Agent Deck: no face and no price, while
 /// slot 4 still shows its card, and the deck draws as an empty pile.

@@ -1,6 +1,7 @@
 #!/bin/sh
-# The World Series screens from both seats at 1080 x 720 and 3756 x 2074 (#306):
-# between Games 7 and 8, the deciding game's final desk and the result page, with
+# The World Series screens from both seats at 1080 x 720, the default 1280 x 800
+# window (#322) and 3756 x 2074 (#306), each with the Press Box chips inside their
+# strip: between Games 7 and 8, the deciding game's final desk and the result page, with
 # OS-delivered presses of Open World Series result and Back to the final play, a
 # reopen that lands on the result page, and the empty Free Agent slot (#301).
 #

@@ -254,6 +254,12 @@ impl HeadlessTwoGameSeat {
             .collect()
     }
 
+    /// The Press Box UI scale at the window's current size.
+    fn press_box_scale(&self) -> f32 {
+        let win = self.app.world().get::<Window>(self.window).unwrap();
+        press_box::ui_scale(Vec2::new(win.width(), win.height()))
+    }
+
     /// Verify the Press Box identity label (`"<name> | <club> | Claude Code"`) is rendered,
     /// stays strictly inside `dock`, and fits on a single unwrapped line without clipping.
     fn assert_press_box_identity_fits(
@@ -262,47 +268,62 @@ impl HeadlessTwoGameSeat {
         obs: &Value,
         context: &str,
     ) {
-        let pb = &obs["table"]["press_box"];
-        let dock = rect_from_json(&pb["dock_rect"]);
-        let win_size = {
-            let win = self.app.world().get::<Window>(self.window).unwrap();
-            Vec2::new(win.width(), win.height())
-        };
-        let scale = press_box::ui_scale(win_size);
+        let dock = rect_from_json(&obs["table"]["press_box"]["dock_rect"]);
+        let scale = self.press_box_scale();
         let mut query = self
             .app
             .world_mut()
             .query::<(&Text, &ComputedNode, &UiGlobalTransform)>();
-        let found: Vec<(Vec2, Vec2)> = query
+        let found: Vec<Rect> = query
             .iter(self.app.world())
             .filter(|(text, _, _)| text.0 == expected_identity)
-            .map(|(_, node, tf)| (node.size(), tf.translation))
+            .map(|(_, node, tf)| laid_out(node, tf))
             .collect();
         assert!(
             !found.is_empty(),
             "expected Press Box identity label {expected_identity:?} in rendered UI ({context})"
         );
-        for (size, center) in found {
-            let min = center - size * 0.5;
-            let max = center + size * 0.5;
+        let what = format!("Press Box identity {expected_identity:?}");
+        for rect in found {
             assert!(
-                size.x > 40.0 * scale && size.y > 6.0 * scale,
-                "Press Box identity {expected_identity:?} has degenerate layout size {size:?} ({context})"
+                rect.width() > 40.0 * scale && rect.height() > 6.0 * scale,
+                "{what} has degenerate layout size {:?} ({context})",
+                rect.size()
             );
-            assert!(
-                min.x >= dock.min.x - 1.5
-                    && max.x <= dock.max.x + 1.5
-                    && min.y >= dock.min.y - 1.5
-                    && max.y <= dock.max.y + 1.5,
-                "Press Box identity {expected_identity:?} bounds ({min:?}..{max:?}) overflow dock {dock:?} ({context})"
-            );
-            assert!(
-                size.y <= 22.0 * scale,
-                "Press Box identity {expected_identity:?} wrapped to multiple lines (height {:.1}px > {:.1}px at scale {:.2}) ({context})",
-                size.y,
-                22.0 * scale,
-                scale
-            );
+            assert_inside_dock(&what, rect, dock, context);
+            assert_one_line(&what, rect, 22.0 * scale, scale, context);
+        }
+    }
+
+    /// Verify the closed compact strip's **Play** and **Talk** chips (#313): each chip
+    /// stays inside `dock`, and each chip's text is one line high.
+    fn assert_compact_strip_chips_fit(&mut self, obs: &Value, context: &str) {
+        assert_eq!(
+            obs["table"]["press_box"]["open"], false,
+            "the compact strip shows only while the Press Box is closed ({context})"
+        );
+        let dock = rect_from_json(&obs["table"]["press_box"]["dock_rect"]);
+        let scale = self.press_box_scale();
+        // Chip text is 12 design px. One line is about 1.2 font sizes tall and two lines
+        // about 2.4, so 1.5 font sizes separates them, as in the strip layout test.
+        let one_line = 1.5 * 12.0 * scale;
+        let world = self.app.world_mut();
+        let chips = [
+            (
+                "Play chip",
+                only_laid_out::<press_box::PlayStatusPill>(world, context),
+                only_text::<press_box::PlayStatusText>(world, context),
+            ),
+            (
+                "Talk chip",
+                only_laid_out::<press_box::TalkStatusPill>(world, context),
+                only_text::<press_box::TalkStatusText>(world, context),
+            ),
+        ];
+        for (chip, pill, (text, text_rect)) in chips {
+            let what = format!("{chip} {text:?}");
+            assert_inside_dock(&what, pill, dock, context);
+            assert_one_line(&what, text_rect, one_line, scale, context);
         }
     }
 
@@ -515,6 +536,65 @@ fn socket_call(table: &mut HeadlessTwoGameSeat, sock: &Path, request: Value) -> 
     answer.write_to(&mut bytes).expect("write socket answer");
     table.app.update();
     serde_json::from_slice(&bytes).expect("socket answer is valid JSON")
+}
+
+/// A UI node's laid-out rectangle in window pixels.
+fn laid_out(node: &ComputedNode, transform: &UiGlobalTransform) -> Rect {
+    Rect::from_center_size(transform.translation, node.size())
+}
+
+/// The laid-out rectangle of the one node marked `C`.
+fn only_laid_out<C: Component>(world: &mut World, context: &str) -> Rect {
+    let mut query = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<C>>();
+    let rects: Vec<Rect> = query
+        .iter(world)
+        .map(|(node, tf)| laid_out(node, tf))
+        .collect();
+    assert_eq!(
+        rects.len(),
+        1,
+        "expected one {} in the rendered UI ({context})",
+        std::any::type_name::<C>()
+    );
+    rects[0]
+}
+
+/// The text and laid-out rectangle of the one text node marked `C`.
+fn only_text<C: Component>(world: &mut World, context: &str) -> (String, Rect) {
+    let mut query = world.query_filtered::<(&Text, &ComputedNode, &UiGlobalTransform), With<C>>();
+    let texts: Vec<(String, Rect)> = query
+        .iter(world)
+        .map(|(text, node, tf)| (text.0.clone(), laid_out(node, tf)))
+        .collect();
+    assert_eq!(
+        texts.len(),
+        1,
+        "expected one {} in the rendered UI ({context})",
+        std::any::type_name::<C>()
+    );
+    texts.into_iter().next().unwrap()
+}
+
+/// `what` stays inside `dock`, within layout rounding.
+fn assert_inside_dock(what: &str, rect: Rect, dock: Rect, context: &str) {
+    assert!(
+        rect.min.x >= dock.min.x - 1.5
+            && rect.max.x <= dock.max.x + 1.5
+            && rect.min.y >= dock.min.y - 1.5
+            && rect.max.y <= dock.max.y + 1.5,
+        "{what} bounds ({:?}..{:?}) overflow dock {dock:?} ({context})",
+        rect.min,
+        rect.max
+    );
+}
+
+/// `what`'s text is no taller than `one_line`, so it has not wrapped.
+fn assert_one_line(what: &str, rect: Rect, one_line: f32, scale: f32, context: &str) {
+    assert!(
+        rect.height() <= one_line,
+        "{what} wrapped to multiple lines (height {:.1}px > {one_line:.1}px at scale {scale:.2}) ({context})",
+        rect.height()
+    );
 }
 
 fn rect_from_json(value: &Value) -> Rect {
@@ -906,6 +986,35 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
     );
 }
 
+/// The approved window sizes: the minimum, the default 1280x800 window at its fractional
+/// Press Box scale of about 1.11 (#313, #322), and the largest.
+const APPROVED_SIZES: [(u32, u32); 3] = [(1080, 720), (1280, 800), (3756, 2074)];
+
+/// Between Games 1 and 2, the series screen with the closed strip, at the default
+/// 1280x800 window: the chips and the identity fit (#313, #322). Leaves the window at
+/// 1080x720 and the Press Box open or closed as it found them.
+fn assert_between_games_strip_fits(table: &mut HeadlessTwoGameSeat, expected_identity: &str) {
+    let context = "claude between games 1 and 2 closed 1280x800";
+    table.resize(UVec2::new(1280, 800));
+    let mut between = table.observe_settled();
+    let was_open = between["table"]["press_box"]["open"] == true;
+    if was_open {
+        between = table.activate_component("press-box-toggle");
+    }
+    assert_eq!(
+        between["observation"]["next_game"]["game"].as_u64(),
+        Some(2),
+        "expected the between-games screen before Game 2 ({context})"
+    );
+    assert_dock_and_stage_clear(&between, context);
+    table.assert_press_box_identity_fits(expected_identity, &between, context);
+    table.assert_compact_strip_chips_fit(&between, context);
+    if was_open {
+        let _ = table.activate_component("press-box-toggle");
+    }
+    table.resize(UVec2::new(1080, 720));
+}
+
 fn run_seed_61_claude_code_press_box(human: Seat) {
     let opponent = human.opponent();
     // SF wins Game 2 and opens the next Buy Round: the series continues at 1-1.
@@ -953,8 +1062,9 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
         );
 
         // 1. Verify "Claude Code" label fit, glyph support, non-overlap, Tab card focus,
-        //    Buy Row inspection, and Escape behavior at BOTH 1080x720 and 3756x2074!
-        for &(w, h) in &[(1080u32, 720u32), (3756u32, 2074u32)] {
+        //    Buy Row inspection, and Escape behavior at every approved size, including the
+        //    default 1280x800 window and its fractional Press Box scale (#313)!
+        for (w, h) in APPROVED_SIZES {
             table.resize(UVec2::new(w, h));
             let closed = table.observe_settled();
             assert_eq!(closed["table"]["press_box"]["open"], false);
@@ -968,6 +1078,8 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
                 &closed,
                 &format!("claude opening closed {w}x{h}"),
             );
+            table
+                .assert_compact_strip_chips_fit(&closed, &format!("claude opening closed {w}x{h}"));
 
             let opened = table.activate_component("press-box-toggle");
             assert_eq!(opened["table"]["press_box"]["open"], true);
@@ -1217,6 +1329,7 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
             opponent_choose(&mut table, &c1, &opp_player, "sign-slot-4-FA-099");
             opponent_choose(&mut table, &c1, &opp_player, "demote-ST-059");
             opponent_choose(&mut table, &c1, &opp_player, "pass");
+            assert_between_games_strip_fits(&mut table, &expected_identity);
             opponent_choose(&mut table, &c1, &opp_player, "start-game");
         } else {
             opponent_choose(&mut table, &c1, &opp_player, "visitor-save-lineup");
@@ -1253,6 +1366,7 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
                 .expect("demote choice for ST-059");
             let _ = table.activate_choice(&demote_choice);
             let _ = table.activate_choice("pass");
+            assert_between_games_strip_fits(&mut table, &expected_identity);
             let _ = table.activate_choice("start-game-two");
         }
 
@@ -1309,7 +1423,7 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
 
     // Session 2 (reopen at Game 2 Visitor Save): exercise reconnect, press-box-retry,
     // idempotent duplicate refusal, second final Scorebook, and "Claude Code" label fit
-    // at BOTH 1080x720 and 3756x2074 (both open dock and closed compact strip)!
+    // at every approved size (both open dock and closed compact strip)!
     let c2 = dir.path().join("c2.sock");
     let t2 = dir.path().join("t2.sock");
     let h2 = dir.path().join("h2.sock");
@@ -1392,7 +1506,7 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
             opponent_choose(&mut reopened, &c2, &opp_player2, "decline-visitor-save");
         }
 
-        for &(w, h) in &[(1080u32, 720u32), (3756u32, 2074u32)] {
+        for (w, h) in APPROVED_SIZES {
             reopened.resize(UVec2::new(w, h));
             let final_open = reopened.observe_settled();
             assert_eq!(
@@ -1426,6 +1540,10 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
             assert_dock_and_stage_clear(&final_closed, &format!("claude final closed {w}x{h}"));
             reopened.assert_press_box_identity_fits(
                 &expected_identity,
+                &final_closed,
+                &format!("claude final closed {w}x{h}"),
+            );
+            reopened.assert_compact_strip_chips_fit(
                 &final_closed,
                 &format!("claude final closed {w}x{h}"),
             );
@@ -1483,11 +1601,11 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
 }
 
 #[test]
-fn seed_61_claude_code_two_games_press_box_human_sf_at_both_sizes() {
+fn seed_61_claude_code_two_games_press_box_human_sf_at_every_approved_size() {
     run_seed_61_claude_code_press_box(SF);
 }
 
 #[test]
-fn seed_61_claude_code_two_games_press_box_human_ny_at_both_sizes() {
+fn seed_61_claude_code_two_games_press_box_human_ny_at_every_approved_size() {
     run_seed_61_claude_code_press_box(NY);
 }
