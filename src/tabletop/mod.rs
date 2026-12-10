@@ -27,6 +27,7 @@ mod stage;
 #[cfg(test)]
 mod test_support;
 mod ticket;
+mod world_series;
 
 pub use manager::{ManagerConfig, ManagerLaunch};
 
@@ -165,11 +166,12 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
             .collect(),
     };
     let play_playback = play_motion::Playback::new(&game, seat);
+    let interface = controls::Interface::opening(&game.observe(seat));
     app.add_plugins((MeshPickingPlugin, LabelAnchorPlugin))
         .insert_resource(prints)
         .insert_resource(Session { game, seat })
         .insert_resource(play_playback)
-        .init_resource::<controls::Interface>()
+        .insert_resource(interface)
         .init_resource::<card_focus::Interaction>()
         .init_resource::<market_transfer::Playback>()
         .init_resource::<press_box::PressBoxUi>()
