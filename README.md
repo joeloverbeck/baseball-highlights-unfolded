@@ -36,7 +36,7 @@ See [playtest instructions](docs/playtesting.md) for controls, save recovery, Pr
 
 ### Finish a World Series
 
-The game that gives a club its sixth win ends the series. Its final Scorebook offers **Open World Series result** in place of the Buy Round. The result page shows every game on the series ticket and both clubs' wins. **Back to the final play** returns to that Scorebook, and **Leave the ballpark** closes the window. The opposing manager makes no more choices, but it still talks in the Press Box.
+The game that gives a club its sixth win ends the series. Its final Scorebook offers **Open World Series result** in place of the Buy Round. The opposing manager makes no more choices, but it still talks in the Press Box. The [Game 11 checkpoint](docs/playtesting.md#owner-checkpoint-the-last-buy-round-and-game-11) walks through the result page.
 
 Reopening a finished series, with the `Resume:` or reopen command, lands on the result page. To play another series, launch again with `--save FILE` at an unused path. The two-window launch command above always starts a fresh series.
 
