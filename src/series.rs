@@ -56,7 +56,8 @@ impl Seat {
         }
     }
 
-    pub(crate) fn index(self) -> usize {
+    /// The club's place in SF, NY order, as in `Standing::wins` and `GameResult::runs`.
+    pub fn index(self) -> usize {
         match self {
             Self::SanFrancisco => 0,
             Self::NewYork => 1,

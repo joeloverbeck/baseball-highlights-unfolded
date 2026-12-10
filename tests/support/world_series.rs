@@ -14,7 +14,8 @@ use std::path::Path;
 pub const SF: Seat = Seat::SanFrancisco;
 pub const NY: Seat = Seat::NewYork;
 
-/// The Expert format's required wins.
+/// The Expert format's required wins, from the rules rather than the library's
+/// `REQUIRED_WINS`, so the traces' checks stay an independent oracle.
 pub const REQUIRED_WINS: u8 = 6;
 
 /// Enough manager choices for any eleven-game series; a longer run is a script fault.

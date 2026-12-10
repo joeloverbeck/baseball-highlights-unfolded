@@ -132,14 +132,6 @@ impl Column {
     }
 }
 
-/// A club's place in the series' SF, NY order.
-fn side(seat: Seat) -> usize {
-    match seat {
-        Seat::SanFrancisco => 0,
-        Seat::NewYork => 1,
-    }
-}
-
 /// A node at design units (`left`, `top`, `width`, `height`) inside the ticket, centring
 /// its content.
 fn at(s: f32, left: f32, top: f32, width: f32, height: f32) -> Node {
@@ -155,7 +147,8 @@ fn at(s: f32, left: f32, top: f32, width: f32, height: f32) -> Node {
     }
 }
 
-fn words(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
+/// Unwrapped text at `size` pixels that picking passes through.
+pub(super) fn words(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
     (
         Text::new(text),
         TextFont {
@@ -228,7 +221,7 @@ pub(super) fn draw(parent: &mut ChildSpawnerCommands, rect: Rect, series: Series
                     at(s, WINS_LEFT, top, wins_width, ROW_HEIGHT),
                     (
                         Wins(seat),
-                        words(series.wins[side(seat)].to_string(), 15.5 * s, INK),
+                        words(series.wins[seat.index()].to_string(), 15.5 * s, INK),
                     ),
                 );
             }
@@ -279,7 +272,7 @@ fn column_cells(ticket: &mut ChildSpawnerCommands, s: f32, game: u8, column: Col
     for (seat, top) in [Seat::SanFrancisco, Seat::NewYork].into_iter().zip(ROWS) {
         let (runs, fill, color) = match column {
             Column::Played(result) => (
-                result.runs[side(seat)].to_string(),
+                result.runs[seat.index()].to_string(),
                 if result.winner == seat {
                     shade_color(seat)
                 } else {
