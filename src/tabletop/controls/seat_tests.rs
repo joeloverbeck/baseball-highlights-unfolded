@@ -3289,41 +3289,67 @@ fn world_series_result_eleven_games_from_both_seats_at_both_sizes() {
     assert_leaves(&mut ny, &ny_path, true, "NY");
 }
 
+/// A table for `team` on `game`, with an opposing manager whose record sits beside `path`
+/// and whose sockets are named by `tag` in `dir`.
+fn table_on(
+    dir: &Path,
+    path: &Path,
+    tag: &str,
+    game: Game,
+    team: Seat,
+    size: UVec2,
+) -> HeadlessSeat {
+    HeadlessSeat::open_game(
+        game,
+        team,
+        Some(manager::ManagerConfig {
+            choice_socket: dir.join(format!("{tag}-choice.sock")),
+            talk_socket: dir.join(format!("{tag}-talk.sock")),
+            human_talk_socket: dir.join(format!("{tag}-human.sock")),
+            companion_path: companion_path(path),
+            binding: ManagerBinding {
+                club: team.opponent(),
+                name: "Casey Stengel".into(),
+                provider: "codex".into(),
+            },
+        }),
+        size,
+    )
+}
+
 #[test]
 fn world_series_ends_on_the_deciding_desk_then_reopens_on_the_result() {
-    use test_support::world_series::{EARLY_END, Stop, next_choice, stage};
+    use test_support::world_series::{EARLY_END, Stop, next_choice, play_direct, stage};
 
     let dir = tempfile::tempdir().unwrap();
-    let finished = dir.path().join("early-end.json");
-    drop(stage(&finished, EARLY_END, Stop::End));
+    let staged = dir.path().join("game-eight.json");
+    drop(stage(&staged, EARLY_END, Stop::Started { game: 8 }));
+    // How many choices Game 8 takes, from a copy played straight to the end.
+    let probe = dir.path().join("probe.json");
+    fs::copy(&staged, &probe).unwrap();
+    let choices = play_direct(
+        &mut Game::open_game_one(&probe, None).unwrap(),
+        EARLY_END.script,
+        Stop::End,
+    )
+    .len();
 
-    // Recovery restores the previous committed record: the deciding game's last choice.
     for (team, size) in [
         (Seat::NewYork, UVec2::new(1080, 720)),
         (Seat::SanFrancisco, UVec2::new(3756, 2074)),
     ] {
         let context = format!("{team:?} at {size}");
         let tag = team.abbreviation().to_ascii_lowercase();
-        let path = dir.path().join(format!("recovered-{tag}.json"));
-        let game = Game::recover_game_one(&finished, &path).unwrap();
+        let path = dir.path().join(format!("live-{tag}.json"));
+        fs::copy(&staged, &path).unwrap();
+        let mut game = Game::open_game_one(&path, None).unwrap();
+        for _ in 1..choices {
+            let (chooser, option) = next_choice(&game, EARLY_END.script).unwrap();
+            game.submit(game.observe(chooser).submission(option.action))
+                .unwrap();
+        }
         assert!(!game.observe(team).series_over, "{context}");
-        let opponent = team.opponent();
-        let mut seat = HeadlessSeat::open_game(
-            game,
-            team,
-            Some(manager::ManagerConfig {
-                choice_socket: dir.path().join(format!("{tag}-choice.sock")),
-                talk_socket: dir.path().join(format!("{tag}-talk.sock")),
-                human_talk_socket: dir.path().join(format!("{tag}-human.sock")),
-                companion_path: companion_path(&path),
-                binding: ManagerBinding {
-                    club: opponent,
-                    name: "Casey Stengel".into(),
-                    provider: "codex".into(),
-                },
-            }),
-            size,
-        );
+        let mut seat = table_on(dir.path(), &path, &tag, game, team, size);
         seat.observe_settled();
 
         // The deciding choice ends the series while the table is open: the play settles
@@ -3347,6 +3373,86 @@ fn world_series_ends_on_the_deciding_desk_then_reopens_on_the_result() {
         let mut reopened = world_series_table(&sockets, &path, team, size);
         assert_series_views(&mut reopened, &path, &EARLY_END_RESULT, &context);
         assert_leaves(&mut reopened, &path, team == Seat::NewYork, &context);
+    }
+}
+
+#[test]
+fn world_series_recovery_lands_on_the_result_from_both_seats() {
+    use baseball_highlights_unfolded::{Refusal, manager::CompanionStore};
+    use test_support::world_series::{ELEVEN_GAMES, Stop, stage};
+
+    let dir = tempfile::tempdir().unwrap();
+    let finished = dir.path().join("finished.json");
+    let series = stage(&finished, ELEVEN_GAMES, Stop::End)
+        .observe(Seat::SanFrancisco)
+        .series;
+    // The opposing manager's record beside the finished save.
+    drop(
+        CompanionStore::open(
+            companion_path(&finished),
+            &series,
+            ManagerBinding {
+                club: Seat::NewYork,
+                name: "Casey Stengel".into(),
+                provider: "codex".into(),
+            },
+        )
+        .unwrap(),
+    );
+    // A copy whose active file is damaged: only its previous record is left to recover.
+    let damaged = dir.path().join("damaged.json");
+    fs::copy(&finished, &damaged).unwrap();
+    fs::copy(
+        unfolded_record_replacement::previous_path(&finished),
+        unfolded_record_replacement::previous_path(&damaged),
+    )
+    .unwrap();
+    fs::write(&damaged, b"not a save").unwrap();
+
+    for (team, size, original) in [
+        (Seat::SanFrancisco, UVec2::new(1080, 720), &finished),
+        (Seat::NewYork, UVec2::new(3756, 2074), &finished),
+        (Seat::NewYork, UVec2::new(1080, 720), &damaged),
+    ] {
+        let context = format!("{team:?} at {size} from {}", original.display());
+        let tag = format!("{}-{}", team.abbreviation().to_ascii_lowercase(), size.x);
+        let path = dir.path().join(format!("recovered-{tag}.json"));
+        // The desktop's own --recover-from path, with the SF manager's Press Box record.
+        let game = crate::recover_game_with_companion(
+            crate::Launch::GameOne,
+            None,
+            original,
+            &path,
+            team,
+            original == &finished && team == Seat::SanFrancisco,
+        )
+        .unwrap();
+        let mut seat = table_on(dir.path(), &path, &tag, game, team, size);
+        assert!(on_result_page(&seat.observe_settled()), "{context}");
+        assert_result_page(&mut seat, &ELEVEN_GAMES_END, &context);
+        seat.activate_component("back-to-final-play");
+        assert_deciding_desk(&mut seat, &ELEVEN_GAMES_END, &context);
+
+        // Nothing is pending: every baseball submission is refused as series-over.
+        let bytes = written(&path);
+        {
+            let mut session = seat.app.world_mut().resource_mut::<Session>();
+            let view = session.game.observe(team);
+            for action in [Action::StartGame, Action::OpenBuyRound, Action::KeepSix] {
+                let refusal = session.game.submit(view.submission(action)).unwrap_err();
+                assert!(
+                    matches!(
+                        refusal,
+                        Refusal::SeriesOver {
+                            winner: Seat::NewYork,
+                            wins: [5, 6]
+                        }
+                    ),
+                    "{refusal:?} ({context})"
+                );
+            }
+        }
+        assert_eq!(written(&path), bytes, "{context}");
     }
 }
 
