@@ -89,6 +89,10 @@ If the table stayed open and you need to refresh your view, run:
 baseball-manager-talk --socket SOCKET observe SESSION
 ```
 
+## Series over
+
+When `view.game.series_over` is true, the World Series is decided: `view.game.series_winner` names the winner and `view.game.standing.wins` gives the SF and NY wins. Your session stays open in the Press Box. You may say goodbye in one brief remark, and keep replying to the human until an answer has status `ended`.
+
 ## Stop
 
 Stop when an answer has status `ended` or `superseded`, when the command exits with status 4 (no table listening), or when the human asks you to stop. When the human asks you to step away, disconnect cleanly:

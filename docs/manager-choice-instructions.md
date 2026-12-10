@@ -80,6 +80,10 @@ baseball-manager-choice --socket SOCKET observe PLAYER
 
 Never repeat a move from memory: always read `series`, `revision`, and `view.options` from the current answer before choosing.
 
+## Series over
+
+When the World Series is decided, the table ends your seat. Your held wait, and every later `join`, `observe`, `wait` or `leave`, answers `ended` with `series_over: true`; a later `choose` is refused with `series_over: true`. Its `reason` (or `error`) names the winner and the series score, for example `The World Series is over. New York won it, 6-5.` Nothing more can be chosen. Leave: stop, and do not rejoin or retry, even after the table reopens.
+
 ## Stop
 
 Stop when an answer has status `ended`, when the command exits with status 4 (no table listening), or when the human asks you to stop. When the human asks you to step away, release the club cleanly:
