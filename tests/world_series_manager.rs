@@ -14,8 +14,8 @@ mod support {
 use baseball_highlights_unfolded::{
     Action, Event, Game, Observation, OnDeckDestination, Refusal, Seat, Submission,
     manager::{
-        ChatMessage, ChoiceHost, ChoiceView, CompanionStore, ManagerBinding, PublicSnapshot, Table,
-        TalkHost, companion_path,
+        ChoiceHost, ChoiceView, CompanionStore, ManagerBinding, PublicSnapshot, Table, TalkHost,
+        companion_path,
     },
 };
 use serde_json::{Value, json};
@@ -24,6 +24,7 @@ use support::world_series::{
     EARLY_END, ELEVEN_GAMES, NY, REQUIRED_WINS, SF, Step, Stop, Trace, next_choice, play_direct,
     stage,
 };
+use unfolded_record_replacement::previous_path;
 
 struct TestTable {
     game: Game,
@@ -421,7 +422,6 @@ fn run_trace(trace: Trace, human: Seat) -> Vec<Observation> {
 
     let mut greeted = 0;
     let mut remarked = 0;
-    let mut before_end: Option<([Observation; 2], Vec<ChatMessage>, Action, Seat)> = None;
     let mut reopened = false;
     while !Stop::End.reached(&wire.game().observe(SF)) {
         let view = wire.game().observe(human);
@@ -441,10 +441,6 @@ fn run_trace(trace: Trace, human: Seat) -> Vec<Observation> {
             reopened = true;
             wire.reopen(&path, &comp_path, &binding);
         }
-        let observations = [SF, NY].map(|seat| wire.game().observe(seat));
-        let transcript = wire.talk.record().transcript.clone();
-        let (seat, option) = next_choice(wire.game(), trace.script).unwrap();
-        before_end = Some((observations, transcript, option.action, seat));
         wire.choose(trace.script);
     }
     assert!(reopened, "the trace reopens mid-series");
@@ -485,24 +481,44 @@ fn run_trace(trace: Trace, human: Seat) -> Vec<Observation> {
     play_direct(&mut control, trace.script, Stop::End);
     assert_eq!(fs::read(&control_path).unwrap(), fs::read(&path).unwrap());
 
-    // Recovery from the previous boundary admits it by exact replay; the recorded deciding
-    // choice then lands on the same final position.
-    let (before, transcript, deciding, seat) = before_end.unwrap();
+    // Recovery from the previous boundary admits it by exact replay and lands on the same
+    // final position: the deciding choice also made the final the previous record, so
+    // recovery cannot reopen play.
+    let transcript = wire.talk.record().transcript.clone();
+    let archives: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".archived-"))
+        .collect();
+    assert!(
+        archives.is_empty(),
+        "no restart archive is left: {archives:?}"
+    );
+    assert_eq!(
+        fs::read(previous_path(&path)).unwrap(),
+        fs::read(&path).unwrap(),
+        "the previous record is the final too"
+    );
     let mut recovered = Game::recover_game_one(&path, &recovered_path).unwrap();
-    assert_eq!([SF, NY].map(|seat| recovered.observe(seat)), before);
+    assert_eq!([SF, NY].map(|seat| recovered.observe(seat)), end);
     let recovered_store = CompanionStore::recover(
         &comp_path,
         &companion_path(&recovered_path),
         &series,
-        before[0].revision,
+        end[0].revision,
     )
     .unwrap();
     assert_eq!(recovered_store.record().transcript, transcript);
-    recovered
-        .submit(recovered.observe(seat).submission(deciding))
-        .unwrap();
-    assert_eq!([SF, NY].map(|seat| recovered.observe(seat)), end);
     assert_series_over_refusals(&mut recovered, &recovered_path, &end[0]);
+
+    // So does a damaged active save: its previous record is the final.
+    let damaged = dir.path().join("damaged.json");
+    fs::copy(&path, &damaged).unwrap();
+    fs::copy(previous_path(&path), previous_path(&damaged)).unwrap();
+    fs::write(&damaged, b"not a save").unwrap();
+    assert!(Game::open_game_one(&damaged, None).is_err());
+    let restored = Game::recover_game_one(&damaged, dir.path().join("restored.json")).unwrap();
+    assert_eq!([SF, NY].map(|seat| restored.observe(seat)), end);
     end.into()
 }
 
@@ -745,6 +761,31 @@ fn run_manager_end(trace: Trace, human: Seat, deciding: u8, reason: &str, wins: 
     assert_eq!(talk["view"]["game"]["series_winner"], winner);
     wire.session = talk["session"].as_str().unwrap().to_owned();
     assert_talk_after_end(&mut wire, winner, wins, "reopened");
+
+    // Explicit recovery lands on the same finished position, never on the deciding choice:
+    // the Choice host answers series-over and talk stays open there too.
+    let recovered_path = dir.path().join("recovered.json");
+    wire.table.game = Game::recover_game_one(&path, &recovered_path).unwrap();
+    assert_eq!(wire.game().observe(human), wire_end(&path, human));
+    let store = CompanionStore::recover(
+        &comp_path,
+        &companion_path(&recovered_path),
+        &series,
+        wire.game().revision(),
+    )
+    .unwrap();
+    wire.talk = TalkHost::new(store);
+    wire.choice = ChoiceHost::new(wire.opponent);
+    assert_choice_wire_over(&mut wire, &recovered_path, &player, reason);
+    let talk = wire.send_talk(json!({ "op": "join" }));
+    assert_eq!(talk["status"], "joined", "{talk}");
+    wire.session = talk["session"].as_str().unwrap().to_owned();
+    assert_talk_after_end(&mut wire, winner, wins, "recovered");
+}
+
+/// The finished position `human` reads from the save at `path`.
+fn wire_end(path: &Path, human: Seat) -> Observation {
+    Game::open_game_one(path, None).unwrap().observe(human)
 }
 
 #[test]
