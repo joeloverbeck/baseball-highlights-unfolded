@@ -132,6 +132,7 @@ fn seeded_deal_keeps_both_hands_private_until_the_visitor_opener() {
         let offers: BTreeSet<_> = sf
             .offers
             .iter()
+            .flatten()
             .map(|offer| offer.player.card.identity)
             .collect();
         assert_eq!(offers.len(), 6);
@@ -746,14 +747,14 @@ fn regulation_earnings_fund_both_buy_orders_and_repeat_signing_from_one_slot() {
         let mut signed = Vec::new();
         for (purchase, refill, demote) in [(114, 65, 55), (65, 103, 58)] {
             let shopping = game.observe(NY);
-            let offer = &shopping.offers[4];
+            let offer = shopping.offers[4].as_ref().unwrap();
             assert_eq!(
                 (offer.slot, offer.player.card.identity.serial(), offer.cost),
                 (5, purchase, 4)
             );
             let before = fs::read(&path).unwrap();
             if purchase == 65 {
-                let pricey = &shopping.offers[2];
+                let pricey = shopping.offers[2].as_ref().unwrap();
                 assert_eq!(pricey.balance_after, None);
                 assert_eq!(
                     game.submit(shopping.submission(Action::Sign {
@@ -772,9 +773,21 @@ fn regulation_earnings_fund_both_buy_orders_and_repeat_signing_from_one_slot() {
             signed.push(offer.player.card);
             let pending = game.observe(NY);
             assert_eq!(pending.balance, if purchase == 114 { 4 } else { 0 });
-            assert_eq!(pending.offers[4].player.card.identity.serial(), refill);
+            assert_eq!(
+                pending.offers[4]
+                    .as_ref()
+                    .unwrap()
+                    .player
+                    .card
+                    .identity
+                    .serial(),
+                refill
+            );
             for slot in [0, 1, 2, 3, 5] {
-                assert_eq!(pending.offers[slot].player, shopping.offers[slot].player);
+                assert_eq!(
+                    pending.offers[slot].as_ref().unwrap().player,
+                    shopping.offers[slot].as_ref().unwrap().player
+                );
             }
             let Some(Decision::Demote { eligible }) = &pending.decision else {
                 panic!("signing owes one demotion");
@@ -1755,7 +1768,7 @@ fn long_tie_recycles_each_clubs_supply_and_finishes_its_earned_buy_round() {
         [(SF, 6, 104, 96, 15, 14, 12), (NY, 4, 96, 115, 58, 11, 15)]
     {
         let shopping = game.observe(seat);
-        let offer = &shopping.offers[4];
+        let offer = shopping.offers[4].as_ref().unwrap();
         assert_eq!(offer.player.card.identity.serial(), signing);
         assert_eq!(offer.cost, price);
         game.submit(shopping.submission(Action::Sign {
@@ -1764,7 +1777,16 @@ fn long_tie_recycles_each_clubs_supply_and_finishes_its_earned_buy_round() {
         }))
         .unwrap();
         let pending = game.observe(seat);
-        assert_eq!(pending.offers[4].player.card.identity.serial(), refill);
+        assert_eq!(
+            pending.offers[4]
+                .as_ref()
+                .unwrap()
+                .player
+                .card
+                .identity
+                .serial(),
+            refill
+        );
         let Some(Decision::Demote { eligible }) = &pending.decision else {
             panic!("each signing requires one demotion");
         };

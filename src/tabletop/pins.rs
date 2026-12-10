@@ -794,7 +794,7 @@ mod tests {
             .iter()
             .flat_map(|r| &r.in_play)
             .map(|p| p.card.identity)
-            .chain(view.offers.iter().map(|o| o.player.card.identity))
+            .chain(view.offers.iter().flatten().map(|o| o.player.card.identity))
             .collect::<Vec<_>>();
         let (mut app, window) = tabletop(game, Seat::NewYork, faces);
         app.insert_resource(Pins::Ready(PinScenes::dummy()));

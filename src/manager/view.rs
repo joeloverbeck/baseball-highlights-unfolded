@@ -84,7 +84,7 @@ pub struct PublicTable {
     pub demotion_pending: bool,
     pub revenue: [Revenue; 2],
     pub balances: [u8; 2],
-    pub offers: [Offer; 6],
+    pub offers: [Option<Offer>; 6],
     pub free_agent_deck: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opening_setup: Option<[bool; 2]>,
@@ -270,7 +270,7 @@ pub fn legal_options(observation: &Observation) -> Vec<LegalOption> {
             });
         }
         Decision::Sign { affordable } => {
-            for offer in &observation.offers {
+            for offer in observation.offers.iter().flatten() {
                 if affordable.contains(&offer.player.card) {
                     options.push(LegalOption {
                         id: format!("sign-slot-{}-{}", offer.slot, offer.player.card.identity),

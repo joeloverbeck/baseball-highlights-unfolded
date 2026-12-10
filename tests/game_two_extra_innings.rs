@@ -195,7 +195,7 @@ fn seed_61_game_two_regulation_tie(path: &Path) -> Game {
     submit(&mut game, SF, Action::OpenBuyRound);
     submit(&mut game, SF, Action::ChooseOrder { first: SF });
     for (seat, expected_signing) in [(SF, 68), (NY, 96)] {
-        let offer = game.observe(seat).offers[5].player.card;
+        let offer = game.observe(seat).offers[5].as_ref().unwrap().player.card;
         assert_eq!(offer.identity.serial(), expected_signing);
         submit(
             &mut game,
@@ -759,7 +759,11 @@ fn seed_53_game_two_extra_innings_with_ny_home_resolves_home_first_and_records_o
 
     // Earned Buy Round: NY signs FA-067 Mickey Maris (slot 3), SF signs FA-064 Brooks Nettles (slot 2).
     for (seat, slot, serial) in [(NY, 3u8, 67u8), (SF, 2u8, 64u8)] {
-        let card = game.observe(seat).offers[usize::from(slot - 1)].player.card;
+        let card = game.observe(seat).offers[usize::from(slot - 1)]
+            .as_ref()
+            .unwrap()
+            .player
+            .card;
         assert_eq!(card.identity.serial(), serial);
         submit(&mut game, seat, Action::Sign { slot, card });
         let Some(Decision::Demote { eligible }) = game.observe(seat).decision else {

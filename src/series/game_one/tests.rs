@@ -28,11 +28,13 @@ impl Fixture {
                 for (team, players) in [(0, &[111, 98, 82, 87][..]), (1, &[67, 96, 100][..])] {
                     for (slot, &serial) in players.iter().enumerate() {
                         let is_player = |card: &Card| card.identity.serial() == serial;
-                        let player = if let Some(index) = position.row.iter().position(is_player) {
+                        let in_row = |slot: &Option<Card>| slot.as_ref().is_some_and(is_player);
+                        let player = if let Some(index) = position.row.iter().position(in_row) {
                             std::mem::replace(
                                 &mut position.row[index],
-                                position.free_agent_deck.pop().unwrap(),
+                                position.free_agent_deck.pop(),
                             )
+                            .unwrap()
                         } else {
                             let index =
                                 position.free_agent_deck.iter().position(is_player).unwrap();

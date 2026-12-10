@@ -171,8 +171,8 @@ pub(super) fn draw(
             replacement,
             ..
         }) => {
-            let offer = &current.offers[usize::from(slot - 1)];
-            debug_assert_eq!(offer.player.card, replacement);
+            let offer = current.offers[usize::from(slot - 1)].as_ref();
+            debug_assert_eq!(offer.map(|offer| offer.player.card), replacement);
             flights.push(draw_flight(
                 &mut commands,
                 board,
@@ -183,16 +183,19 @@ pub(super) fn draw(
                 &prints,
                 layout.scale,
             ));
-            flights.push(draw_flight(
-                &mut commands,
-                board,
-                replacement,
-                former.deck_top(),
-                layout.face(slot),
-                Zone::Offer(replacement),
-                &prints,
-                layout.scale,
-            ));
+            // An empty Free Agent Deck has no refill to deal into the slot.
+            if let Some(replacement) = replacement {
+                flights.push(draw_flight(
+                    &mut commands,
+                    board,
+                    replacement,
+                    former.deck_top(),
+                    layout.face(slot),
+                    Zone::Offer(replacement),
+                    &prints,
+                    layout.scale,
+                ));
+            }
         }
         Some(Event::Demoted { seat, card }) => {
             let source = previous

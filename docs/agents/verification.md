@@ -110,7 +110,7 @@ For changes to grader output, check the [baseline reader](../../tools/src/frame_
 
 ### One-off native replay
 
-Use `scripts/native-capture --seed N` or `--save FILE`, with `--size` for each client size. The command writes captures to the printed evidence directory and uses a scratch copy of any supplied save. For a click, pass `--click X,Y` in client pixels and a single `--size`. `--allow-change` permits a save change. Use `--crop header` for strips without card faces, `--seat ny` for NY, and `--assets DIRECTORY` or `--executable PATH` to select the inputs.
+Use `scripts/native-capture --seed N` or `--save FILE`, with `--size` for each client size. The command writes captures to the printed evidence directory and uses a scratch copy of any supplied save. For a click, pass `--click X,Y` in client pixels and a single `--size`. `--allow-change` permits a save change. A review save reopens only in its own review: pass its option with `--launch-option`, for example `--launch-option --review-last-free-agent`. Use `--crop header` for strips without card faces, `--seat ny` for NY, and `--assets DIRECTORY` or `--executable PATH` to select the inputs.
 
 For timed keyboard input, start with the closest named route's launcher in the harness. Pass the route's window title pattern without anchors to `Launch::new`. The launcher anchors it on the isolated display and checks the process. [Game-one launcher](../../tools/src/game_one.rs) · [Desktop launcher](../../tools/src/desktop.rs)
 

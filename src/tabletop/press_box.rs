@@ -2052,7 +2052,11 @@ mod tests {
                 first: Seat::SanFrancisco,
             },
         );
-        let speedo = game.observe(Seat::SanFrancisco).offers[4].player.card;
+        let speedo = game.observe(Seat::SanFrancisco).offers[4]
+            .as_ref()
+            .unwrap()
+            .player
+            .card;
         commit(
             &mut game,
             Seat::SanFrancisco,
@@ -2073,7 +2077,11 @@ mod tests {
         );
         commit(&mut game, Seat::SanFrancisco, Action::Pass);
 
-        let sonic_bat = game.observe(Seat::NewYork).offers[3].player.card;
+        let sonic_bat = game.observe(Seat::NewYork).offers[3]
+            .as_ref()
+            .unwrap()
+            .player
+            .card;
         commit(
             &mut game,
             Seat::NewYork,

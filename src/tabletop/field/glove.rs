@@ -2195,7 +2195,7 @@ mod tests {
             },
         );
         for seat in [Seat::SanFrancisco, Seat::NewYork] {
-            let card = game.observe(seat).offers[5].player.card;
+            let card = game.observe(seat).offers[5].as_ref().unwrap().player.card;
             submit(&mut game, seat, Action::Sign { slot: 6, card });
             let Some(Decision::Demote { eligible }) = game.observe(seat).decision else {
                 panic!("demotion pending");

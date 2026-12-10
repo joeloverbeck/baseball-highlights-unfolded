@@ -85,7 +85,7 @@ fn seed_53_game_two_opening(path: &Path) -> Game {
     submit(&mut game, SF, Action::ChooseOrder { first: NY });
     for (purchase, demote) in [(114, 55), (65, 58)] {
         let shopping = game.observe(NY);
-        let offer = &shopping.offers[4];
+        let offer = shopping.offers[4].as_ref().unwrap();
         assert_eq!(offer.player.card.identity.serial(), purchase);
         submit(
             &mut game,

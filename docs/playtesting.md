@@ -111,6 +111,10 @@ scripts/play-two-seats --assets "/path/to/audited/review-cards"
 
 To open only the Buy Round, use `cargo run --locked -- --review-buy-round --assets DIRECTORY`. Its default state filename is `expert-buy-round.json` in the same directory as the ordinary save. For an independent replay, add `--save FILE` with an unused path. Retain `--review-buy-round` when reopening either seat.
 
+## Review an empty Free Agent Deck
+
+Run `cargo run --locked -- --review-last-free-agent --assets DIRECTORY --save FILE` with an unused save path. Only **Mickey Maris** is left in the Free Agent Deck. In SF, choose **NY buys first**. In NY, sign **Peewee Rizzuto** from slot 2: Maris fills the slot and the deck reads **Empty**. Demote, then sign **Frankie Foxx** from slot 5. Following the owner's ruling, slot 5 stays empty, with no face, price or **Sign**. Demote and finish buying. In SF, **Maury Aparicio** in slot 6 can still be signed, and slot 6 then stays empty too. The review ends after buying. Retain `--review-last-free-agent` when reopening or recovering its save.
+
 ## Review the Glove decision
 
 Run `cargo run --locked -- --review-glove --assets DIRECTORY` with the review collection. NY leads 2–1 with an Average runner on second. Select either outcome to preview it while the live field holds. Commit **Cancel single** for NY 4–SF 1 and empty bases, or **Cancel home run** for NY 3–SF 1 with Mickey Maris on first. SF's single waits at home, and the Scorebook records the committed events. The review ends after this play.

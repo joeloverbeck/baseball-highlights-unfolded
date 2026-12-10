@@ -275,7 +275,8 @@ impl Position {
         let clubs = [club(1..=15), club(46..=60)];
         let mut free_agent_deck: Vec<_> = CardId::ORIGINAL_FREE_AGENTS.map(physical).collect();
         random.shuffle(&mut free_agent_deck);
-        let row = std::array::from_fn(|_| free_agent_deck.pop().expect("original Free Agent Deck"));
+        let row =
+            std::array::from_fn(|_| Some(free_agent_deck.pop().expect("original Free Agent Deck")));
         let mut position = Self {
             phase: Phase::MiniGame { pending: [true; 2] },
             first_buyer: None,
