@@ -14,7 +14,7 @@ use bevy::{
     },
     input_focus::{InputFocusPlugin, InputFocusSystems},
     picking::DefaultPickingPlugins,
-    text::TextPlugin,
+    text::{TextLayoutInfo, TextPlugin},
     time::TimeUpdateStrategy,
     ui::{UiPlugin, UiSystems},
     window::WindowPlugin,
@@ -1507,6 +1507,74 @@ fn choice_positions(obs: &Value) -> Vec<(String, [f64; 2])> {
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
+}
+
+fn assert_composer_caret_visible(app: &mut App) -> u32 {
+    let (text, layout, node, transform, clip) = app
+        .world_mut()
+        .query_filtered::<(
+            &Text,
+            &TextLayoutInfo,
+            &ComputedNode,
+            &UiGlobalTransform,
+            &CalculatedClip,
+        ), With<press_box::ComposerDraftText>>()
+        .single(app.world())
+        .expect("one visible composer draft");
+    assert!(text.ends_with('|'), "the composer has keyboard focus");
+    let run = layout.run_geometry.last().expect("laid-out caret line");
+    let origin = node.content_box().min;
+    for corner in [run.bounds.min, run.bounds.max] {
+        let point = *transform * (origin + corner);
+        assert!(
+            clip.contains_point(point),
+            "caret line corner {point:?} is outside the visible composer: {clip:?}"
+        );
+    }
+    layout
+        .glyphs
+        .last()
+        .expect("laid-out caret glyph")
+        .line_index
+}
+
+#[test]
+fn press_box_composer_keeps_the_caret_line_visible_across_wrapped_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("draft.json");
+    let game = Game::open_game_one(&path, Some(61)).unwrap();
+    let mut table = table_on(
+        dir.path(),
+        &path,
+        "draft",
+        game,
+        Seat::SanFrancisco,
+        UVec2::new(1280, 800),
+    );
+    table.activate_component("press-box-toggle");
+    table.activate_component("press-box-composer");
+    table.type_text("Good luck tonight.");
+    assert_eq!(assert_composer_caret_visible(&mut table.app), 0);
+
+    table.type_text(&" Watch the runner and read the signs.".repeat(12));
+    let line = assert_composer_caret_visible(&mut table.app);
+    assert!(line >= 6, "the draft must exceed the composer's height cap");
+
+    for _ in 0..64 {
+        table.type_text("x");
+        if assert_composer_caret_visible(&mut table.app) > line {
+            test_support::press(
+                &mut table.app,
+                table.window,
+                KeyCode::Backspace,
+                Key::Backspace,
+            );
+            table.app.update();
+            assert_eq!(assert_composer_caret_visible(&mut table.app), line);
+            return;
+        }
+    }
+    panic!("the extra characters should wrap onto another line");
 }
 
 #[test]

@@ -33,6 +33,8 @@ const DOCK_BG: Color = Color::srgb_u8(24, 42, 48);
 const DOCK_HEADER_BG: Color = Color::srgb_u8(33, 55, 62);
 const DOCK_BORDER: Color = Color::srgb_u8(168, 134, 78);
 const COMPOSER_UNFOCUSED_BORDER: Color = Color::srgb_u8(86, 112, 114);
+// Bevy clamps this request to the bottom using the current frame's text layout.
+const COMPOSER_SCROLL_END: f32 = f32::MAX;
 const HUMAN_BUBBLE_BG: Color = Color::srgb_u8(46, 68, 72);
 const MANAGER_BUBBLE_BG: Color = Color::srgb_u8(236, 224, 198);
 const PLAY_TURN_BG: Color = Color::srgb_u8(198, 152, 74);
@@ -81,6 +83,7 @@ pub(super) struct PressBoxUi {
     pub(super) open: bool,
     pub(super) composer_focused: bool,
     pub(super) draft: String,
+    composer_scroll: f32,
     pub(super) scroll_offset: f32,
     pub(super) max_scroll: f32,
     pub(super) pinned_to_bottom: bool,
@@ -101,6 +104,7 @@ impl Default for PressBoxUi {
             open: false,
             composer_focused: false,
             draft: String::new(),
+            composer_scroll: COMPOSER_SCROLL_END,
             scroll_offset: 0.0,
             max_scroll: 0.0,
             pinned_to_bottom: true,
@@ -380,6 +384,9 @@ pub(super) fn toggle_open(ui: &mut PressBoxUi) {
 
 pub(super) fn focus_composer(ui: &mut PressBoxUi) {
     if ui.open {
+        if !ui.composer_focused {
+            ui.composer_scroll = COMPOSER_SCROLL_END;
+        }
         ui.composer_focused = true;
         ui.notice = None;
     }
@@ -405,6 +412,7 @@ pub(super) fn send_draft(game: &Game, runtime: &mut ManagerRuntime, ui: &mut Pre
     match runtime.human_say(game, &ui.draft) {
         Ok(_exchange_id) => {
             ui.draft.clear();
+            ui.composer_scroll = COMPOSER_SCROLL_END;
             ui.notice = None;
             ui.pinned_to_bottom = true;
             ui.unread_replies = 0;
@@ -509,7 +517,9 @@ pub(super) fn keyboard(
             }
             Key::Enter | Key::Tab | Key::NavigatePrevious => {}
             Key::Backspace => {
-                ui.draft.pop();
+                if ui.draft.pop().is_some() {
+                    ui.composer_scroll = COMPOSER_SCROLL_END;
+                }
                 ui.notice = None;
             }
             key if !modified => {
@@ -525,6 +535,7 @@ pub(super) fn keyboard(
                 for ch in typed.iter().flat_map(|text| text.chars()) {
                     if !ch.is_control() && ui.draft.chars().count() < LONGEST_MESSAGE {
                         ui.draft.push(ch);
+                        ui.composer_scroll = COMPOSER_SCROLL_END;
                         ui.notice = None;
                     }
                 }
@@ -583,6 +594,27 @@ pub(super) fn sync(
     }
 }
 
+fn wheel_delta(event: &PointerScroll) -> f32 {
+    match event.unit {
+        MouseScrollUnit::Line => -event.y * 32.0,
+        MouseScrollUnit::Pixel => -event.y,
+    }
+}
+
+fn on_composer_scroll(
+    event: On<PointerScroll>,
+    mut ui: ResMut<PressBoxUi>,
+    boxes: Query<&ComputedNode, With<ComposerBox>>,
+) {
+    let Ok(node) = boxes.get(event.entity) else {
+        return;
+    };
+    let max_scroll = (node.content_size().y - node.padding_box().height()).max(0.0)
+        * node.inverse_scale_factor();
+    let offset = ui.composer_scroll.min(max_scroll);
+    ui.composer_scroll = (offset + wheel_delta(&event)).clamp(0.0, max_scroll);
+}
+
 fn on_transcript_scroll(
     event: On<PointerScroll>,
     mut ui: ResMut<PressBoxUi>,
@@ -594,11 +626,7 @@ fn on_transcript_scroll(
     let max_scroll = ((computed.content_size().y - computed.size().y).max(0.0))
         * computed.inverse_scale_factor();
     ui.max_scroll = max_scroll;
-    let delta = match event.unit {
-        MouseScrollUnit::Line => -event.y * 32.0,
-        MouseScrollUnit::Pixel => -event.y,
-    };
-    scroll_by(&mut ui, delta);
+    scroll_by(&mut ui, wheel_delta(&event));
     scroll.y = ui.scroll_offset;
 }
 
@@ -1340,7 +1368,7 @@ fn spawn_expanded_dock(
                         max_height: px(96. * s),
                         padding: UiRect::all(px(8. * s)),
                         border: UiRect::all(px(2. * s)),
-                        overflow: Overflow::clip_y(),
+                        overflow: Overflow::scroll_y(),
                         ..default()
                     },
                 );
@@ -1350,12 +1378,14 @@ fn spawn_expanded_dock(
                     .entity(box_id)
                     .insert((
                         ComposerBox,
+                        ScrollPosition(Vec2::new(0.0, ui.composer_scroll)),
                         BorderColor::all(if ui.composer_focused {
                             GOLD
                         } else {
                             COMPOSER_UNFOCUSED_BORDER
                         }),
                     ))
+                    .observe(on_composer_scroll)
                     .with_children(|box_node| {
                         box_node.spawn((
                             ComposerDraftText,
@@ -1582,7 +1612,8 @@ pub(super) struct PressBoxWidgets<'w, 's> {
             Without<ComposerHintText>,
         ),
     >,
-    composer_boxes: Query<'w, 's, &'static mut BorderColor, With<ComposerBox>>,
+    composer_boxes:
+        Query<'w, 's, (&'static mut BorderColor, &'static mut ScrollPosition), With<ComposerBox>>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1748,9 +1779,12 @@ pub(super) fn draw(
     } else {
         COMPOSER_UNFOCUSED_BORDER
     });
-    for mut border in &mut widgets.composer_boxes {
+    for (mut border, mut scroll) in &mut widgets.composer_boxes {
         if *border != target_border {
             *border = target_border;
+        }
+        if scroll.y != ui.composer_scroll {
+            scroll.y = ui.composer_scroll;
         }
     }
 
