@@ -8,6 +8,7 @@ pub mod accounting;
 pub mod analyse;
 pub(crate) mod ast;
 pub mod git;
+pub mod lint;
 pub mod plan;
 
 pub use accounting::{
@@ -137,7 +138,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
     };
     let layout = WorkspaceLayout::discover(&root)?;
 
-    let (report, mode) = if let Some(since) = args.changed_since {
+    // Paths that decide whether Clippy runs; `--select` names tests, not changes.
+    let (report, mode, lint_paths) = if let Some(since) = args.changed_since {
         let base_sha = resolve_commit(&root, &since)?;
         let dirty = working_tree_dirty(&root)?;
         let changed = changed_paths_since(&root, &base_sha)?;
@@ -147,7 +149,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             base: since,
             working_tree_dirty: dirty,
         };
-        (report, mode)
+        (report, mode, changed)
     } else {
         let sources = GitSources::new(&root, "HEAD");
         let entries = discover_tests(&sources, &layout)?;
@@ -156,10 +158,14 @@ pub fn run(args: Args) -> Result<ExitCode> {
             selectors: args.select,
             exact: args.exact,
         };
-        (report, mode)
+        (report, mode, Vec::new())
     };
 
     print!("{}", render_plan(&report, &mode));
+    let lints = lint::lints_changed(&lint_paths);
+    if lints {
+        print!("{}", lint::LINT_PLAN);
+    }
     if args.list {
         return Ok(ExitCode::SUCCESS);
     }
@@ -176,6 +182,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
     };
     let accounting = execute_plan(&report.run, &runner)?;
     print!("{}", render_accounting(&accounting));
+    let linted = !lints || lint::run_clippy(&root)?;
+    let passed = accounting.passed() && linted;
 
     if let Some(dest) = &args.record_evidence {
         let probe = HostEnvironmentProbe;
@@ -190,7 +198,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
             .filter(|t| t.outcome == AccountedOutcome::Ok)
             .map(|t| t.name.clone())
             .collect();
-        let passed = accounting.passed();
         let record = EvidenceRecord {
             schema_version: EVIDENCE_SCHEMA_VERSION,
             run_id: EvidenceRecord::generate_run_id("focused", &fingerprint.commit),
@@ -222,7 +229,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         );
     }
 
-    if accounting.passed() {
+    if passed {
         Ok(ExitCode::SUCCESS)
     } else {
         Ok(ExitCode::FAILURE)

@@ -2,6 +2,7 @@
 //! pass accounting against real git repositories and real `cargo test` runs (#214).
 mod common;
 
+use baseball_tools::select::lint::{self, CLIPPY_ARGS};
 use baseball_tools::select::{GitSources, Target, WorkspaceLayout, discover_tests};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -284,6 +285,83 @@ mod unit_tests {
         stdout.contains("src/lib.rs"),
         "expected non-test game code noted in plan:\n{stdout}"
     );
+}
+
+#[test]
+fn changed_since_fails_on_a_clippy_lint_in_code_whose_tests_pass() {
+    let _guard = common::scripts();
+    let (scratch, base) = real_git_cargo_fixture();
+    let root = scratch.path();
+    let target_dir = tempfile::tempdir().unwrap();
+
+    // The lint that reached delivery in #322: the test passes, Clippy refuses it.
+    write_file(
+        root,
+        FIXTURE_GAME_RULES,
+        r#"#[path = "support/helpers.rs"]
+mod helpers;
+
+use mini_game::runs_scored;
+
+#[test]
+fn three_hits_score_three() {
+    assert_eq!(runs_scored(3), helpers::expected_runs());
+}
+
+#[test]
+fn zero_hits_score_zero() {
+    let hits = [0, 0];
+    for index in 0..hits.len() {
+        assert_eq!(runs_scored(hits[index]), 0);
+    }
+}
+"#,
+    );
+
+    let (code, stdout, stderr) = run_check_cli(
+        root,
+        target_dir.path(),
+        &["--changed-since", &base, "--list"],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nstdout: {stdout}");
+    assert!(stdout.contains("cargo clippy"), "{stdout}");
+
+    let evidence = target_dir.path().join("focused.json");
+    let (code, stdout, stderr) = run_check_cli(
+        root,
+        target_dir.path(),
+        &[
+            "--changed-since",
+            &base,
+            "--record-evidence",
+            evidence.to_str().unwrap(),
+        ],
+    );
+    assert!(stdout.contains("zero_hits_score_zero ... ok"), "{stdout}");
+    assert_ne!(code, 0, "a Clippy lint MUST fail\nstdout: {stdout}");
+    assert!(
+        stderr.contains("needless_range_loop"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    // The record agrees with the exit: passing tests don't make a failed lint pass.
+    let record: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&evidence).unwrap()).unwrap();
+    assert_eq!(record["verdict"], "failed", "{record}");
+    assert_eq!(record["exit_code"], 1, "{record}");
+    assert_eq!(record["job_status"], "failed", "{record}");
+}
+
+#[test]
+fn scripts_check_lints_with_the_focused_check_clippy_arguments() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let script = fs::read_to_string(repo_root.join("scripts/check")).unwrap();
+    let command = format!("cargo {}", CLIPPY_ARGS.join(" "));
+    let step = format!("step \"Lint and typecheck the Ubuntu app and the harness\" {command}");
+    assert!(
+        script.lines().any(|line| line == step),
+        "scripts/check must have the line `{step}`"
+    );
+    assert!(lint::LINT_PLAN.contains(&command), "{}", lint::LINT_PLAN);
 }
 
 #[test]
