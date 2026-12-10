@@ -348,6 +348,7 @@ fn zero_hits_score_zero() {
         serde_json::from_str(&fs::read_to_string(&evidence).unwrap()).unwrap();
     assert_eq!(record["verdict"], "failed", "{record}");
     assert_eq!(record["exit_code"], 1, "{record}");
+    assert_eq!(record["job_status"], "failed", "{record}");
 }
 
 #[test]
@@ -355,9 +356,10 @@ fn scripts_check_lints_with_the_focused_check_clippy_arguments() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let script = fs::read_to_string(repo_root.join("scripts/check")).unwrap();
     let command = format!("cargo {}", CLIPPY_ARGS.join(" "));
+    let step = format!("step \"Lint and typecheck the Ubuntu app and the harness\" {command}");
     assert!(
-        script.contains(&command),
-        "scripts/check must lint with `{command}`"
+        script.lines().any(|line| line == step),
+        "scripts/check must have the line `{step}`"
     );
     assert!(lint::LINT_PLAN.contains(&command), "{}", lint::LINT_PLAN);
 }

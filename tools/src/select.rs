@@ -183,6 +183,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let accounting = execute_plan(&report.run, &runner)?;
     print!("{}", render_accounting(&accounting));
     let linted = !lints || lint::run_clippy(&root)?;
+    let passed = accounting.passed() && linted;
 
     if let Some(dest) = &args.record_evidence {
         let probe = HostEnvironmentProbe;
@@ -197,7 +198,6 @@ pub fn run(args: Args) -> Result<ExitCode> {
             .filter(|t| t.outcome == AccountedOutcome::Ok)
             .map(|t| t.name.clone())
             .collect();
-        let passed = accounting.passed() && linted;
         let record = EvidenceRecord {
             schema_version: EVIDENCE_SCHEMA_VERSION,
             run_id: EvidenceRecord::generate_run_id("focused", &fingerprint.commit),
@@ -229,7 +229,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         );
     }
 
-    if accounting.passed() && linted {
+    if passed {
         Ok(ExitCode::SUCCESS)
     } else {
         Ok(ExitCode::FAILURE)
