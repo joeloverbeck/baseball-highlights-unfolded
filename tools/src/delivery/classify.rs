@@ -461,6 +461,17 @@ fn classify_changed_path(
         }
     }
 
+    if is_agent_client_config(path) {
+        unrelated_reasons.push(format!(
+            "{path}: agent client configuration, read only by agent clients and never by the \
+             build, the game executable or the native harness"
+        ));
+        hosted_notes.push(format!(
+            "{path}: hosted CI still runs in full for this change"
+        ));
+        return Ok(());
+    }
+
     if is_repo_script_or_config(path) {
         uncertain_reasons.push(format!(
             "{path}: repository script, workflow, or tooling configuration; treating as uncertain"
@@ -532,10 +543,23 @@ fn is_repo_script_or_config(path: &str) -> bool {
     path.starts_with("scripts/")
         || path.starts_with(".github/")
         || path.starts_with(".githooks/")
-        || path.starts_with(".claude/")
-        || path.starts_with(".agents/")
-        || path.starts_with(".codex/")
-        || matches!(path, ".mcp.json" | ".gitignore")
+        || path == ".gitignore"
+}
+
+/// Skills, hooks and settings for Claude Code, Codex and Antigravity: directories end
+/// in `/`, files do not. Delivery classifies them unrelated to native checks; the
+/// `only_known_files_name_agent_client_configuration` test fails if a script or harness
+/// file starts naming them (#327).
+pub const AGENT_CLIENT_CONFIG: [&str; 4] = [".claude/", ".agents/", ".codex/", ".mcp.json"];
+
+fn is_agent_client_config(path: &str) -> bool {
+    AGENT_CLIENT_CONFIG.iter().any(|entry| {
+        if entry.ends_with('/') {
+            path.starts_with(entry)
+        } else {
+            path == *entry
+        }
+    })
 }
 
 fn is_unrelated_doc(path: &str) -> bool {

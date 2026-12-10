@@ -379,6 +379,7 @@ pub fn analyse(
     let mut uncertain_set = BTreeSet::new();
     let mut changed_helpers: BTreeMap<HelperKey, String> = BTreeMap::new();
     let mut globally_used_helpers: HashSet<HelperKey> = HashSet::new();
+    let mut scanner_tests = Vec::new();
 
     for spec in &layout.targets {
         if sources.current(&spec.root_file)?.is_none() {
@@ -397,6 +398,27 @@ pub fn analyse(
                 .entry(file.clone())
                 .or_default()
                 .extend(mods.iter().cloned());
+        }
+
+        // A library parses its production modules too, so only whole-crate test targets
+        // (`tests/`, `tools/tests/`) count as scanners.
+        if spec.whole_crate_is_tests
+            && walk
+                .parsed
+                .values()
+                .any(|file| names_ls_files(file.to_token_stream()))
+        {
+            for unit in &walk.units {
+                for s in &unit.items.symbols {
+                    if s.test && s.owner.is_none() && !s.ignored {
+                        scanner_tests.push(SelectedTest {
+                            target: spec.target.clone(),
+                            name: qualified_name(&unit.at.module, &s.name),
+                            reason: spec.root_file.clone(),
+                        });
+                    }
+                }
+            }
         }
 
         let graph = Graph::new(&walk.units, &changed_set, sources, &mut uncertain_set)?;
@@ -445,6 +467,8 @@ pub fn analyse(
         }
     }
 
+    select_tracked_file_scanners(scanner_tests, &changed_set, &mut report);
+
     report
         .run
         .sort_by(|a, b| a.target.cmp(&b.target).then_with(|| a.name.cmp(&b.name)));
@@ -455,6 +479,43 @@ pub fn analyse(
     report.other.sort();
     report.other.dedup();
     Ok(report)
+}
+
+/// Whether the tokens hold the string literal `"ls-files"`: a test target that runs
+/// `git ls-files`, such as `tests/named_paths.rs`, checks every tracked file. Comments
+/// and longer strings that mention it are not calls.
+fn names_ls_files(tokens: proc_macro2::TokenStream) -> bool {
+    tokens.into_iter().any(|tree| match tree {
+        proc_macro2::TokenTree::Literal(literal) => literal.to_string() == "\"ls-files\"",
+        proc_macro2::TokenTree::Group(group) => names_ls_files(group.stream()),
+        _ => false,
+    })
+}
+
+/// Any change can break a test that checks every tracked file (a deleted or moved file,
+/// a new line naming a missing path), so any change selects every runnable test of such
+/// a target (#327). Each scanner test arrives with its target's root file as `reason`.
+fn select_tracked_file_scanners(
+    scanner_tests: Vec<SelectedTest>,
+    changed: &BTreeSet<&str>,
+    report: &mut SelectionReport,
+) {
+    let Some(trigger) = changed.first() else {
+        return;
+    };
+    for mut test in scanner_tests {
+        let selected = report
+            .run
+            .iter()
+            .any(|s| s.target == test.target && s.name == test.name);
+        if !selected {
+            test.reason = format!(
+                "{} runs `git ls-files`, so it checks every tracked file, and {trigger} changed",
+                test.reason
+            );
+            report.run.push(test);
+        }
+    }
 }
 
 fn qualified_name(module: &[String], name: &str) -> String {

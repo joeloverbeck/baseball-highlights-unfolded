@@ -8,7 +8,7 @@ use baseball_tools::select::{
 };
 use std::collections::HashMap;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MemorySources {
     current: HashMap<String, String>,
     base: HashMap<String, String>,
@@ -280,6 +280,95 @@ fn transitive_and_shared_helper_changes_select_all_reaching_tests_without_false_
         ]
     );
     assert!(report.uncertain.is_empty(), "{:?}", report.uncertain);
+}
+
+#[test]
+fn any_change_selects_every_test_of_a_target_that_runs_git_ls_files() {
+    // tests/named_paths.rs checks every tracked file, so any change can fail it; in #327 a
+    // probe naming missing paths was first caught by a delivery run. Synthetic fixture
+    // paths (#327).
+    const GAMMA_RS: &str = r#"
+#[path = "gamma_support/scan.rs"]
+mod scan;
+
+#[test]
+fn named_paths_exist() {
+    assert!(!scan::tracked().is_empty());
+}
+
+#[test]
+fn lists_nothing_else() {
+    assert_eq!(1, 1);
+}
+"#;
+    const GAMMA_SCAN_RS: &str = r#"
+pub fn tracked() -> Vec<String> {
+    let out = std::process::Command::new("git").args(["ls-files"]).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().lines().map(String::from).collect()
+}
+"#;
+    // Names ls-files only in a comment and inside a longer string: not a scanner.
+    const DELTA_RS: &str = r#"
+// Unlike ls-files, this reads one file.
+#[test]
+fn reads_one_file() {
+    assert_eq!("no ls-files here".len(), 16);
+}
+"#;
+    let mut layout = fixture_layout();
+    for name in ["gamma", "delta"] {
+        layout.targets.push(TargetSpec {
+            target: Target::Test(name.into()),
+            root_file: format!("tests/{name}.rs"),
+            whole_crate_is_tests: true,
+        });
+    }
+    // A library whose production code runs git ls-files is not a scanner: only test
+    // targets are (synthetic fixture paths, #327).
+    let lib = format!("{LIB_RS}\npub fn files() -> [&'static str; 1] {{ [\"ls-files\"] }}\n");
+    let base = base_sources()
+        .both("src/lib.rs", &lib)
+        .both("tests/gamma.rs", GAMMA_RS)
+        .both("tests/gamma_support/scan.rs", GAMMA_SCAN_RS)
+        .both("tests/delta.rs", DELTA_RS)
+        .both("docs/agents/notes.md", "# Notes\n");
+    let scanners = vec![
+        ("test:gamma".to_string(), "lists_nothing_else".to_string()),
+        ("test:gamma".to_string(), "named_paths_exist".to_string()),
+    ];
+
+    // A change outside test sources (synthetic fixture paths, #327).
+    let sources = base
+        .clone()
+        .now("docs/agents/notes.md", "# Notes, revised\n");
+    let report = analyse(&sources, &layout, &["docs/agents/notes.md".into()]).unwrap();
+    assert_eq!(selected_pairs(&report), scanners);
+    assert!(
+        report
+            .run
+            .iter()
+            .all(|s| s.reason.contains("tests/gamma.rs")
+                && s.reason.contains("docs/agents/notes.md")),
+        "{:?}",
+        report.run
+    );
+
+    // A deletion alone (synthetic fixture paths, #327).
+    let sources = base.clone().gone("docs/agents/notes.md");
+    let report = analyse(&sources, &layout, &["docs/agents/notes.md".into()]).unwrap();
+    assert_eq!(selected_pairs(&report), scanners);
+
+    // A change inside test sources selects what it reaches and the scanners (synthetic
+    // fixture paths, #327).
+    let changed = ALPHA_RS.replace(
+        "assert_eq!(middle_helper(), 2);",
+        "assert_eq!(middle_helper(), 2 + 0);",
+    );
+    let sources = base.now("tests/alpha.rs", &changed);
+    let report = analyse(&sources, &layout, &["tests/alpha.rs".into()]).unwrap();
+    let mut expected = vec![("test:alpha".to_string(), "alpha_transitive".to_string())];
+    expected.extend(scanners);
+    assert_eq!(selected_pairs(&report), expected);
 }
 
 #[test]
