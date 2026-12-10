@@ -400,10 +400,13 @@ pub fn analyse(
                 .extend(mods.iter().cloned());
         }
 
-        if walk
-            .parsed
-            .values()
-            .any(|file| names_ls_files(file.to_token_stream()))
+        // A library parses its production modules too, so only whole-crate test targets
+        // (`tests/`, `tools/tests/`) count as scanners.
+        if spec.whole_crate_is_tests
+            && walk
+                .parsed
+                .values()
+                .any(|file| names_ls_files(file.to_token_stream()))
         {
             for unit in &walk.units {
                 for s in &unit.items.symbols {

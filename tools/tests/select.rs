@@ -323,8 +323,11 @@ fn reads_one_file() {
             whole_crate_is_tests: true,
         });
     }
-    // Synthetic fixture paths (#327).
+    // A library whose production code runs git ls-files is not a scanner: only test
+    // targets are (synthetic fixture paths, #327).
+    let lib = format!("{LIB_RS}\npub fn files() -> [&'static str; 1] {{ [\"ls-files\"] }}\n");
     let base = base_sources()
+        .both("src/lib.rs", &lib)
         .both("tests/gamma.rs", GAMMA_RS)
         .both("tests/gamma_support/scan.rs", GAMMA_SCAN_RS)
         .both("tests/delta.rs", DELTA_RS)
