@@ -121,14 +121,13 @@ const CHECKS: [(&str, &[Part]); 5] = [
 
 #[test]
 fn each_world_series_check_holds_only_on_its_own_screen_at_every_size() {
-    for index in 0..SIZES.len() {
+    for (index, size) in SIZES.into_iter().enumerate() {
         for (screen, image) in screens(index) {
             for (check, parts) in CHECKS {
                 assert_eq!(
                     holds(parts, &image),
                     check == screen,
-                    "{check} on the {screen} frame at {:?}",
-                    SIZES[index]
+                    "{check} on the {screen} frame at {size:?}"
                 );
             }
         }
