@@ -16,6 +16,12 @@ Before pushing the reviewed head, reconcile the tracked walkthrough with the tes
 
 When another PR that changes delivery inputs is close to merge, coordinate the merge order before starting the native delivery run. If `main` advances during verification, compare the new base and use `--reuse-evidence` to see which checks still qualify. Run the remaining checks on the updated PR head. [Delivery verification](verification.md#delivery-verification)
 
+### Early CI draft pilot
+
+Use this pilot for one standalone implementation ticket selected by the owner at activation. Record the draft publication authority in the ticket. Once the ticket's focused checks, required native replay, and exact review pass, open a draft for that reviewed commit while full local delivery is queued or running. Mark local delivery pending in the PR and confirm the hosted checks start on that head.
+
+Keep the PR in draft until local delivery and hosted CI pass on the final reviewed head. Apply the usual base freshness and owner acceptance gates before marking it ready or merging. If the head changes, update the draft's verification status and apply the same gates to the replacement. Use the delivery record and CI run times to report the overlap and any rework in the PR. The pilot ends after this one ticket. Bring the observed result to the owner before adopting it for routine work.
+
 ## GitHub CLI
 
 - Use authenticated `gh` for authorized writes to this repository. The current GitHub connector integration has read access. Check the target with `gh repo view --json nameWithOwner` and verify each write by reading back the resulting state. For PRs, pass `--repo` and use `--body-file` for the description.
