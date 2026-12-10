@@ -43,7 +43,7 @@ Replace `--opponent claude-code` with `--opponent codex` to launch against Codex
 
 Keep the game window open and follow the two blocks printed in the startup banner in two separate sessions of the chosen provider:
 
-- **Guided Join 1 (Choice role):** Open Claude Code in the printed `choice/claude-code` folder (or Codex in `choice/codex`) and paste the printed `baseball-manager-choice --socket ... join <club>` command. This session sees only the opposing club's legal choices and private hand/On Deck card.
+- **Guided Join 1 (Choice role):** Open Claude Code in the printed `choice/claude-code` folder (or Codex in `choice/codex`, started as `codex -m gpt-6.2-sol -c model_reasoning_effort=high` for both roles) and paste the printed `baseball-manager-choice --socket ... join <club>` command. This session sees only the opposing club's legal choices and private hand/On Deck card.
 - **Guided Join 2 (Public Talk role):** Open a second session in the printed `talk/claude-code` folder (or `talk/codex`) and paste the printed `baseball-manager-talk --socket ... join` command. This session sees only public game facts and the Press Box transcript; it has zero authority over plays or purchases.
 
 In Claude Code, each role runs `join`, `choose`, `reply`, `remark`, and `observe` in the foreground (without `--wait`) and runs `wait` in the background (`run_in_background`) so Claude Code wakes when the next decision or message arrives. In Codex, each role uses `--wait` with the long-poll instructions installed in `AGENTS.md`.
