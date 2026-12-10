@@ -20,6 +20,7 @@ const TICKET_MARGIN: f32 = 14.;
 
 /// A club's panel between games.
 #[derive(Component, Clone)]
+#[cfg_attr(not(test), allow(dead_code))] // Read by the headless ticket tests.
 pub(super) struct ClubPanel(pub(super) Seat);
 
 #[derive(Serialize)]
@@ -484,7 +485,7 @@ pub(super) fn draw(
                 Node {
                     flex_direction: FlexDirection::Column,
                     row_gap: m.vh(0.8),
-                    ..region(2., 3., 60., 11.)
+                    ..region(2., 3., 78., 13.)
                 },
                 Pickable::IGNORE,
             ))

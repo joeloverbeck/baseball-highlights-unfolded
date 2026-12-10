@@ -54,14 +54,17 @@ pub(super) struct Ticket;
 
 /// A game column's number.
 #[derive(Component, Clone)]
+#[cfg_attr(not(test), allow(dead_code))] // Read by the headless ticket tests.
 pub(super) struct GameNumber(pub(super) u8);
 
 /// A game column's Home band; its child text names the Home club, if shown.
 #[derive(Component, Clone)]
+#[cfg_attr(not(test), allow(dead_code))] // Read by the headless ticket tests.
 pub(super) struct Band(pub(super) u8);
 
 /// One club's runs in one game; the node is shaded when the club won it.
 #[derive(Component, Clone)]
+#[cfg_attr(not(test), allow(dead_code))] // Read by the headless ticket tests.
 pub(super) struct Runs {
     pub(super) game: u8,
     pub(super) seat: Seat,
@@ -69,6 +72,7 @@ pub(super) struct Runs {
 
 /// A club's series wins, closing the ticket.
 #[derive(Component, Clone)]
+#[cfg_attr(not(test), allow(dead_code))] // Read by the headless ticket tests.
 pub(super) struct Wins(pub(super) Seat);
 
 /// What the ticket shows: the recorded finals, the series wins and the next game.
