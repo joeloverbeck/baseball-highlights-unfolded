@@ -286,7 +286,7 @@ pub(super) fn button(
         &input,
         Some(Input::Submit(submission))
             if matches!(submission.action, Action::SetOnDeck { .. } | Action::PlayCard { .. } | Action::OpenBuyRound)
-    );
+    ) || matches!(input, Some(Input::OpenSeriesResult));
     let node = Node {
         align_items: AlignItems::Center,
         justify_content: JustifyContent::Center,
@@ -411,6 +411,8 @@ pub(super) fn nav_at(
         ),
     ]
     .into_iter()
+    // Once the World Series is over only the Dugouts are left to read.
+    .filter(|(_, _, selection)| !view.series_over || matches!(selection, Selection::Dugout(_)))
     .enumerate()
     {
         let (node, scale) = place(i);

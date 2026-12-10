@@ -1221,6 +1221,22 @@ fn final_scorebook(
             );
         });
     }
+    if let Some(headline) = super::world_series::desk_headline(view) {
+        // The deciding game: the World Series result replaces the Buy Round that would
+        // follow, so there is no revenue, buy order or earlier final to read.
+        deciding_headline(root, layout, current.winner, headline);
+        opening::button(
+            root,
+            view,
+            6,
+            unfolded_tabletop::seat::Name::Component("open-world-series-result".into()),
+            "Open World Series result",
+            Some(super::controls::Input::OpenSeriesResult),
+            layout.place(1130., 892., 744., 64.),
+            1.4 * s,
+        );
+        return;
+    }
     let outcome = format!(
         "{} wins game {}.",
         club_name(current.winner),
@@ -1319,6 +1335,23 @@ fn final_scorebook(
             }
         }
     }
+}
+
+/// The deciding game's headline on paper, edged in the winner's colour.
+fn deciding_headline(root: &mut ChildSpawnerCommands, layout: Layout, winner: Seat, words: String) {
+    let s = layout.scale;
+    root.spawn((
+        Node {
+            align_items: AlignItems::Center,
+            padding: UiRect::left(px(28. * s)),
+            border: UiRect::left(px(11. * s)),
+            ..layout.place(1130., 215., 744., 58.)
+        },
+        BackgroundColor(PAPER),
+        BorderColor::all(super::ticket::band_color(winner)),
+        Pickable::IGNORE,
+    ))
+    .with_children(|paper| text(paper, words, 27. * s, INK));
 }
 
 fn unused_on_deck(

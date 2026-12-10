@@ -1,6 +1,6 @@
 use super::{
     Prints, Session, between_games, card_focus, equipment, field, manager, market, market_transfer,
-    pins, play_motion, press_box, revenue, shelves,
+    pins, play_motion, press_box, revenue, shelves, world_series,
 };
 use accesskit::{Action as AccessibleAction, Node as AccessibleNode, Role};
 use baseball_highlights_unfolded::{
@@ -78,9 +78,27 @@ pub struct Interface {
     /// The hand card whose pinch-hit options are open.
     pub(super) pinch_card: Option<card_focus::Target>,
     pub(super) error: Option<String>,
+    /// This seat is looking at the World Series result rather than the deciding game's
+    /// final desk. A view, not a series decision: it is never saved or sent.
+    pub(super) series_result: bool,
 }
 
 impl Interface {
+    /// The table as it opens on `view`: a finished series opens on its result.
+    pub(super) fn opening(view: &Observation) -> Self {
+        Self {
+            series_result: view.series_over,
+            ..default()
+        }
+    }
+
+    /// Shows the World Series result (`true`) or the deciding game's final desk.
+    pub(super) fn show_series_result(&mut self, shown: bool) {
+        self.series_result = shown;
+        self.selection = None;
+        self.error = None;
+    }
+
     pub(super) fn inspect(&mut self, selection: Selection) {
         if let Selection::Glove(target) = selection {
             self.glove_target = Some(target);
@@ -112,6 +130,7 @@ impl Interface {
                 field::pinch_hit::options(view, current).map(|_| current)
             }),
             error: None,
+            series_result: self.series_result && view.series_over,
         };
     }
 }
@@ -136,6 +155,12 @@ pub(super) enum Input {
     PressBoxScroll(f32),
     PressBoxRetry(u64),
     PressBoxDismiss(u64),
+    /// Open the World Series result from the deciding game's final desk.
+    OpenSeriesResult,
+    /// Go back from the World Series result to the deciding game's final desk.
+    BackToFinalPlay,
+    /// Close the game after the World Series.
+    LeaveBallpark,
 }
 
 #[derive(Component, Clone)]
@@ -193,6 +218,7 @@ pub(super) fn click(
     mut card_focus: ResMut<card_focus::Interaction>,
     mut runtime: Option<ResMut<manager::ManagerRuntime>>,
     mut press_box_ui: Option<ResMut<press_box::PressBoxUi>>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if event.button != PointerButton::Primary {
         return;
@@ -208,6 +234,7 @@ pub(super) fn click(
         &mut card_focus,
         runtime.as_deref_mut(),
         press_box_ui.as_deref_mut(),
+        &mut exit,
     );
 }
 
@@ -220,6 +247,7 @@ pub(super) fn accessibility(
     mut card_focus: ResMut<card_focus::Interaction>,
     mut runtime: Option<ResMut<manager::ManagerRuntime>>,
     mut press_box_ui: Option<ResMut<press_box::PressBoxUi>>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     for request in requests.read() {
         if request.action == AccessibleAction::Click
@@ -234,6 +262,7 @@ pub(super) fn accessibility(
                 &mut card_focus,
                 runtime.as_deref_mut(),
                 press_box_ui.as_deref_mut(),
+                &mut exit,
             );
             if let Some(region) = region {
                 card_focus.focus_accessible(*region);
@@ -271,6 +300,7 @@ pub(super) fn accessibility_focus(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn activate(
     control: &Control,
     region: Option<&card_focus::Region>,
@@ -279,6 +309,7 @@ fn activate(
     card_focus: &mut ResMut<card_focus::Interaction>,
     runtime: Option<&mut manager::ManagerRuntime>,
     mut press_box_ui: Option<&mut press_box::PressBoxUi>,
+    exit: &mut MessageWriter<AppExit>,
 ) {
     if !matches!(
         control.input,
@@ -342,7 +373,21 @@ fn activate(
             ui.error = None;
         }
         Input::Submit(submission) => submit(session, ui, submission.clone()),
+        Input::OpenSeriesResult => {
+            ui.show_series_result(true);
+            card_focus.clear_disclosure();
+        }
+        Input::BackToFinalPlay => {
+            ui.show_series_result(false);
+            card_focus.clear_disclosure();
+        }
+        Input::LeaveBallpark => leave_ballpark(exit),
     }
+}
+
+/// Closes the game as closing its window does.
+pub(super) fn leave_ballpark(exit: &mut MessageWriter<AppExit>) {
+    exit.write(AppExit::Success);
 }
 
 pub(super) fn open_pinch_hit(
@@ -688,6 +733,33 @@ pub fn draw(
     *last_layout = layout;
     for entity in &existing {
         commands.entity(entity).despawn();
+    }
+    if ui.series_result && view.series_over {
+        commands
+            .spawn((
+                Board {
+                    revision: view.revision,
+                    stage_size: size,
+                },
+                world_series::Page,
+                Node {
+                    width: px(size.x),
+                    height: px(size.y),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .with_children(|root| {
+                world_series::draw(
+                    root,
+                    size,
+                    press_box::ui_scale(window_size),
+                    &view,
+                    &prints,
+                    ui.selection,
+                )
+            });
+        return;
     }
     if let Some(position) = &view.field {
         field::draw(
