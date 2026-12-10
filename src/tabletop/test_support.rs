@@ -38,6 +38,31 @@ pub(super) fn tabletop(
     (app, window)
 }
 
+/// The last Free Agent review after New York bought Peewee Rizzuto (slot 2, refilled by
+/// the last Free Agent) and Frankie Foxx (slot 5, left empty) and passed. San Francisco,
+/// with $6, buys next.
+pub(super) fn last_free_agent_slot_emptied(path: &std::path::Path) -> Game {
+    use baseball_highlights_unfolded::{Action, BuyRoundFixture, Decision};
+
+    let mut game = Game::open_buy_round_fixture(path, BuyRoundFixture::LastFreeAgent).unwrap();
+    let submit = |game: &mut Game, seat: Seat, action: Action| {
+        game.submit(game.observe(seat).submission(action)).unwrap();
+    };
+    let first = Seat::NewYork;
+    submit(&mut game, Seat::SanFrancisco, Action::ChooseOrder { first });
+    for slot in [2, 5] {
+        let offer = game.observe(first).offers[usize::from(slot - 1)].clone();
+        let card = offer.expect("the bought slot holds an offer").player.card;
+        submit(&mut game, first, Action::Sign { slot, card });
+        let Some(Decision::Demote { eligible }) = game.observe(first).decision else {
+            panic!("a signing owes a demotion");
+        };
+        submit(&mut game, first, Action::Demote { card: eligible[0] });
+    }
+    submit(&mut game, first, Action::Pass);
+    game
+}
+
 /// Press `key_code` in `window`; the next update reads it.
 pub(super) fn press(app: &mut App, window: Entity, key_code: KeyCode, logical_key: Key) {
     app.world_mut()

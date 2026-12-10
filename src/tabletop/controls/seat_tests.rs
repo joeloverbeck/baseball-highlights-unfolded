@@ -1,5 +1,5 @@
 use super::*;
-use crate::tabletop::{card_focus, manager, market_transfer, test_support};
+use crate::tabletop::{card_focus, manager, market, market_transfer, test_support};
 use baseball_highlights_unfolded::{
     Action, Card, CardId, Decision, Game, Seat,
     manager::{ManagerBinding, Speaker, companion_path},
@@ -61,7 +61,15 @@ impl HeadlessSeat {
         config: Option<manager::ManagerConfig>,
         size: UVec2,
     ) -> Self {
-        let game = Game::open_game_one(path, None).unwrap();
+        Self::open_game(Game::open_game_one(path, None).unwrap(), team, config, size)
+    }
+
+    fn open_game(
+        game: Game,
+        team: Seat,
+        config: Option<manager::ManagerConfig>,
+        size: UVec2,
+    ) -> Self {
         let runtime = config.map(|cfg| {
             manager::ManagerRuntime::open(&game, team, cfg, None)
                 .expect("open manager two-socket runtime")
@@ -346,7 +354,11 @@ fn setup_seed_53_between_games(path: &Path) {
         },
     );
     for (seat, slot) in [(Seat::NewYork, 3u8), (Seat::SanFrancisco, 2u8)] {
-        let card = game.observe(seat).offers[usize::from(slot - 1)].player.card;
+        let card = game.observe(seat).offers[usize::from(slot - 1)]
+            .as_ref()
+            .unwrap()
+            .player
+            .card;
         submit(&mut game, seat, Action::Sign { slot, card });
         let Some(Decision::Demote { eligible }) = game.observe(seat).decision else {
             panic!("demotion pending");
@@ -2220,6 +2232,191 @@ fn regulation_and_visitor_save_with_press_box_both_human_seats_to_sf_4_3_ny() {
                 .iter()
                 .any(|opt| opt["id"].as_str() == Some("open-buy-round")),
             "SF must receive open-buy-round after NY declines Visitor Save: {sf_final}"
+        );
+    }
+}
+
+/// Each drawn empty Buy Row slot and offer face as (center, size), left to right.
+fn buy_row_rects(app: &mut App) -> (Vec<(Vec2, Vec2)>, Vec<(Card, Vec2, Vec2)>) {
+    let mut empty: Vec<_> = app
+        .world_mut()
+        .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<market::EmptySlot>>()
+        .iter(app.world())
+        .map(|(node, at)| (at.translation, node.size()))
+        .collect();
+    empty.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    let mut faces: Vec<_> = app
+        .world_mut()
+        .query::<(&market::OfferFace, &ComputedNode, &UiGlobalTransform)>()
+        .iter(app.world())
+        .map(|(face, node, at)| (face.0, at.translation, node.size()))
+        .collect();
+    faces.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    (empty, faces)
+}
+
+/// The desk at an empty Buy Row slot: a plain outline in the slot's place with no face,
+/// price or Sign, beside an empty Free Agent Deck.
+fn assert_empty_slots(seat: &mut HeadlessSeat, empty_slots: &[u8], context: &str) {
+    let view = seat.observe_settled();
+    let observation = &view["observation"];
+    assert_eq!(observation["free_agent_deck"], 0, "{context}");
+    for slot in 1..=6u8 {
+        let empty = empty_slots.contains(&slot);
+        let offer = &observation["offers"][usize::from(slot - 1)];
+        assert_eq!(
+            offer.is_null(),
+            empty,
+            "slot {slot} offer ({context}): {offer}"
+        );
+        let controls = view["table"]["controls"].as_array().unwrap();
+        let inspect = format!("inspect-slot-{slot}");
+        let sign = format!("sign-{slot}-");
+        assert_eq!(
+            controls
+                .iter()
+                .any(|control| control["component"].as_str() == Some(inspect.as_str())),
+            !empty,
+            "slot {slot} inspection ({context})"
+        );
+        if empty {
+            assert!(
+                !controls.iter().any(|control| control["choice"]
+                    .as_str()
+                    .is_some_and(|choice| choice.starts_with(&sign))),
+                "an empty slot offers no Sign ({context})"
+            );
+        }
+    }
+
+    let app = &mut seat.app;
+    let (empty, faces) = buy_row_rects(app);
+    assert_eq!(empty.len(), empty_slots.len(), "{context}");
+    assert_eq!(faces.len(), 6 - empty_slots.len(), "{context}");
+    // Slots are evenly spaced, so each empty outline sits where its face would be.
+    let first = faces[0].1;
+    let stride = faces[1].1.x - first.x;
+    for (&(center, size), &slot) in empty.iter().zip(empty_slots) {
+        let expected = Vec2::new(first.x + stride * f32::from(slot - 1), first.y);
+        assert!(
+            center.distance(expected) < 1.5 && (size - faces[0].2).abs().max_element() < 1.5,
+            "empty slot {slot} at {center:?} {size:?}, expected {expected:?} {:?} ({context})",
+            faces[0].2
+        );
+        // Nothing is drawn in the outline or in the price band beneath it.
+        let area =
+            Rect::from_center_size(center + Vec2::Y * size.y * 0.15, size * Vec2::new(1., 1.3));
+        let mut drawn = app.world_mut().query::<(
+            Entity,
+            &ComputedNode,
+            &UiGlobalTransform,
+            Option<&Text>,
+            Option<&ImageNode>,
+        )>();
+        for (entity, node, at, text, image) in drawn.iter(app.world()) {
+            if (text.is_some() || image.is_some()) && area.contains(at.translation) {
+                panic!(
+                    "{entity:?} {:?} drawn in empty slot {slot} at {:?} size {:?} ({context})",
+                    text.map(|text| text.0.clone()),
+                    at.translation,
+                    node.size()
+                );
+            }
+        }
+    }
+    let empty_nodes: Vec<_> = app
+        .world_mut()
+        .query_filtered::<(&Node, &BorderColor, Option<&Children>), With<market::EmptySlot>>()
+        .iter(app.world())
+        .map(|(node, border, children)| (node.border, *border, children.map_or(0, |c| c.len())))
+        .collect();
+    for (border, color, children) in empty_nodes {
+        assert!(
+            matches!(border.left, Val::Px(width) if width > 0.),
+            "{context}"
+        );
+        assert_ne!(
+            color.left,
+            Color::NONE,
+            "the outline is visible ({context})"
+        );
+        assert_eq!(children, 0, "the outline is plain ({context})");
+    }
+
+    let texts: Vec<String> = app
+        .world_mut()
+        .query::<&Text>()
+        .iter(app.world())
+        .map(|text| text.0.clone())
+        .collect();
+    let deck = texts.iter().position(|text| text == "Free Agent Deck");
+    assert!(deck.is_some(), "{context}");
+    assert!(
+        texts.iter().any(|text| text == "Empty"),
+        "the Free Agent Deck pile reads Empty ({context}): {texts:?}"
+    );
+}
+
+#[test]
+fn last_free_agent_review_desk_leaves_the_bought_slot_empty_and_signs_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("last-free-agent.json");
+    let game = test_support::last_free_agent_slot_emptied(&path);
+    let mut seat = HeadlessSeat::open_game(game, Seat::SanFrancisco, None, UVec2::new(1080, 720));
+    seat.app.add_systems(
+        Update,
+        market::present
+            .after(card_focus::interact)
+            .before(field::hand::present),
+    );
+    assert_empty_slots(&mut seat, &[5], "SF buys at 1080x720");
+    seat.resize(UVec2::new(3756, 2074));
+    assert_empty_slots(&mut seat, &[5], "SF buys at 3756x2074");
+
+    // The remaining offers stay usable: San Francisco signs Maury Aparicio from slot 6.
+    let view = seat.observe_settled();
+    let maury = &view["observation"]["offers"][5]["player"]["card"];
+    assert_eq!(maury["identity"], "FA-066");
+    let sign = format!("sign-6-{}", maury["instance"]);
+    seat.activate_component("inspect-slot-6");
+    let after = seat.activate_choice(&sign);
+    let demote = after["observation"]["decision"]["eligible"][0].clone();
+    let demote = format!(
+        "demote-{}-{}",
+        demote["identity"].as_str().unwrap(),
+        demote["instance"]
+    );
+    seat.activate_component(&format!(
+        "inspect-{}",
+        after["observation"]["decision"]["eligible"][0]["identity"]
+            .as_str()
+            .unwrap()
+    ));
+    seat.activate_choice(&demote);
+    assert_empty_slots(&mut seat, &[5, 6], "after SF signs at 3756x2074");
+    drop(seat);
+
+    // Reopening replays both empty slots on the other seat.
+    let game = Game::open_buy_round_fixture(
+        &path,
+        baseball_highlights_unfolded::BuyRoundFixture::LastFreeAgent,
+    )
+    .unwrap();
+    let mut seat = HeadlessSeat::open_game(game, Seat::NewYork, None, UVec2::new(1080, 720));
+    assert_empty_slots(&mut seat, &[5, 6], "NY reopens at 1080x720");
+    seat.activate_component("round-history");
+    let history = seat.observe_settled()["table"]["round_history"].clone();
+    for line in [
+        "NY signed Frankie Foxx for $4. The Free Agent Deck is empty, so slot 5 stays empty.",
+        "SF signed Maury Aparicio for $5. The Free Agent Deck is empty, so slot 6 stays empty.",
+    ] {
+        assert!(
+            history
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|shown| shown == line),
+            "{line} in {history}"
         );
     }
 }
