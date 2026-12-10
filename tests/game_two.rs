@@ -17,7 +17,7 @@ fn submit(game: &mut Game, seat: Seat, action: Action) {
 
 fn buy(game: &mut Game, seat: Seat, serial: u8, demotion: u8) -> (Card, Card) {
     let view = game.observe(seat);
-    let signed = view.offers[4].player.card;
+    let signed = view.offers[4].as_ref().unwrap().player.card;
     assert_eq!(signed.identity.serial(), serial);
     submit(
         game,

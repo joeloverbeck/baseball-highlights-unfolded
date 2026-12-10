@@ -20,7 +20,7 @@ fn a_checksummed_record_must_match_its_seed_and_legal_choices() {
     let shopping = game.observe(sf);
     game.submit(shopping.submission(Action::Sign {
         slot: 5,
-        card: shopping.offers[4].player.card,
+        card: shopping.offers[4].as_ref().unwrap().player.card,
     }))
     .unwrap();
     let previous_path = path.with_extension("json.previous");
@@ -111,7 +111,7 @@ fn pending_foxx_demotion(path: &Path) -> (Game, [Observation; 2], Submission) {
     fs::write(path, include_bytes!("fixtures/expert-game-two-start.json")).unwrap();
     let mut game = Game::open(path).unwrap();
     submit(&mut game, SF, Action::ChooseOrder { first: SF });
-    let foxx = game.observe(SF).offers[4].player.card;
+    let foxx = game.observe(SF).offers[4].as_ref().unwrap().player.card;
     assert_eq!(foxx, reviewed_card("FA-065", 28));
     submit(
         &mut game,
