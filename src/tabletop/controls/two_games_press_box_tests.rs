@@ -835,8 +835,8 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
             assert_eq!(
                 final_obs["observation"]["results"],
                 json!([
-                    { "game": 1, "winner": "new_york", "runs": [4, 6] },
-                    { "game": 2, "winner": "san_francisco", "runs": [3, 2] },
+                    { "game": 1, "home": "new_york", "winner": "new_york", "runs": [4, 6] },
+                    { "game": 2, "home": "san_francisco", "winner": "san_francisco", "runs": [3, 2] },
                 ])
             );
             assert_eq!(
@@ -845,7 +845,7 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
             );
             assert_eq!(
                 final_obs["table"]["press_box"]["play_status"].as_str(),
-                Some("Play: Final (SF 1 - NY 1)")
+                Some("Play: Your turn")
             );
             assert_eq!(
                 final_obs["table"]["press_box"]["visible_transcript"]
@@ -869,7 +869,7 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
         assert_eq!(final_closed["table"]["press_box"]["open"], false);
         assert_eq!(
             final_closed["table"]["press_box"]["play_status"].as_str(),
-            Some("Play: Final (SF 1 - NY 1)")
+            Some("Play: Your turn")
         );
         assert_dock_and_stage_clear(&final_closed, "second final closed 1080x720");
     }
@@ -895,7 +895,7 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
     );
     assert_eq!(
         persisted_final["table"]["press_box"]["play_status"].as_str(),
-        Some("Play: Final (SF 1 - NY 1)")
+        Some("Play: Your turn")
     );
     assert_eq!(
         persisted_final["table"]["press_box"]["visible_transcript"]
@@ -908,6 +908,17 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
 
 fn run_seed_61_claude_code_press_box(human: Seat) {
     let opponent = human.opponent();
+    // SF wins Game 2 and opens the next Buy Round: the series continues at 1-1.
+    let continuing_status = if human == SF {
+        "Play: Your turn"
+    } else {
+        "Play: Waiting on SF (joined)"
+    };
+    let reopened_status = if human == SF {
+        "Play: Your turn"
+    } else {
+        "Play: Waiting on SF (not joined)"
+    };
     let expected_identity = format!("Casey Stengel | {} | Claude Code", opponent.abbreviation());
     let dir = tempfile::tempdir().unwrap();
     let save = dir
@@ -1391,8 +1402,8 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
             assert_eq!(
                 final_open["observation"]["results"],
                 json!([
-                    { "game": 1, "winner": "new_york", "runs": [4, 6] },
-                    { "game": 2, "winner": "san_francisco", "runs": [3, 2] },
+                    { "game": 1, "home": "new_york", "winner": "new_york", "runs": [4, 6] },
+                    { "game": 2, "home": "san_francisco", "winner": "san_francisco", "runs": [3, 2] },
                 ])
             );
             assert_eq!(
@@ -1401,7 +1412,7 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
             );
             assert_eq!(
                 final_open["table"]["press_box"]["play_status"].as_str(),
-                Some("Play: Final (SF 1 - NY 1)")
+                Some(continuing_status)
             );
             assert_dock_and_stage_clear(&final_open, &format!("claude final open {w}x{h}"));
             reopened.assert_press_box_identity_fits(
@@ -1455,7 +1466,7 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
     );
     assert_eq!(
         persisted["table"]["press_box"]["play_status"].as_str(),
-        Some("Play: Final (SF 1 - NY 1)")
+        Some(reopened_status)
     );
     assert_eq!(
         persisted["table"]["press_box"]["visible_transcript"]

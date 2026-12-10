@@ -21,7 +21,8 @@ pub(crate) const SECOND_REFILL: u8 = 68;
 const THIRD_REFILL: u8 = 69;
 const SEATS: [Seat; 2] = [Seat::SanFrancisco, Seat::NewYork];
 const FIRST_HOME: Seat = Seat::SanFrancisco;
-const PLAYABLE_GAMES: u8 = 2;
+/// The Expert format's wins to take the World Series, so at most eleven games.
+pub const REQUIRED_WINS: u8 = 6;
 const REVIEWED_OPENING_PLAYS: usize = 3;
 const REGULATION_CARDS: usize = 6;
 pub const EXTRA_HAND_SIZE: usize = 3;
@@ -38,6 +39,13 @@ impl Seat {
         match self {
             Self::SanFrancisco => "SF",
             Self::NewYork => "NY",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SanFrancisco => "San Francisco",
+            Self::NewYork => "New York",
         }
     }
 
@@ -118,6 +126,11 @@ pub enum Refusal {
     VisitorSaveUnavailable,
     HitChanged,
     InvalidRunners,
+    /// The World Series is decided: SF and NY wins, in that order.
+    SeriesOver {
+        winner: Seat,
+        wins: [u8; 2],
+    },
     Save(String),
 }
 
@@ -136,6 +149,15 @@ impl fmt::Display for Refusal {
             Self::VisitorSaveUnavailable => "Choose an available Visitor Save source.",
             Self::HitChanged => "That hit box is unavailable on the opposing play.",
             Self::InvalidRunners => "Choose eligible opposing bases within the printed limit.",
+            Self::SeriesOver { winner, wins } => {
+                return write!(
+                    formatter,
+                    "The World Series is over. {} won it, {}-{}.",
+                    winner.name(),
+                    wins[winner.index()],
+                    wins[winner.opponent().index()]
+                );
+            }
             Self::Save(error) => return write!(formatter, "Series save: {error}"),
         };
         formatter.write_str(message)
@@ -402,6 +424,11 @@ pub struct Observation {
     pub standing: Option<Standing>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_game: Option<NextGame>,
+    /// The club that took the World Series, once one has the required wins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_winner: Option<Seat>,
+    /// Whether the deciding game is over, leaving no baseball decision.
+    pub series_over: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<FieldView>,
 }
@@ -416,6 +443,7 @@ pub enum GameOneEnd {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct GameResult {
     pub game: u8,
+    pub home: Seat,
     pub winner: Seat,
     /// Final SF and NY runs, in that order.
     pub runs: [u16; 2],
@@ -771,11 +799,16 @@ impl Position {
         })
     }
 
-    fn game_one_home(&self) -> Option<Seat> {
-        match self.events.first() {
-            Some(Event::GameStarted { home }) => Some(*home),
-            _ => None,
-        }
+    /// The latest game's Home club. A Buy Round fixture's implied Game 1 was hosted by SF.
+    fn current_home(&self) -> Seat {
+        self.events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::GameStarted { home } => Some(*home),
+                _ => None,
+            })
+            .unwrap_or(FIRST_HOME)
     }
 
     pub(super) fn current_game_events(&self) -> &[Event] {
@@ -794,17 +827,33 @@ impl Position {
         Some(prior + started)
     }
 
+    /// The World Series winner and the SF and NY wins, once a club has the required wins.
+    fn series_result(&self, setup: StartingSetup) -> Option<(Seat, [u8; 2])> {
+        let wins = self.wins(&self.recorded_results(setup));
+        SEATS
+            .into_iter()
+            .find(|seat| wins[seat.index()] >= REQUIRED_WINS)
+            .map(|winner| (winner, wins))
+    }
+
+    fn require_series_open(&self, setup: StartingSetup) -> Result<(), Refusal> {
+        match self.series_result(setup) {
+            Some((winner, wins)) => Err(Refusal::SeriesOver { winner, wins }),
+            None => Ok(()),
+        }
+    }
+
     fn can_continue_series(&self, setup: StartingSetup) -> bool {
-        self.current_game(setup)
-            .is_some_and(|game| game < PLAYABLE_GAMES)
+        self.current_game(setup).is_some() && self.series_result(setup).is_none()
     }
 
     fn can_start_next_game(&self, setup: StartingSetup) -> bool {
         setup.market_review().is_none() && self.can_continue_series(setup)
     }
 
+    /// Each game's Home club is the previous game's Visitor.
     fn next_game_home(&self) -> Seat {
-        self.game_one_home().unwrap_or(FIRST_HOME).opponent()
+        self.current_home().opponent()
     }
 
     pub(super) fn post_final(&self, setup: StartingSetup) -> PostFinal {
@@ -836,14 +885,21 @@ impl Position {
             return Vec::new();
         };
         let mut results = Vec::new();
+        let mut current_home = FIRST_HOME;
         for &event in &self.events {
             match event {
-                Event::GameStarted { .. } => {
+                Event::GameStarted { home } => {
                     game = game.checked_add(1).expect("series game count fits in u8");
+                    current_home = home;
                 }
                 Event::GameFinished { winner, runs } => {
                     debug_assert!(game > 0, "finished game follows a game start");
-                    results.push(GameResult { game, winner, runs });
+                    results.push(GameResult {
+                        game,
+                        home: current_home,
+                        winner,
+                        runs,
+                    });
                 }
                 _ => {}
             }
@@ -1018,7 +1074,8 @@ impl Position {
         } else {
             None
         };
-        let first_home = self.game_one_home().unwrap_or(FIRST_HOME);
+        let current_home = self.current_home();
+        let series_winner = self.series_result(setup).map(|(winner, _)| winner);
         Observation {
             series: series.to_owned(),
             revision,
@@ -1051,7 +1108,7 @@ impl Position {
             events: self.events.clone(),
             standing: current_game.map(|game| Standing {
                 game,
-                home: self.opening.as_ref().map_or(first_home, Field::home),
+                home: self.opening.as_ref().map_or(current_home, Field::home),
                 wins,
             }),
             next_game: (self.phase == Phase::Complete
@@ -1065,6 +1122,8 @@ impl Position {
                     first_player: home.opponent(),
                 }
             }),
+            series_winner,
+            series_over: series_winner.is_some(),
             field: self
                 .field_review
                 .as_ref()
@@ -1079,6 +1138,7 @@ impl Position {
         setup: StartingSetup,
         private_seed: u64,
     ) -> Result<(), Refusal> {
+        self.require_series_open(setup)?;
         if let Phase::MiniGame { mut pending } = self.phase
             && pending.contains(&true)
         {
@@ -1655,6 +1715,10 @@ impl Game {
         if submission.series != self.record.series {
             return Err(Refusal::WrongSeries);
         }
+        // A finished series refuses every later choice, however stale.
+        self.record
+            .position
+            .require_series_open(self.record.setup)?;
         if submission.revision != self.revision() {
             return Err(Refusal::StaleDecision);
         }

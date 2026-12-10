@@ -1950,8 +1950,7 @@ fn seed_61_owner_walkthrough_shows_short_lineup_recycle_acquisitions_and_second_
                 wins: [1, 1],
             })
         );
-        assert_eq!(view.acting_manager, None);
-        assert_eq!(view.decision, None);
+        assert!(!view.series_over, "the series continues after Game 2");
         assert!(
             view.revenue[0]
                 .contributions

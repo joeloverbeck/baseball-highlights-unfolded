@@ -415,6 +415,7 @@ fn seed_53_earned_buy_round_to_game_two_with_same_opposing_manager() {
         sf_g2.results,
         vec![GameResult {
             game: 1,
+            home: SF,
             winner: SF,
             runs: [4, 3],
         }]
@@ -889,6 +890,7 @@ fn seed_61_short_lineup_dugout_recycle_at_game_two_start_with_same_opposing_mana
     let ny_open = table.game.observe(NY);
     let game_one = GameResult {
         game: 1,
+        home: NY,
         winner: SF,
         runs: [16, 14],
     };

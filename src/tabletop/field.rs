@@ -1105,7 +1105,7 @@ fn ballpark(root: &mut ChildSpawnerCommands, layout: Layout) {
         });
 }
 
-fn game_number_word(game: u8) -> String {
+pub(super) fn game_number_word(game: u8) -> String {
     match game {
         1 => "one".into(),
         2 => "two".into(),
@@ -2134,7 +2134,19 @@ mod threat_copy_tests {
                     .map(|p| p.card.identity)
                     .chain(r.hand.iter().flatten().map(|c| c.identity))
                     .chain(r.on_deck.iter().map(|c| c.identity))
+                    .chain(r.dugout.iter().map(|p| p.card.identity))
             })
+            .chain(
+                view.offers
+                    .iter()
+                    .flatten()
+                    .map(|offer| offer.player.card.identity),
+            )
+            .chain(
+                view.revenue
+                    .iter()
+                    .flat_map(|team| team.contributions.iter().map(|entry| entry.card.identity)),
+            )
             .collect::<Vec<_>>();
         let (mut app, _) = test_support::tabletop(game, seat, faces);
         app.add_systems(Update, controls::draw);
@@ -2344,7 +2356,7 @@ mod threat_copy_tests {
     }
 
     #[test]
-    fn game_two_final_scorebook_renders_game_two_labels_without_cleanup_controls_while_preserving_game_one()
+    fn game_two_final_scorebook_renders_game_two_labels_and_on_deck_cleanup_while_preserving_game_one()
      {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("seed-53-scorebooks.json");
@@ -2487,9 +2499,17 @@ mod threat_copy_tests {
         submit(&mut game, Seat::SanFrancisco, Action::DeclineVisitorSave);
 
         // Both seats render the Game 2 final Scorebook with both Game 1 and Game 2 results,
-        // cumulative standings, and Game 2 revenue without cleanup controls.
+        // cumulative standings. The series continues like an ordinary final: NY, the winner,
+        // first places its unused On Deck card, so its desk shows that choice in place of the
+        // revenue panel, and no one may open the Buy Round yet.
         for seat in [Seat::SanFrancisco, Seat::NewYork] {
-            let g2_texts = board_texts(Game::open_game_one(&path, None).unwrap(), seat);
+            let reopened = Game::open_game_one(&path, None).unwrap();
+            let placing = matches!(
+                reopened.observe(seat).decision,
+                Some(Decision::PlaceOnDeck { .. })
+            );
+            assert_eq!(placing, seat == Seat::NewYork);
+            let g2_texts = board_texts(reopened, seat);
             assert!(g2_texts.iter().any(|t| t == "Expert / Game 2"));
             assert!(g2_texts.iter().any(|t| t == "Game two final"));
             assert!(g2_texts.iter().any(|t| t == "1 run"));
@@ -2499,13 +2519,48 @@ mod threat_copy_tests {
             assert!(g2_texts.iter().any(|t| t == "SF 4 | NY 3"));
             assert!(g2_texts.iter().any(|t| t == "San Francisco won"));
             assert!(g2_texts.iter().any(|t| t == "SF  1     NY  1"));
-            assert!(g2_texts.iter().any(|t| t == "In Play revenue"));
-            assert!(g2_texts.iter().any(|t| t.contains("NY earned less")));
+            assert_eq!(g2_texts.iter().any(|t| t == "In Play revenue"), !placing);
+            assert_eq!(
+                g2_texts.iter().any(|t| t.contains("NY earned less")),
+                !placing
+            );
             assert!(!g2_texts.iter().any(|t| t == "Game one final"));
             assert!(!g2_texts.iter().any(|t| t.contains("game one")));
             assert!(!g2_texts.iter().any(|t| t == "Open Buy Round"));
-            assert!(!g2_texts.iter().any(|t| t.contains("Waiting for")));
         }
+
+        // Game 2's Buy Round names Game 2, not Game 1.
+        submit(
+            &mut game,
+            Seat::NewYork,
+            Action::PlaceOnDeck {
+                destination: baseball_highlights_unfolded::OnDeckDestination::Dugout,
+            },
+        );
+        submit(&mut game, Seat::NewYork, Action::OpenBuyRound);
+        let order_texts = board_texts(Game::open_game_one(&path, None).unwrap(), Seat::NewYork);
+        assert!(
+            order_texts
+                .iter()
+                .any(|t| t == "Game two final  SF 1 | NY 4"),
+            "{order_texts:?}"
+        );
+        assert!(!order_texts.iter().any(|t| t.contains("Game one final")));
+        let chooser = game.observe(Seat::NewYork).order_chooser.unwrap();
+        submit(
+            &mut game,
+            chooser,
+            Action::ChooseOrder {
+                first: Seat::NewYork,
+            },
+        );
+        let market_texts = board_texts(Game::open_game_one(&path, None).unwrap(), Seat::NewYork);
+        assert!(
+            market_texts
+                .iter()
+                .any(|t| t == "Expert / Game 2 Buy Round"),
+            "{market_texts:?}"
+        );
     }
 
     #[test]
@@ -2730,7 +2785,10 @@ mod threat_copy_tests {
             assert!(final_texts.iter().any(|t| t == "SF  1     NY  1"));
             assert!(final_texts.iter().any(|t| t == "In Play revenue"));
             assert!(!final_texts.iter().any(|t| t == "Game one final"));
-            assert!(!final_texts.iter().any(|t| t == "Open Buy Round"));
+            // The series continues; only Game 2's winner, NY, may open the next Buy Round.
+            let opens = game.observe(seat).decision == Some(Decision::OpenBuyRound);
+            assert!(!opens || seat == Seat::NewYork);
+            assert_eq!(final_texts.iter().any(|t| t == "Open Buy Round"), opens);
         }
     }
 }

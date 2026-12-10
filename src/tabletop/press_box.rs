@@ -238,10 +238,7 @@ fn status_summary_with_hold(
     let has_uncertain = !runtime.uncertain_exchanges().is_empty();
     let waiting_on_play = !human_has_decision && opponent_has_decision;
     let waiting_on_talk = !record.muted && !record.pending_exchanges.is_empty();
-    let series_complete = !outcome_held
-        && !human_has_decision
-        && !opponent_has_decision
-        && human_obs.results.len() >= 2;
+    let series_complete = !outcome_held && human_obs.series_over;
 
     let joined_word = if choice_connected {
         "joined"
@@ -1978,7 +1975,7 @@ mod tests {
     }
 
     #[test]
-    fn play_status_reports_series_final_after_game_two_completes() {
+    fn play_status_after_game_two_waits_on_its_winner_to_continue_the_series() {
         use baseball_highlights_unfolded::{Action, Decision, OnDeckDestination, ResponseSource};
 
         let dir = tempfile::tempdir().unwrap();
@@ -2148,9 +2145,59 @@ mod tests {
             };
             let runtime = ManagerRuntime::open(&game, human, config, None).unwrap();
             let summary = status_summary(&game, human, &runtime, 0);
+            // SF won Game 2 and opens the next Buy Round: the series is not over at 1-1.
+            let winner = human == Seat::SanFrancisco;
+            assert_eq!(summary.human_turn, winner);
+            assert_eq!(summary.waiting_on_play, !winner);
+            assert_ne!(summary.play_status, "Play: Final (SF 1 - NY 1)");
+        }
+    }
+
+    #[test]
+    fn play_status_reports_the_final_series_score_once_a_club_has_six_wins() {
+        use baseball_highlights_unfolded::manager::ChoiceView;
+
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("finished-series-status.json");
+        let mut game = Game::open_game_one(&save, Some(5)).unwrap();
+        // Play legal options, finishing each Buy Round at once, until the series ends.
+        while !game.observe(Seat::SanFrancisco).series_over {
+            let (seat, option) = [Seat::SanFrancisco, Seat::NewYork]
+                .into_iter()
+                .find_map(|seat| {
+                    let options = ChoiceView::for_game(&game, seat).options;
+                    let pass = options.iter().find(|option| option.id == "pass");
+                    pass.or(options.first())
+                        .cloned()
+                        .map(|option| (seat, option))
+                })
+                .expect("a decision until the series ends");
+            game.submit(game.observe(seat).submission(option.action))
+                .unwrap();
+        }
+        let wins = game.observe(Seat::SanFrancisco).standing.unwrap().wins;
+        assert!(wins.contains(&6) && wins.iter().all(|&won| won <= 6));
+        for human in [Seat::SanFrancisco, Seat::NewYork] {
+            let sub = dir.path().join(format!("rt-{}", human.abbreviation()));
+            let config = super::super::ManagerConfig {
+                choice_socket: sub.join("choice.sock"),
+                talk_socket: sub.join("talk.sock"),
+                human_talk_socket: sub.join("human-talk.sock"),
+                companion_path: sub.join("series.manager.json"),
+                binding: baseball_highlights_unfolded::manager::ManagerBinding {
+                    club: human.opponent(),
+                    name: "Casey Stengel".into(),
+                    provider: "codex".into(),
+                },
+            };
+            let runtime = ManagerRuntime::open(&game, human, config, None).unwrap();
+            let summary = status_summary(&game, human, &runtime, 0);
             assert!(!summary.human_turn);
             assert!(!summary.waiting_on_play);
-            assert_eq!(summary.play_status, "Play: Final (SF 1 - NY 1)");
+            assert_eq!(
+                summary.play_status,
+                format!("Play: Final (SF {} - NY {})", wins[0], wins[1])
+            );
         }
     }
 

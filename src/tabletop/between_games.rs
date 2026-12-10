@@ -313,11 +313,11 @@ fn matchup(
             2.3,
             FIELD_LABEL,
         );
-        if let Some(runs) = view.final_runs {
+        if let Some(result) = view.current_result() {
             text(
                 center,
                 m,
-                super::revenue::final_score(runs),
+                super::revenue::final_score(result.game, result.runs),
                 2.3,
                 FIELD_LABEL,
             );
@@ -334,8 +334,9 @@ fn matchup(
         button(
             root,
             m,
+            // The native routes address every game's start by this original name.
             SeatName::Choice("start-game-two".into()),
-            "Start Game 2",
+            format!("Start Game {}", next.standing.game),
             Input::Submit(view.submission(Action::StartGame)),
             region(39., 64., 22., 8.),
             Some(&prints.pennant),
