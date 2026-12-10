@@ -802,7 +802,7 @@ fn non_manager_buy_round_demotion_keeps_incumbent_layout_unchanged() {
     )
     .unwrap();
     let shopping = game.observe(NY);
-    let offer = &shopping.offers[4];
+    let offer = shopping.offers[4].as_ref().unwrap();
     game.submit(shopping.submission(Action::Sign {
         slot: 5,
         card: offer.player.card,

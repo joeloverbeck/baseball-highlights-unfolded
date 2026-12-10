@@ -577,17 +577,22 @@ pub(super) fn event_text(event: Event) -> String {
         Event::Signed {
             seat,
             card,
+            slot,
             paid,
             replacement,
-            ..
         } => {
             let player = Player::describe(card).expect("a signed player is public");
-            let reveal = Player::describe(replacement).expect("a refill is public");
+            let refill = match replacement {
+                Some(replacement) => {
+                    let reveal = Player::describe(replacement).expect("a refill is public");
+                    format!("{} entered the same slot.", reveal.name)
+                }
+                None => format!("The Free Agent Deck is empty, so slot {slot} stays empty."),
+            };
             format!(
-                "{} signed {} for ${paid}. {} entered the same slot.",
+                "{} signed {} for ${paid}. {refill}",
                 seat.abbreviation(),
                 player.name,
-                reveal.name,
             )
         }
         Event::Demoted { seat, card } => {

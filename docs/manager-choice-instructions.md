@@ -20,7 +20,7 @@ If `view.options` is non-empty, [choose](#choose). Otherwise [wait](#wait).
 
 ## Choose
 
-Every `view` is whole for your club: `rosters` holds public counts for both clubs and your own club's private `hand` and `on_deck` card, `field` holds the live diamond and half-inning, `offers` holds the Free Agent market, `events` holds the public play-by-play, and `options` lists every legal choice for your club at `revision`.
+Every `view` is whole for your club: `rosters` holds public counts for both clubs and your own club's private `hand` and `on_deck` card, `field` holds the live diamond and half-inning, `offers` holds the Free Agent market (`null` marks a slot left empty by an empty Free Agent Deck), `events` holds the public play-by-play, and `options` lists every legal choice for your club at `revision`.
 
 ```sh
 baseball-manager-choice --socket SOCKET choose PLAYER SERIES REVISION ID [--wait]

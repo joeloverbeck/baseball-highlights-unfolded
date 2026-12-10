@@ -8,10 +8,12 @@ fn opening_buy_row(path: &Path) -> (App, Entity) {
     let game = Game::open_game_one(path, Some(2)).unwrap();
     let view = game.observe(SanFrancisco);
     let hand = view.rosters[0].hand.clone().unwrap();
-    let faces = hand
-        .iter()
-        .map(|card| card.identity)
-        .chain(view.offers.iter().map(|offer| offer.player.card.identity));
+    let faces = hand.iter().map(|card| card.identity).chain(
+        view.offers
+            .iter()
+            .flatten()
+            .map(|offer| offer.player.card.identity),
+    );
     let selected = Target::new(&view, Source::Hand(0, hand[0]));
     let (mut app, window) = test_support::tabletop(game, SanFrancisco, faces);
     app.insert_resource(Interface {

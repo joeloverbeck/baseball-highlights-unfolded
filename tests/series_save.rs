@@ -128,8 +128,8 @@ fn pending_foxx_demotion(path: &Path) -> (Game, [Observation; 2], Submission) {
     assert_eq!(pending[1].decision, None);
     for view in &pending {
         assert_eq!(view.balances, [2, 7]);
-        let replacement = view.offers[4].player.card;
-        assert_eq!(replacement, reviewed_card("FA-067", 5));
+        let replacement = Some(view.offers[4].as_ref().unwrap().player.card);
+        assert_eq!(replacement, Some(reviewed_card("FA-067", 5)));
         assert_eq!(
             view.events.last(),
             Some(&Event::Signed {
