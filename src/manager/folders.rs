@@ -114,16 +114,33 @@ impl ManagerFolders {
     /// Both roles' paths, built binaries, deny rules, and foreign-file checks are
     /// validated BEFORE either role is written or either binary is installed.
     pub fn install(&self, built_choice: &Path, built_talk: &Path) -> Result<(), String> {
+        self.install_from(
+            built_choice,
+            built_talk,
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            &std::env::temp_dir(),
+        )
+    }
+
+    fn install_from(
+        &self,
+        built_choice: &Path,
+        built_talk: &Path,
+        manifest_dir: &Path,
+        temp_dir: &Path,
+    ) -> Result<(), String> {
         let mut common_deny = Vec::new();
         for dir in default_save_dirs() {
-            common_deny.push(unreadable(&dir)?);
+            common_deny.push(unreadable(&dir, temp_dir)?);
         }
-        common_deny.push(unreadable(&checkout())?);
+        let checkout = checkout_from(manifest_dir);
+        let protected_checkout = enclosing_worktree_checkout(&checkout).unwrap_or(checkout);
+        common_deny.push(unreadable(&protected_checkout, temp_dir)?);
 
         let mut choice_deny = common_deny.clone();
-        choice_deny.push(unreadable(&self.talk_dir())?);
+        choice_deny.push(unreadable(&self.talk_dir(), temp_dir)?);
         let mut talk_deny = common_deny;
-        talk_deny.push(unreadable(&self.choice_dir())?);
+        talk_deny.push(unreadable(&self.choice_dir(), temp_dir)?);
 
         let choice_claude = self.choice_claude_code();
         let choice_codex = self.choice_codex();
@@ -199,19 +216,39 @@ impl ManagerFolders {
     /// Build deduplicated Claude Code `Read(...)` deny rules for `save_path` and its
     /// companion/backup sidecars.
     pub fn save_deny_rules(&self, save_path: &Path) -> Result<Vec<String>, String> {
+        self.save_deny_rules_for(save_path, &std::env::temp_dir())
+    }
+
+    fn save_deny_rules_for(
+        &self,
+        save_path: &Path,
+        temp_dir: &Path,
+    ) -> Result<Vec<String>, String> {
         let abs_save = normalize_absolute(save_path)?;
         let abs_root = normalize_absolute(&self.root)?;
         let canon_root = fs::canonicalize(&abs_root).ok();
 
         let mut rules = Vec::new();
-        push_save_deny_rules(&abs_save, &abs_root, canon_root.as_deref(), &mut rules)?;
+        push_save_deny_rules(
+            &abs_save,
+            &abs_root,
+            canon_root.as_deref(),
+            temp_dir,
+            &mut rules,
+        )?;
 
         if let (Some(parent), Some(file_name)) = (abs_save.parent(), abs_save.file_name())
             && let Ok(canon_parent) = fs::canonicalize(parent)
             && canon_parent != parent
         {
             let canon_save = canon_parent.join(file_name);
-            push_save_deny_rules(&canon_save, &abs_root, canon_root.as_deref(), &mut rules)?;
+            push_save_deny_rules(
+                &canon_save,
+                &abs_root,
+                canon_root.as_deref(),
+                temp_dir,
+                &mut rules,
+            )?;
         }
         Ok(rules)
     }
@@ -351,9 +388,23 @@ fn check_safe_path(path: &Path, allow_inner_spaces: bool) -> Result<&str, String
     }
 }
 
-fn unreadable(directory: &Path) -> Result<String, String> {
+fn unreadable(directory: &Path, temp_dir: &Path) -> Result<String, String> {
     let path = check_safe_path(directory, false)?;
+    if covers_temp_dir(directory, temp_dir) {
+        return Err(format!(
+            "Temporary directory {} is inside protected directory {path}. Set TMPDIR to a directory outside that tree and retry.",
+            temp_dir.display()
+        ));
+    }
     Ok(format!("Read(/{path}/**)"))
+}
+
+fn covers_temp_dir(directory: &Path, temp_dir: &Path) -> bool {
+    normalize_absolute(temp_dir).is_ok_and(|path| path.starts_with(directory))
+        || temp_dir.canonicalize().is_ok_and(|path| {
+            let resolved_directory = directory.canonicalize().ok();
+            path.starts_with(resolved_directory.as_deref().unwrap_or(directory))
+        })
 }
 
 fn normalize_absolute(path: &Path) -> Result<PathBuf, String> {
@@ -381,22 +432,20 @@ fn normalize_absolute(path: &Path) -> Result<PathBuf, String> {
     Ok(normalized)
 }
 
-fn is_safe_dir_deny(dir: &Path, abs_root: &Path, canon_root: Option<&Path>) -> bool {
+fn is_safe_dir_deny(
+    dir: &Path,
+    abs_root: &Path,
+    canon_root: Option<&Path>,
+    temp_dir: &Path,
+) -> bool {
     if dir == Path::new("/") || dir == Path::new("/tmp") || dir == Path::new("/var/tmp") {
         return false;
     }
     if abs_root.starts_with(dir) || canon_root.is_some_and(|root| root.starts_with(dir)) {
         return false;
     }
-    for env_var in ["HOME", "TMPDIR"] {
-        if let Some(val) = std::env::var_os(env_var)
-            && let Ok(env_dir) = normalize_absolute(Path::new(&val))
-            && dir == env_dir
-        {
-            return false;
-        }
-    }
-    true
+    let home = std::env::var_os("HOME").and_then(|path| normalize_absolute(Path::new(&path)).ok());
+    home.as_deref() != Some(dir) && !covers_temp_dir(dir, temp_dir)
 }
 
 fn push_unique(rules: &mut Vec<String>, rule: String) {
@@ -409,6 +458,7 @@ fn push_save_deny_rules(
     abs_save: &Path,
     abs_root: &Path,
     canon_root: Option<&Path>,
+    temp_dir: &Path,
     rules: &mut Vec<String>,
 ) -> Result<(), String> {
     if abs_save.starts_with(abs_root) || canon_root.is_some_and(|root| abs_save.starts_with(root)) {
@@ -424,7 +474,7 @@ fn push_save_deny_rules(
             abs_save.display()
         )
     })?;
-    if is_safe_dir_deny(parent, abs_root, canon_root) {
+    if is_safe_dir_deny(parent, abs_root, canon_root, temp_dir) {
         let dir_str = check_safe_path(parent, true)?;
         push_unique(rules, format!("Read(/{dir_str}/**)"));
     } else {
@@ -454,15 +504,27 @@ fn default_save_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// The checkout this was built from or, for a worktree inside one, the checkout that holds
-/// it: saves and captures of either lie there.
-fn checkout() -> PathBuf {
-    let built = Path::new(env!("CARGO_MANIFEST_DIR"));
+/// The checkout this was built from, including a linked worktree.
+fn checkout_from(built: &Path) -> PathBuf {
     built
         .ancestors()
-        .find(|directory| directory.join(".git").is_dir())
+        .find(|directory| {
+            let marker = directory.join(".git");
+            marker.is_dir() || marker.is_file()
+        })
         .unwrap_or(built)
         .to_owned()
+}
+
+/// A worktree nested in its owning checkout shares that checkout's source protection.
+fn enclosing_worktree_checkout(worktree: &Path) -> Option<PathBuf> {
+    let marker = fs::read_to_string(worktree.join(".git")).ok()?;
+    let git_dir = worktree.join(marker.trim_end().strip_prefix("gitdir: ")?);
+    let common = fs::read_to_string(git_dir.join("commondir")).ok()?;
+    let common_dir = git_dir.join(common.trim_end()).canonicalize().ok()?;
+    let checkout = common_dir.parent()?;
+    (common_dir.file_name()? == ".git" && worktree.canonicalize().ok()?.starts_with(checkout))
+        .then(|| checkout.to_owned())
 }
 
 #[cfg(test)]
@@ -472,7 +534,7 @@ mod tests {
     #[test]
     fn unreadable_accepts_plain_absolute_paths_and_refuses_unsafe_ones() {
         assert_eq!(
-            unreadable(Path::new("/home/a-b/src/baseball_1.0")).unwrap(),
+            unreadable(Path::new("/home/a-b/src/baseball_1.0"), Path::new("/tmp")).unwrap(),
             "Read(//home/a-b/src/baseball_1.0/**)"
         );
         for bad in [
@@ -484,18 +546,138 @@ mod tests {
             "/home/../etc",
             "/home/ñ",
         ] {
-            assert!(unreadable(Path::new(bad)).is_err(), "{bad}");
+            assert!(
+                unreadable(Path::new(bad), Path::new("/tmp")).is_err(),
+                "{bad}"
+            );
         }
     }
 
     #[test]
-    fn checkout_resolves_to_existing_directory() {
-        let dir = checkout();
-        assert!(
-            dir.is_dir(),
-            "checkout {} must be a directory",
-            dir.display()
+    fn checkout_uses_the_nearest_git_marker() {
+        let parent = tempfile::tempdir().unwrap();
+        fs::create_dir(parent.path().join(".git")).unwrap();
+        let worktree = parent.path().join("linked");
+        let manifest_dir = worktree.join("crate");
+        fs::create_dir_all(&manifest_dir).unwrap();
+
+        assert_eq!(checkout_from(&manifest_dir), parent.path());
+
+        fs::write(
+            worktree.join(".git"),
+            "gitdir: /some/repo/.git/worktrees/linked\n",
+        )
+        .unwrap();
+        assert_eq!(checkout_from(&manifest_dir), worktree);
+    }
+
+    #[test]
+    fn install_refuses_temp_directory_inside_the_checkout_before_writing_either_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        let temp_dir = checkout.join("scratch");
+        fs::create_dir_all(&temp_dir).unwrap();
+        fs::create_dir(checkout.join(".git")).unwrap();
+        let client = dir.path().join("built-client");
+        fs::write(&client, b"fixture").unwrap();
+        let folders = ManagerFolders::at(dir.path().join("manager"));
+
+        let error = folders
+            .install_from(&client, &client, &checkout, &temp_dir)
+            .unwrap_err();
+
+        assert!(error.contains("TMPDIR"), "{error}");
+        assert!(error.contains(temp_dir.to_str().unwrap()), "{error}");
+        assert!(!folders.choice_dir().exists());
+        assert!(!folders.talk_dir().exists());
+    }
+
+    #[test]
+    fn linked_worktree_install_keeps_sibling_temp_directory_readable() {
+        let parent = tempfile::tempdir().unwrap();
+        let worktree = parent.path().join("linked");
+        let temp_dir = parent.path().join("scratch");
+        fs::create_dir(parent.path().join(".git")).unwrap();
+        fs::create_dir(&worktree).unwrap();
+        fs::write(
+            worktree.join(".git"),
+            "gitdir: /some/repo/.git/worktrees/linked\n",
+        )
+        .unwrap();
+        fs::create_dir(&temp_dir).unwrap();
+        let client = parent.path().join("built-client");
+        fs::write(&client, b"fixture").unwrap();
+        let folders = ManagerFolders::at(parent.path().join("manager"));
+
+        folders
+            .install_from(&client, &client, &worktree, &temp_dir)
+            .unwrap();
+
+        for (role, other_role) in [
+            (folders.choice_claude_code(), folders.talk_dir()),
+            (folders.talk_claude_code(), folders.choice_dir()),
+        ] {
+            let settings: Value =
+                serde_json::from_slice(&fs::read(role.join(".claude/settings.json")).unwrap())
+                    .unwrap();
+            let deny = settings["permissions"]["deny"].as_array().unwrap();
+            for protected in [worktree.clone(), other_role]
+                .into_iter()
+                .chain(default_save_dirs())
+            {
+                assert!(deny.contains(&json!(format!("Read(/{}/**)", protected.display()))));
+            }
+            assert!(!deny.contains(&json!(format!("Read(/{}/**)", parent.path().display()))));
+            assert!(!deny.contains(&json!(format!("Read(/{}/**)", temp_dir.display()))));
+        }
+    }
+
+    #[test]
+    fn custom_save_beside_temp_directory_denies_only_the_save_and_sidecars() {
+        let parent = tempfile::tempdir().unwrap();
+        let folders = ManagerFolders::at(parent.path().join("manager"));
+        let save_dir = parent.path().join("session");
+        let temp_dir = save_dir.join("scratch");
+        fs::create_dir_all(&temp_dir).unwrap();
+        let save_path = save_dir.join("series.json");
+
+        let deny = folders.save_deny_rules_for(&save_path, &temp_dir).unwrap();
+
+        assert_eq!(
+            deny,
+            [
+                format!("Read(/{})", save_path.display()),
+                format!("Read(/{}.*)", save_path.display()),
+            ]
         );
+    }
+
+    #[test]
+    fn worktree_nested_in_its_own_clone_still_protects_the_enclosing_checkout() {
+        let parent = tempfile::tempdir().unwrap();
+        let checkout = parent.path().join("checkout");
+        let worktree = checkout.join("linked");
+        let metadata = checkout.join(".git/worktrees/linked");
+        fs::create_dir_all(&metadata).unwrap();
+        fs::write(metadata.join("commondir"), "../..\n").unwrap();
+        fs::create_dir(&worktree).unwrap();
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", metadata.display()),
+        )
+        .unwrap();
+        let temp_dir = checkout.join("scratch");
+        fs::create_dir(&temp_dir).unwrap();
+        let client = parent.path().join("built-client");
+        fs::write(&client, b"fixture").unwrap();
+        let folders = ManagerFolders::at(parent.path().join("manager"));
+
+        let error = folders
+            .install_from(&client, &client, &worktree, &temp_dir)
+            .unwrap_err();
+
+        assert!(error.contains("TMPDIR"), "{error}");
+        assert!(!folders.root().exists());
     }
 
     #[test]
