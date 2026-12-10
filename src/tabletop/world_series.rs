@@ -8,7 +8,6 @@ use super::{
     between_games::{self, BACKGROUND},
     card_focus::{Part, Region, Source, Target},
     controls::{self, CREAM, FIELD_LABEL, GOLD, INK, Input, Selection, StageMetrics},
-    field::club_name,
     ticket,
 };
 use baseball_highlights_unfolded::{GameResult, Observation, REQUIRED_WINS, Seat};
@@ -57,17 +56,10 @@ impl Outcome {
         let deciding = *view.results.last()?;
         Some(Self {
             winner,
-            wins: wins[side(winner)],
-            losses: wins[side(winner.opponent())],
+            wins: wins[winner.index()],
+            losses: wins[winner.opponent().index()],
             deciding,
         })
-    }
-}
-
-fn side(seat: Seat) -> usize {
-    match seat {
-        Seat::SanFrancisco => 0,
-        Seat::NewYork => 1,
     }
 }
 
@@ -77,7 +69,7 @@ pub(super) fn desk_headline(view: &Observation) -> Option<String> {
     let outcome = Outcome::of(view)?;
     Some(format!(
         "{} wins the World Series, {}-{}.",
-        club_name(outcome.winner),
+        outcome.winner.name(),
         outcome.wins,
         outcome.losses
     ))
@@ -86,14 +78,14 @@ pub(super) fn desk_headline(view: &Observation) -> Option<String> {
 /// The series score and the deciding game, its Home club and score.
 fn subline(outcome: &Outcome) -> String {
     let game = outcome.deciding;
-    let winner = game.runs[side(game.winner)];
-    let loser = game.runs[side(game.winner.opponent())];
+    let winner = game.runs[game.winner.index()];
+    let loser = game.runs[game.winner.opponent().index()];
     format!(
         "{} games to {} | decided in Game {} at {}, {winner}-{loser}",
         outcome.wins,
         outcome.losses,
         game.game,
-        club_name(game.home),
+        game.home.name(),
     )
 }
 
@@ -145,6 +137,7 @@ impl Frame {
     }
 }
 
+/// The ticket's unwrapped text at `size` frame units.
 fn words(
     parent: &mut ChildSpawnerCommands,
     frame: Frame,
@@ -152,16 +145,7 @@ fn words(
     size: f32,
     color: Color,
 ) {
-    parent.spawn((
-        Text::new(text),
-        TextFont {
-            font_size: FontSize::Px(size * frame.scale),
-            ..default()
-        },
-        TextColor(color),
-        TextLayout::no_wrap(),
-        Pickable::IGNORE,
-    ));
+    parent.spawn(ticket::words(text, size * frame.scale, color));
 }
 
 /// Draws the result over a stage of `stage_size` at the Press Box `ui_scale`, or the
@@ -216,7 +200,7 @@ pub(super) fn draw(
                 words(
                     line,
                     frame,
-                    format!("{} wins the World Series", club_name(outcome.winner)),
+                    format!("{} wins the World Series", outcome.winner.name()),
                     36.,
                     CREAM,
                 )
@@ -238,7 +222,7 @@ pub(super) fn draw(
         for (seat, left) in [(Seat::SanFrancisco, 180.), (Seat::NewYork, 560.)] {
             let wins = view
                 .standing
-                .map_or(0, |standing| standing.wins[side(seat)]);
+                .map_or(0, |standing| standing.wins[seat.index()]);
             tally(screen, frame, seat, wins, seat == outcome.winner, left);
         }
         for (order, (name, label, input, x, y, height, color)) in [
@@ -362,7 +346,7 @@ fn tally(
             };
             tally
                 .spawn((inner.place(16., 14., 250., 24.), Pickable::IGNORE))
-                .with_children(|line| words(line, frame, club_name(seat), 20., CREAM));
+                .with_children(|line| words(line, frame, seat.name(), 20., CREAM));
             tally
                 .spawn((
                     Node {
