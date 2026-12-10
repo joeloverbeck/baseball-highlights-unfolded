@@ -359,6 +359,7 @@ fn fast_existing_runner_takes_speed_bonus_while_fast_batter_takes_only_awarded_b
     let ichiro = shop
         .offers
         .iter()
+        .flatten()
         .find(|offer| offer.player.card.identity.serial() == 63)
         .expect("FA-063 Ichiro Matsui is in the opening Buy Row");
     assert_eq!(ichiro.player.speed, "Fast");

@@ -1105,11 +1105,15 @@ fn ballpark(root: &mut ChildSpawnerCommands, layout: Layout) {
         });
 }
 
-fn game_number_word(game: u8) -> String {
-    match game {
-        1 => "one".into(),
-        2 => "two".into(),
-        _ => game.to_string(),
+/// The Scorebook names a game in words, as in "Game ten final"; a series has at most
+/// eleven games.
+pub(super) fn game_number_word(game: u8) -> String {
+    const WORDS: [&str; 11] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+    ];
+    match WORDS.get(usize::from(game).wrapping_sub(1)) {
+        Some(word) => (*word).into(),
+        None => game.to_string(),
     }
 }
 
@@ -1221,6 +1225,22 @@ fn final_scorebook(
             );
         });
     }
+    if let Some(headline) = super::world_series::desk_headline(view) {
+        // The deciding game: the World Series result replaces the Buy Round that would
+        // follow, so there is no revenue or buy order to read.
+        deciding_headline(root, layout, current.winner, headline);
+        opening::button(
+            root,
+            view,
+            6,
+            unfolded_tabletop::seat::Name::Component("open-world-series-result".into()),
+            "Open World Series result",
+            Some(super::controls::Input::OpenSeriesResult),
+            layout.place(1130., 892., 744., 64.),
+            1.4 * s,
+        );
+        return;
+    }
     let outcome = format!(
         "{} wins game {}.",
         club_name(current.winner),
@@ -1259,36 +1279,6 @@ fn final_scorebook(
             });
         });
     }
-    if let Some(prior) = view.prior_results().last() {
-        root.spawn((
-            Node {
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Center,
-                padding: UiRect::horizontal(px(22. * s)),
-                border: UiRect::all(px(1.5 * s)),
-                border_radius: BorderRadius::all(px(7. * s)),
-                ..layout.place(1130., 880., 744., 72.)
-            },
-            BackgroundColor(PANEL),
-            BorderColor::all(DIVIDER),
-            Pickable::IGNORE,
-        ))
-        .with_children(|row| {
-            text(row, format!("Game {} final", prior.game), 22. * s, GOLD);
-            text(
-                row,
-                format!("SF {} | NY {}", prior.runs[0], prior.runs[1]),
-                24. * s,
-                CREAM,
-            );
-            text(
-                row,
-                format!("{} won", club_name(prior.winner)),
-                22. * s,
-                FIELD_LABEL,
-            );
-        });
-    }
     match view.decision {
         Some(Decision::PlaceOnDeck { card }) => {
             unused_on_deck(root, layout, view, card, prints);
@@ -1319,6 +1309,23 @@ fn final_scorebook(
             }
         }
     }
+}
+
+/// The deciding game's headline on paper, edged in the winner's colour.
+fn deciding_headline(root: &mut ChildSpawnerCommands, layout: Layout, winner: Seat, words: String) {
+    let s = layout.scale;
+    root.spawn((
+        Node {
+            align_items: AlignItems::Center,
+            padding: UiRect::left(px(28. * s)),
+            border: UiRect::left(px(11. * s)),
+            ..layout.place(1130., 215., 744., 58.)
+        },
+        BackgroundColor(PAPER),
+        BorderColor::all(super::ticket::band_color(winner)),
+        Pickable::IGNORE,
+    ))
+    .with_children(|paper| text(paper, words, 27. * s, INK));
 }
 
 fn unused_on_deck(
@@ -2134,7 +2141,19 @@ mod threat_copy_tests {
                     .map(|p| p.card.identity)
                     .chain(r.hand.iter().flatten().map(|c| c.identity))
                     .chain(r.on_deck.iter().map(|c| c.identity))
+                    .chain(r.dugout.iter().map(|p| p.card.identity))
             })
+            .chain(
+                view.offers
+                    .iter()
+                    .flatten()
+                    .map(|offer| offer.player.card.identity),
+            )
+            .chain(
+                view.revenue
+                    .iter()
+                    .flat_map(|team| team.contributions.iter().map(|entry| entry.card.identity)),
+            )
             .collect::<Vec<_>>();
         let (mut app, _) = test_support::tabletop(game, seat, faces);
         app.add_systems(Update, controls::draw);
@@ -2344,7 +2363,7 @@ mod threat_copy_tests {
     }
 
     #[test]
-    fn game_two_final_scorebook_renders_game_two_labels_without_cleanup_controls_while_preserving_game_one()
+    fn game_two_final_scorebook_renders_game_two_labels_and_on_deck_cleanup_while_preserving_game_one()
      {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("seed-53-scorebooks.json");
@@ -2415,7 +2434,11 @@ mod threat_copy_tests {
             },
         );
         for _ in 0..2 {
-            let card = game.observe(Seat::NewYork).offers[4].player.card;
+            let card = game.observe(Seat::NewYork).offers[4]
+                .as_ref()
+                .unwrap()
+                .player
+                .card;
             submit(&mut game, Seat::NewYork, Action::Sign { slot: 5, card });
             let Some(Decision::Demote { eligible }) = game.observe(Seat::NewYork).decision else {
                 panic!("demotion pending");
@@ -2483,25 +2506,67 @@ mod threat_copy_tests {
         submit(&mut game, Seat::SanFrancisco, Action::DeclineVisitorSave);
 
         // Both seats render the Game 2 final Scorebook with both Game 1 and Game 2 results,
-        // cumulative standings, and Game 2 revenue without cleanup controls.
+        // cumulative standings. The series continues like an ordinary final: NY, the winner,
+        // first places its unused On Deck card, so its desk shows that choice in place of the
+        // revenue panel, and no one may open the Buy Round yet.
         for seat in [Seat::SanFrancisco, Seat::NewYork] {
-            let g2_texts = board_texts(Game::open_game_one(&path, None).unwrap(), seat);
+            let reopened = Game::open_game_one(&path, None).unwrap();
+            let placing = matches!(
+                reopened.observe(seat).decision,
+                Some(Decision::PlaceOnDeck { .. })
+            );
+            assert_eq!(placing, seat == Seat::NewYork);
+            let g2_texts = board_texts(reopened, seat);
             assert!(g2_texts.iter().any(|t| t == "Expert / Game 2"));
             assert!(g2_texts.iter().any(|t| t == "Game two final"));
             assert!(g2_texts.iter().any(|t| t == "1 run"));
             assert!(g2_texts.iter().any(|t| t == "4 runs"));
             assert!(g2_texts.iter().any(|t| t == "New York wins game two."));
-            assert!(g2_texts.iter().any(|t| t == "Game 1 final"));
-            assert!(g2_texts.iter().any(|t| t == "SF 4 | NY 3"));
-            assert!(g2_texts.iter().any(|t| t == "San Francisco won"));
+            // The series ticket between games carries earlier finals, not this Scorebook.
+            assert!(!g2_texts.iter().any(|t| t == "Game 1 final"));
             assert!(g2_texts.iter().any(|t| t == "SF  1     NY  1"));
-            assert!(g2_texts.iter().any(|t| t == "In Play revenue"));
-            assert!(g2_texts.iter().any(|t| t.contains("NY earned less")));
+            assert_eq!(g2_texts.iter().any(|t| t == "In Play revenue"), !placing);
+            assert_eq!(
+                g2_texts.iter().any(|t| t.contains("NY earned less")),
+                !placing
+            );
             assert!(!g2_texts.iter().any(|t| t == "Game one final"));
             assert!(!g2_texts.iter().any(|t| t.contains("game one")));
             assert!(!g2_texts.iter().any(|t| t == "Open Buy Round"));
-            assert!(!g2_texts.iter().any(|t| t.contains("Waiting for")));
         }
+
+        // Game 2's Buy Round names Game 2, not Game 1.
+        submit(
+            &mut game,
+            Seat::NewYork,
+            Action::PlaceOnDeck {
+                destination: baseball_highlights_unfolded::OnDeckDestination::Dugout,
+            },
+        );
+        submit(&mut game, Seat::NewYork, Action::OpenBuyRound);
+        let order_texts = board_texts(Game::open_game_one(&path, None).unwrap(), Seat::NewYork);
+        assert!(
+            order_texts
+                .iter()
+                .any(|t| t == "Game two final  SF 1 | NY 4"),
+            "{order_texts:?}"
+        );
+        assert!(!order_texts.iter().any(|t| t.contains("Game one final")));
+        let chooser = game.observe(Seat::NewYork).order_chooser.unwrap();
+        submit(
+            &mut game,
+            chooser,
+            Action::ChooseOrder {
+                first: Seat::NewYork,
+            },
+        );
+        let market_texts = board_texts(Game::open_game_one(&path, None).unwrap(), Seat::NewYork);
+        assert!(
+            market_texts
+                .iter()
+                .any(|t| t == "Expert / Game 2 Buy Round"),
+            "{market_texts:?}"
+        );
     }
 
     #[test]
@@ -2631,7 +2696,11 @@ mod threat_copy_tests {
             },
         );
         for (seat, slot) in [(Seat::NewYork, 3u8), (Seat::SanFrancisco, 2u8)] {
-            let card = game.observe(seat).offers[usize::from(slot - 1)].player.card;
+            let card = game.observe(seat).offers[usize::from(slot - 1)]
+                .as_ref()
+                .unwrap()
+                .player
+                .card;
             submit(&mut game, seat, Action::Sign { slot, card });
             let Some(Decision::Demote { eligible }) = game.observe(seat).decision else {
                 panic!("demotion pending");
@@ -2716,13 +2785,15 @@ mod threat_copy_tests {
             assert!(final_texts.iter().any(|t| t == "7 runs"));
             assert!(final_texts.iter().any(|t| t == "8 runs"));
             assert!(final_texts.iter().any(|t| t == "New York wins game two."));
-            assert!(final_texts.iter().any(|t| t == "Game 1 final"));
-            assert!(final_texts.iter().any(|t| t == "SF 4 | NY 3"));
-            assert!(final_texts.iter().any(|t| t == "San Francisco won"));
+            // The series ticket between games carries earlier finals, not this Scorebook.
+            assert!(!final_texts.iter().any(|t| t == "Game 1 final"));
             assert!(final_texts.iter().any(|t| t == "SF  1     NY  1"));
             assert!(final_texts.iter().any(|t| t == "In Play revenue"));
             assert!(!final_texts.iter().any(|t| t == "Game one final"));
-            assert!(!final_texts.iter().any(|t| t == "Open Buy Round"));
+            // The series continues; only Game 2's winner, NY, may open the next Buy Round.
+            let opens = game.observe(seat).decision == Some(Decision::OpenBuyRound);
+            assert!(!opens || seat == Seat::NewYork);
+            assert_eq!(final_texts.iter().any(|t| t == "Open Buy Round"), opens);
         }
     }
 }

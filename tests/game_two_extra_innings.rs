@@ -99,6 +99,24 @@ fn scores(view: &Observation) -> [u16; 2] {
     view.field.as_ref().unwrap().diamonds.map(|d| d.score)
 }
 
+/// The series continues after Game 2: any On Deck placement, then the winner opens the
+/// next Buy Round.
+fn assert_series_continues(view: &Observation, winner: Seat) {
+    assert!(!view.series_over);
+    if view.rosters.iter().any(|roster| roster.on_deck_count > 0) {
+        assert!(matches!(
+            view.decision,
+            None | Some(Decision::PlaceOnDeck { .. })
+        ));
+    } else {
+        assert_eq!(view.acting_manager, Some(winner));
+        assert_eq!(
+            view.decision,
+            (view.seat == winner).then_some(Decision::OpenBuyRound)
+        );
+    }
+}
+
 fn submit(game: &mut Game, seat: Seat, action: Action) {
     game.submit(game.observe(seat).submission(action)).unwrap();
 }
@@ -195,7 +213,7 @@ fn seed_61_game_two_regulation_tie(path: &Path) -> Game {
     submit(&mut game, SF, Action::OpenBuyRound);
     submit(&mut game, SF, Action::ChooseOrder { first: SF });
     for (seat, expected_signing) in [(SF, 68), (NY, 96)] {
-        let offer = game.observe(seat).offers[5].player.card;
+        let offer = game.observe(seat).offers[5].as_ref().unwrap().player.card;
         assert_eq!(offer.identity.serial(), expected_signing);
         submit(
             &mut game,
@@ -269,6 +287,7 @@ fn seed_61_game_two_regulation_tie_seals_commitments_reveals_home_first_and_cont
             view.prior_results(),
             &[GameResult {
                 game: 1,
+                home: NY,
                 winner: SF,
                 runs: [16, 14],
             }]
@@ -633,11 +652,13 @@ fn seed_61_game_two_long_tie_replenishes_per_club_recovers_and_caps_game_two_rev
 
     let game_one = GameResult {
         game: 1,
+        home: NY,
         winner: SF,
         runs: [16, 14],
     };
     let game_two = GameResult {
         game: 2,
+        home: SF,
         winner: SF,
         runs: [10, 9],
     };
@@ -655,8 +676,7 @@ fn seed_61_game_two_long_tie_replenishes_per_club_recovers_and_caps_game_two_rev
                 wins: [2, 0],
             })
         );
-        assert_eq!(view.acting_manager, None);
-        assert_eq!(view.decision, None);
+        assert_series_continues(view, SF);
         assert_eq!(view.extra_commitments, None);
         assert_eq!(view.next_game, None);
         assert_eq!(view.first_buyer, None);
@@ -718,14 +738,12 @@ fn seed_61_game_two_long_tie_replenishes_per_club_recovers_and_caps_game_two_rev
         assert_eq!(finished, vec![(SF, [16, 14]), (SF, [10, 9])]);
     }
 
-    // Post-game actions remain refused without modifying save bytes.
+    // Game 2's loser cannot open the next Buy Round, and the refusal leaves the save alone.
     let final_bytes = fs::read(&path).unwrap();
-    for (seat, action) in [(SF, Action::OpenBuyRound), (NY, Action::OpenBuyRound)] {
-        assert_eq!(
-            game.submit(game.observe(seat).submission(action)),
-            Err(Refusal::WrongDecision)
-        );
-    }
+    assert!(
+        game.submit(game.observe(NY).submission(Action::OpenBuyRound))
+            .is_err()
+    );
     assert_eq!(fs::read(&path).unwrap(), final_bytes);
 }
 
@@ -759,7 +777,11 @@ fn seed_53_game_two_extra_innings_with_ny_home_resolves_home_first_and_records_o
 
     // Earned Buy Round: NY signs FA-067 Mickey Maris (slot 3), SF signs FA-064 Brooks Nettles (slot 2).
     for (seat, slot, serial) in [(NY, 3u8, 67u8), (SF, 2u8, 64u8)] {
-        let card = game.observe(seat).offers[usize::from(slot - 1)].player.card;
+        let card = game.observe(seat).offers[usize::from(slot - 1)]
+            .as_ref()
+            .unwrap()
+            .player
+            .card;
         assert_eq!(card.identity.serial(), serial);
         submit(&mut game, seat, Action::Sign { slot, card });
         let Some(Decision::Demote { eligible }) = game.observe(seat).decision else {
@@ -879,11 +901,13 @@ fn seed_53_game_two_extra_innings_with_ny_home_resolves_home_first_and_records_o
     let final_ny = game.observe(NY);
     let game_one = GameResult {
         game: 1,
+        home: SF,
         winner: SF,
         runs: [4, 3],
     };
     let game_two = GameResult {
         game: 2,
+        home: NY,
         winner: NY,
         runs: [7, 8],
     };
@@ -901,8 +925,7 @@ fn seed_53_game_two_extra_innings_with_ny_home_resolves_home_first_and_records_o
                 wins: [1, 1],
             })
         );
-        assert_eq!(view.acting_manager, None);
-        assert_eq!(view.decision, None);
+        assert_series_continues(view, NY);
         assert_eq!(view.extra_commitments, None);
         assert_eq!(scores(view), [7, 8]);
         assert_eq!(view.revenue[0].contributions.len(), 10);

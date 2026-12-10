@@ -16,7 +16,7 @@ If a save is missing or damaged, recover its previous decision into an unused pa
 cargo run --locked -- --assets DIRECTORY --recover-from /path/to/original.json --save /path/to/recovered.json
 ```
 
-The game reads `original.json.previous` and keeps the original files. Keep any review flag when recovering or reopening a review save. To reopen the recovered position, use `--save /path/to/recovered.json` on its own with the same collection and mode.
+The game reads `original.json.previous` and keeps the original files. A finished World Series keeps its final position there too, so recovering it opens on the World Series result. Keep any review flag when recovering or reopening a review save. To reopen the recovered position, use `--save /path/to/recovered.json` on its own with the same collection and mode.
 
 ## Play against a talking manager (Claude Code or Codex)
 
@@ -84,6 +84,42 @@ To verify the live single-window Press Box loop on a saved pre-transition positi
 4. Read the opposing manager's grounded public reply in the Press Box transcript, then click **Mute** and **Unmute** to confirm the status pill updates cleanly.
 5. Quit the window and reopen the exact same `--save` command to confirm the table position, Press Box transcript, and manager identity reload intact.
 
+## Start late in a World Series
+
+A deterministic series writes staged saves, so you can reach the end of a World Series without replaying ten games. Stage them from the checkout you launch, in a directory that holds none of them yet:
+
+```sh
+scripts/stage-world-series "/path/to/world-series"
+```
+
+The command prints each save's absolute path:
+
+| Save | Position |
+| --- | --- |
+| `between-games-7-8.json` | Between Games 7 and 8, NY leading 4–3. |
+| `game-10-final.json` | Game 10's final Scorebook, tied 5–5. The owner checkpoint below starts here. |
+| `codex-late-series.json` | The same Game 10 final, in its own file for the live Codex checkpoint. |
+| `game-11-start.json` | The deciding Game 11, just started at 5–5. |
+| `series-over.json` | NY won the World Series 6–5 in Game 11. It opens on the result page. |
+
+Open one through the ordinary launch with either seat and either provider, for example:
+
+```sh
+cargo run --locked -- --assets "/path/to/audited/cards" --save "/path/to/world-series/game-10-final.json" --seat sf --opponent claude-code
+```
+
+Playing changes the save, so stage again into another directory for a fresh copy. Saves from another build may be refused; stage them again with the build you play.
+
+### Owner checkpoint: the last Buy Round and Game 11
+
+1. Open `game-10-final.json` as above, with the seat and provider you want to judge. Join both manager roles from the banner.
+2. Finish Game 10's final Scorebook and play its Buy Round. Between games, the series ticket shows ten games at 5–5 with Game 11 outlined. Start Game 11.
+3. Play Game 11 to the end. Its final Scorebook names the World Series winner and offers **Open World Series result** instead of a Buy Round.
+4. Open the result page. Check the ticket's eleven games, Home bands and runs, and both clubs' wins. Choose **Back to the final play**, then **Open World Series result** again.
+5. Talk with the manager in the Press Box. Its Choice role has been told the series is over and has left; its Public Talk role still answers.
+6. Choose **Leave the ballpark**. Reopen with the printed command and check that you land on the result page.
+7. Record your judgement of readability, the ticket and the ending, including anything to change, in the checkpoint issue.
+
 ## Play seed 53 to an earned Buy Round
 
 Start from the checkout with the complete card collection. Use the same `--assets` path as for the ordinary launch.
@@ -110,6 +146,10 @@ scripts/play-two-seats --assets "/path/to/audited/review-cards"
 4. **Cancel single** previews one run for NY and empty bases. **Cancel home run** previews a 0–0 game with Maris on first. Confirm **Cancel home run** with **Use Glove**. Both windows should show Maris on first and Foxx's double waiting at home.
 
 To open only the Buy Round, use `cargo run --locked -- --review-buy-round --assets DIRECTORY`. Its default state filename is `expert-buy-round.json` in the same directory as the ordinary save. For an independent replay, add `--save FILE` with an unused path. Retain `--review-buy-round` when reopening either seat.
+
+## Review an empty Free Agent Deck
+
+Run `cargo run --locked -- --review-last-free-agent --assets DIRECTORY --save FILE` with an unused save path. Only **Mickey Maris** is left in the Free Agent Deck. In SF, choose **NY buys first**. In NY, sign **Peewee Rizzuto** from slot 2: Maris fills the slot and the deck reads **Empty**. Demote, then sign **Frankie Foxx** from slot 5. Following the owner's ruling, slot 5 stays empty, with no face, price or **Sign**. Demote and finish buying. In SF, **Maury Aparicio** in slot 6 can still be signed, and slot 6 then stays empty too. The review ends after buying. Retain `--review-last-free-agent` when reopening or recovering its save.
 
 ## Review the Glove decision
 

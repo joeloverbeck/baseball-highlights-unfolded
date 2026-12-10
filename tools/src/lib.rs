@@ -33,7 +33,9 @@ pub mod select;
 pub mod signing;
 pub mod source;
 pub mod stadium;
+pub mod staged_series;
 pub mod start_game;
 pub mod wait;
+pub mod world_series;
 
 pub use anyhow::{Context, Result, bail, ensure};

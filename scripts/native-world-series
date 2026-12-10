@@ -1,0 +1,20 @@
+#!/bin/sh
+# The World Series screens from both seats at 1080 x 720 and 3756 x 2074 (#306):
+# between Games 7 and 8, the deciding game's final desk and the result page, with
+# OS-delivered presses of Open World Series result and Back to the final play, a
+# reopen that lands on the result page, and the empty Free Agent slot (#301).
+#
+#   scripts/native-world-series [--assets DIRECTORY] [--executable PATH]
+set -eu
+
+cd -- "$(dirname -- "$0")/.."
+for dependency in Xvfb xvfb-run xauth xdotool; do
+    if ! command -v "$dependency" >/dev/null 2>&1; then
+        printf 'Native World Series requires %s.\n' "$dependency" >&2
+        exit 1
+    fi
+done
+
+. scripts/harness.sh
+build_harness .
+run_xvfb 20m 4096x2304 world-series "$@"

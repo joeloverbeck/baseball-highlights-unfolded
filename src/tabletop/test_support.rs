@@ -23,11 +23,12 @@ pub(super) fn tabletop(
         .into_iter()
         .map(|identity| (identity, Handle::default()))
         .collect();
+    let interface = Interface::opening(&game.observe(seat));
     let mut app = App::new();
     app.insert_resource(Session { game, seat })
         .insert_resource(Prints { faces, ..default() })
         .init_resource::<Time>()
-        .init_resource::<Interface>()
+        .insert_resource(interface)
         .init_resource::<Interaction>()
         .add_message::<KeyboardInput>()
         .add_message::<KeyboardFocusLost>();
@@ -36,6 +37,44 @@ pub(super) fn tabletop(
         .spawn((Window::default(), PrimaryWindow))
         .id();
     (app, window)
+}
+
+/// The last Free Agent review after New York bought Peewee Rizzuto (slot 2, refilled by
+/// the last Free Agent) and Frankie Foxx (slot 5, left empty) and passed. San Francisco,
+/// with $6, buys next.
+pub(super) fn last_free_agent_slot_emptied(path: &std::path::Path) -> Game {
+    use baseball_highlights_unfolded::{Action, BuyRoundFixture, Decision};
+
+    let mut game = Game::open_buy_round_fixture(path, BuyRoundFixture::LastFreeAgent).unwrap();
+    let submit = |game: &mut Game, seat: Seat, action: Action| {
+        game.submit(game.observe(seat).submission(action)).unwrap();
+    };
+    let first = Seat::NewYork;
+    submit(&mut game, Seat::SanFrancisco, Action::ChooseOrder { first });
+    for slot in [2, 5] {
+        let offer = game.observe(first).offers[usize::from(slot - 1)].clone();
+        let card = offer.expect("the bought slot holds an offer").player.card;
+        submit(&mut game, first, Action::Sign { slot, card });
+        let Some(Decision::Demote { eligible }) = game.observe(first).decision else {
+            panic!("a signing owes a demotion");
+        };
+        submit(&mut game, first, Action::Demote { card: eligible[0] });
+    }
+    submit(&mut game, first, Action::Pass);
+    game
+}
+
+/// The #300 World Series trace driver, shared with the display-independent tests.
+#[allow(dead_code)]
+#[path = "../../tests/support/world_series.rs"]
+pub(super) mod world_series;
+
+/// The `ELEVEN_GAMES` trace between Games 7 and 8, New York leading 4-3, staged at the
+/// unused `path` and reopened from its save.
+pub(super) fn between_games_seven_and_eight(path: &std::path::Path) -> Game {
+    use world_series::{ELEVEN_GAMES, Stop, stage};
+    drop(stage(path, ELEVEN_GAMES, Stop::BetweenGames { after: 7 }));
+    Game::open_game_one(path, None).expect("staged series reopens")
 }
 
 /// Press `key_code` in `window`; the next update reads it.

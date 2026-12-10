@@ -767,6 +767,7 @@ fn seed_53_earned_buy_round_to_game_two_dock_safe_at_both_window_sizes() {
         g2["observation"]["results"],
         json!([{
             "game": 1,
+            "home": "san_francisco",
             "winner": "san_francisco",
             "runs": [4, 3],
         }])
@@ -802,7 +803,7 @@ fn non_manager_buy_round_demotion_keeps_incumbent_layout_unchanged() {
     )
     .unwrap();
     let shopping = game.observe(NY);
-    let offer = &shopping.offers[4];
+    let offer = shopping.offers[4].as_ref().unwrap();
     game.submit(shopping.submission(Action::Sign {
         slot: 5,
         card: offer.player.card,

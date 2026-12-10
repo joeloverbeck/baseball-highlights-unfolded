@@ -63,6 +63,7 @@ Choose the smallest route covering the affected input. `scripts/native-routes --
 | `scripts/native-stadium` | The Visitor opener at three sizes, private hands, slow pointer travel, keyboard inspection and anchored stadium. |
 | `scripts/native-stadium --camera` | Close zoom, centering, orbit clearance, pitch and Home at the On Deck desk and in live play. |
 | `scripts/native-glove` | Both Glove commitments, both client sizes, the NY observer, and recovery of the pending SF choice. |
+| `scripts/native-world-series` | From staged saves, both seats at 1080 × 720 and 3756 × 2074: between Games 7 and 8, the result page on reopening, **Back to the final play** and **Open World Series result**, a reopen after going back, and the emptied Free Agent slot. |
 
 For the [complete Free Agent review](../foundation/content.md#complete-original-free-agent-market), use `scripts/native-buy-round --full-market --assets local/issue-43/assets --printed-audit local/issue-43/printed-market.csv --provenance local/issue-43/provenance.json`. Add `--smoke` for the focused page-2 signing, refill and reopen. When comparing the market and full-market runs, pass the same executable and check its digest in their `inputs.sha256` records.
 
@@ -110,7 +111,7 @@ For changes to grader output, check the [baseline reader](../../tools/src/frame_
 
 ### One-off native replay
 
-Use `scripts/native-capture --seed N` or `--save FILE`, with `--size` for each client size. The command writes captures to the printed evidence directory and uses a scratch copy of any supplied save. For a click, pass `--click X,Y` in client pixels and a single `--size`. `--allow-change` permits a save change. Use `--crop header` for strips without card faces, `--seat ny` for NY, and `--assets DIRECTORY` or `--executable PATH` to select the inputs.
+Use `scripts/native-capture --seed N` or `--save FILE`, with `--size` for each client size. It writes captures to the printed evidence directory and uses a scratch copy of any supplied save. For a click, pass `--click X,Y` in client pixels and a single `--size`. `--allow-change` permits a save change. A review save reopens only in its own review: pass its option with `--launch-option`, for example `--launch-option --review-last-free-agent`. Use `--crop header` for strips without card faces, `--seat ny` for NY, and `--assets DIRECTORY` or `--executable PATH` to select the inputs. To capture late in a World Series, write its saves with `scripts/stage-world-series DIRECTORY` ([playtest instructions](../playtesting.md#start-late-in-a-world-series)) and pass one with `--save`.
 
 For timed keyboard input, start with the closest named route's launcher in the harness. Pass the route's window title pattern without anchors to `Launch::new`. The launcher anchors it on the isolated display and checks the process. [Game-one launcher](../../tools/src/game_one.rs) · [Desktop launcher](../../tools/src/desktop.rs)
 

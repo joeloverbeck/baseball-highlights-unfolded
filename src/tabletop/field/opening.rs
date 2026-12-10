@@ -286,7 +286,7 @@ pub(super) fn button(
         &input,
         Some(Input::Submit(submission))
             if matches!(submission.action, Action::SetOnDeck { .. } | Action::PlayCard { .. } | Action::OpenBuyRound)
-    );
+    ) || matches!(input, Some(Input::OpenSeriesResult));
     let node = Node {
         align_items: AlignItems::Center,
         justify_content: JustifyContent::Center,
@@ -411,6 +411,8 @@ pub(super) fn nav_at(
         ),
     ]
     .into_iter()
+    // Once the World Series is over only the Dugouts are left to read.
+    .filter(|(_, _, selection)| !view.series_over || matches!(selection, Selection::Dugout(_)))
     .enumerate()
     {
         let (node, scale) = place(i);
@@ -439,10 +441,24 @@ fn draw_cards(
         for (i, offer) in view.offers.iter().enumerate() {
             let x = left + (i % 3) as f32 * stride;
             let y = if i < 3 { first } else { second };
+            let face = layout.rect(x, y, width, height).inflate(2. * layout.scale);
+            let Some(offer) = offer else {
+                // The empty Free Agent Deck left this slot empty: a plain outline.
+                root.spawn((
+                    Node {
+                        border: UiRect::all(px(2. * layout.scale)),
+                        border_radius: BorderRadius::all(px(6. * layout.scale)),
+                        ..position(face)
+                    },
+                    BorderColor::all(EDGE),
+                    Pickable::IGNORE,
+                ));
+                continue;
+            };
             hand::draw_face(
                 root,
                 layout.scale,
-                layout.rect(x, y, width, height).inflate(2. * layout.scale),
+                face,
                 offer.player,
                 prints,
                 Target::new(view, Source::Offer(offer.slot, offer.player.card)),
@@ -545,7 +561,10 @@ pub(super) fn draw(
         label(
             root,
             chrome.place(inset, 105., 215., 18.),
-            format!("{} cards", view.free_agent_deck),
+            match view.free_agent_deck {
+                0 => "Empty".to_owned(),
+                count => format!("{count} cards"),
+            },
             12. * s,
             LABEL,
         );

@@ -2,7 +2,7 @@
 use super::{
     Session,
     controls::{self, Input, Interface, Selection},
-    field, market, press_box, revenue,
+    field, market, press_box, revenue, world_series,
 };
 use baseball_highlights_unfolded::{Card, HitBox, Observation, Seat};
 use bevy::{
@@ -258,15 +258,17 @@ pub(super) fn interact(
     mut shifts: Local<[bool; 2]>,
     mut keys: MessageReader<KeyboardInput>,
     mut focus_lost: MessageReader<KeyboardFocusLost>,
+    mut exit: MessageWriter<AppExit>,
     hover_map: Option<Res<HoverMap>>,
     parents: Query<&ChildOf>,
     ui_nodes: Query<(), With<Node>>,
     layout: Query<
-        Option<&field::Layout>,
+        (Option<&field::Layout>, Has<world_series::Page>),
         Or<(
             With<market::Layout>,
             With<field::Layout>,
             With<revenue::OrderPage>,
+            With<world_series::Page>,
         )>,
     >,
     regions: Query<(&Region, &Hovered, Option<&controls::Control>)>,
@@ -276,11 +278,14 @@ pub(super) fn interact(
     // Also true for the read-only readings of later decisions (`field::Layout`).
     let opening_desk = board
         .as_ref()
-        .is_ok_and(|field| field.is_some_and(|layout| layout.opening));
+        .is_ok_and(|(field, _)| field.is_some_and(|layout| layout.opening));
     let shows_stadium = board
         .as_ref()
-        .is_ok_and(|field| field.is_some_and(|layout| layout.shows_stadium(&ui)));
-    let active = board.is_ok() && (opening_desk || ui.selection.is_none());
+        .is_ok_and(|(field, _)| field.is_some_and(|layout| layout.shows_stadium(&ui)));
+    // The World Series result keeps its keys while a Dugout is open, to close it.
+    let series_result = board.as_ref().is_ok_and(|(_, page)| *page);
+    let closes_inspection = opening_desk || series_result;
+    let active = board.is_ok() && (closes_inspection || ui.selection.is_none());
     let revision = session.game.revision();
     let shown_revision = active.then_some(revision);
     if interaction.revision != shown_revision {
@@ -363,7 +368,7 @@ pub(super) fn interact(
                 // nothing shown it closes the opening desk's inspection (#104)
                 // or clears a local Glove preview without touching the live board.
                 if interaction.hover.visible().is_none() {
-                    if opening_desk && ui.selection.take().is_some() {
+                    if closes_inspection && ui.selection.take().is_some() {
                         interaction.hover.dismiss();
                         interaction.focus = None;
                         return;
@@ -415,7 +420,21 @@ pub(super) fn interact(
                         interaction.focus = None;
                         return;
                     }
-                    Some(Input::Close) if opening_desk => {
+                    Some(Input::OpenSeriesResult) => {
+                        ui.show_series_result(true);
+                        interaction.clear_disclosure();
+                        return;
+                    }
+                    Some(Input::BackToFinalPlay) => {
+                        ui.show_series_result(false);
+                        interaction.clear_disclosure();
+                        return;
+                    }
+                    Some(Input::LeaveBallpark) => {
+                        controls::leave_ballpark(&mut exit);
+                        return;
+                    }
+                    Some(Input::Close) if closes_inspection => {
                         ui.selection = None;
                         interaction.hover.dismiss();
                         interaction.focus = None;

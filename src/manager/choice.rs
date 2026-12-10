@@ -153,13 +153,52 @@ impl<T: Table> seats::Game for Rules<'_, T> {
 pub struct ChoiceHost<R> {
     opponent: Seat,
     seats: Seats<Seat, Chosen, R, (Chosen, Standing)>,
+    /// Why the Choice seat ended once the World Series is decided, naming the result.
+    over: Option<String>,
+    /// The last table revision checked for a decided series.
+    checked: Option<u64>,
 }
 
 impl<R> ChoiceHost<R> {
     pub fn new(opponent: Seat) -> Self {
         let mut seats = Seats::with_following([Seat::SanFrancisco, Seat::NewYork]);
         seats.hand_over(&opponent);
-        Self { opponent, seats }
+        Self {
+            opponent,
+            seats,
+            over: None,
+            checked: None,
+        }
+    }
+
+    /// End the Choice seat once the table's series is decided, answering any held wait.
+    ///
+    /// The seat set's ended list is runtime state, so a host opened on a finished save
+    /// learns the result here too, before any claim handling.
+    fn finish<T: Table>(&mut self, table: &T) -> Vec<Answer<R>> {
+        let revision = table.game().revision();
+        if self.over.is_some() || self.checked == Some(revision) {
+            return Vec::new();
+        }
+        self.checked = Some(revision);
+        let observation = table.game().observe(self.opponent);
+        let (Some(winner), Some(standing)) = (observation.series_winner, observation.standing)
+        else {
+            return Vec::new();
+        };
+        let reason = Refusal::SeriesOver {
+            winner,
+            wins: standing.wins,
+        }
+        .to_string();
+        let ended = self.seats.take_back(&self.opponent, &reason);
+        let answers = ended
+            .and_then(|ended| ended.wait)
+            .map(|wait| (wait, series_over(&reason)))
+            .into_iter()
+            .collect();
+        self.over = Some(reason);
+        answers
     }
 
     pub fn opponent(&self) -> Seat {
@@ -204,6 +243,30 @@ impl<R> ChoiceHost<R> {
                 )];
             }
         };
+        let mut answers = self.finish(table);
+        if let Some(reason) = &self.over {
+            let answer = match request {
+                ChoiceRequest::Choose { .. } => {
+                    let mut answer = refused(reason.as_str());
+                    answer["series_over"] = json!(true);
+                    answer
+                }
+                _ => series_over(reason),
+            };
+            answers.push((reply, answer));
+            return answers;
+        }
+        answers.extend(self.receive_open(table, reply, request, now));
+        answers
+    }
+
+    fn receive_open<T: Table>(
+        &mut self,
+        table: &mut T,
+        reply: R,
+        request: ChoiceRequest,
+        now: Instant,
+    ) -> Vec<Answer<R>> {
         match request {
             ChoiceRequest::Join {
                 club,
@@ -271,15 +334,20 @@ impl<R> ChoiceHost<R> {
     /// Apply held choices once the table settles, or release stale ones.
     #[must_use]
     pub fn settle<T: Table>(&mut self, table: &mut T, now: Instant) -> Vec<Answer<R>> {
-        self.settle_inner(table);
-        self.poll(table, now)
+        let mut answers = self.finish(table);
+        if self.over.is_none() {
+            self.settle_inner(table);
+        }
+        answers.extend(self.poll(table, now));
+        answers
     }
 
-    /// Wake any waiting choice session whose decision is ready or whose wait elapsed.
+    /// Wake any waiting choice session whose decision is ready or whose wait elapsed, and
+    /// end the Choice seat once the World Series is decided.
     #[must_use]
     pub fn poll<T: Table>(&mut self, table: &T, now: Instant) -> Vec<Answer<R>> {
+        let mut answers = self.finish(table);
         let ids: Vec<String> = self.seats.sessions().map(str::to_owned).collect();
-        let mut answers = Vec::new();
         for id in ids {
             let Some(&seat) = self.seats.seat(&id) else {
                 continue;
@@ -657,6 +725,15 @@ fn format_seat_refusal(why: &SeatRefusal) -> String {
         }
         SeatRefusal::Game(message) => message.clone(),
     }
+}
+
+/// The ended answer once the World Series is decided: `reason` names the winner and score.
+fn series_over(reason: &str) -> Value {
+    json!({
+        "status": "ended",
+        "reason": reason,
+        "series_over": true,
+    })
 }
 
 fn refused(error: impl Into<String>) -> Value {

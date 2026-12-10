@@ -1,5 +1,5 @@
 use baseball_highlights_unfolded::{
-    Action, BuyRoundFixture, Decision, Event, Game, Refusal, Seat, Submission,
+    Action, BuyRoundFixture, Decision, Event, Game, Observation, Refusal, Seat, Submission,
 };
 use std::fs;
 
@@ -121,16 +121,22 @@ fn signing_foxx_refills_one_slot_and_resumes_the_demotion() {
         before
             .offers
             .each_ref()
-            .map(|offer| offer.player.card.identity.serial()),
+            .map(|offer| offer.as_ref().unwrap().player.card.identity.serial()),
         [61, 62, 63, 64, 65, 66]
     );
-    assert_eq!(before.offers[1].player.name, "Peewee Rizzuto");
-    assert_eq!(before.offers[1].cost, 4);
-    assert_eq!(before.offers[4].player.name, "Frankie Foxx");
-    assert_eq!(before.offers[4].balance_after, Some(2));
-    assert_eq!(before.offers[0].balance_after, None);
+    assert_eq!(
+        before.offers[1].as_ref().unwrap().player.name,
+        "Peewee Rizzuto"
+    );
+    assert_eq!(before.offers[1].as_ref().unwrap().cost, 4);
+    assert_eq!(
+        before.offers[4].as_ref().unwrap().player.name,
+        "Frankie Foxx"
+    );
+    assert_eq!(before.offers[4].as_ref().unwrap().balance_after, Some(2));
+    assert_eq!(before.offers[0].as_ref().unwrap().balance_after, None);
     assert_eq!(ny_before.decision, None);
-    let foxx = before.offers[4].player.card;
+    let foxx = before.offers[4].as_ref().unwrap().player.card;
     let purchase = before.submission(Action::Sign {
         slot: 5,
         card: foxx,
@@ -140,9 +146,15 @@ fn signing_foxx_refills_one_slot_and_resumes_the_demotion() {
     assert!(opponent.refresh().unwrap());
     let ny_after = opponent.observe(Seat::NewYork);
     assert_eq!(after.balance, 2);
-    assert_eq!(after.offers[4].player.name, "Mickey Maris");
+    assert_eq!(
+        after.offers[4].as_ref().unwrap().player.name,
+        "Mickey Maris"
+    );
     for slot in [0, 1, 2, 3, 5] {
-        assert_eq!(after.offers[slot].player, before.offers[slot].player);
+        assert_eq!(
+            after.offers[slot].as_ref().unwrap().player,
+            before.offers[slot].as_ref().unwrap().player
+        );
     }
     assert_eq!(ny_after.offers, after.offers);
     assert_eq!(ny_after.events, after.events);
@@ -175,7 +187,10 @@ fn signing_foxx_refills_one_slot_and_resumes_the_demotion() {
         panic!("Expected one public signing and refill");
     };
     assert_eq!(*card, foxx);
-    assert_eq!(*replacement, after.offers[4].player.card);
+    assert_eq!(
+        *replacement,
+        Some(after.offers[4].as_ref().unwrap().player.card)
+    );
     let encoded = serde_json::to_string(&ny_after).unwrap();
     for hidden in ["FA-068", "FA-120", "ST-003", "ST-009", "ST-012"] {
         assert!(!encoded.contains(hidden), "{hidden} leaked");
@@ -223,7 +238,7 @@ fn signing_foxx_refills_one_slot_and_resumes_the_demotion() {
     let before_ny = opponent.observe(Seat::NewYork);
     assert_eq!(before_ny.balances, [0, 7]);
     assert_eq!(before_ny.acting_manager, Some(Seat::NewYork));
-    let maris = before_ny.offers[4].player.card;
+    let maris = before_ny.offers[4].as_ref().unwrap().player.card;
     opponent
         .submit(before_ny.submission(Action::Sign {
             slot: 5,
@@ -237,8 +252,11 @@ fn signing_foxx_refills_one_slot_and_resumes_the_demotion() {
     assert_eq!(sf_observes.events, pending.events);
     assert_eq!(sf_observes.acting_manager, Some(Seat::NewYork));
     assert_eq!(sf_observes.decision, None);
-    assert_eq!(pending.offers[4].player.name, "Babe Bench");
-    assert_eq!(pending.offers[4].cost, 5);
+    assert_eq!(
+        pending.offers[4].as_ref().unwrap().player.name,
+        "Babe Bench"
+    );
+    assert_eq!(pending.offers[4].as_ref().unwrap().cost, 5);
     assert_eq!(pending.balance, 0);
     let ny_demotion = pending.rosters[1].in_play[1].card;
     opponent
@@ -279,7 +297,7 @@ fn the_same_buyer_can_sign_the_refill_after_resuming() {
     let mut sf = Game::open(&path).unwrap();
     let ny = game.observe(Seat::NewYork);
     assert_eq!(ny.balance, 11);
-    let foxx = ny.offers[4].player.card;
+    let foxx = ny.offers[4].as_ref().unwrap().player.card;
     let purchase = ny.submission(Action::Sign {
         slot: 5,
         card: foxx,
@@ -309,7 +327,7 @@ fn the_same_buyer_can_sign_the_refill_after_resuming() {
         ..purchase
     };
     assert_eq!(game.submit(stale_card), Err(Refusal::OfferChanged));
-    let maris = between.offers[4].player.card;
+    let maris = between.offers[4].as_ref().unwrap().player.card;
     assert_eq!(maris.identity.serial(), 67);
     game.submit(between.submission(Action::Sign {
         slot: 5,
@@ -318,7 +336,16 @@ fn the_same_buyer_can_sign_the_refill_after_resuming() {
     .unwrap();
     let after_second = game.observe(Seat::NewYork);
     assert_eq!(after_second.balance, 0);
-    assert_eq!(after_second.offers[4].player.card.identity.serial(), 68);
+    assert_eq!(
+        after_second.offers[4]
+            .as_ref()
+            .unwrap()
+            .player
+            .card
+            .identity
+            .serial(),
+        68
+    );
     assert_eq!(after_second.rosters[1].lineup, 11);
     assert_eq!(
         game.submit(after_second.submission(Action::Demote {
@@ -342,7 +369,11 @@ fn the_same_buyer_can_sign_the_refill_after_resuming() {
                 paid,
                 replacement,
                 slot: 5,
-            } => Some((card.identity.serial(), *paid, replacement.identity.serial())),
+            } => Some((
+                card.identity.serial(),
+                *paid,
+                replacement.unwrap().identity.serial(),
+            )),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -377,11 +408,11 @@ fn refused_choices_leave_the_observation_and_exact_save_unchanged() {
     let ready = game.observe(Seat::SanFrancisco);
     let cano = ready.submission(Action::Sign {
         slot: 1,
-        card: ready.offers[0].player.card,
+        card: ready.offers[0].as_ref().unwrap().player.card,
     });
     let foxx = ready.submission(Action::Sign {
         slot: 5,
-        card: ready.offers[4].player.card,
+        card: ready.offers[4].as_ref().unwrap().player.card,
     });
     let initial = fs::read(&path).unwrap();
     let wrong_seat = Submission {
@@ -401,7 +432,11 @@ fn refused_choices_leave_the_observation_and_exact_save_unchanged() {
         ..eligible
     };
     let baseline = fs::read(&path).unwrap();
-    for card in [other_team, alias, ready.offers[4].player.card] {
+    for card in [
+        other_team,
+        alias,
+        ready.offers[4].as_ref().unwrap().player.card,
+    ] {
         assert_eq!(
             game.submit(pending.submission(Action::Demote { card })),
             Err(Refusal::Ineligible)
@@ -425,7 +460,7 @@ fn every_in_play_player_can_be_the_one_demotion() {
         let ready = game.observe(Seat::SanFrancisco);
         game.submit(ready.submission(Action::Sign {
             slot: 5,
-            card: ready.offers[4].player.card,
+            card: ready.offers[4].as_ref().unwrap().player.card,
         }))
         .unwrap();
         let pending = game.observe(Seat::SanFrancisco);
@@ -455,13 +490,13 @@ fn a_second_writer_cannot_replace_the_first_signing() {
     first
         .submit(before.submission(Action::Sign {
             slot: 2,
-            card: before.offers[1].player.card,
+            card: before.offers[1].as_ref().unwrap().player.card,
         }))
         .unwrap();
     let committed = fs::read(&path).unwrap();
     let loser = second.submit(before.submission(Action::Sign {
         slot: 5,
-        card: before.offers[4].player.card,
+        card: before.offers[4].as_ref().unwrap().player.card,
     }));
     assert!(matches!(loser, Err(Refusal::Save(_))));
     assert_eq!(fs::read(&path).unwrap(), committed);
@@ -496,7 +531,12 @@ fn fresh_series_have_private_orders_and_the_same_reviewed_offers() {
             .collect::<Vec<_>>()
     };
     assert_ne!(order(&first_record), order(&second_record));
-    for (left, right) in first.offers.iter().zip(&second.offers) {
+    for (left, right) in first
+        .offers
+        .iter()
+        .flatten()
+        .zip(second.offers.iter().flatten())
+    {
         assert_eq!(left.player.card.identity, right.player.card.identity);
         assert_eq!(left.cost, right.cost);
     }
@@ -561,10 +601,10 @@ fn full_market_review_signs_one_physical_offer_and_refills_the_same_slot() {
         before
             .offers
             .each_ref()
-            .map(|offer| offer.player.card.identity.serial()),
+            .map(|offer| offer.as_ref().unwrap().player.card.identity.serial()),
         [67, 68, 69, 70, 71, 72],
     );
-    let offer = &before.offers[3];
+    let offer = before.offers[3].as_ref().unwrap();
     assert_eq!((offer.player.name, offer.cost), ("Derek Belanger", 5));
     game.submit(before.submission(Action::Sign {
         slot: offer.slot,
@@ -577,7 +617,8 @@ fn full_market_review_signs_one_physical_offer_and_refills_the_same_slot() {
     assert_eq!(after.offers, game.observe(ny).offers);
     assert_eq!(after.free_agent_deck, 53);
     assert_eq!(after.balance, 1);
-    for (index, (before, after)) in before.offers.iter().zip(&after.offers).enumerate() {
+    let occupied = |view: &Observation| view.offers.clone().map(Option::unwrap);
+    for (index, (before, after)) in occupied(&before).iter().zip(&occupied(&after)).enumerate() {
         assert_eq!(before.slot, after.slot);
         if index == 3 {
             assert_eq!(after.player.card.identity.serial(), 73);
@@ -628,7 +669,160 @@ fn full_market_review_signs_one_physical_offer_and_refills_the_same_slot() {
         Some(Decision::Sign { .. })
     ));
     assert_eq!(
-        before_finishing.offers[3].player.card,
-        after.offers[3].player.card
+        before_finishing.offers[3].as_ref().unwrap().player.card,
+        after.offers[3].as_ref().unwrap().player.card
+    );
+}
+
+/// The owner's ruling of 2026-12-10 (docs/foundation/rules.md): a purchase that would
+/// refill from an empty Free Agent Deck leaves the bought slot empty.
+#[test]
+fn last_free_agent_review_leaves_a_bought_slot_empty_and_keeps_the_other_offers() {
+    use baseball_highlights_unfolded::manager::ChoiceView;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("last-free-agent.json");
+    let sf = Seat::SanFrancisco;
+    let ny = Seat::NewYork;
+    let fixture = BuyRoundFixture::LastFreeAgent;
+    let serials = |game: &Game| {
+        game.observe(sf).offers.each_ref().map(|offer| {
+            offer
+                .as_ref()
+                .map(|offer| offer.player.card.identity.serial())
+        })
+    };
+    let sign = |game: &mut Game, seat: Seat, slot: u8| {
+        let view = game.observe(seat);
+        let card = view.offers[usize::from(slot - 1)]
+            .as_ref()
+            .unwrap()
+            .player
+            .card;
+        game.submit(view.submission(Action::Sign { slot, card }))
+            .unwrap();
+        let view = game.observe(seat);
+        let Some(Decision::Demote { eligible }) = &view.decision else {
+            panic!("a signing owes a demotion");
+        };
+        game.submit(view.submission(Action::Demote { card: eligible[0] }))
+            .unwrap();
+        card
+    };
+
+    let mut game = Game::open_buy_round_fixture(&path, fixture).unwrap();
+    let opening = game.observe(sf);
+    assert_eq!(opening.free_agent_deck, 1);
+    assert_eq!(opening.balances, [6, 11]);
+    assert_eq!(opening.decision, Some(Decision::ChooseOrder));
+    assert_eq!(
+        serials(&game),
+        [Some(61), Some(62), Some(63), Some(64), Some(65), Some(66)]
+    );
+    choose_order(&mut game, sf, ny);
+
+    // The first purchase draws the last Free Agent into the bought slot.
+    sign(&mut game, ny, 2);
+    assert_eq!(game.observe(ny).free_agent_deck, 0);
+    assert_eq!(
+        serials(&game),
+        [Some(61), Some(67), Some(63), Some(64), Some(65), Some(66)]
+    );
+
+    // The next purchase finds the deck empty: Frankie Foxx's slot stays empty.
+    let foxx = sign(&mut game, ny, 5);
+    assert_eq!(
+        serials(&game),
+        [Some(61), Some(67), Some(63), Some(64), None, Some(66)]
+    );
+    let view = game.observe(ny);
+    assert!(view.events.contains(&Event::Signed {
+        seat: ny,
+        card: foxx,
+        slot: 5,
+        paid: 4,
+        replacement: None,
+    }));
+    assert_eq!((view.free_agent_deck, view.balance), (0, 3));
+    assert_eq!(
+        view.decision,
+        Some(Decision::Sign {
+            affordable: Vec::new()
+        })
+    );
+    // Nothing occupies the empty slot, so nothing there can be signed.
+    let refused = view.submission(Action::Sign {
+        slot: 5,
+        card: foxx,
+    });
+    assert_eq!(game.submit(refused), Err(Refusal::OfferChanged));
+    game.submit(view.submission(Action::Pass)).unwrap();
+
+    // The other offers stay available to the next buyer.
+    let view = game.observe(sf);
+    let Some(Decision::Sign { affordable }) = &view.decision else {
+        panic!("San Francisco buys next");
+    };
+    assert_eq!(
+        affordable
+            .iter()
+            .map(|card| card.identity.serial())
+            .collect::<Vec<_>>(),
+        [63, 64, 66]
+    );
+    let choice = ChoiceView::for_game(&game, sf);
+    let wire = serde_json::to_value(&choice).unwrap();
+    assert_eq!(wire["offers"][4], serde_json::Value::Null);
+    assert_eq!(wire["free_agent_deck"], 0);
+    let signings: Vec<_> = choice
+        .options
+        .iter()
+        .filter_map(|option| option.id.strip_prefix("sign-slot-"))
+        .collect();
+    assert_eq!(signings, ["3-FA-063", "4-FA-064", "6-FA-066"]);
+    for card in [foxx, view.offers[5].as_ref().unwrap().player.card] {
+        let refused = view.submission(Action::Sign { slot: 5, card });
+        assert_eq!(game.submit(refused), Err(Refusal::OfferChanged));
+    }
+    sign(&mut game, sf, 6);
+    let view = game.observe(sf);
+    assert_eq!(
+        serials(&game),
+        [Some(61), Some(67), Some(63), Some(64), None, None]
+    );
+    assert_eq!(view.balance, 1);
+    game.submit(view.submission(Action::Pass)).unwrap();
+
+    let finished = game.observe(ny);
+    assert_eq!(finished.decision, None);
+    assert_eq!(finished.next_game, None);
+    assert_eq!(
+        finished.rosters.each_ref().map(|roster| roster.active),
+        [15, 15]
+    );
+
+    // Reopening replays every choice and lands on the same empty slots.
+    let reopened = Game::open_buy_round_fixture(&path, fixture).unwrap();
+    assert_eq!(serials(&reopened), serials(&game));
+    assert_eq!(reopened.observe(ny), finished);
+    assert!(Game::open(&path).is_err());
+    let market = BuyRoundFixture::MarketReview {
+        page: 1.try_into().unwrap(),
+    };
+    assert!(Game::open_buy_round_fixture(&path, market).is_err());
+
+    // Recovery of the previous decision keeps both empty slots.
+    let recovered =
+        Game::recover_buy_round_fixture(&path, temporary.path().join("recovered.json"), fixture)
+            .unwrap();
+    let before_passing = recovered.observe(sf);
+    assert!(matches!(
+        before_passing.decision,
+        Some(Decision::Sign { .. })
+    ));
+    assert_eq!(serials(&recovered), serials(&game));
+    assert!(
+        Game::recover_buy_round_fixture(&path, temporary.path().join("wrong.json"), market)
+            .is_err()
     );
 }

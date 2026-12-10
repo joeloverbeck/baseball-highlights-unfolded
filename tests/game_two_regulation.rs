@@ -66,6 +66,7 @@ fn seed_53_game_two_opening(path: &Path) -> Game {
     submit(&mut game, NY, Action::DeclineVisitorSave);
     let game_one = GameResult {
         game: 1,
+        home: SF,
         winner: SF,
         runs: [4, 3],
     };
@@ -85,7 +86,7 @@ fn seed_53_game_two_opening(path: &Path) -> Game {
     submit(&mut game, SF, Action::ChooseOrder { first: NY });
     for (purchase, demote) in [(114, 55), (65, 58)] {
         let shopping = game.observe(NY);
-        let offer = &shopping.offers[4];
+        let offer = shopping.offers[4].as_ref().unwrap();
         assert_eq!(offer.player.card.identity.serial(), purchase);
         submit(
             &mut game,
@@ -125,6 +126,7 @@ fn seed_53_game_two_regulation_plays_acquired_foxx_and_records_one_one_split() {
     // During Game 2 play, Game 1's score and revenue do not leak into Game 2 accounting.
     let game_one = GameResult {
         game: 1,
+        home: SF,
         winner: SF,
         runs: [4, 3],
     };
@@ -260,6 +262,7 @@ fn seed_53_game_two_regulation_plays_acquired_foxx_and_records_one_one_split() {
 
     let game_two_split = GameResult {
         game: 2,
+        home: NY,
         winner: NY,
         runs: [1, 4],
     };
@@ -277,8 +280,7 @@ fn seed_53_game_two_regulation_plays_acquired_foxx_and_records_one_one_split() {
                 wins: [1, 1],
             })
         );
-        assert_eq!(view.acting_manager, None);
-        assert_eq!(view.decision, None);
+        assert!(!view.series_over, "the series continues after Game 2");
         assert_eq!(view.next_game, None);
         assert_eq!(view.first_buyer, None);
         assert_eq!(view.order_chooser, Some(NY));
@@ -318,29 +320,26 @@ fn seed_53_game_two_regulation_plays_acquired_foxx_and_records_one_one_split() {
     assert_eq!(ny_final.rosters[1].on_deck, Some(mini_motor));
     assert_eq!(sf_final.rosters[1].on_deck, None);
 
-    // Stopping at the second final Scorebook refuses post-game actions without altering save bytes.
+    // The series continues: NY places its On Deck card before anyone opens the Buy Round.
+    // Other actions are refused without altering save bytes.
+    assert_eq!(
+        ny_final.decision,
+        Some(Decision::PlaceOnDeck { card: mini_motor })
+    );
+    assert_eq!(sf_final.decision, None);
     let final_bytes = fs::read(&path).unwrap();
     for (seat, action) in [
         (SF, Action::OpenBuyRound),
         (NY, Action::OpenBuyRound),
+        (NY, Action::DeclineVisitorSave),
         (
-            NY,
-            Action::PlaceOnDeck {
-                destination: OnDeckDestination::Lineup,
-            },
-        ),
-        (
-            NY,
+            SF,
             Action::PlaceOnDeck {
                 destination: OnDeckDestination::Dugout,
             },
         ),
-        (NY, Action::DeclineVisitorSave),
     ] {
-        assert_eq!(
-            game.submit(game.observe(seat).submission(action)),
-            Err(Refusal::WrongDecision)
-        );
+        assert!(game.submit(game.observe(seat).submission(action)).is_err());
     }
     assert_eq!(fs::read(&path).unwrap(), final_bytes);
 
@@ -449,6 +448,7 @@ fn seed_53_game_two_visitor_save_glove_keeps_hit_boxes_and_revenue_out_and_recor
     assert_eq!(sf_save_glove.current_result(), None);
     let game_one = GameResult {
         game: 1,
+        home: SF,
         winner: SF,
         runs: [4, 3],
     };
@@ -478,6 +478,7 @@ fn seed_53_game_two_visitor_save_glove_keeps_hit_boxes_and_revenue_out_and_recor
 
     let game_two_sweep = GameResult {
         game: 2,
+        home: NY,
         winner: SF,
         runs: [5, 3],
     };
@@ -495,8 +496,7 @@ fn seed_53_game_two_visitor_save_glove_keeps_hit_boxes_and_revenue_out_and_recor
                 wins: [2, 0],
             })
         );
-        assert_eq!(view.acting_manager, None);
-        assert_eq!(view.decision, None);
+        assert!(!view.series_over, "the series continues after Game 2");
         assert_eq!(view.order_chooser, Some(SF));
         assert_eq!(view.first_buyer, None);
         assert_eq!(

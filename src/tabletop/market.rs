@@ -28,7 +28,7 @@ impl Target {
         let Source::Offer(slot, card) = self.source else {
             return None;
         };
-        let offer = &view.offers[usize::from(slot - 1)];
+        let offer = view.offers[usize::from(slot - 1)].as_ref()?;
         (self.matches(view) && card == offer.player.card).then_some(offer)
     }
 
@@ -248,6 +248,27 @@ fn can_sign(view: &Observation, offer: &Offer) -> bool {
 #[derive(Component)]
 pub(super) struct OfferFace(pub(super) Card);
 
+/// A Buy Row slot left empty when a purchase found the Free Agent Deck empty.
+#[derive(Component)]
+pub(super) struct EmptySlot;
+
+/// The owner ruled on 2026-12-10 that the slot stays empty: a plain outline with no face,
+/// price or action.
+fn empty_slot(root: &mut ChildSpawnerCommands, layout: Layout, slot: u8) {
+    let s = layout.scale;
+    let face = layout.face(slot);
+    root.spawn((
+        EmptySlot,
+        Node {
+            border: UiRect::all(px(2. * s)),
+            border_radius: BorderRadius::all(px(4. * s)),
+            ..place(face.min.x, face.min.y, face.width(), face.height())
+        },
+        BorderColor::all(CARD_FRAME),
+        Pickable::IGNORE,
+    ));
+}
+
 fn offer_card(
     root: &mut ChildSpawnerCommands,
     view: &Observation,
@@ -365,7 +386,12 @@ fn pile(
         .with_children(|label| {
             if name == "Free Agent Deck" {
                 text(label, name, 13. * scale, CREAM);
-                text(label, count.to_string(), 13. * scale, CREAM);
+                let count = if count == 0 {
+                    "Empty".to_owned()
+                } else {
+                    count.to_string()
+                };
+                text(label, count, 13. * scale, CREAM);
             } else {
                 text(label, format!("{name}  {count}"), 13. * scale, CREAM);
             }
@@ -575,7 +601,14 @@ pub(super) fn draw(
         DARK,
     );
     root.commands().entity(header).with_children(|head| {
-        text(head, "Expert / Game 1 Buy Round", 23. * s, CREAM);
+        // A Buy Round follows the game its standing names.
+        let game = view.standing.map_or(1, |standing| standing.game);
+        text(
+            head,
+            format!("Expert / Game {game} Buy Round"),
+            23. * s,
+            CREAM,
+        );
         text(
             head,
             format!("Viewing {}", club_name(view.seat)),
@@ -680,8 +713,11 @@ pub(super) fn draw(
         s,
         None,
     );
-    for offer in &view.offers {
-        offer_card(root, view, layout, offer, prints);
+    for (slot, offer) in (1..).zip(&view.offers) {
+        match offer {
+            Some(offer) => offer_card(root, view, layout, offer, prints),
+            None => empty_slot(root, layout, slot),
+        }
     }
     let club_width = (outer_width - 14. * s) / 2.;
     for (index, roster) in view.rosters.iter().enumerate() {
@@ -698,7 +734,7 @@ pub(super) fn draw(
         } else if let Some(&event) = view.events.last() {
             text(status, controls::event_text(event), 15. * s, FIELD_LABEL);
             if matches!(view.decision, Some(Decision::Sign { ref affordable }) if affordable.is_empty())
-                && let Some(cheapest) = view.offers.iter().map(|offer| offer.cost).min()
+                && let Some(cheapest) = view.offers.iter().flatten().map(|offer| offer.cost).min()
             {
                 text(
                     status,

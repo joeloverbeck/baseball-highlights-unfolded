@@ -1,5 +1,5 @@
 use super::*;
-use crate::tabletop::{card_focus, manager, market_transfer, test_support};
+use crate::tabletop::{card_focus, manager, market, market_transfer, test_support};
 use baseball_highlights_unfolded::{
     Action, Card, CardId, Decision, Game, Seat,
     manager::{ManagerBinding, Speaker, companion_path},
@@ -61,7 +61,15 @@ impl HeadlessSeat {
         config: Option<manager::ManagerConfig>,
         size: UVec2,
     ) -> Self {
-        let game = Game::open_game_one(path, None).unwrap();
+        Self::open_game(Game::open_game_one(path, None).unwrap(), team, config, size)
+    }
+
+    fn open_game(
+        game: Game,
+        team: Seat,
+        config: Option<manager::ManagerConfig>,
+        size: UVec2,
+    ) -> Self {
         let runtime = config.map(|cfg| {
             manager::ManagerRuntime::open(&game, team, cfg, None)
                 .expect("open manager two-socket runtime")
@@ -346,7 +354,11 @@ fn setup_seed_53_between_games(path: &Path) {
         },
     );
     for (seat, slot) in [(Seat::NewYork, 3u8), (Seat::SanFrancisco, 2u8)] {
-        let card = game.observe(seat).offers[usize::from(slot - 1)].player.card;
+        let card = game.observe(seat).offers[usize::from(slot - 1)]
+            .as_ref()
+            .unwrap()
+            .player
+            .card;
         submit(&mut game, seat, Action::Sign { slot, card });
         let Some(Decision::Demote { eligible }) = game.observe(seat).decision else {
             panic!("demotion pending");
@@ -526,15 +538,15 @@ fn agent_seat_json_lines_plays_game_two_through_extras_scorebook_reopen_and_stal
         assert_eq!(
             view["observation"]["results"],
             json!([
-                { "game": 1, "winner": "san_francisco", "runs": [4, 3] },
-                { "game": 2, "winner": "new_york", "runs": [7, 8] }
+                { "game": 1, "home": "san_francisco", "winner": "san_francisco", "runs": [4, 3] },
+                { "game": 2, "home": "new_york", "winner": "new_york", "runs": [7, 8] }
             ])
         );
+        assert_eq!(view["observation"]["series_over"], json!(false));
         assert_eq!(
             view["table"]["stadium"]["prompt"].as_str(),
             Some("Game two final")
         );
-        assert!(!has_choice(view, "open-buy-round"));
         let finished_games: Vec<Value> = view["observation"]["events"]
             .as_array()
             .unwrap()
@@ -564,6 +576,62 @@ fn agent_seat_json_lines_plays_game_two_through_extras_scorebook_reopen_and_stal
     assert_eq!(
         ny_reopened.send(json!({ "op": "quit" }))["status"].as_str(),
         Some("bye")
+    );
+    assert!(
+        !has_choice(&sf_final, "open-buy-round"),
+        "only the winner opens it"
+    );
+
+    // 7. The series continues: NY won Game 2 and opens its Buy Round, then Game 3's Visitor
+    // (Game 2's Home, NY) is offered "Start Game 3".
+    let mut game = Game::open_game_one(&path, None).unwrap();
+    let submit = |game: &mut Game, seat: Seat, action: Action| {
+        game.submit(game.observe(seat).submission(action)).unwrap();
+    };
+    for seat in [Seat::SanFrancisco, Seat::NewYork] {
+        if let Some(Decision::PlaceOnDeck { .. }) = game.observe(seat).decision {
+            let destination = baseball_highlights_unfolded::OnDeckDestination::Dugout;
+            submit(&mut game, seat, Action::PlaceOnDeck { destination });
+        }
+    }
+    assert_eq!(
+        game.observe(Seat::NewYork).decision,
+        Some(Decision::OpenBuyRound)
+    );
+    submit(&mut game, Seat::NewYork, Action::OpenBuyRound);
+    let chooser = game.observe(Seat::NewYork).order_chooser.unwrap();
+    submit(
+        &mut game,
+        chooser,
+        Action::ChooseOrder {
+            first: Seat::SanFrancisco,
+        },
+    );
+    submit(&mut game, Seat::SanFrancisco, Action::Pass);
+    submit(&mut game, Seat::NewYork, Action::Pass);
+    drop(game);
+
+    let mut sf_between = HeadlessSeat::open(&path, Seat::SanFrancisco);
+    let mut ny_between = HeadlessSeat::open(&path, Seat::NewYork);
+    let sf_view = sf_between.observe_settled();
+    assert!(!has_choice(&sf_view, "start-game-two"));
+    let ny_view = ny_between.observe_settled();
+    assert_eq!(ny_view["observation"]["next_game"]["game"], json!(3));
+    assert_eq!(
+        ny_view["observation"]["next_game"]["home"],
+        json!("san_francisco")
+    );
+    let start = ny_view["table"]["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|control| control["choice"].as_str() == Some("start-game-two"))
+        .expect("NY starts Game 3");
+    assert_eq!(start["label"].as_str(), Some("Start Game 3"));
+    let started = ny_between.activate_choice("start-game-two");
+    assert_eq!(
+        started["observation"]["standing"],
+        json!({ "game": 3, "home": "san_francisco", "wins": [1, 1] })
     );
 }
 
@@ -2221,5 +2289,1430 @@ fn regulation_and_visitor_save_with_press_box_both_human_seats_to_sf_4_3_ny() {
                 .any(|opt| opt["id"].as_str() == Some("open-buy-round")),
             "SF must receive open-buy-round after NY declines Visitor Save: {sf_final}"
         );
+    }
+}
+
+/// Each drawn empty Buy Row slot and offer face as (center, size), left to right.
+fn buy_row_rects(app: &mut App) -> (Vec<(Vec2, Vec2)>, Vec<(Card, Vec2, Vec2)>) {
+    let mut empty: Vec<_> = app
+        .world_mut()
+        .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<market::EmptySlot>>()
+        .iter(app.world())
+        .map(|(node, at)| (at.translation, node.size()))
+        .collect();
+    empty.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    let mut faces: Vec<_> = app
+        .world_mut()
+        .query::<(&market::OfferFace, &ComputedNode, &UiGlobalTransform)>()
+        .iter(app.world())
+        .map(|(face, node, at)| (face.0, at.translation, node.size()))
+        .collect();
+    faces.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    (empty, faces)
+}
+
+/// The desk at an empty Buy Row slot: a plain outline in the slot's place with no face,
+/// price or Sign, beside an empty Free Agent Deck.
+fn assert_empty_slots(seat: &mut HeadlessSeat, empty_slots: &[u8], context: &str) {
+    let view = seat.observe_settled();
+    let observation = &view["observation"];
+    assert_eq!(observation["free_agent_deck"], 0, "{context}");
+    for slot in 1..=6u8 {
+        let empty = empty_slots.contains(&slot);
+        let offer = &observation["offers"][usize::from(slot - 1)];
+        assert_eq!(
+            offer.is_null(),
+            empty,
+            "slot {slot} offer ({context}): {offer}"
+        );
+        let controls = view["table"]["controls"].as_array().unwrap();
+        let inspect = format!("inspect-slot-{slot}");
+        let sign = format!("sign-{slot}-");
+        assert_eq!(
+            controls
+                .iter()
+                .any(|control| control["component"].as_str() == Some(inspect.as_str())),
+            !empty,
+            "slot {slot} inspection ({context})"
+        );
+        if empty {
+            assert!(
+                !controls.iter().any(|control| control["choice"]
+                    .as_str()
+                    .is_some_and(|choice| choice.starts_with(&sign))),
+                "an empty slot offers no Sign ({context})"
+            );
+        }
+    }
+
+    let app = &mut seat.app;
+    let (empty, faces) = buy_row_rects(app);
+    assert_eq!(empty.len(), empty_slots.len(), "{context}");
+    assert_eq!(faces.len(), 6 - empty_slots.len(), "{context}");
+    // Slots are evenly spaced, so each empty outline sits where its face would be.
+    let first = faces[0].1;
+    let stride = faces[1].1.x - first.x;
+    for (&(center, size), &slot) in empty.iter().zip(empty_slots) {
+        let expected = Vec2::new(first.x + stride * f32::from(slot - 1), first.y);
+        assert!(
+            center.distance(expected) < 1.5 && (size - faces[0].2).abs().max_element() < 1.5,
+            "empty slot {slot} at {center:?} {size:?}, expected {expected:?} {:?} ({context})",
+            faces[0].2
+        );
+        // Nothing is drawn in the outline or in the price band beneath it.
+        let area =
+            Rect::from_center_size(center + Vec2::Y * size.y * 0.15, size * Vec2::new(1., 1.3));
+        let mut drawn = app.world_mut().query::<(
+            Entity,
+            &ComputedNode,
+            &UiGlobalTransform,
+            Option<&Text>,
+            Option<&ImageNode>,
+        )>();
+        for (entity, node, at, text, image) in drawn.iter(app.world()) {
+            if (text.is_some() || image.is_some()) && area.contains(at.translation) {
+                panic!(
+                    "{entity:?} {:?} drawn in empty slot {slot} at {:?} size {:?} ({context})",
+                    text.map(|text| text.0.clone()),
+                    at.translation,
+                    node.size()
+                );
+            }
+        }
+    }
+    let empty_nodes: Vec<_> = app
+        .world_mut()
+        .query_filtered::<(&Node, &BorderColor, Option<&Children>), With<market::EmptySlot>>()
+        .iter(app.world())
+        .map(|(node, border, children)| (node.border, *border, children.map_or(0, |c| c.len())))
+        .collect();
+    for (border, color, children) in empty_nodes {
+        assert!(
+            matches!(border.left, Val::Px(width) if width > 0.),
+            "{context}"
+        );
+        assert_ne!(
+            color.left,
+            Color::NONE,
+            "the outline is visible ({context})"
+        );
+        assert_eq!(children, 0, "the outline is plain ({context})");
+    }
+
+    let texts: Vec<String> = app
+        .world_mut()
+        .query::<&Text>()
+        .iter(app.world())
+        .map(|text| text.0.clone())
+        .collect();
+    let deck = texts.iter().position(|text| text == "Free Agent Deck");
+    assert!(deck.is_some(), "{context}");
+    assert!(
+        texts.iter().any(|text| text == "Empty"),
+        "the Free Agent Deck pile reads Empty ({context}): {texts:?}"
+    );
+}
+
+#[test]
+fn last_free_agent_review_desk_leaves_the_bought_slot_empty_and_signs_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("last-free-agent.json");
+    let game = test_support::last_free_agent_slot_emptied(&path);
+    let mut seat = HeadlessSeat::open_game(game, Seat::SanFrancisco, None, UVec2::new(1080, 720));
+    seat.app.add_systems(
+        Update,
+        market::present
+            .after(card_focus::interact)
+            .before(field::hand::present),
+    );
+    assert_empty_slots(&mut seat, &[5], "SF buys at 1080x720");
+    seat.resize(UVec2::new(3756, 2074));
+    assert_empty_slots(&mut seat, &[5], "SF buys at 3756x2074");
+
+    // The remaining offers stay usable: San Francisco signs Maury Aparicio from slot 6.
+    let view = seat.observe_settled();
+    let maury = &view["observation"]["offers"][5]["player"]["card"];
+    assert_eq!(maury["identity"], "FA-066");
+    let sign = format!("sign-6-{}", maury["instance"]);
+    seat.activate_component("inspect-slot-6");
+    let after = seat.activate_choice(&sign);
+    let demote = after["observation"]["decision"]["eligible"][0].clone();
+    let demote = format!(
+        "demote-{}-{}",
+        demote["identity"].as_str().unwrap(),
+        demote["instance"]
+    );
+    seat.activate_component(&format!(
+        "inspect-{}",
+        after["observation"]["decision"]["eligible"][0]["identity"]
+            .as_str()
+            .unwrap()
+    ));
+    seat.activate_choice(&demote);
+    assert_empty_slots(&mut seat, &[5, 6], "after SF signs at 3756x2074");
+    drop(seat);
+
+    // Reopening replays both empty slots on the other seat.
+    let game = Game::open_buy_round_fixture(
+        &path,
+        baseball_highlights_unfolded::BuyRoundFixture::LastFreeAgent,
+    )
+    .unwrap();
+    let mut seat = HeadlessSeat::open_game(game, Seat::NewYork, None, UVec2::new(1080, 720));
+    assert_empty_slots(&mut seat, &[5, 6], "NY reopens at 1080x720");
+    seat.activate_component("round-history");
+    let history = seat.observe_settled()["table"]["round_history"].clone();
+    for line in [
+        "NY signed Frankie Foxx for $4. The Free Agent Deck is empty, so slot 5 stays empty.",
+        "SF signed Maury Aparicio for $5. The Free Agent Deck is empty, so slot 6 stays empty.",
+    ] {
+        assert!(
+            history
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|shown| shown == line),
+            "{line} in {history}"
+        );
+    }
+}
+
+/// A table for `team` at the staged position with an opposing manager's Press Box strip.
+fn world_series_table(dir: &Path, path: &Path, team: Seat, size: UVec2) -> HeadlessSeat {
+    let opponent = team.opponent();
+    let binding = ManagerBinding {
+        club: opponent,
+        name: "Casey Stengel".into(),
+        provider: "codex".into(),
+    };
+    let tag = team.abbreviation().to_ascii_lowercase();
+    HeadlessSeat::open_with_manager_sized(
+        path,
+        team,
+        manager::ManagerConfig {
+            choice_socket: dir.join(format!("{tag}-choice.sock")),
+            talk_socket: dir.join(format!("{tag}-talk.sock")),
+            human_talk_socket: dir.join(format!("{tag}-human.sock")),
+            companion_path: companion_path(path),
+            binding,
+        },
+        size,
+    )
+}
+
+/// The drawn rect of each `T` node, with its marker.
+fn ticket_parts<T: Component + Clone>(app: &mut App) -> Vec<(T, Rect)> {
+    app.world_mut()
+        .query::<(&T, &ComputedNode, &UiGlobalTransform)>()
+        .iter(app.world())
+        .map(|(part, node, at)| {
+            (
+                part.clone(),
+                Rect::from_center_size(at.translation, node.size()),
+            )
+        })
+        .collect()
+}
+
+fn assert_rect_near(actual: Rect, expected: Rect, tolerance: f32, context: &str) {
+    assert!(
+        (actual.min - expected.min).abs().max_element() <= tolerance
+            && (actual.max - expected.max).abs().max_element() <= tolerance,
+        "{actual:?} != {expected:?} ({context})"
+    );
+}
+
+fn club_from_wire(value: &Value) -> Seat {
+    match value.as_str() {
+        Some("san_francisco") => Seat::SanFrancisco,
+        Some("new_york") => Seat::NewYork,
+        other => panic!("club {other:?}"),
+    }
+}
+
+fn assert_font(font: FontSize, expected: f32, what: &str, context: &str) {
+    assert!(
+        matches!(font, FontSize::Px(size) if (size - expected).abs() < 0.05),
+        "{what} {font:?}, expected {expected} px ({context})"
+    );
+}
+
+/// A colour as sRGB bytes.
+fn rgb(color: Color) -> [u8; 3] {
+    let [r, g, b, _] = color.to_srgba().to_u8_array();
+    [r, g, b]
+}
+
+/// A fill or outline's sRGB bytes, or None when it is not drawn.
+fn visible(color: Color) -> Option<[u8; 3]> {
+    (color.alpha() > 0.).then(|| rgb(color))
+}
+
+/// The ticket at the after-Game-7 position: one column per game of the eleven, at the
+/// review's placement (1.2 times the 536 x 100 design at 1080 x 720, scaled with the
+/// Press Box UI scale and centred at 3756 x 2074).
+fn assert_series_ticket(seat: &mut HeadlessSeat, context: &str) {
+    use crate::tabletop::ticket;
+
+    let view = seat.observe_settled();
+    let stage = rect_from_json(&view["table"]["press_box"]["stage_rect"]);
+    let window = Vec2::new(
+        rect_from_json(&view["table"]["press_box"]["dock_rect"])
+            .max
+            .x,
+        rect_from_json(&view["table"]["press_box"]["dock_rect"])
+            .max
+            .y,
+    );
+    let ui = (window.x / 1080.).min(window.y / 720.).max(1.);
+    let app = &mut seat.app;
+
+    let tickets = ticket_parts::<ticket::Ticket>(app);
+    assert_eq!(tickets.len(), 1, "{context}");
+    let at = tickets[0].1;
+    let size = Vec2::new(536., 100.) * 1.2 * ui;
+    // Centred on the stage, 14 px (scaled) above the Press Box strip.
+    let expected = Rect::from_corners(
+        Vec2::new(
+            (stage.width() - size.x) / 2.,
+            stage.max.y - 14. * ui - size.y,
+        ),
+        Vec2::new((stage.width() + size.x) / 2., stage.max.y - 14. * ui),
+    );
+    assert_rect_near(at, expected, 1., context);
+    if window == Vec2::new(1080., 720.) {
+        assert_rect_near(
+            at,
+            Rect::new(218.4, 548., 218.4 + 643.2, 668.),
+            1.,
+            "review placement at 1080 x 720",
+        );
+    }
+
+    let mut numbers = ticket_parts::<ticket::GameNumber>(app);
+    numbers.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    let games: Vec<u8> = numbers.iter().map(|(number, _)| number.0).collect();
+    assert_eq!(games, (1..=11).collect::<Vec<_>>(), "{context}");
+    for (_, rect) in &numbers {
+        assert!(at.contains(rect.center()), "{rect:?} in {at:?} ({context})");
+    }
+
+    // Each column's Home club on a club-coloured band. Played games and the next game
+    // read from the series; later games alternate Home from the next game's.
+    let observation = &view["observation"];
+    let results = observation["results"].as_array().unwrap();
+    let next = &observation["next_game"];
+    let next_game = next["game"].as_u64().unwrap() as u8;
+    let next_home = club_from_wire(&next["home"]);
+    assert_eq!((results.len(), next_game), (7, 8), "{context}");
+    let home_of = |game: u8| -> Seat {
+        if game < next_game {
+            club_from_wire(&results[usize::from(game - 1)]["home"])
+        } else if (game - next_game).is_multiple_of(2) {
+            next_home
+        } else {
+            next_home.opponent()
+        }
+    };
+    // The rules: each game's Home club is the previous game's Visitor.
+    for game in 2..=11 {
+        assert_eq!(
+            home_of(game),
+            home_of(game - 1).opponent(),
+            "game {game} Home"
+        );
+    }
+    // The selected design's colours (art/manager-review/world-series/ticket.png).
+    let cream = [247, 232, 204];
+    let amber = [154, 91, 18];
+    let muted = [156, 138, 112];
+    let ink = [36, 26, 18];
+    let band = |seat: Seat| match seat {
+        Seat::SanFrancisco => [71, 45, 33],
+        Seat::NewYork => [31, 67, 81],
+    };
+    let shade = |seat: Seat| match seat {
+        Seat::SanFrancisco => [230, 186, 123],
+        Seat::NewYork => [161, 187, 184],
+    };
+    let ui_px = |size: f32| size * ui;
+
+    let mut bands = app
+        .world_mut()
+        .query::<(&ticket::Band, &BackgroundColor, &BorderColor, &Children)>();
+    let mut words = app.world_mut().query::<(&Text, &TextColor, &TextFont)>();
+    let bands: Vec<_> = bands
+        .iter(app.world())
+        .map(|(band, fill, outline, children)| {
+            let (text, color, font) = words.get(app.world(), children[0]).unwrap();
+            (
+                band.0,
+                fill.0,
+                outline.left,
+                text.0.clone(),
+                color.0,
+                font.font_size,
+            )
+        })
+        .collect();
+    assert_eq!(bands.len(), 11, "{context}");
+    for (game, fill, outline, text, color, font) in bands {
+        let home = home_of(game);
+        assert_eq!(
+            text,
+            format!("at {}", home.abbreviation()),
+            "game {game} ({context})"
+        );
+        assert_font(font, ui_px(11.), "Home label", context);
+        let expected = if game < next_game {
+            (Some(band(home)), None, cream)
+        } else if game == next_game {
+            (None, Some(amber), amber)
+        } else {
+            (None, None, muted)
+        };
+        assert_eq!(
+            (visible(fill), visible(outline), rgb(color)),
+            expected,
+            "game {game} band ({context})"
+        );
+    }
+
+    // Each club's row of runs: each game's recorded final, the winner's shaded in its
+    // colour; a hyphen for unplayed games.
+    let mut cells = app
+        .world_mut()
+        .query::<(&ticket::Runs, &BackgroundColor, &Children)>();
+    let cells: Vec<_> = cells
+        .iter(app.world())
+        .map(|(runs, fill, children)| {
+            let (text, color, font) = words.get(app.world(), children[0]).unwrap();
+            (
+                runs.game,
+                runs.seat,
+                fill.0,
+                text.0.clone(),
+                color.0,
+                font.font_size,
+            )
+        })
+        .collect();
+    assert_eq!(cells.len(), 22, "{context}");
+    let mut won = [0u8; 2];
+    for (game, seat, fill, text, color, font) in cells {
+        let row = usize::from(seat == Seat::NewYork);
+        assert_font(font, ui_px(17.), "runs", context);
+        if game < next_game {
+            let result = &results[usize::from(game - 1)];
+            let winner = club_from_wire(&result["winner"]);
+            assert_eq!(
+                text,
+                result["runs"][row].to_string(),
+                "game {game} {seat:?} ({context})"
+            );
+            assert_eq!(rgb(color), ink, "{context}");
+            assert_eq!(
+                visible(fill),
+                (winner == seat).then(|| shade(seat)),
+                "game {game} {seat:?} shading ({context})"
+            );
+            won[row] += u8::from(winner == seat);
+        } else {
+            assert_eq!(
+                (text.as_str(), rgb(color), visible(fill)),
+                ("-", muted, None),
+                "game {game} ({context})"
+            );
+        }
+    }
+
+    // The Wins column agrees with the standing and with the games each club won.
+    let standing = observation["standing"]["wins"].clone();
+    assert_eq!(standing, json!(won), "{context}");
+    assert_eq!(won, [3, 4], "NY leads 4-3 after Game 7");
+    let mut wins = app.world_mut().query::<(&ticket::Wins, &Text)>();
+    let mut shown: Vec<_> = wins
+        .iter(app.world())
+        .map(|(wins, text)| (wins.0 == Seat::NewYork, text.0.clone()))
+        .collect();
+    shown.sort();
+    assert_eq!(
+        shown,
+        vec![(false, "3".to_string()), (true, "4".to_string())],
+        "{context}"
+    );
+
+    // The next game's number is amber; later games' are muted.
+    let mut numbers = app.world_mut().query::<(&ticket::GameNumber, &TextColor)>();
+    for (number, color) in numbers.iter(app.world()) {
+        let expected = match number.0.cmp(&next_game) {
+            std::cmp::Ordering::Less => ink,
+            std::cmp::Ordering::Equal => amber,
+            std::cmp::Ordering::Greater => muted,
+        };
+        assert_eq!(
+            rgb(color.0),
+            expected,
+            "game {} number ({context})",
+            number.0
+        );
+    }
+
+    // The club panels keep their size and place, clear of the ticket, and the In Play note
+    // sits under the title, above them.
+    let panels = ticket_parts::<between_games::ClubPanel>(app);
+    assert_eq!(panels.len(), 2, "{context}");
+    for (panel, rect) in &panels {
+        let left = if panel.0 == Seat::SanFrancisco {
+            0.02
+        } else {
+            0.67
+        };
+        assert_rect_near(
+            *rect,
+            Rect::new(
+                stage.width() * left,
+                stage.height() * 0.25,
+                stage.width() * (left + 0.31),
+                stage.height() * 0.78,
+            ),
+            1.,
+            context,
+        );
+        assert!(
+            rect.max.y < at.min.y,
+            "panel {rect:?} above ticket {at:?} ({context})"
+        );
+    }
+    let mut texts = app
+        .world_mut()
+        .query::<(&Text, &ComputedNode, &UiGlobalTransform)>();
+    let mut text_rect = |wanted: &str| {
+        texts
+            .iter(app.world())
+            .find(|(text, _, _)| text.0.starts_with(wanted))
+            .map(|(_, node, at)| Rect::from_center_size(at.translation, node.size()))
+            .unwrap_or_else(|| panic!("{wanted:?} drawn ({context})"))
+    };
+    let title = text_rect("Buy Round complete");
+    let note = text_rect("The remaining In Play cards");
+    assert!(
+        note.min.y >= title.max.y && note.max.y < panels[0].1.min.y,
+        "note {note:?} under title {title:?} ({context})"
+    );
+    assert!(at.max.y < stage.max.y, "{context}");
+}
+
+#[test]
+fn series_ticket_between_games_seven_and_eight_at_both_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("after-game-7.json");
+    drop(test_support::between_games_seven_and_eight(&path));
+
+    let mut sf = world_series_table(dir.path(), &path, Seat::SanFrancisco, UVec2::new(1080, 720));
+    assert_series_ticket(&mut sf, "SF at 1080 x 720");
+    sf.resize(UVec2::new(3756, 2074));
+    assert_series_ticket(&mut sf, "SF at 3756 x 2074");
+    drop(sf);
+
+    // The other seat reads the same series, with its own opposing manager's record.
+    let ny_path = dir.path().join("after-game-7-ny.json");
+    fs::copy(&path, &ny_path).unwrap();
+    let mut ny = world_series_table(dir.path(), &ny_path, Seat::NewYork, UVec2::new(3756, 2074));
+    assert_series_ticket(&mut ny, "NY at 3756 x 2074");
+    ny.resize(UVec2::new(1080, 720));
+    assert_series_ticket(&mut ny, "NY at 1080 x 720");
+}
+
+/// What the rules and the selected design say a finished series shows, for one staged trace.
+struct SeriesEnd {
+    /// The result page's headline and subline.
+    headline: &'static str,
+    subline: &'static str,
+    /// The deciding game's Scorebook heading and headline.
+    final_heading: &'static str,
+    desk_headline: &'static str,
+    /// Each club's runs and series wins on the Scorebook, SF then NY.
+    rows: [[&'static str; 3]; 2],
+    /// The final of the game before the deciding one, which no Scorebook shows.
+    prior: &'static str,
+}
+
+/// New York takes Game 11 at San Francisco 5-2 and the World Series 6 games to 5.
+const ELEVEN_GAMES_END: SeriesEnd = SeriesEnd {
+    headline: "New York wins the World Series",
+    subline: "6 games to 5 | decided in Game 11 at San Francisco, 5-2",
+    final_heading: "Game eleven final",
+    desk_headline: "New York wins the World Series, 6-5.",
+    rows: [
+        ["San Francisco", "2 runs", "5 series wins"],
+        ["New York", "5 runs", "6 series wins"],
+    ],
+    prior: "Game 10 final",
+};
+
+/// San Francisco takes Game 8 at New York 7-4 and the World Series 6 games to 2.
+const EARLY_END_RESULT: SeriesEnd = SeriesEnd {
+    headline: "San Francisco wins the World Series",
+    subline: "6 games to 2 | decided in Game 8 at New York, 7-4",
+    final_heading: "Game eight final",
+    desk_headline: "San Francisco wins the World Series, 6-2.",
+    rows: [
+        ["San Francisco", "7 runs", "6 series wins"],
+        ["New York", "4 runs", "2 series wins"],
+    ],
+    prior: "Game 7 final",
+};
+
+/// Every text drawn on the table's board, not the Press Box.
+fn board_texts(app: &mut App) -> Vec<String> {
+    let world = app.world_mut();
+    let boards: Vec<Entity> = world
+        .query_filtered::<Entity, With<Board>>()
+        .iter(world)
+        .collect();
+    let mut texts = world.query::<(Entity, &Text)>();
+    let world = app.world();
+    texts
+        .iter(world)
+        .filter(|(entity, _)| {
+            let mut node = Some(*entity);
+            while let Some(current) = node {
+                if boards.contains(&current) {
+                    return true;
+                }
+                node = world.get::<ChildOf>(current).map(ChildOf::parent);
+            }
+            false
+        })
+        .map(|(_, text)| text.0.clone())
+        .collect()
+}
+
+fn component<'a>(reply: &'a Value, name: &str) -> Option<&'a Value> {
+    reply["table"]["controls"]
+        .as_array()?
+        .iter()
+        .find(|control| control["component"].as_str() == Some(name))
+}
+
+fn assert_no_choices(reply: &Value, context: &str) {
+    let choices: Vec<_> = reply["table"]["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|control| !control["choice"].is_null())
+        .collect();
+    assert!(
+        choices.is_empty(),
+        "no baseball choice after the series ({context}): {choices:?}"
+    );
+}
+
+/// The bytes the series wrote: its save and the opposing manager's record.
+fn written(path: &Path) -> [Option<Vec<u8>>; 2] {
+    [fs::read(path).ok(), fs::read(companion_path(path)).ok()]
+}
+
+/// Press `key`, naming the control it is expected to press when it can commit.
+fn press_focused(seat: &mut HeadlessSeat, key: &str, focused: &str) -> Value {
+    let revision = seat.observe_settled()["revision"].as_u64().unwrap();
+    let reply = seat.send(json!({
+        "op": "key", "revision": revision, "key": key, "focused": focused,
+    }));
+    assert_eq!(
+        reply["status"].as_str(),
+        Some("pressed"),
+        "{key} on {focused}: {reply}"
+    );
+    seat.observe_settled()
+}
+
+/// Tab until the focused control reads `label`.
+fn tab_to(seat: &mut HeadlessSeat, label: &str, context: &str) {
+    for _ in 0..16 {
+        if seat.press_key("Tab")["table"]["focus"]["label"].as_str() == Some(label) {
+            return;
+        }
+    }
+    panic!("Tab never reached {label:?} ({context})");
+}
+
+fn on_result_page(reply: &Value) -> bool {
+    component(reply, "back-to-final-play").is_some()
+}
+
+/// The deciding game's final desk: the World Series headline, each club's runs and
+/// series wins, and Open World Series result in place of Open Buy Round, with no revenue,
+/// buy order or earlier final.
+fn assert_deciding_desk(seat: &mut HeadlessSeat, end: &SeriesEnd, context: &str) {
+    let reply = seat.observe_settled();
+    assert!(!on_result_page(&reply), "{context}");
+    let open = component(&reply, "open-world-series-result")
+        .unwrap_or_else(|| panic!("Open World Series result offered ({context})"));
+    assert_eq!(open["label"], "Open World Series result", "{context}");
+    assert_eq!(open["on_screen"], true, "{context}");
+    assert_no_choices(&reply, context);
+    for nav in ["inspect-buy-row", "inspect-on-deck"] {
+        assert!(
+            component(&reply, nav).is_none(),
+            "{nav} after the series ({context})"
+        );
+    }
+    for nav in ["inspect-sf-dugout", "inspect-ny-dugout"] {
+        assert!(component(&reply, nav).is_some(), "{nav} ({context})");
+    }
+    let texts = board_texts(&mut seat.app);
+    let shows = |wanted: &str| texts.iter().any(|text| text == wanted);
+    for wanted in [end.final_heading, end.desk_headline]
+        .into_iter()
+        .chain(end.rows.iter().flatten().copied())
+    {
+        assert!(
+            shows(wanted),
+            "{wanted:?} on the desk ({context}): {texts:?}"
+        );
+    }
+    for absent in ["In Play revenue", "Open Buy Round", end.prior] {
+        assert!(
+            !shows(absent),
+            "{absent:?} on the deciding desk ({context})"
+        );
+    }
+    for absent in ["chooses who buys first", " wins game ", "$"] {
+        assert!(
+            !texts.iter().any(|text| text.contains(absent)),
+            "{absent:?} on the deciding desk ({context}): {texts:?}"
+        );
+    }
+}
+
+/// The World Series result page: headline, subline, the ticket at 1.85 times its design,
+/// each club's tally and the page's actions, with the Press Box strip open.
+fn assert_result_page(seat: &mut HeadlessSeat, end: &SeriesEnd, context: &str) {
+    use crate::tabletop::{ticket, world_series};
+
+    let reply = seat.observe_settled();
+    let observation = &reply["observation"];
+    assert_eq!(observation["series_over"], true, "{context}");
+    assert_no_choices(&reply, context);
+    let stage = rect_from_json(&reply["table"]["press_box"]["stage_rect"]);
+    let dock = rect_from_json(&reply["table"]["press_box"]["dock_rect"]);
+    let window = dock.max;
+    let ui = (window.x / 1080.).min(window.y / 720.).max(1.);
+    assert!(
+        dock.min.y >= stage.max.y,
+        "Press Box strip stays ({context})"
+    );
+
+    let viewer = if observation["seat"] == "san_francisco" {
+        "SF"
+    } else {
+        "NY"
+    };
+    let texts = board_texts(&mut seat.app);
+    for wanted in [
+        format!("Expert Series | {viewer} manager"),
+        end.headline.to_string(),
+        end.subline.to_string(),
+    ] {
+        assert!(texts.contains(&wanted), "{wanted:?} ({context}): {texts:?}");
+    }
+    // Results only: no signing recap, revenue or Buy Round.
+    for absent in ["Signed", "$", "Buy Round", "Start Game"] {
+        assert!(
+            !texts.iter().any(|text| text.contains(absent)),
+            "{absent:?} on the result page ({context})"
+        );
+    }
+
+    // The ticket: 992 x 185 at (44, 136) at 1080 x 720, scaled and centred beyond.
+    let app = &mut seat.app;
+    let tickets = ticket_parts::<ticket::Ticket>(app);
+    assert_eq!(tickets.len(), 1, "{context}");
+    let at = tickets[0].1;
+    let size = Vec2::new(536., 100.) * 1.85 * ui;
+    let left = (stage.width() - size.x) / 2.;
+    assert_rect_near(
+        at,
+        Rect::new(left, 136. * ui, left + size.x, 136. * ui + size.y),
+        1.,
+        context,
+    );
+    if window == Vec2::new(1080., 720.) {
+        assert_rect_near(
+            at,
+            Rect::new(44., 136., 1036., 321.),
+            1.,
+            "review placement",
+        );
+    }
+    // Each game's recorded final; unplayed games read a hyphen.
+    let results = observation["results"].as_array().unwrap();
+    let mut cells = app.world_mut().query::<(&ticket::Runs, &Children)>();
+    let mut words = app.world_mut().query::<&Text>();
+    let cells: Vec<_> = cells
+        .iter(app.world())
+        .map(|(runs, children)| {
+            let text = words.get(app.world(), children[0]).unwrap();
+            (runs.game, runs.seat, text.0.clone())
+        })
+        .collect();
+    assert_eq!(cells.len(), 22, "{context}");
+    for (game, seat, text) in cells {
+        let expected = results
+            .get(usize::from(game - 1))
+            .map_or("-".to_string(), |result| {
+                result["runs"][usize::from(seat == Seat::NewYork)].to_string()
+            });
+        assert_eq!(text, expected, "game {game} {seat:?} ({context})");
+    }
+
+    // Each club's tally: one pip per required win, filled for each game it won; the
+    // winner's outlined in gold.
+    let mut won = [0u8; 2];
+    for result in results {
+        won[usize::from(club_from_wire(&result["winner"]) == Seat::NewYork)] += 1;
+    }
+    assert_eq!(observation["standing"]["wins"], json!(won), "{context}");
+    let winner = if won[0] == 6 {
+        Seat::SanFrancisco
+    } else {
+        Seat::NewYork
+    };
+    assert_eq!(
+        won.iter().filter(|wins| **wins == 6).count(),
+        1,
+        "{context}"
+    );
+    let mut pips = app.world_mut().query::<&world_series::Pip>();
+    let pips: Vec<_> = pips.iter(app.world()).cloned().collect();
+    let mut tallies = app.world_mut().query::<(
+        &world_series::Tally,
+        &BorderColor,
+        &ComputedNode,
+        &UiGlobalTransform,
+    )>();
+    let tallies: Vec<_> = tallies
+        .iter(app.world())
+        .map(|(tally, outline, node, at)| {
+            (
+                tally.0,
+                visible(outline.left),
+                Rect::from_center_size(at.translation, node.size()),
+            )
+        })
+        .collect();
+    assert_eq!(tallies.len(), 2, "{context}");
+    for (seat, outline, rect) in tallies {
+        let side = usize::from(seat == Seat::NewYork);
+        let mine: Vec<_> = pips.iter().filter(|pip| pip.seat == seat).collect();
+        assert_eq!(mine.len(), 6, "one pip per required win ({context})");
+        assert_eq!(
+            mine.iter().filter(|pip| pip.won).count(),
+            usize::from(won[side]),
+            "{seat:?} pips ({context})"
+        );
+        // Gold edges the winner's tally; the loser's edge is its panel.
+        let gold = Some([245, 199, 122]);
+        assert_eq!(
+            outline == gold,
+            seat == winner,
+            "{seat:?} tally outline {outline:?} ({context})"
+        );
+        assert!(
+            rect.min.y > at.max.y && rect.max.y < stage.max.y,
+            "{context}"
+        );
+    }
+
+    // The page's actions, all on the stage.
+    for (name, label) in [
+        ("back-to-final-play", "Back to the final play"),
+        ("leave-ballpark", "Leave the ballpark"),
+        ("inspect-sf-dugout", "Inspect SF Dugout"),
+        ("inspect-ny-dugout", "Inspect NY Dugout"),
+    ] {
+        let control = component(&reply, name).unwrap_or_else(|| panic!("{name} ({context})"));
+        assert_eq!(control["label"], label, "{context}");
+        assert_eq!(control["on_screen"], true, "{context}");
+        let x = control["position"][0].as_f64().unwrap() as f32;
+        let y = control["position"][1].as_f64().unwrap() as f32;
+        assert!(
+            stage.contains(Vec2::new(x, y)),
+            "{name} at {x},{y} ({context})"
+        );
+    }
+    assert!(
+        component(&reply, "open-world-series-result").is_none(),
+        "{context}"
+    );
+}
+
+/// Every view of the finished series from one seat: the result page it opens on, the
+/// round trip to the final play, both Dugouts and keyboard reach. None of it writes.
+fn assert_series_views(seat: &mut HeadlessSeat, path: &Path, end: &SeriesEnd, context: &str) {
+    let opened = seat.observe_settled();
+    let revision = opened["revision"].clone();
+    let before = written(path);
+    assert_result_page(seat, end, context);
+
+    // Back to the final play shows the deciding desk, which reopens the result.
+    seat.activate_component("back-to-final-play");
+    assert_deciding_desk(seat, end, context);
+    seat.activate_component("open-world-series-result");
+    assert_result_page(seat, end, context);
+
+    // Both Dugouts, as the series left them.
+    for (name, wire, club, side) in [
+        ("inspect-sf-dugout", "san_francisco", "San Francisco", 0),
+        ("inspect-ny-dugout", "new_york", "New York", 1),
+    ] {
+        let reply = seat.activate_component(name);
+        let reading = &reply["table"]["dugout_inspection"];
+        assert_eq!(reading["seat"], wire, "{context}");
+        let dugout = &reply["observation"]["rosters"][side]["dugout"];
+        assert_eq!(reading["players"], *dugout, "{context}");
+        let count = dugout.as_array().unwrap().len();
+        let title = format!("{club} Dugout ({count} face up)");
+        assert!(
+            board_texts(&mut seat.app).contains(&title),
+            "{title} ({context})"
+        );
+        let closed = seat.activate_component("close-dugout");
+        assert!(closed["table"]["dugout_inspection"].is_null(), "{context}");
+        assert!(on_result_page(&closed), "{context}");
+    }
+
+    // Keyboard: Tab walks the page's actions in order and Enter presses them.
+    let mut order = Vec::new();
+    for _ in 0..4 {
+        let reply = seat.press_key("Tab");
+        order.push(
+            reply["table"]["focus"]["label"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned(),
+        );
+    }
+    assert_eq!(
+        order,
+        [
+            "Back to the final play",
+            "Leave the ballpark",
+            "Inspect SF Dugout",
+            "Inspect NY Dugout"
+        ],
+        "{context}"
+    );
+    let reply = press_focused(seat, "Enter", "Inspect NY Dugout");
+    assert_eq!(
+        reply["table"]["dugout_inspection"]["seat"], "new_york",
+        "{context}"
+    );
+    let reply = seat.press_key("Escape");
+    assert!(reply["table"]["dugout_inspection"].is_null(), "{context}");
+    tab_to(seat, "Inspect SF Dugout", context);
+    let reply = press_focused(seat, "Enter", "Inspect SF Dugout");
+    assert_eq!(
+        reply["table"]["dugout_inspection"]["seat"], "san_francisco",
+        "{context}"
+    );
+    tab_to(seat, "Close Dugout", context);
+    let reply = press_focused(seat, "Enter", "Close Dugout");
+    assert!(on_result_page(&reply), "{context}");
+    tab_to(seat, "Back to the final play", context);
+    press_focused(seat, "Enter", "Back to the final play");
+    assert_deciding_desk(seat, end, context);
+    tab_to(seat, "Open World Series result", context);
+    press_focused(seat, "Enter", "Open World Series result");
+    assert_result_page(seat, end, context);
+
+    // Views for this seat only: nothing saved, nothing sent.
+    assert_eq!(seat.observe_settled()["revision"], revision, "{context}");
+    assert_eq!(written(path), before, "{context}");
+}
+
+/// Leaving the ballpark closes the table as closing its window does, writing nothing.
+fn assert_leaves(seat: &mut HeadlessSeat, path: &Path, keyboard: bool, context: &str) {
+    let before = written(path);
+    let revision = seat.observe_settled()["revision"].as_u64().unwrap();
+    let request = if keyboard {
+        tab_to(seat, "Leave the ballpark", context);
+        json!({"op": "key", "revision": revision, "key": "Enter", "focused": "Leave the ballpark"})
+    } else {
+        json!({"op": "activate", "revision": revision, "component": "leave-ballpark"})
+    };
+    let exited = match seat.seat.respond(&mut seat.app, &request.to_string()) {
+        Err(exited) => exited,
+        Ok(_) => seat
+            .seat
+            .respond(&mut seat.app, r#"{"op":"observe"}"#)
+            .expect_err("the table closes after Leave the ballpark"),
+    };
+    assert_eq!(*exited.exit(), AppExit::Success, "{context}");
+    assert_eq!(written(path), before, "{context}");
+}
+
+#[test]
+fn world_series_result_eleven_games_from_both_seats_at_both_sizes() {
+    use test_support::world_series::{ELEVEN_GAMES, Stop, stage};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("eleven-games.json");
+    drop(stage(&path, ELEVEN_GAMES, Stop::End));
+    let ny_path = dir.path().join("eleven-games-ny.json");
+    fs::copy(&path, &ny_path).unwrap();
+
+    // A finished series reopens on its result page.
+    let mut sf = world_series_table(dir.path(), &path, Seat::SanFrancisco, UVec2::new(1080, 720));
+    assert_series_views(&mut sf, &path, &ELEVEN_GAMES_END, "SF at 1080 x 720");
+    sf.resize(UVec2::new(3756, 2074));
+    assert_series_views(&mut sf, &path, &ELEVEN_GAMES_END, "SF at 3756 x 2074");
+    let sf_page = board_texts(&mut sf.app);
+    assert_leaves(&mut sf, &path, false, "SF");
+
+    let mut ny = world_series_table(dir.path(), &ny_path, Seat::NewYork, UVec2::new(3756, 2074));
+    assert_series_views(&mut ny, &ny_path, &ELEVEN_GAMES_END, "NY at 3756 x 2074");
+    // Both seats read the same page apart from the viewer label.
+    let mut ny_page = board_texts(&mut ny.app);
+    let mut sf_page = sf_page;
+    for (page, viewer) in [(&mut sf_page, "SF"), (&mut ny_page, "NY")] {
+        let label = format!("Expert Series | {viewer} manager");
+        assert_eq!(page.iter().filter(|text| **text == label).count(), 1);
+        page.retain(|text| *text != label);
+        page.sort();
+    }
+    assert_eq!(sf_page, ny_page);
+    ny.resize(UVec2::new(1080, 720));
+    assert_series_views(&mut ny, &ny_path, &ELEVEN_GAMES_END, "NY at 1080 x 720");
+    assert_leaves(&mut ny, &ny_path, true, "NY");
+}
+
+/// A table for `team` on `game`, with an opposing manager whose record sits beside `path`
+/// and whose sockets are named by `tag` in `dir`.
+fn table_on(
+    dir: &Path,
+    path: &Path,
+    tag: &str,
+    game: Game,
+    team: Seat,
+    size: UVec2,
+) -> HeadlessSeat {
+    HeadlessSeat::open_game(
+        game,
+        team,
+        Some(manager::ManagerConfig {
+            choice_socket: dir.join(format!("{tag}-choice.sock")),
+            talk_socket: dir.join(format!("{tag}-talk.sock")),
+            human_talk_socket: dir.join(format!("{tag}-human.sock")),
+            companion_path: companion_path(path),
+            binding: ManagerBinding {
+                club: team.opponent(),
+                name: "Casey Stengel".into(),
+                provider: "codex".into(),
+            },
+        }),
+        size,
+    )
+}
+
+#[test]
+fn world_series_ends_on_the_deciding_desk_then_reopens_on_the_result() {
+    use test_support::world_series::{EARLY_END, Stop, next_choice, play_direct, stage};
+
+    let dir = tempfile::tempdir().unwrap();
+    let staged = dir.path().join("game-eight.json");
+    drop(stage(&staged, EARLY_END, Stop::Started { game: 8 }));
+    // How many choices Game 8 takes, from a copy played straight to the end.
+    let probe = dir.path().join("probe.json");
+    fs::copy(&staged, &probe).unwrap();
+    let choices = play_direct(
+        &mut Game::open_game_one(&probe, None).unwrap(),
+        EARLY_END.script,
+        Stop::End,
+    )
+    .len();
+
+    for (team, size) in [
+        (Seat::NewYork, UVec2::new(1080, 720)),
+        (Seat::SanFrancisco, UVec2::new(3756, 2074)),
+    ] {
+        let context = format!("{team:?} at {size}");
+        let tag = team.abbreviation().to_ascii_lowercase();
+        let path = dir.path().join(format!("live-{tag}.json"));
+        fs::copy(&staged, &path).unwrap();
+        let mut game = Game::open_game_one(&path, None).unwrap();
+        for _ in 1..choices {
+            let (chooser, option) = next_choice(&game, EARLY_END.script).unwrap();
+            game.submit(game.observe(chooser).submission(option.action))
+                .unwrap();
+        }
+        assert!(!game.observe(team).series_over, "{context}");
+        let mut seat = table_on(dir.path(), &path, &tag, game, team, size);
+        seat.observe_settled();
+
+        // The deciding choice ends the series while the table is open: the play settles
+        // on the deciding game's final desk, not on the result.
+        {
+            let mut session = seat.app.world_mut().resource_mut::<Session>();
+            let (chooser, option) = next_choice(&session.game, EARLY_END.script).unwrap();
+            let submission = session.game.observe(chooser).submission(option.action);
+            session.game.submit(submission).unwrap();
+        }
+        seat.app.update();
+        assert_deciding_desk(&mut seat, &EARLY_END_RESULT, &context);
+        assert!(!on_result_page(&seat.observe_settled()), "{context}");
+        seat.activate_component("open-world-series-result");
+        assert_result_page(&mut seat, &EARLY_END_RESULT, &context);
+        drop(seat);
+
+        // Reopening the finished series lands on its result.
+        let sockets = dir.path().join(format!("reopened-{tag}"));
+        fs::create_dir(&sockets).unwrap();
+        let mut reopened = world_series_table(&sockets, &path, team, size);
+        assert_series_views(&mut reopened, &path, &EARLY_END_RESULT, &context);
+        assert_leaves(&mut reopened, &path, team == Seat::NewYork, &context);
+    }
+}
+
+#[test]
+fn world_series_recovery_lands_on_the_result_from_both_seats() {
+    use baseball_highlights_unfolded::{Refusal, manager::CompanionStore};
+    use test_support::world_series::{ELEVEN_GAMES, Stop, stage};
+
+    let dir = tempfile::tempdir().unwrap();
+    let finished = dir.path().join("finished.json");
+    let series = stage(&finished, ELEVEN_GAMES, Stop::End)
+        .observe(Seat::SanFrancisco)
+        .series;
+    // The opposing manager's record beside the finished save.
+    drop(
+        CompanionStore::open(
+            companion_path(&finished),
+            &series,
+            ManagerBinding {
+                club: Seat::NewYork,
+                name: "Casey Stengel".into(),
+                provider: "codex".into(),
+            },
+        )
+        .unwrap(),
+    );
+    // A copy whose active file is damaged: only its previous record is left to recover.
+    let damaged = dir.path().join("damaged.json");
+    fs::copy(&finished, &damaged).unwrap();
+    fs::copy(
+        unfolded_record_replacement::previous_path(&finished),
+        unfolded_record_replacement::previous_path(&damaged),
+    )
+    .unwrap();
+    fs::write(&damaged, b"not a save").unwrap();
+
+    for (team, size, original) in [
+        (Seat::SanFrancisco, UVec2::new(1080, 720), &finished),
+        (Seat::NewYork, UVec2::new(3756, 2074), &finished),
+        (Seat::NewYork, UVec2::new(1080, 720), &damaged),
+    ] {
+        let context = format!("{team:?} at {size} from {}", original.display());
+        let tag = format!("{}-{}", team.abbreviation().to_ascii_lowercase(), size.x);
+        let path = dir.path().join(format!("recovered-{tag}.json"));
+        // The desktop's own --recover-from path, with the SF manager's Press Box record.
+        let game = crate::recover_game_with_companion(
+            crate::Launch::GameOne,
+            None,
+            original,
+            &path,
+            team,
+            original == &finished && team == Seat::SanFrancisco,
+        )
+        .unwrap();
+        let mut seat = table_on(dir.path(), &path, &tag, game, team, size);
+        assert!(on_result_page(&seat.observe_settled()), "{context}");
+        assert_result_page(&mut seat, &ELEVEN_GAMES_END, &context);
+        seat.activate_component("back-to-final-play");
+        assert_deciding_desk(&mut seat, &ELEVEN_GAMES_END, &context);
+
+        // Nothing is pending: every baseball submission is refused as series-over.
+        let bytes = written(&path);
+        {
+            let mut session = seat.app.world_mut().resource_mut::<Session>();
+            let view = session.game.observe(team);
+            for action in [Action::StartGame, Action::OpenBuyRound, Action::KeepSix] {
+                let refusal = session.game.submit(view.submission(action)).unwrap_err();
+                assert!(
+                    matches!(
+                        refusal,
+                        Refusal::SeriesOver {
+                            winner: Seat::NewYork,
+                            wins: [5, 6]
+                        }
+                    ),
+                    "{refusal:?} ({context})"
+                );
+            }
+        }
+        assert_eq!(written(&path), bytes, "{context}");
+    }
+}
+
+#[test]
+fn ordinary_final_scorebook_keeps_its_buy_round() {
+    use test_support::world_series::{ELEVEN_GAMES, Stop, next_choice, stage};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("game-ten-final.json");
+    let mut game = stage(&path, ELEVEN_GAMES, Stop::Final { game: 10 });
+    // San Francisco won Game 10 8-3; its On Deck placement comes before the Buy Round.
+    while game.observe(Seat::SanFrancisco).decision != Some(Decision::OpenBuyRound) {
+        let (seat, option) = next_choice(&game, ELEVEN_GAMES.script).unwrap();
+        game.submit(game.observe(seat).submission(option.action))
+            .unwrap();
+    }
+    drop(game);
+    for size in [UVec2::new(1080, 720), UVec2::new(3756, 2074)] {
+        let mut sf = world_series_table(dir.path(), &path, Seat::SanFrancisco, size);
+        let reply = sf.observe_settled();
+        assert!(has_choice(&reply, "open-buy-round"), "{size}");
+        assert!(component(&reply, "open-world-series-result").is_none());
+        assert!(!on_result_page(&reply));
+        for nav in [
+            "inspect-buy-row",
+            "inspect-on-deck",
+            "inspect-sf-dugout",
+            "inspect-ny-dugout",
+        ] {
+            assert!(component(&reply, nav).is_some(), "{nav}");
+        }
+        let texts = board_texts(&mut sf.app);
+        for wanted in [
+            "Game ten final",
+            "San Francisco wins game ten.",
+            "In Play revenue",
+            "Open Buy Round",
+            "8 runs",
+            "5 series wins",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == wanted),
+                "{wanted:?}: {texts:?}"
+            );
+        }
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("chooses who buys first"))
+        );
+        assert!(!texts.iter().any(|text| text.contains("World Series")));
+        assert!(!texts.iter().any(|text| text == "Game 9 final"));
+        for numeral in ["Game 10 final", "San Francisco wins game 10."] {
+            assert!(!texts.iter().any(|text| text == numeral), "{numeral:?}");
+        }
+        drop(sf);
+    }
+}
+
+/// The drawn Scorebook elements, then those that overlap one another or that a panel
+/// painted later covers. The Scorebook is everything on the board from the left edge of
+/// its `heading` rightward. A control, such as a card face or a button, is one element
+/// with all it draws.
+fn scorebook_collisions(app: &mut App, heading: &str) -> (Vec<String>, Vec<String>) {
+    use bevy::ui::ComputedStackIndex;
+
+    struct Drawn {
+        entity: Entity,
+        rect: Rect,
+        stack: u32,
+        name: String,
+        element: bool,
+        fill: bool,
+    }
+
+    let world = app.world_mut();
+    let boards: Vec<Entity> = world
+        .query_filtered::<Entity, With<Board>>()
+        .iter(world)
+        .collect();
+    let mut query = world.query::<(
+        Entity,
+        &ComputedNode,
+        &UiGlobalTransform,
+        &ComputedStackIndex,
+        Option<&Text>,
+        Option<&Control>,
+        Option<&BackgroundColor>,
+    )>();
+    let world = app.world();
+    let ancestors = |entity: Entity| {
+        let mut chain = Vec::new();
+        let mut node = world.get::<ChildOf>(entity).map(ChildOf::parent);
+        while let Some(current) = node {
+            chain.push(current);
+            node = world.get::<ChildOf>(current).map(ChildOf::parent);
+        }
+        chain
+    };
+    let controls: Vec<Entity> = query
+        .iter(world)
+        .filter(|(.., control, _)| control.is_some())
+        .map(|(entity, ..)| entity)
+        .collect();
+    let drawn: Vec<Drawn> = query
+        .iter(world)
+        .filter_map(|(entity, node, at, stack, text, control, fill)| {
+            let above = ancestors(entity);
+            if node.is_empty()
+                || !above.iter().any(|node| boards.contains(node))
+                || above.iter().any(|node| controls.contains(node))
+            {
+                return None;
+            }
+            let name = match (text, control) {
+                (_, Some(control)) => format!("control {:?}", control.label()),
+                (Some(text), None) => format!("text {:?}", text.0),
+                (None, None) => format!("panel {entity:?}"),
+            };
+            Some(Drawn {
+                entity,
+                rect: Rect::from_center_size(at.translation, node.size()),
+                stack: stack.0,
+                name,
+                element: text.is_some() || control.is_some(),
+                fill: fill.is_some_and(|fill| fill.0.alpha() > 0.),
+            })
+        })
+        .collect();
+    let left = drawn
+        .iter()
+        .find(|node| node.name == format!("text {heading:?}"))
+        .unwrap_or_else(|| panic!("{heading:?} heads the Scorebook"))
+        .rect
+        .min
+        .x;
+    let scorebook: Vec<&Drawn> = drawn
+        .iter()
+        .filter(|node| node.rect.min.x >= left - 0.5)
+        .collect();
+    let overlap = |a: Rect, b: Rect| {
+        let shared = a.intersect(b);
+        shared.width() > 0.5 && shared.height() > 0.5
+    };
+    let mut collisions = Vec::new();
+    for (index, a) in scorebook.iter().enumerate() {
+        if !a.element {
+            continue;
+        }
+        let around = ancestors(a.entity);
+        for b in &scorebook[index + 1..] {
+            if b.element
+                && overlap(a.rect, b.rect)
+                && !ancestors(b.entity).contains(&a.entity)
+                && !around.contains(&b.entity)
+            {
+                collisions.push(format!("{} overlaps {}", a.name, b.name));
+            }
+        }
+        for b in &scorebook {
+            if b.fill
+                && b.stack > a.stack
+                && overlap(a.rect, b.rect)
+                && !ancestors(b.entity).contains(&a.entity)
+            {
+                collisions.push(format!("{} hides {}", b.name, a.name));
+            }
+        }
+    }
+    let elements = scorebook
+        .iter()
+        .filter(|node| node.element)
+        .map(|node| node.name.clone())
+        .collect();
+    (elements, collisions)
+}
+
+/// An ordinary final from Game 2 on also carries the series so far. Its Scorebook keeps
+/// every element clear of every other, from both seats at both sizes, while the winner
+/// places its unused On Deck card and once it may open the Buy Round.
+#[test]
+fn ordinary_final_scorebook_elements_stay_clear() {
+    use test_support::world_series::{ELEVEN_GAMES, Stop, next_choice, stage};
+
+    let dir = tempfile::tempdir().unwrap();
+    let placing = dir.path().join("placing");
+    let buying = dir.path().join("buying");
+    fs::create_dir(&placing).unwrap();
+    fs::create_dir(&buying).unwrap();
+    let save = |dir: &Path, seat: Seat| dir.join(format!("{}.json", seat.abbreviation()));
+    let game = stage(
+        &save(&placing, Seat::SanFrancisco),
+        ELEVEN_GAMES,
+        Stop::Final { game: 10 },
+    );
+    // San Francisco won Game 10; it places its unused On Deck card before the Buy Round.
+    assert!(matches!(
+        game.observe(Seat::SanFrancisco).decision,
+        Some(Decision::PlaceOnDeck { .. })
+    ));
+    drop(game);
+    fs::copy(
+        save(&placing, Seat::SanFrancisco),
+        save(&buying, Seat::SanFrancisco),
+    )
+    .unwrap();
+    let mut game = Game::open_game_one(save(&buying, Seat::SanFrancisco), None).unwrap();
+    while game.observe(Seat::SanFrancisco).decision != Some(Decision::OpenBuyRound) {
+        let (seat, option) = next_choice(&game, ELEVEN_GAMES.script).unwrap();
+        game.submit(game.observe(seat).submission(option.action))
+            .unwrap();
+    }
+    drop(game);
+    for phase in [&placing, &buying] {
+        fs::copy(save(phase, Seat::SanFrancisco), save(phase, Seat::NewYork)).unwrap();
+    }
+
+    let actions = [
+        (
+            "placing On Deck",
+            &placing,
+            Seat::SanFrancisco,
+            "control \"Send to Dugout\"",
+        ),
+        (
+            "placing On Deck",
+            &placing,
+            Seat::NewYork,
+            "text \"Waiting for San Francisco to place On Deck\"",
+        ),
+        (
+            "Buy Round",
+            &buying,
+            Seat::SanFrancisco,
+            "control \"Open Buy Round\"",
+        ),
+        (
+            "Buy Round",
+            &buying,
+            Seat::NewYork,
+            "text \"Waiting for San Francisco to open the Buy Round\"",
+        ),
+    ];
+    for (phase, folder, seat, action) in actions {
+        {
+            let mut table =
+                world_series_table(folder, &save(folder, seat), seat, UVec2::new(1080, 720));
+            for size in [UVec2::new(1080, 720), UVec2::new(3756, 2074)] {
+                table.resize(size);
+                table.observe_settled();
+                let context = format!("{phase}, {} at {size}", seat.abbreviation());
+                let (elements, collisions) = scorebook_collisions(&mut table.app, "Game ten final");
+                for wanted in [action, "text \"San Francisco\"", "text \"5 series wins\""] {
+                    assert!(
+                        elements.iter().any(|element| element == wanted),
+                        "{wanted} in the Scorebook ({context}): {elements:#?}"
+                    );
+                }
+                assert!(collisions.is_empty(), "{context}: {collisions:#?}");
+            }
+        }
     }
 }

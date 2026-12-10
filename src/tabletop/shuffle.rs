@@ -129,7 +129,11 @@ impl Sequence {
 
 fn opening(view: &Observation) -> Sequence {
     let [sf, ny] = &view.rosters;
-    let dealt = [sf.hand_count, ny.hand_count, view.offers.len()];
+    let dealt = [
+        sf.hand_count,
+        ny.hand_count,
+        view.offers.iter().flatten().count(),
+    ];
     let remaining = [sf.lineup, ny.lineup, view.free_agent_deck];
     let decks = [-3.8, 0., 3.8].map(|x| Vec3::new(x, 0., -1.4));
     let counts = std::array::from_fn::<_, 3, _>(|i| remaining[i] + dealt[i]);

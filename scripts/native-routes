@@ -17,7 +17,7 @@ routes='buy-round order market full-market signing names start-game game-two
 runner-targets pinch-hit game-one game-one-opening game-one-save-decline
 game-one-save-lineup game-one-save-on-deck game-one-save-tie game-one-extra
 game-one-late-recycle game-one-late-pinch-hit game-one-late-finish game-one-earned
-game-one-earned-after-extras glove stadium camera'
+game-one-earned-after-extras glove stadium camera world-series'
 
 # The owner-local inputs, from the main checkout when this is a linked worktree.
 local=local/issue-43
@@ -51,6 +51,7 @@ route() {
     glove) scripts/native-glove ;;
     stadium) scripts/native-stadium ;;
     camera) scripts/native-stadium --camera ;;
+    world-series) scripts/native-world-series ;;
     esac
 }
 

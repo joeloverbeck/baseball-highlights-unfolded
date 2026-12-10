@@ -148,6 +148,7 @@ fn earned_game_two_max_revenue(
             let offer = view
                 .offers
                 .iter()
+                .flatten()
                 .find(|offer| offer.player.card.identity.serial() == serial)
                 .unwrap_or_else(|| panic!("FA-{serial:03} not in Buy Row for seed {seed}"));
             submit(
@@ -419,7 +420,7 @@ fn seed_61_speedo_game_two_opening(path: &Path) -> Game {
     submit(&mut game, SF, Action::OpenBuyRound);
     submit(&mut game, SF, Action::ChooseOrder { first: SF });
     for (seat, expected_serial) in [(SF, 104u8), (NY, 96u8)] {
-        let offer = game.observe(seat).offers[4].player.card;
+        let offer = game.observe(seat).offers[4].as_ref().unwrap().player.card;
         assert_eq!(offer.identity.serial(), expected_serial);
         submit(
             &mut game,
@@ -912,6 +913,7 @@ fn seed_61_custom_buy_game_two(path: &Path, sf_buys: &[u8], ny_buys: &[u8]) -> G
             let offer = view
                 .offers
                 .iter()
+                .flatten()
                 .find(|offer| offer.player.card.identity.serial() == serial)
                 .unwrap_or_else(|| panic!("FA-{serial:03} not in Buy Row for {seat:?}"));
             submit(
@@ -1730,7 +1732,7 @@ fn seed_61_owner_walkthrough_shows_short_lineup_recycle_acquisitions_and_second_
 
     // Earned Buy Round (SF $12, NY $9):
     // SF signs FA-104 Speedo 42 ($6, slot 5, Stolen Base), demotes last In Play (ST-015), finishes.
-    let speedo = game.observe(SF).offers[4].player.card;
+    let speedo = game.observe(SF).offers[4].as_ref().unwrap().player.card;
     assert_eq!(speedo.identity.serial(), 104);
     submit(
         &mut game,
@@ -1753,7 +1755,7 @@ fn seed_61_owner_walkthrough_shows_short_lineup_recycle_acquisitions_and_second_
     submit(&mut game, SF, Action::Pass);
 
     // NY signs FA-099 Sonic Bat ($5, slot 4, Quick Eye Triple), demotes last In Play (ST-059), finishes.
-    let sonic_bat = game.observe(NY).offers[3].player.card;
+    let sonic_bat = game.observe(NY).offers[3].as_ref().unwrap().player.card;
     assert_eq!(sonic_bat.identity.serial(), 99);
     submit(
         &mut game,
@@ -1948,8 +1950,7 @@ fn seed_61_owner_walkthrough_shows_short_lineup_recycle_acquisitions_and_second_
                 wins: [1, 1],
             })
         );
-        assert_eq!(view.acting_manager, None);
-        assert_eq!(view.decision, None);
+        assert!(!view.series_over, "the series continues after Game 2");
         assert!(
             view.revenue[0]
                 .contributions

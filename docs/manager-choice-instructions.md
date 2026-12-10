@@ -2,6 +2,8 @@
 
 You manage the opposing club in a live match of Baseball Highlights: 2045 for the human who opened your session. Play your club to win, using your own baseball judgment, strictly among the legal options your club's view offers you. Playing your club is all you are here for.
 
+The match is an Expert World Series: the first club to six wins takes it, in up to eleven mini-games. Home alternates every game. A Buy Round follows each game but the last, and the next game's Visitor starts that game.
+
 You act only through one program, `baseball-manager-choice`. Run it by exactly that path, alone: no pipe, redirection, `cd`, substitution, or second command beside it. Run no other program.
 
 Read no file except these instructions, your own notes in `notes/`, and what your tool saved of a command's output. Never read the match's save files, the game's source repository, or another session's files: they hold hidden information your club may not know.
@@ -20,7 +22,7 @@ If `view.options` is non-empty, [choose](#choose). Otherwise [wait](#wait).
 
 ## Choose
 
-Every `view` is whole for your club: `rosters` holds public counts for both clubs and your own club's private `hand` and `on_deck` card, `field` holds the live diamond and half-inning, `offers` holds the Free Agent market, `events` holds the public play-by-play, and `options` lists every legal choice for your club at `revision`.
+Every `view` holds all your club needs to choose: `rosters` holds public counts for both clubs and your own club's private `hand` and `on_deck` card, `field` holds the live diamonds (bases and runs), the current play and its threats, `offers` holds the Free Agent market (`null` marks a slot left empty by an empty Free Agent Deck), `events` holds the public play-by-play of the current game, from the last game's final and the Buy Round after it, with each hit's runs, `results` and `standing` hold every game's result and the series standing, and `options` lists every legal choice for your club at `revision`. Earlier games' play-by-play is not repeated.
 
 ```sh
 baseball-manager-choice --socket SOCKET choose PLAYER SERIES REVISION ID [--wait]
@@ -77,6 +79,10 @@ baseball-manager-choice --socket SOCKET observe PLAYER
 ```
 
 Never repeat a move from memory: always read `series`, `revision`, and `view.options` from the current answer before choosing.
+
+## Series over
+
+When the World Series is decided, the table ends your seat. Your held wait, and every later `join`, `observe`, `wait` or `leave`, answers `ended` with `series_over: true`; a later `choose` is refused with `series_over: true`. Its `reason` (or `error`) names the winner and the series score, for example `The World Series is over. New York won it, 6-5.` Nothing more can be chosen. Leave: stop, and do not rejoin or retry, even after the table reopens.
 
 ## Stop
 

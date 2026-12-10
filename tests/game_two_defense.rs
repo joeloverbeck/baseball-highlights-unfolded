@@ -700,7 +700,7 @@ fn sixty_original_free_agents_and_starters_match_audited_printed_fields() {
         let view = game.observe(SF);
         assert_eq!(view.offers.len(), 6, "six-offer market on page {page_num}");
 
-        for (slot_index, offer) in view.offers.iter().enumerate() {
+        for (slot_index, offer) in view.offers.iter().flatten().enumerate() {
             let offset = usize::from(page_num - 1) * 6 + slot_index;
             let expected = &AUDITED_FREE_AGENTS[offset];
             let expected_id: CardId = format!("FA-{:03}", expected.serial).parse().unwrap();
@@ -874,6 +874,7 @@ fn earned_game_two(path: &Path, seed: u64, sf_buy: Option<u8>, ny_buy: Option<u8
             let offer = view
                 .offers
                 .iter()
+                .flatten()
                 .find(|offer| offer.player.card.identity.serial() == serial)
                 .unwrap_or_else(|| panic!("FA-{serial:03} not in Buy Row for seed {seed}"));
             submit(
