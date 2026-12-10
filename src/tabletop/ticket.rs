@@ -33,7 +33,7 @@ const MUTED: Color = Color::srgb_u8(156, 138, 112);
 const AMBER: Color = Color::srgb_u8(154, 91, 18);
 
 /// A club's Home band.
-fn band_color(seat: Seat) -> Color {
+pub(super) fn band_color(seat: Seat) -> Color {
     match seat {
         Seat::SanFrancisco => Color::srgb_u8(71, 45, 33),
         Seat::NewYork => Color::srgb_u8(31, 67, 81),

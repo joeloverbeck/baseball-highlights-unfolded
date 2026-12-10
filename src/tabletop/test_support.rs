@@ -23,11 +23,12 @@ pub(super) fn tabletop(
         .into_iter()
         .map(|identity| (identity, Handle::default()))
         .collect();
+    let interface = Interface::opening(&game.observe(seat));
     let mut app = App::new();
     app.insert_resource(Session { game, seat })
         .insert_resource(Prints { faces, ..default() })
         .init_resource::<Time>()
-        .init_resource::<Interface>()
+        .insert_resource(interface)
         .init_resource::<Interaction>()
         .add_message::<KeyboardInput>()
         .add_message::<KeyboardFocusLost>();

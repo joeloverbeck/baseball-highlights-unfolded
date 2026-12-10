@@ -110,7 +110,7 @@ fn button(
     input: Input,
     node: Node,
     pennant: Option<&Handle<Image>>,
-) {
+) -> Entity {
     let label = label.into();
     let id = controls::button(
         parent,
@@ -139,6 +139,7 @@ fn button(
         }
         text(button, m, label, 2.25, INK);
     });
+    id
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -381,12 +382,13 @@ fn matchup(
     }
 }
 
-fn dugout(
+/// A club's public Dugout over the whole stage; returns its Close Dugout button.
+pub(super) fn dugout(
     root: &mut ChildSpawnerCommands,
     m: StageMetrics,
     reading: Inspection<'_>,
     prints: &Prints,
-) {
+) -> Entity {
     root.spawn((
         Node {
             justify_content: JustifyContent::Center,
@@ -446,7 +448,7 @@ fn dugout(
         Input::Close,
         region(38., 84., 24., 6.),
         None,
-    );
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
