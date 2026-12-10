@@ -2599,6 +2599,7 @@ mod tests {
 #[cfg(test)]
 mod strip_layout_tests {
     use super::*;
+    use crate::tabletop::controls::Control;
     use bevy::{
         camera::{ComputedCameraValues, RenderTargetInfo},
         image::TextureAtlasPlugin,
@@ -2610,9 +2611,12 @@ mod strip_layout_tests {
     /// The Claude Code identity label the #307 captures showed.
     const IDENTITY: &str = "Casey Stengel | NY | Claude Code";
 
-    /// Every Talk status `status_summary_with_hold` can produce, with an unread count
-    /// wider than any real count, and the Play statuses seen in play, between games and
-    /// on the World Series result page.
+    /// Layout rounds each node to whole pixels, so a child can end a pixel past its
+    /// parent; the two-game identity check allows the same.
+    const ROUNDING: f32 = 1.5;
+
+    /// The status texts `status_summary_with_hold` formats, written out by hand. Unread
+    /// uses a two-digit count, wider than any count a game reaches.
     const TALK_STATUSES: [&str; 6] = [
         "Talk: Not joined",
         "Talk: Ready",
@@ -2621,19 +2625,23 @@ mod strip_layout_tests {
         "Talk: Delivery uncertain",
         "Talk: Muted",
     ];
-    const PLAY_STATUSES: [&str; 4] = [
+    const PLAY_STATUSES: [&str; 7] = [
         "Play: Your turn",
         "Play: Waiting on SF (not joined)",
+        "Play: Waiting on SF (joined)",
         "Play: Final (SF 5 - NY 6)",
+        "Play: Series complete",
         "Play: Play in progress",
+        "Play: NY (joined)",
     ];
 
+    /// The flags only colour the chips; the strings are what the layout measures.
     fn summary(play: &str, talk: &str) -> StatusSummary {
         StatusSummary {
-            choice_connected: false,
+            choice_connected: play.ends_with("(joined)"),
             talk_connected: talk == "Talk: Ready",
             muted: talk == "Talk: Muted",
-            unread_replies: usize::from(talk.starts_with("Talk: Unread")),
+            unread_replies: if talk == "Talk: Unread (99)" { 99 } else { 0 },
             waiting_on_play: play.starts_with("Play: Waiting"),
             waiting_on_talk: talk == "Talk: Waiting on reply",
             has_uncertain: talk == "Talk: Delivery uncertain",
@@ -2643,11 +2651,31 @@ mod strip_layout_tests {
         }
     }
 
-    struct Laid {
+    /// A laid-out text: its string and the rectangle it occupies.
+    struct PlacedText {
+        text: String,
+        rect: Rect,
+    }
+
+    /// Where the closed strip's parts landed, in window pixels.
+    struct StripLayout {
         dock: Rect,
         scale: f32,
-        /// `(label, rect)` of each chip, chip text, button and the identity label.
-        boxes: Vec<(String, Rect, bool)>,
+        play_chip: Rect,
+        talk_chip: Rect,
+        /// The group holding the badge, identity and chips; it clips what overflows it.
+        chip_group: Rect,
+        buttons: Vec<Rect>,
+        texts: Vec<PlacedText>,
+    }
+
+    impl StripLayout {
+        fn text(&self, text: &str) -> &PlacedText {
+            self.texts
+                .iter()
+                .find(|placed| placed.text == text)
+                .unwrap_or_else(|| panic!("{text:?} is rendered in the strip"))
+        }
     }
 
     fn rect_of(node: &ComputedNode, transform: &UiGlobalTransform) -> Rect {
@@ -2655,7 +2683,7 @@ mod strip_layout_tests {
     }
 
     /// Lays out the closed (compact) strip alone in a headless UI app at `size`.
-    fn lay_out_compact_strip(size: UVec2, summary: &StatusSummary) -> Laid {
+    fn lay_out_compact_strip(size: UVec2, summary: &StatusSummary) -> StripLayout {
         let window_size = size.as_vec2();
         let (_, Some(dock), compact_only) = stage_rect(window_size, true, false) else {
             panic!("a manager game reserves a dock");
@@ -2731,21 +2759,47 @@ mod strip_layout_tests {
         app.update();
 
         let world = app.world_mut();
-        let mut boxes = Vec::new();
-        let mut pills = world.query_filtered::<
-            (&ComputedNode, &UiGlobalTransform, Has<PlayStatusPill>),
-            Or<(With<PlayStatusPill>, With<TalkStatusPill>)>,
-        >();
-        for (node, transform, play) in pills.iter(world) {
-            let label = if play { "Play chip" } else { "Talk chip" };
-            boxes.push((label.to_owned(), rect_of(node, transform), false));
+        let mut placed = world.query::<(&ComputedNode, &UiGlobalTransform)>();
+        let mut rect = |world: &World, entity: Entity| {
+            let (node, transform) = placed.get(world, entity).expect("a laid-out UI node");
+            rect_of(node, transform)
+        };
+        let play = world
+            .query_filtered::<(Entity, &ChildOf), With<PlayStatusPill>>()
+            .single(world)
+            .map(|(entity, parent)| (entity, parent.parent()))
+            .expect("one Play chip");
+        let talk = world
+            .query_filtered::<Entity, With<TalkStatusPill>>()
+            .single(world)
+            .expect("one Talk chip");
+        let button_entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<Control>>()
+            .iter(world)
+            .collect();
+        let text_entities: Vec<(Entity, String)> = world
+            .query::<(Entity, &Text)>()
+            .iter(world)
+            .map(|(entity, text)| (entity, text.0.clone()))
+            .collect();
+        StripLayout {
+            dock,
+            scale,
+            play_chip: rect(world, play.0),
+            talk_chip: rect(world, talk),
+            chip_group: rect(world, play.1),
+            buttons: button_entities
+                .into_iter()
+                .map(|entity| rect(world, entity))
+                .collect(),
+            texts: text_entities
+                .into_iter()
+                .map(|(entity, text)| PlacedText {
+                    rect: rect(world, entity),
+                    text,
+                })
+                .collect(),
         }
-        let mut texts = world.query::<(&Text, &ComputedNode, &UiGlobalTransform)>();
-        for (text, node, transform) in texts.iter(world) {
-            let chip_text = text.0.starts_with("Play: ") || text.0.starts_with("Talk: ");
-            boxes.push((text.0.clone(), rect_of(node, transform), chip_text));
-        }
-        Laid { dock, scale, boxes }
     }
 
     fn assert_strip_fits(size: UVec2, summary: &StatusSummary) {
@@ -2754,54 +2808,63 @@ mod strip_layout_tests {
             "{}x{} with {:?} and {:?}",
             size.x, size.y, summary.play_status, summary.talk_status
         );
-        let texts: Vec<&str> = laid
-            .boxes
-            .iter()
-            .filter(|(_, _, chip)| *chip)
-            .map(|(label, _, _)| label.as_str())
-            .collect();
-        assert!(
-            texts.contains(&summary.play_status.as_str())
-                && texts.contains(&summary.talk_status.as_str()),
-            "both chip texts render ({context}): {texts:?}"
-        );
-        // Chip text is 12 design px; one line of it is well under 1.5 font sizes tall.
-        let one_line = 1.5 * 12. * laid.scale;
-        for (label, rect, chip_text) in &laid.boxes {
-            if *chip_text {
-                assert!(
-                    rect.height() < one_line,
-                    "{label:?} is {:.1} px tall, more than one line ({one_line:.1} px) ({context})",
-                    rect.height()
-                );
-            }
+        // One line of text is about 1.2 font sizes tall and two lines about 2.4, so
+        // 1.5 font sizes separates them. Chip text is 12 design px; identity text 13.
+        // The identity alone may give way: beside "Talk: Delivery uncertain" and its
+        // Retry and Dismiss buttons it wraps at 1080 x 720 and 1280 x 800, inside the strip.
+        for (text, font_px) in [
+            (summary.play_status.as_str(), 12.),
+            (summary.talk_status.as_str(), 12.),
+        ] {
+            let one_line = 1.5 * font_px * laid.scale;
+            let height = laid.text(text).rect.height();
             assert!(
-                rect.min.x >= laid.dock.min.x - 0.5
-                    && rect.max.x <= laid.dock.max.x + 0.5
-                    && rect.min.y >= laid.dock.min.y - 0.5
-                    && rect.max.y <= laid.dock.max.y + 0.5,
-                "{label:?} at {rect:?} leaves the strip {:?} ({context})",
-                laid.dock
+                height < one_line,
+                "{text:?} is {height:.1} px tall, more than one line ({one_line:.1} px) ({context})"
             );
         }
-        // The chips' group clips what does not fit, so a chip pushed under the buttons
-        // would still lie inside the strip: check the buttons' labels stay clear of it.
-        let buttons = ["Retry", "Dismiss", "Mute", "Unmute", "Open Press Box"];
-        for (chip, chip_rect, _) in laid
-            .boxes
-            .iter()
-            .filter(|(label, _, _)| label.ends_with(" chip"))
-        {
-            for (button, button_rect, _) in laid
-                .boxes
-                .iter()
-                .filter(|(label, _, _)| buttons.contains(&label.as_str()))
-            {
-                assert!(
-                    chip_rect.max.x <= button_rect.min.x,
-                    "the {chip} at {chip_rect:?} runs under {button:?} at {button_rect:?} ({context})"
-                );
-            }
+        // Everything sits in the strip below its 2-design-px top border.
+        let inside = Rect::new(
+            laid.dock.min.x,
+            laid.dock.min.y + 2. * laid.scale,
+            laid.dock.max.x,
+            laid.dock.max.y,
+        );
+        let parts = [("Play chip", laid.play_chip), ("Talk chip", laid.talk_chip)]
+            .into_iter()
+            .chain(laid.buttons.iter().map(|rect| ("button", *rect)))
+            .chain(
+                laid.texts
+                    .iter()
+                    .map(|placed| (placed.text.as_str(), placed.rect)),
+            );
+        for (part, rect) in parts {
+            assert!(
+                rect.min.x >= inside.min.x - ROUNDING
+                    && rect.max.x <= inside.max.x + ROUNDING
+                    && rect.min.y >= inside.min.y - ROUNDING
+                    && rect.max.y <= inside.max.y + ROUNDING,
+                "{part:?} at {rect:?} leaves the strip {inside:?} ({context})"
+            );
+        }
+        // The chip group clips what overflows it, and the buttons follow it.
+        for (part, rect) in [
+            ("identity", laid.text(IDENTITY).rect),
+            ("Play chip", laid.play_chip),
+            ("Talk chip", laid.talk_chip),
+        ] {
+            assert!(
+                rect.max.x <= laid.chip_group.max.x + ROUNDING,
+                "the {part} at {rect:?} is clipped by its group {:?} ({context})",
+                laid.chip_group
+            );
+        }
+        for button in &laid.buttons {
+            assert!(
+                laid.chip_group.max.x <= button.min.x,
+                "the chip group {:?} runs into a button at {button:?} ({context})",
+                laid.chip_group
+            );
         }
     }
 
