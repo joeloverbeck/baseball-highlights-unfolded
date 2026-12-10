@@ -169,7 +169,8 @@ impl ChoiceView {
 
     pub fn from_observation(observation: Observation) -> Self {
         let options = legal_options(&observation);
-        let (public, seat, balance, [sf, ny]) = PublicTable::from_observation(observation);
+        let (mut public, seat, balance, [sf, ny]) = PublicTable::from_observation(observation);
+        public.events = lead_in_and_current_game(public.events);
         Self {
             public,
             seat,
@@ -179,6 +180,24 @@ impl ChoiceView {
             options,
         }
     }
+}
+
+/// The current game's play-by-play, led in by the previous game's final and the Buy Round
+/// after it, so the Choice view stays one game long across an eleven-game series.
+/// `results` and `standing` carry every game's outcome.
+fn lead_in_and_current_game(mut events: Vec<Event>) -> Vec<Event> {
+    let Some(started) = events
+        .iter()
+        .rposition(|event| matches!(event, Event::GameStarted { .. }))
+    else {
+        return events;
+    };
+    let from = events[..started]
+        .iter()
+        .rposition(|event| matches!(event, Event::GameFinished { .. }))
+        .unwrap_or(0);
+    events.drain(..from);
+    events
 }
 
 /// Strictly public committed game facts for the isolated conversation authority.
