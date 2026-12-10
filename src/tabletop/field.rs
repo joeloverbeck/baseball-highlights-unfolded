@@ -1105,11 +1105,15 @@ fn ballpark(root: &mut ChildSpawnerCommands, layout: Layout) {
         });
 }
 
+/// The Scorebook names a game in words, as in "Game ten final"; a series has at most
+/// eleven games.
 pub(super) fn game_number_word(game: u8) -> String {
-    match game {
-        1 => "one".into(),
-        2 => "two".into(),
-        _ => game.to_string(),
+    const WORDS: [&str; 11] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+    ];
+    match WORDS.get(usize::from(game).wrapping_sub(1)) {
+        Some(word) => (*word).into(),
+        None => game.to_string(),
     }
 }
 

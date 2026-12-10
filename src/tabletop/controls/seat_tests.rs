@@ -2842,7 +2842,7 @@ struct SeriesEnd {
 const ELEVEN_GAMES_END: SeriesEnd = SeriesEnd {
     headline: "New York wins the World Series",
     subline: "6 games to 5 | decided in Game 11 at San Francisco, 5-2",
-    final_heading: "Game 11 final",
+    final_heading: "Game eleven final",
     desk_headline: "New York wins the World Series, 6-5.",
     rows: [
         ["San Francisco", "2 runs", "5 series wins"],
@@ -2855,7 +2855,7 @@ const ELEVEN_GAMES_END: SeriesEnd = SeriesEnd {
 const EARLY_END_RESULT: SeriesEnd = SeriesEnd {
     headline: "San Francisco wins the World Series",
     subline: "6 games to 2 | decided in Game 8 at New York, 7-4",
-    final_heading: "Game 8 final",
+    final_heading: "Game eight final",
     desk_headline: "San Francisco wins the World Series, 6-2.",
     rows: [
         ["San Francisco", "7 runs", "6 series wins"],
@@ -3486,8 +3486,8 @@ fn ordinary_final_scorebook_keeps_its_buy_round() {
         }
         let texts = board_texts(&mut sf.app);
         for wanted in [
-            "Game 10 final",
-            "San Francisco wins game 10.",
+            "Game ten final",
+            "San Francisco wins game ten.",
             "In Play revenue",
             "Open Buy Round",
             "8 runs",
@@ -3505,6 +3505,9 @@ fn ordinary_final_scorebook_keeps_its_buy_round() {
         );
         assert!(!texts.iter().any(|text| text.contains("World Series")));
         assert!(!texts.iter().any(|text| text == "Game 9 final"));
+        for numeral in ["Game 10 final", "San Francisco wins game 10."] {
+            assert!(!texts.iter().any(|text| text == numeral), "{numeral:?}");
+        }
         drop(sf);
     }
 }
@@ -3701,7 +3704,7 @@ fn ordinary_final_scorebook_elements_stay_clear() {
                 table.resize(size);
                 table.observe_settled();
                 let context = format!("{phase}, {} at {size}", seat.abbreviation());
-                let (elements, collisions) = scorebook_collisions(&mut table.app, "Game 10 final");
+                let (elements, collisions) = scorebook_collisions(&mut table.app, "Game ten final");
                 for wanted in [action, "text \"San Francisco\"", "text \"5 series wins\""] {
                     assert!(
                         elements.iter().any(|element| element == wanted),
