@@ -48,17 +48,24 @@ refuse() { # ROOT UNIT WHAT
     exit 2
 }
 
-cwd=$(jq -r '.cwd // empty' <<<"$input")
-[[ -n $cwd ]] || cwd=$PWD
+# Set `resolved` to PATH made absolute against BASE, or empty when BASE is
+# unknown (a command changed directory to somewhere this hook cannot follow).
+resolve() { # PATH BASE
+    if [[ $1 == /* ]]; then
+        resolved=$1
+    elif [[ -n $2 ]]; then
+        resolved=$2/$1
+    else
+        resolved=""
+    fi
+}
 
 # Refuse when PATH (relative to BASE) lies in a checkout a delivery run builds.
 guard_path() { # PATH BASE WHAT
-    local path=$1 root
-    if [[ $path != /* ]]; then
-        [[ -n $2 ]] || return 0 # relative to a directory the command left unknown
-        path=$2/$path
-    fi
-    root=$(checkout_of "$path") || return 0
+    local resolved root
+    resolve "$1" "$2"
+    [[ -n $resolved ]] || return 0
+    root=$(checkout_of "$resolved") || return 0
     [[ -n ${guarded[$root]+set} ]] || return 0
     refuse "$root" "${guarded[$root]}" "$3"
 }
@@ -66,37 +73,50 @@ guard_path() { # PATH BASE WHAT
 # --- Bash: split the command into words and operators, enough to see what it
 # writes. Quotes are removed, heredoc bodies and arithmetic are skipped, and only
 # $HOME and variables the command itself sets are expanded. A word holding any
-# other expansion is marked D (unknown) and never refused: a missed write costs
-# a delivery run, but a refusal must name a path that is really in the checkout.
-declare -A vars=()
-toks=() kinds=() # kinds: W word, D word with an unknown expansion, O operator
+# other expansion has kind `unknown` and is never refused: a missed write costs a
+# delivery run, but a refusal must name a path that is really in the checkout.
+#
+# The tokenizer's helpers share its state through Bash's dynamic scoping: the
+# text `s` and its length `n`, the position `i`, and the word being built.
+declare -A vars=() # variables the command sets: NAME -> value
 
 emit_op() {
-    toks+=("$1") && kinds+=(O)
-    [[ $1 == '&&' || $1 == ';' || $1 == '&' ]] && cmd_start=1
+    toks+=("$1") && kinds+=(op)
+    [[ $1 == '&&' || $1 == ';' || $1 == '&' ]] && at_command_start=1
     return 0
 }
 
 end_word() {
-    ((inword)) || return 0
+    ((in_word)) || return 0
     if ((heredoc_next)); then
-        heredocs+=("$word") && strips+=("$strip")
+        heredocs+=("$word") && strips+=("$strip_tabs")
         heredoc_next=0
     else
         toks+=("$word")
-        if ((dyn)); then kinds+=(D); else kinds+=(W); fi
+        if ((word_unknown)); then kinds+=(unknown); else kinds+=(word); fi
         # Leading NAME=value words set variables for the words after them.
-        if ((cmd_start)) && [[ $word =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]]; then
-            if ((dyn)); then
+        if ((at_command_start)) && [[ $word =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]]; then
+            if ((word_unknown)); then
                 unset "vars[${BASH_REMATCH[1]}]"
             else
                 vars[${BASH_REMATCH[1]}]=${word#*=}
             fi
         elif [[ ! $word =~ ^(export|env|command|then|do|else|if|while|until|'!'|'{')$ ]]; then
-            cmd_start=0
+            at_command_start=0
         fi
     fi
-    word="" inword=0 dyn=0
+    word="" in_word=0 word_unknown=0
+}
+
+# Move i just past the first TEXT at or after position FROM, or to the end.
+skip_through() { # TEXT FROM
+    local rest=${s:$2}
+    if [[ $rest == *"$1"* ]]; then
+        rest=${rest%%"$1"*}
+        i=$(($2 + ${#rest} + ${#1}))
+    else
+        i=$n
+    fi
 }
 
 # After a newline, skip the bodies of the heredocs opened on that line.
@@ -118,26 +138,43 @@ skip_heredocs() {
 
 # At s[i] == '$': append the expansion to the word, or mark the word unknown.
 parse_dollar() {
-    local rest=${s:i+1} body depth ch j
-    inword=1
-    if [[ $rest == "'"* ]]; then # $'...': the quote case reads it next
-        i=$((i + 1))
+    local rest=${s:i+1} depth c
+    in_word=1
+    if [[ $rest == "'"* ]]; then # $'...', with backslash escapes
+        i=$((i + 2))
+        while ((i < n)); do
+            c=${s:i:1}
+            if [[ $c == "'" ]]; then
+                i=$((i + 1))
+                break
+            elif [[ $c == "\\" ]]; then
+                case ${s:i+1:1} in
+                n) word+=$'\n' ;;
+                t) word+=$'\t' ;;
+                *) word+=${s:i+1:1} ;;
+                esac
+                i=$((i + 2))
+            else
+                word+=$c i=$((i + 1))
+            fi
+        done
     elif [[ $rest == '(('* ]]; then
-        body=${rest%%'))'*}
-        i=$((i + 1 + ${#body} + 2)) dyn=1
+        skip_through '))' $((i + 3))
+        word_unknown=1
     elif [[ $rest == '('* ]]; then
-        depth=0 j=$((i + 1))
-        while ((j < n)); do
-            ch=${s:j:1}
-            if [[ $ch == '(' ]]; then
+        depth=0
+        i=$((i + 1))
+        while ((i < n)); do
+            c=${s:i:1}
+            i=$((i + 1))
+            if [[ $c == '(' ]]; then
                 depth=$((depth + 1))
-            elif [[ $ch == ')' ]]; then
+            elif [[ $c == ')' ]]; then
                 depth=$((depth - 1))
                 ((depth == 0)) && break
             fi
-            j=$((j + 1))
         done
-        i=$((j + 1)) dyn=1
+        word_unknown=1
     elif [[ $rest =~ ^\{([A-Za-z_][A-Za-z0-9_]*)\} || $rest =~ ^([A-Za-z_][A-Za-z0-9_]*) ]]; then
         local name=${BASH_REMATCH[1]}
         i=$((i + 1 + ${#BASH_REMATCH[0]}))
@@ -146,20 +183,22 @@ parse_dollar() {
         elif [[ -n ${vars[$name]+set} ]]; then
             word+=${vars[$name]}
         else
-            dyn=1
+            word_unknown=1
         fi
     elif [[ $rest == '{'* ]]; then
-        body=${rest%%'}'*}
-        i=$((i + 1 + ${#body} + 1)) dyn=1
+        skip_through '}' $((i + 2))
+        word_unknown=1
     elif [[ $rest =~ ^[0-9?#\$!@*-] ]]; then
-        i=$((i + 2)) dyn=1
+        i=$((i + 2)) word_unknown=1
     else
         word+='$' i=$((i + 1))
     fi
 }
 
-tokenize() {
-    local s=$1 n=${#1} i=0 c next word="" inword=0 dyn=0 heredoc_next=0 strip=0 rest body cmd_start=1
+# Split S into toks[] with their kinds[] (word, unknown or op), in the caller's scope.
+tokenize() { # S
+    local s=$1 n=${#1} i=0 c next word="" in_word=0 word_unknown=0
+    local heredoc_next=0 strip_tabs=0 at_command_start=1 rest
     local -a heredocs=() strips=()
     toks=() kinds=()
     while ((i < n)); do
@@ -176,16 +215,16 @@ tokenize() {
             ((${#heredocs[@]})) && skip_heredocs
             ;;
         "\\")
-            [[ $next == $'\n' ]] || { word+=$next && inword=1; }
+            [[ $next == $'\n' ]] || { word+=$next && in_word=1; }
             i=$((i + 2))
             ;;
         "'")
             rest=${s:i+1}
-            body=${rest%%"'"*}
-            word+=$body inword=1 i=$((i + ${#body} + 2))
+            rest=${rest%%"'"*}
+            word+=$rest in_word=1 i=$((i + ${#rest} + 2))
             ;;
         '"')
-            inword=1 i=$((i + 1))
+            in_word=1 i=$((i + 1))
             while ((i < n)); do
                 c=${s:i:1} next=${s:i+1:1}
                 if [[ $c == '"' ]]; then
@@ -201,9 +240,8 @@ tokenize() {
                 elif [[ $c == '$' ]]; then
                     parse_dollar
                 elif [[ $c == '`' ]]; then
-                    rest=${s:i+1}
-                    body=${rest%%'`'*}
-                    i=$((i + ${#body} + 2)) dyn=1
+                    skip_through '`' $((i + 1))
+                    word_unknown=1
                 else
                     word+=$c i=$((i + 1))
                 fi
@@ -211,40 +249,38 @@ tokenize() {
             ;;
         '$') parse_dollar ;;
         '`')
-            rest=${s:i+1}
-            body=${rest%%'`'*}
-            i=$((i + ${#body} + 2)) dyn=1 inword=1
+            skip_through '`' $((i + 1))
+            word_unknown=1 in_word=1
             ;;
         '#')
-            if ((inword)); then
+            if ((in_word)); then
                 word+=$c i=$((i + 1))
-            else
+            else # a comment runs to the newline, which still ends the command
                 rest=${s:i}
-                body=${rest%%$'\n'*}
-                i=$((i + ${#body}))
+                rest=${rest%%$'\n'*}
+                i=$((i + ${#rest}))
             fi
             ;;
         '~')
-            if ((!inword)) && [[ $next == / || -z $next || $next == [[:space:]] ]]; then
+            if ((!in_word)) && [[ $next == / || -z $next || $next == [[:space:]] ]]; then
                 word=$HOME
             else
                 word+=$c
             fi
-            inword=1 i=$((i + 1))
+            in_word=1 i=$((i + 1))
             ;;
         '>' | '<')
             # A run of digits right before the operator is a file descriptor.
-            if ((inword && !dyn)) && [[ $word =~ ^[0-9]+$ ]]; then
-                word="" inword=0
+            if ((in_word && !word_unknown)) && [[ $word =~ ^[0-9]+$ ]]; then
+                word="" in_word=0
             else
                 end_word
             fi
-            rest=${s:i:3}
-            case $rest in
+            case ${s:i:3} in
             '<<<'*) emit_op '<<<' && i=$((i + 3)) ;;
-            '<<-'*) heredoc_next=1 strip=1 i=$((i + 3)) ;;
-            '<<'*) heredoc_next=1 strip=0 i=$((i + 2)) ;;
-            '>>'* | '>|'* | '>&'* | '<&'* | '<>'*) emit_op "${rest:0:2}" && i=$((i + 2)) ;;
+            '<<-'*) heredoc_next=1 strip_tabs=1 i=$((i + 3)) ;;
+            '<<'*) heredoc_next=1 strip_tabs=0 i=$((i + 2)) ;;
+            '>>'* | '>|'* | '>&'* | '<&'*) emit_op "${s:i:2}" && i=$((i + 2)) ;;
             *) emit_op "$c" && i=$((i + 1)) ;;
             esac
             ;;
@@ -263,10 +299,8 @@ tokenize() {
             i=$((i + 1))
             ;;
         '(')
-            if ((!inword)) && [[ $next == '(' ]]; then # (( arithmetic ))
-                rest=${s:i}
-                body=${rest%%'))'*}
-                i=$((i + ${#body} + 2))
+            if ((!in_word)) && [[ $next == '(' ]]; then # (( arithmetic ))
+                skip_through '))' $((i + 2))
             else
                 end_word
                 i=$((i + 1))
@@ -279,206 +313,309 @@ tokenize() {
             i=$((i + 1))
             ;;
         *)
-            word+=$c inword=1 i=$((i + 1))
+            word+=$c in_word=1 i=$((i + 1))
             ;;
         esac
     done
     end_word
 }
 
-# The indices of a[]'s operands in ops[], and a -t/--target-directory value in
-# tdir. TAKES lists the short options that read the next word.
-operands() { # TAKES
-    local takes=$1 k done=0
-    ops=() tdir=""
-    for ((k = 1; k < ${#a[@]}; k++)); do
-        if ((done)) || [[ ${a[k]} != -?* ]]; then
-            ops+=("$k")
-        elif [[ ${a[k]} == -- ]]; then
-            done=1
-        elif [[ ${a[k]} == --target-directory=* ]]; then
-            [[ ${ak[k]} == W ]] && tdir=${a[k]#*=}
-        elif [[ ${a[k]} == -t || ${a[k]} == --target-directory ]]; then
-            k=$((k + 1))
-            [[ ${ak[k]:-D} == W ]] && tdir=${a[k]}
-        elif [[ ${a[k]} != --* && -n $takes && ${a[k]: -1} == ["$takes"] ]]; then
-            k=$((k + 1))
+# --- Checking one simple command. check_command copies cmd_words[] and
+# cmd_kinds[] from its caller into w[] and wk[], and runs at directory cmd_cwd,
+# which a cd or pushd changes for the commands after it.
+
+# Drop leading options from w[]; VALUE_OPTIONS lists the letters of the short
+# options that read the next word.
+drop_options() { # VALUE_OPTIONS
+    while ((${#w[@]})) && [[ ${w[0]} == -?* ]]; do
+        if [[ ${w[0]} == -- ]]; then
+            drop_words 1
+            return
+        fi
+        if [[ -n $1 && ${w[0]} == -[$1] ]]; then drop_words 2; else drop_words 1; fi
+    done
+}
+
+drop_words() { # COUNT
+    w=("${w[@]:$1}") wk=("${wk[@]:$1}")
+}
+
+# Set `operands` to the indices of w[]'s operands, and `target_dir` to a
+# -t/--target-directory value. VALUE_OPTIONS as for drop_options.
+find_operands() { # VALUE_OPTIONS
+    local j options_done=0
+    operands=() target_dir=""
+    for ((j = 1; j < ${#w[@]}; j++)); do
+        if ((options_done)) || [[ ${w[j]} != -?* ]]; then
+            operands+=("$j")
+        elif [[ ${w[j]} == -- ]]; then
+            options_done=1
+        elif [[ ${w[j]} == --target-directory=* ]]; then
+            [[ ${wk[j]} == word ]] && target_dir=${w[j]#*=}
+        elif [[ ${w[j]} == -t || ${w[j]} == --target-directory ]]; then
+            j=$((j + 1))
+            [[ ${wk[j]:-unknown} == word ]] && target_dir=${w[j]}
+        elif [[ ${w[j]} != --* && -n $1 && ${w[j]: -1} == ["$1"] ]]; then
+            j=$((j + 1))
         fi
     done
 }
 
 guard_operand() { # INDEX WHAT
-    [[ ${ak[$1]} == W ]] && guard_path "${a[$1]}" "$ecwd" "$2 ${a[$1]}"
+    [[ ${wk[$1]} == word ]] && guard_path "${w[$1]}" "$cmd_cwd" "$2 ${w[$1]}"
     return 0
 }
 
-# sed -i and perl -i: set inplace, and the operand indices in ops[], dropping the
-# script when no -e (or sed -f) gave it.
-inplace_operands() { # sed|perl
-    local k opt c j script=0
-    inplace=0 ops=()
-    for ((k = 1; k < ${#a[@]}; k++)); do
-        opt=${a[k]}
+# For sed and perl: set `in_place`, and `operands` to the indices of the files,
+# dropping the script when no -e (or sed -f) gave it.
+find_in_place_operands() { # sed|perl
+    local j opt c p script_given=0
+    in_place=0 operands=()
+    for ((j = 1; j < ${#w[@]}; j++)); do
+        opt=${w[j]}
         if [[ $opt != -?* ]]; then
-            ops+=("$k")
+            operands+=("$j")
         elif [[ $opt == --in-place* ]]; then
-            inplace=1
+            in_place=1
         elif [[ $opt == --expression=* || $opt == --file=* ]]; then
-            script=1
+            script_given=1
         elif [[ $opt == --expression || $opt == --file ]]; then
-            script=1 k=$((k + 1))
+            script_given=1 j=$((j + 1))
         elif [[ $opt != --* && ! ($1 == perl && $opt == -[MmIx]*) ]]; then
             # A cluster such as -ni, -0pi.bak or -ne: i takes the rest as a
             # suffix; e (and sed's f) takes the rest or the next word.
-            for ((j = 1; j < ${#opt}; j++)); do
-                c=${opt:j:1}
+            for ((p = 1; p < ${#opt}; p++)); do
+                c=${opt:p:1}
                 if [[ $c == i ]]; then
-                    inplace=1
+                    in_place=1
                     break
                 elif [[ $c == e || $c == E && $1 == perl || $c == f && $1 == sed ]]; then
-                    script=1
-                    ((j == ${#opt} - 1)) && k=$((k + 1))
+                    script_given=1
+                    ((p == ${#opt} - 1)) && j=$((j + 1))
                     break
                 fi
             done
         fi
     done
-    ((script)) || ops=("${ops[@]:1}")
+    ((script_given)) || operands=("${operands[@]:1}")
 }
 
-# Check the simple command in a[] (words) and ak[] (their kinds) at cwd $ecwd.
+# Change cmd_cwd as `cd DIR` or `pushd DIR` would.
+change_directory() {
+    local resolved
+    if [[ ${wk[1]:-word} == unknown || ${w[1]:-} == - ]]; then
+        cmd_cwd=""
+    else
+        resolve "${w[1]:-$HOME}" "$cmd_cwd"
+        [[ -z $resolved ]] || resolved=$(realpath -m -- "$resolved")
+        cmd_cwd=$resolved
+    fi
+}
+
+check_git() {
+    local dir=$cmd_cwd sub="" j resolved value
+    for ((j = 1; j < ${#w[@]}; j++)); do
+        case ${w[j]} in
+        -C | --work-tree | --git-dir | --work-tree=* | --git-dir=*)
+            if [[ ${w[j]} == *=* ]]; then
+                value=${w[j]#*=}
+            else
+                j=$((j + 1))
+                value=${w[j]:-}
+            fi
+            if [[ ${wk[j]:-unknown} == unknown ]]; then
+                dir=""
+                continue
+            fi
+            resolve "$value" "$dir"
+            dir=$resolved
+            # A git directory's working tree is the directory holding it.
+            [[ ${w[j]} == --git-dir* || ${w[j - 1]} == --git-dir ]] && dir=${dir%/*}
+            ;;
+        -c) j=$((j + 1)) ;;
+        -*) ;;
+        *)
+            sub=${w[j]}
+            break
+            ;;
+        esac
+    done
+    # Subcommands that change the working tree, the index or HEAD.
+    case $sub in
+    checkout | restore | commit | switch | reset | merge | rebase | cherry-pick | revert | \
+        pull | am | clean | mv | rm) ;;
+    apply) [[ " ${w[*]:j+1} " =~ \ --(check|stat|numstat|summary)\  ]] && return 0 ;;
+    stash) [[ ${w[j + 1]:-} == list || ${w[j + 1]:-} == show ]] && return 0 ;;
+    *) return 0 ;;
+    esac
+    [[ " ${w[*]:j+1} " =~ \ (--dry-run|--help|-h)\  ]] && return 0
+    [[ -n $dir ]] && guard_path "$dir" "" "git $sub"
+    return 0
+}
+
+check_cargo() {
+    local j sub what=""
+    for ((j = 1; j < ${#w[@]}; j++)); do
+        [[ ${w[j]} == [+-]* ]] || break
+    done
+    sub=${w[j]:-}
+    case $sub in
+    fmt) [[ " ${w[*]:j+1} " == *" --check "* ]] || what="cargo fmt" ;;
+    fix) what="cargo fix" ;;
+    clippy) [[ " ${w[*]:j+1} " == *" --fix "* ]] && what="cargo clippy --fix" ;;
+    esac
+    [[ -n $what && -n $cmd_cwd ]] && guard_path "$cmd_cwd" "" "$what"
+    return 0
+}
+
+# Check the words after find's -exec (or -execdir, -ok) as a command of their
+# own, with {} standing for find's first starting point.
+check_find_exec() {
+    local start=. j in_exec=0
+    local -a cmd_words=() cmd_kinds=()
+    [[ ${w[1]:-} == [!-\(\!]* && ${wk[1]} == word ]] && start=${w[1]}
+    for ((j = 1; j < ${#w[@]}; j++)); do
+        if ((in_exec)); then
+            if [[ ${w[j]} == ';' || ${w[j]} == + ]]; then
+                check_command
+                cmd_words=() cmd_kinds=() in_exec=0
+            elif [[ ${w[j]} == '{}' ]]; then
+                cmd_words+=("$start") && cmd_kinds+=(word)
+            else
+                cmd_words+=("${w[j]}") && cmd_kinds+=("${wk[j]}")
+            fi
+        elif [[ ${w[j]} =~ ^-(exec|execdir|ok|okdir)$ ]]; then
+            in_exec=1
+        fi
+    done
+}
+
 check_command() {
-    local -a a=("${args[@]}") ak=("${akinds[@]}")
-    local k
-    args=() akinds=()
-    while ((${#a[@]})); do
-        case ${a[0]} in
+    local -a w=("${cmd_words[@]}") wk=("${cmd_kinds[@]}") operands
+    local cmd j in_place target_dir
+    # Keywords, assignments and wrappers that run the command after them.
+    while ((${#w[@]})); do
+        case ${w[0]} in
         if | then | else | elif | do | while | until | '!' | '{' | '}' | time | command | \
-            builtin | exec | nohup | export | env) ;;
+            builtin | exec | nohup | export)
+            drop_words 1
+            ;;
+        sudo)
+            drop_words 1
+            drop_options ugCDprtUT
+            ;;
+        env)
+            drop_words 1
+            drop_options uCS
+            ;;
+        nice)
+            drop_words 1
+            drop_options n
+            ;;
+        timeout)
+            drop_words 1
+            drop_options ks
+            drop_words 1 # the duration
+            ;;
+        xargs)
+            # The files come on stdin, so they are taken to be in cmd_cwd.
+            drop_words 1
+            drop_options IadELnPs
+            ((${#w[@]})) && w+=(.) && wk+=(word)
+            ;;
         [A-Za-z_]*=*) # recorded by the tokenizer
-            [[ ${a[0]%%=*} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || break
+            [[ ${w[0]%%=*} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || break
+            drop_words 1
             ;;
         *) break ;;
         esac
-        a=("${a[@]:1}") ak=("${ak[@]:1}")
     done
-    ((${#a[@]})) || return 0
+    ((${#w[@]})) || return 0
 
-    case ${a[0]##*/} in
-    cd)
-        local target=${a[1]:-$HOME}
-        if [[ ${ak[1]:-W} == D || $target == - ]]; then
-            ecwd=""
-        elif [[ $target == /* ]]; then
-            ecwd=$(realpath -m -- "$target")
-        elif [[ -n $ecwd ]]; then
-            ecwd=$(realpath -m -- "$ecwd/$target")
-        fi
-        ;;
-    git)
-        local dir=$ecwd sub=""
-        for ((k = 1; k < ${#a[@]}; k++)); do
-            case ${a[k]} in
-            -C)
-                k=$((k + 1))
-                if [[ ${ak[k]:-D} == D ]]; then
-                    dir=""
-                elif [[ ${a[k]} == /* ]]; then
-                    dir=${a[k]}
-                elif [[ -n $dir ]]; then
-                    dir=$dir/${a[k]}
-                fi
-                ;;
-            -c | --git-dir | --work-tree | --namespace) k=$((k + 1)) ;;
-            -*) ;;
-            *)
-                sub=${a[k]}
+    cmd=${w[0]##*/}
+    case $cmd in
+    cd | pushd) change_directory ;;
+    popd) cmd_cwd="" ;;
+    git) check_git ;;
+    cargo) check_cargo ;;
+    find) check_find_exec ;;
+    bash | sh | dash | zsh)
+        for ((j = 1; j < ${#w[@]}; j++)); do
+            if [[ ${w[j]} == -*c ]]; then
+                [[ ${wk[j + 1]:-unknown} == word ]] && check_bash "${w[j + 1]}" "$cmd_cwd"
                 break
-                ;;
-            esac
+            fi
+            [[ ${w[j]} == -* ]] || break
         done
-        # Subcommands that change the working tree, the index or HEAD.
-        case $sub in
-        checkout | restore | commit | switch | reset | merge | rebase | cherry-pick | revert | \
-            pull | am | clean | mv | rm) ;;
-        apply) [[ " ${a[*]:k+1} " =~ \ --(check|stat|numstat|summary)\  ]] && return 0 ;;
-        stash) [[ ${a[k + 1]:-} == list || ${a[k + 1]:-} == show ]] && return 0 ;;
-        *) return 0 ;;
-        esac
-        [[ -n $dir ]] && guard_path "$dir" "" "git $sub"
         ;;
-    cargo)
-        for ((k = 1; k < ${#a[@]}; k++)); do
-            [[ ${a[k]} == [+-]* ]] || break
-        done
-        [[ ${a[k]:-} == fmt ]] || return 0
-        for ((; k < ${#a[@]}; k++)); do
-            [[ ${a[k]} == --check ]] && return 0
-        done
-        [[ -n $ecwd ]] && guard_path "$ecwd" "" "cargo fmt"
+    rustfmt)
+        [[ " ${w[*]} " == *" --check "* ]] && return 0
+        find_operands ""
+        for j in "${operands[@]}"; do guard_operand "$j" "rustfmt on"; done
         ;;
     sed | perl)
-        local inplace
-        local -a ops
-        inplace_operands "${a[0]##*/}"
-        ((inplace)) || return 0
-        for k in "${ops[@]}"; do guard_operand "$k" "${a[0]##*/} -i on"; done
+        find_in_place_operands "$cmd"
+        ((in_place)) || return 0
+        for j in "${operands[@]}"; do guard_operand "$j" "$cmd -i on"; done
         ;;
-    tee | cp | install | mv | rm | touch | truncate)
-        local tdir
-        local -a ops
-        case ${a[0]##*/} in
-        touch) operands dtr ;;
-        truncate) operands sr ;;
-        cp | install | mv) operands S ;;
-        *) operands "" ;;
+    tee | cp | mv | rm | touch)
+        case $cmd in
+        touch) find_operands dtr ;;
+        cp | mv) find_operands S ;;
+        *) find_operands "" ;;
         esac
-        [[ -n $tdir ]] && guard_path "$tdir" "$ecwd" "${a[0]##*/} into $tdir"
-        case ${a[0]##*/} in
-        cp | install)
-            [[ -z $tdir && ${#ops[@]} -gt 0 ]] && guard_operand "${ops[-1]}" "${a[0]##*/} into"
-            ;;
-        *)
-            for k in "${ops[@]}"; do guard_operand "$k" "${a[0]##*/} on"; done
-            ;;
-        esac
+        [[ -n $target_dir ]] && guard_path "$target_dir" "$cmd_cwd" "$cmd into $target_dir"
+        if [[ $cmd == cp ]]; then
+            [[ -z $target_dir && ${#operands[@]} -gt 0 ]] && guard_operand "${operands[-1]}" "cp into"
+        else
+            for j in "${operands[@]}"; do guard_operand "$j" "$cmd on"; done
+        fi
         ;;
     esac
+    return 0
 }
 
-# Walk the tokens: check redirects as they come and each simple command at its end.
-check_bash() {
-    local ecwd=$cwd k tok
-    local -a args=() akinds=()
+# Check a Bash command run at directory CWD: redirects as they come, and each
+# simple command at its end.
+check_bash() { # COMMAND CWD
+    local cmd_cwd=$2 k tok
+    local -a toks kinds cmd_words=() cmd_kinds=()
+    tokenize "$1"
     for ((k = 0; k < ${#toks[@]}; k++)); do
         tok=${toks[k]}
-        if [[ ${kinds[k]} != O ]]; then
-            args+=("$tok") && akinds+=("${kinds[k]}")
+        if [[ ${kinds[k]} != op ]]; then
+            cmd_words+=("$tok") && cmd_kinds+=("${kinds[k]}")
             continue
         fi
         # Inside [[ ]], < and > compare strings.
-        if [[ ${args[0]:-} == '[[' && $tok == [\<\>] ]]; then
-            args+=("$tok") && akinds+=(W)
+        if [[ ${cmd_words[0]:-} == '[[' && $tok == [\<\>] ]]; then
+            cmd_words+=("$tok") && cmd_kinds+=(word)
             continue
         fi
         case $tok in
         '>' | '>>' | '>|' | '&>' | '>&')
-            if [[ ${kinds[k + 1]:-O} == W ]]; then
+            if [[ ${kinds[k + 1]:-op} == word ]]; then
                 k=$((k + 1))
                 [[ $tok == '>&' && ${toks[k]} =~ ^([0-9]+|-)$ ]] ||
-                    guard_path "${toks[k]}" "$ecwd" "a redirect into ${toks[k]}"
-            elif [[ ${kinds[k + 1]:-O} == D ]]; then
+                    guard_path "${toks[k]}" "$cmd_cwd" "a redirect into ${toks[k]}"
+            elif [[ ${kinds[k + 1]:-op} == unknown ]]; then
                 k=$((k + 1))
             fi
             ;;
-        '<' | '<<<' | '<&' | '<>')
-            [[ ${kinds[k + 1]:-O} == O ]] || k=$((k + 1))
+        '<' | '<<<' | '<&')
+            [[ ${kinds[k + 1]:-op} == op ]] || k=$((k + 1))
             ;;
-        *) check_command ;;
+        *)
+            check_command
+            cmd_words=() cmd_kinds=()
+            ;;
         esac
     done
     check_command
 }
+
+cwd=$(jq -r '.cwd // empty' <<<"$input")
+[[ -n $cwd ]] || cwd=$PWD
 
 case $tool in
 Edit | Write | NotebookEdit)
@@ -486,8 +623,7 @@ Edit | Write | NotebookEdit)
     [[ -n $path ]] && guard_path "$path" "$cwd" "$tool on $path"
     ;;
 Bash)
-    tokenize "$(jq -r '.tool_input.command // empty' <<<"$input")"
-    check_bash
+    check_bash "$(jq -r '.tool_input.command // empty' <<<"$input")" "$cwd"
     ;;
 esac
 exit 0

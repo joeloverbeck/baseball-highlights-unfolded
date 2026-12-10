@@ -3,18 +3,20 @@
 # `baseball-*delivery*` user services, feeds the hook PreToolUse JSON and checks
 # its exit codes. Needs a systemd user session, so it runs by hand, not in CI:
 #   .claude/hooks/tests/no-edit-during-delivery.sh
+# HOOK=PATH probes another copy of the hook, such as a mutant.
 # The probe commands below are literal on purpose.
 # shellcheck disable=SC2016
 set -uo pipefail
 
 repo=$(git -C "$(dirname -- "$0")" rev-parse --show-toplevel)
-hook=$repo/.claude/hooks/no-edit-during-delivery.sh
+hook=${HOOK:-$repo/.claude/hooks/no-edit-during-delivery.sh}
 scratch=$(mktemp -d)
 other=$scratch/other
 git init -q "$other"
 unit=baseball-test-delivery-0
 alt_unit=baseball-test-0-delivery
 failures=0
+refused_json=() refused_labels=() # every refusal, replayed once the unit stops
 
 cleanup() {
     systemctl --user stop "$unit.service" "$alt_unit.service" 2>/dev/null
@@ -41,11 +43,10 @@ bash_json() { # COMMAND [CWD]
 }
 
 expect() { # allow|refuse LABEL JSON [MESSAGE_PART...]
-    local want=$1 label=$2 json=$3 err status part
+    local want=$1 label=$2 json=$3 err status part ok=0
     shift 3
     err=$("$hook" <<<"$json" 2>&1 >/dev/null)
     status=$?
-    local ok=0
     case $want in
     allow) [[ $status == 0 ]] && ok=1 ;;
     refuse) [[ $status == 2 ]] && ok=1 ;;
@@ -61,6 +62,11 @@ expect() { # allow|refuse LABEL JSON [MESSAGE_PART...]
     fi
 }
 
+refuse() { # LABEL JSON [MESSAGE_PART...]
+    refused_labels+=("$1") && refused_json+=("$2")
+    expect refuse "$@"
+}
+
 tracked=$repo/README.md
 
 echo "# no delivery unit active"
@@ -68,25 +74,27 @@ expect allow "Edit on a tracked file" "$(file_json Edit "$tracked")"
 
 echo "# $unit building this checkout"
 start_unit "$unit" "$repo"
-expect refuse "Edit on a tracked file" "$(file_json Edit "$tracked")" \
+refuse "Edit on a tracked file" "$(file_json Edit "$tracked")" \
     "$unit" "implement skill, step 6" "run-p"
-expect refuse "Write of a new file in the checkout" "$(file_json Write "$repo/src/new_file.rs")"
-expect refuse "NotebookEdit in the checkout" "$(file_json NotebookEdit "$repo/notes.ipynb")"
-expect refuse "Edit given a path relative to the checkout" "$(file_json Edit README.md)"
+refuse "Write of a new file in the checkout" "$(file_json Write "$repo/src/new_file.rs")"
+refuse "NotebookEdit in the checkout" "$(file_json NotebookEdit "$repo/notes.ipynb")"
+refuse "Edit given a path relative to the checkout" "$(file_json Edit README.md)"
 expect allow "Write in the scratch directory" "$(file_json Write "$scratch/notes.md")"
 expect allow "Edit in another checkout" "$(file_json Edit "$other/file.txt")"
 expect allow "Read is not an edit" "$(file_json Read "$tracked")"
 
 echo "## Bash redirects"
-expect refuse "> into a tracked file" "$(bash_json 'echo x > README.md')" "$unit"
-expect refuse ">> into a tracked file, no space" "$(bash_json 'echo x >>README.md')"
-expect refuse "> into a quoted absolute checkout path" "$(bash_json "printf x >\"$repo/src/out.rs\"")"
-expect refuse "&> into the checkout" "$(bash_json 'make &> build.log')"
-expect refuse "2> into the checkout" "$(bash_json 'cargo test 2> errors.txt')"
-expect refuse "tee into the checkout" "$(bash_json 'echo x | tee -a docs/notes.md')"
-expect refuse "heredoc into the checkout" "$(bash_json $'cat > notes.md <<\'EOF\'\nhello\nEOF')"
-expect refuse "> into a backslash-escaped checkout name" "$(bash_json 'echo x > READ\ME.md')" "README.md"
+refuse "> into a tracked file" "$(bash_json 'echo x > README.md')" "$unit" "a redirect into README.md"
+refuse ">> into a tracked file, no space" "$(bash_json 'echo x >>README.md')"
+refuse "> into a quoted absolute checkout path" "$(bash_json "printf x >\"$repo/src/out.rs\"")"
+refuse "&> into the checkout" "$(bash_json 'make &> build.log')"
+refuse "2> into the checkout" "$(bash_json 'cargo test 2> errors.txt')"
+refuse "tee into the checkout" "$(bash_json 'echo x | tee -a docs/notes.md')"
+refuse "heredoc into the checkout" "$(bash_json $'cat > notes.md <<\'EOF\'\nhello\nEOF')"
+refuse "> into a backslash-escaped checkout name" "$(bash_json 'echo x > READ\ME.md')" "README.md"
 expect allow "> after an escaped quote, still inside quotes" "$(bash_json 'printf "%s\n" "a\" > README.md"')"
+expect allow "> inside \$'...' with an escaped quote" \
+    "$(bash_json "printf \$'it\\'s > quoted\\n' > $scratch/x")"
 expect allow "2>/dev/null and &>/dev/null" "$(bash_json 'cat README.md 2>/dev/null; ls &>/dev/null')"
 expect allow "2>&1 and >&2" "$(bash_json 'cargo check 2>&1 | tail -3; echo hi >&2')"
 expect allow "> into the scratch directory" "$(bash_json "echo x > $scratch/out.txt")"
@@ -101,41 +109,69 @@ expect allow "> into a path from an unknown variable" "$(bash_json 'echo x > "$o
 expect allow "read-only git and systemctl stop" \
     "$(bash_json "git status; git diff; git log -1; systemctl --user stop $unit.service")"
 
-echo "## git, cargo fmt, cd and variables"
-expect refuse "git checkout -- PATH" "$(bash_json 'git checkout -- README.md')" "git checkout"
-expect refuse "git commit" "$(bash_json 'git add -A && git commit -m repair')" "git commit"
-expect refuse "git restore" "$(bash_json 'git restore src/')"
-expect refuse "git stash" "$(bash_json 'git stash')"
-expect refuse "git switch" "$(bash_json 'git switch -c topic')"
-expect refuse "git -C into this checkout from elsewhere" "$(bash_json "git -C $repo commit -m x" "$scratch")"
-expect refuse "git --no-pager reset" "$(bash_json 'git --no-pager reset --hard HEAD')"
-expect refuse "cargo fmt" "$(bash_json 'cargo fmt --all')" "cargo fmt"
-expect refuse "cargo +toolchain fmt" "$(bash_json 'cargo +stable fmt')"
-expect refuse "> into a path the command set in a variable" "$(bash_json 'f=README.md; echo x > "$f"')"
-expect refuse "cd into the checkout, then >" "$(bash_json "cd $repo && echo x > out.txt" "$scratch")"
+echo "## git, cargo, rustfmt, cd and variables"
+refuse "git checkout -- PATH" "$(bash_json 'git checkout -- README.md')" "git checkout"
+refuse "git commit" "$(bash_json 'git add -A && git commit -m repair')" "git commit"
+refuse "git restore" "$(bash_json 'git restore src/')"
+refuse "git stash" "$(bash_json 'git stash')"
+refuse "git switch" "$(bash_json 'git switch -c topic')"
+refuse "git -C into this checkout from elsewhere" "$(bash_json "git -C $repo commit -m x" "$scratch")"
+refuse "git --work-tree into this checkout" \
+    "$(bash_json "git --work-tree=$repo checkout -- README.md" "$scratch")"
+refuse "git --no-pager reset" "$(bash_json 'git --no-pager reset --hard HEAD')"
+refuse "cargo fmt" "$(bash_json 'cargo fmt --all')" "cargo fmt"
+refuse "cargo +toolchain fmt" "$(bash_json 'cargo +stable fmt')"
+refuse "cargo fix" "$(bash_json 'cargo fix --allow-dirty')" "cargo fix"
+refuse "cargo clippy --fix" "$(bash_json 'cargo clippy --fix --allow-dirty')" "cargo clippy --fix"
+refuse "rustfmt a checkout file" "$(bash_json 'rustfmt src/main.rs')" "rustfmt"
+refuse "> into a path the command set in a variable" "$(bash_json 'f=README.md; echo x > "$f"')"
+refuse "cd into the checkout, then >" "$(bash_json "cd $repo && echo x > out.txt" "$scratch")"
+refuse "pushd into the checkout, then >" "$(bash_json "pushd $repo && echo x > out.txt" "$scratch")"
 expect allow "git stash list, git apply --check" "$(bash_json 'git stash list; git apply --check fix.patch')"
+expect allow "git commit --dry-run, git rebase --help" \
+    "$(bash_json 'git commit --dry-run; git rebase --help; git reset -h')"
 expect allow "git commit in another checkout via -C" "$(bash_json "git -C $other commit -m x")"
+expect allow "git commit in another checkout via --git-dir" \
+    "$(bash_json "git --git-dir=$other/.git commit -m x")"
 expect allow "git commit after cd into another checkout" "$(bash_json "cd $other && git commit -m x")"
 expect allow "cd to scratch, then > a relative path" "$(bash_json "cd $scratch && echo x > README.md")"
-expect allow "cargo fmt --check" "$(bash_json 'cargo fmt --all --check; cargo fmt --all -- --check')"
-expect allow "cargo build is not a write to tracked files" "$(bash_json 'cargo build --locked')"
+expect allow "pushd to scratch, then > a relative path" "$(bash_json "pushd $scratch && echo x > README.md")"
+expect allow "cargo fmt --check, rustfmt --check" \
+    "$(bash_json 'cargo fmt --all --check; cargo fmt --all -- --check; rustfmt --check src/main.rs')"
+expect allow "cargo build and clippy without --fix" \
+    "$(bash_json 'cargo build --locked; cargo clippy --locked -- -D warnings')"
 
 echo "## in-place edits and file utilities"
-expect refuse "sed -i on a tracked file" "$(bash_json "sed -i 's/a/b/' README.md")" "sed -i"
-expect refuse "sed -i -e on a tracked file" "$(bash_json "sed -i.bak -e 's/a/b/' -e 's/c/d/' README.md")"
-expect refuse "perl -0pi on a checkout file" "$(bash_json "perl -0pi -e 's/a/b/' src/lib.rs")" "perl -i"
-expect refuse "cp into the checkout" "$(bash_json "cp $scratch/x.rs src/x.rs")" "cp"
-expect refuse "mv a tracked file" "$(bash_json 'mv README.md README.old')"
-expect refuse "rm a checkout file" "$(bash_json 'rm -f src/old.rs')"
-expect refuse "touch a checkout file" "$(bash_json 'touch src/new.rs')"
+refuse "sed -i on a tracked file" "$(bash_json "sed -i 's/a/b/' README.md")" "sed -i"
+refuse "sed -i -e on a tracked file" "$(bash_json "sed -i.bak -e 's/a/b/' -e 's/c/d/' README.md")"
+refuse "perl -0pi on a checkout file" "$(bash_json "perl -0pi -e 's/a/b/' src/lib.rs")" "perl -i"
+refuse "cp into the checkout" "$(bash_json "cp $scratch/x.rs src/x.rs")" "cp"
+refuse "mv a tracked file" "$(bash_json 'mv README.md README.old')"
+refuse "rm a checkout file" "$(bash_json 'rm -f src/old.rs')"
+refuse "touch a checkout file" "$(bash_json 'touch src/new.rs')"
 expect allow "sed -i in the scratch directory" "$(bash_json "sed -i 's/README.md/x/' $scratch/f.txt")"
 expect allow "sed -n and perl -ne read" "$(bash_json "sed -n '1,5p' README.md; perl -MList::Util -ne 'print' README.md")"
 expect allow "cp from the checkout to scratch" "$(bash_json "cp README.md $scratch/")"
 expect allow "rm in the scratch directory" "$(bash_json "rm -rf $scratch/old")"
+
+echo "## wrapped commands"
+refuse "bash -c with a redirect into the checkout" "$(bash_json "bash -c 'echo x > README.md'")"
+refuse "sh -c with git commit" "$(bash_json 'sh -c "git commit -m x"')" "git commit"
+refuse "sudo tee into the checkout" "$(bash_json 'echo x | sudo tee README.md')"
+refuse "timeout git commit" "$(bash_json 'timeout 60 git commit -m x')"
+refuse "find -exec sed -i in the checkout" "$(bash_json "find . -name '*.rs' -exec sed -i s/a/b/ {} +")"
+refuse "xargs sed -i in the checkout" "$(bash_json 'git ls-files | xargs sed -i s/a/b/')"
+expect allow "bash -c with a redirect to /dev/null" "$(bash_json "bash -c 'echo x > /dev/null'")"
+expect allow "find -exec sed -i in the scratch directory" \
+    "$(bash_json "find $scratch -name '*.rs' -exec sed -i s/a/b/ {} +")"
+expect allow "xargs sed -i from the scratch directory" "$(bash_json 'ls | xargs sed -i s/a/b/' "$scratch")"
+expect allow "find -exec grep reads" "$(bash_json "find . -name '*.rs' -exec grep -l foo {} +")"
 stop_unit "$unit"
 
-echo "# $unit stopped"
-expect allow "Edit on a tracked file" "$(file_json Edit "$tracked")"
+echo "# $unit stopped: every refusal above is allowed"
+for k in "${!refused_json[@]}"; do
+    expect allow "${refused_labels[k]}" "${refused_json[k]}"
+done
 
 echo "# $alt_unit (the <issue>-<sha>-delivery naming) building this checkout"
 start_unit "$alt_unit" "$repo"
@@ -145,7 +181,9 @@ stop_unit "$alt_unit"
 echo "# $unit building another checkout"
 start_unit "$unit" "$other"
 expect allow "Edit on a tracked file here" "$(file_json Edit "$tracked")"
+expect allow "git commit here" "$(bash_json 'git commit -m x')"
 expect refuse "Edit in the checkout it builds" "$(file_json Edit "$other/file.txt")" "$other"
+expect refuse "git commit in the checkout it builds" "$(bash_json "git -C $other commit -m x")"
 stop_unit "$unit"
 
 if ((failures)); then
