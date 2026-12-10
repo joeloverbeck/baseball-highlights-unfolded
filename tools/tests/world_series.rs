@@ -145,7 +145,10 @@ fn the_press_box_screens_refuse_a_chip_that_grows_out_of_the_strip() {
         let overflowing = [border_end..size.1, border_end + (12. * s) as u32..size.1];
         // A one-line chip, about 22 design pixels tall and centred in the strip.
         let fitting = border_end + (7. * s) as u32..size.1 - (7. * s) as u32;
-        for (screen, image) in screens(index).into_iter().take(4) {
+        let with_press_box = screens(index)
+            .into_iter()
+            .filter(|(screen, _)| *screen != "empty slot");
+        for (screen, image) in with_press_box {
             let (_, parts) = CHECKS.iter().find(|(check, _)| *check == screen).unwrap();
             let mut fits = image.clone();
             fill(

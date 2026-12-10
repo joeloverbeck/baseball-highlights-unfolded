@@ -16,9 +16,10 @@
 //! - requires none of this to change the save, since the page and the desk are views.
 //!
 //! On every one of these screens the closed Press Box strip must show its background
-//! above and below its Play and Talk chips: at 1280 × 800, the Press Box's fractional
-//! scale once wrapped the chips' text, and each chip ran from under the strip's top
-//! border off the bottom of the window (#313).
+//! above and below its Play and Talk chips. At 1280 × 800, the Press Box's fractional
+//! scale once wrapped the chips' text, and an overflowing chip ran from under the
+//! strip's top border off the bottom of the window: both chips between games, the Talk
+//! chip alone on the result page (#313).
 //!
 //! It also opens the `--review-last-free-agent` Buy Round (#301) after New York's
 //! purchases have emptied the Free Agent Deck, and requires slot 5 to stay empty.
@@ -70,7 +71,7 @@ const NY_WON: [u8; 3] = [161, 187, 184];
 const STRIP: [u8; 3] = [24, 42, 48];
 
 /// A point at each of [`SIZES`].
-type Study = [(i64, i64); 3];
+type Study = [(i64, i64); SIZES.len()];
 
 /// Which of [`SIZES`] a frame `width` pixels wide was captured at: the widest size no
 /// wider than it.
@@ -91,8 +92,9 @@ fn shows(image: &RgbImage, study: Study, colour: [u8; 3]) -> bool {
 /// border and in the window's bottom row, so no Play or Talk chip has grown out of it
 /// (#313). The strip is the bottom 38 design pixels, under a 2-pixel border, scaled by
 /// the Press Box UI scale, min(width / 1080, height / 720) and at least 1. Before the
-/// #313 fix, at 1280 × 800, each chip ran from the border's lower edge off the bottom
-/// of the window. After it, each chip sits about 8 pixels clear of both rows.
+/// #313 fix, at 1280 × 800, an overflowing chip ran from the border's lower edge off the
+/// bottom of the window. After it, the chips leave 6 rows clear of each checked row,
+/// and the strip's buttons 4.
 fn strip_clear(image: &RgbImage) -> bool {
     let (width, height) = image.dimensions();
     let scale = (f64::from(width) / 1080.)
@@ -106,7 +108,7 @@ fn strip_clear(image: &RgbImage) -> bool {
 }
 
 /// The closed Press Box strip with every chip inside it.
-const PRESS_BOX_STRIP: Part = ("press box strip clear of its chips", strip_clear);
+const PRESS_BOX_STRIP: Part = ("press box chips inside the strip", strip_clear);
 
 // The result page is the review's 1080 × 682 frame above the Press Box strip: at
 // 1080 × 720 as drawn, and otherwise scaled by the Press Box UI scale s and centred,
@@ -217,7 +219,7 @@ struct Staged {
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
-    desktop::check_display(LAUNCHER, SIZES[SIZES.len() - 1])?;
+    desktop::check_display(LAUNCHER, SIZES[SIZES.len() - 1])?; // the largest
     let built = Executable::select(args.executable.as_deref(), None)?;
     let evidence = evidence_directory("baseball-world-series.")?;
     println!("World Series evidence {}", evidence.display());

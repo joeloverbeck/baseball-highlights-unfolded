@@ -988,7 +988,32 @@ fn seed_61_full_two_games_through_tabletop_press_box_and_reopen_at_both_sizes() 
 
 /// The approved window sizes: the minimum, the default 1280x800 window at its fractional
 /// Press Box scale of about 1.11 (#313, #322), and the largest.
-const CLAUDE_CODE_SIZES: [(u32, u32); 3] = [(1080, 720), (1280, 800), (3756, 2074)];
+const APPROVED_SIZES: [(u32, u32); 3] = [(1080, 720), (1280, 800), (3756, 2074)];
+
+/// Between Games 1 and 2, the series screen with the closed strip, at the default
+/// 1280x800 window: the chips and the identity fit (#313, #322). Leaves the window at
+/// 1080x720 and the Press Box open or closed as it found them.
+fn assert_between_games_strip_fits(table: &mut HeadlessTwoGameSeat, expected_identity: &str) {
+    let context = "claude between games 1 and 2 closed 1280x800";
+    table.resize(UVec2::new(1280, 800));
+    let mut between = table.observe_settled();
+    let was_open = between["table"]["press_box"]["open"] == true;
+    if was_open {
+        between = table.activate_component("press-box-toggle");
+    }
+    assert_eq!(
+        between["observation"]["next_game"]["game"].as_u64(),
+        Some(2),
+        "expected the between-games screen before Game 2 ({context})"
+    );
+    assert_dock_and_stage_clear(&between, context);
+    table.assert_press_box_identity_fits(expected_identity, &between, context);
+    table.assert_compact_strip_chips_fit(&between, context);
+    if was_open {
+        let _ = table.activate_component("press-box-toggle");
+    }
+    table.resize(UVec2::new(1080, 720));
+}
 
 fn run_seed_61_claude_code_press_box(human: Seat) {
     let opponent = human.opponent();
@@ -1039,7 +1064,7 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
         // 1. Verify "Claude Code" label fit, glyph support, non-overlap, Tab card focus,
         //    Buy Row inspection, and Escape behavior at every approved size, including the
         //    default 1280x800 window and its fractional Press Box scale (#313)!
-        for (w, h) in CLAUDE_CODE_SIZES {
+        for (w, h) in APPROVED_SIZES {
             table.resize(UVec2::new(w, h));
             let closed = table.observe_settled();
             assert_eq!(closed["table"]["press_box"]["open"], false);
@@ -1304,6 +1329,7 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
             opponent_choose(&mut table, &c1, &opp_player, "sign-slot-4-FA-099");
             opponent_choose(&mut table, &c1, &opp_player, "demote-ST-059");
             opponent_choose(&mut table, &c1, &opp_player, "pass");
+            assert_between_games_strip_fits(&mut table, &expected_identity);
             opponent_choose(&mut table, &c1, &opp_player, "start-game");
         } else {
             opponent_choose(&mut table, &c1, &opp_player, "visitor-save-lineup");
@@ -1340,6 +1366,7 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
                 .expect("demote choice for ST-059");
             let _ = table.activate_choice(&demote_choice);
             let _ = table.activate_choice("pass");
+            assert_between_games_strip_fits(&mut table, &expected_identity);
             let _ = table.activate_choice("start-game-two");
         }
 
@@ -1479,7 +1506,7 @@ fn run_seed_61_claude_code_press_box(human: Seat) {
             opponent_choose(&mut reopened, &c2, &opp_player2, "decline-visitor-save");
         }
 
-        for (w, h) in CLAUDE_CODE_SIZES {
+        for (w, h) in APPROVED_SIZES {
             reopened.resize(UVec2::new(w, h));
             let final_open = reopened.observe_settled();
             assert_eq!(
