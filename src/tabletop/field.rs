@@ -1223,7 +1223,7 @@ fn final_scorebook(
     }
     if let Some(headline) = super::world_series::desk_headline(view) {
         // The deciding game: the World Series result replaces the Buy Round that would
-        // follow, so there is no revenue, buy order or earlier final to read.
+        // follow, so there is no revenue or buy order to read.
         deciding_headline(root, layout, current.winner, headline);
         opening::button(
             root,
@@ -1273,36 +1273,6 @@ fn final_scorebook(
                 }
                 text(lines, revenue::order_reason(view), 21. * s, INK);
             });
-        });
-    }
-    if let Some(prior) = view.prior_results().last() {
-        root.spawn((
-            Node {
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Center,
-                padding: UiRect::horizontal(px(22. * s)),
-                border: UiRect::all(px(1.5 * s)),
-                border_radius: BorderRadius::all(px(7. * s)),
-                ..layout.place(1130., 880., 744., 72.)
-            },
-            BackgroundColor(PANEL),
-            BorderColor::all(DIVIDER),
-            Pickable::IGNORE,
-        ))
-        .with_children(|row| {
-            text(row, format!("Game {} final", prior.game), 22. * s, GOLD);
-            text(
-                row,
-                format!("SF {} | NY {}", prior.runs[0], prior.runs[1]),
-                24. * s,
-                CREAM,
-            );
-            text(
-                row,
-                format!("{} won", club_name(prior.winner)),
-                22. * s,
-                FIELD_LABEL,
-            );
         });
     }
     match view.decision {
@@ -2548,9 +2518,8 @@ mod threat_copy_tests {
             assert!(g2_texts.iter().any(|t| t == "1 run"));
             assert!(g2_texts.iter().any(|t| t == "4 runs"));
             assert!(g2_texts.iter().any(|t| t == "New York wins game two."));
-            assert!(g2_texts.iter().any(|t| t == "Game 1 final"));
-            assert!(g2_texts.iter().any(|t| t == "SF 4 | NY 3"));
-            assert!(g2_texts.iter().any(|t| t == "San Francisco won"));
+            // The series ticket between games carries earlier finals, not this Scorebook.
+            assert!(!g2_texts.iter().any(|t| t == "Game 1 final"));
             assert!(g2_texts.iter().any(|t| t == "SF  1     NY  1"));
             assert_eq!(g2_texts.iter().any(|t| t == "In Play revenue"), !placing);
             assert_eq!(
@@ -2812,9 +2781,8 @@ mod threat_copy_tests {
             assert!(final_texts.iter().any(|t| t == "7 runs"));
             assert!(final_texts.iter().any(|t| t == "8 runs"));
             assert!(final_texts.iter().any(|t| t == "New York wins game two."));
-            assert!(final_texts.iter().any(|t| t == "Game 1 final"));
-            assert!(final_texts.iter().any(|t| t == "SF 4 | NY 3"));
-            assert!(final_texts.iter().any(|t| t == "San Francisco won"));
+            // The series ticket between games carries earlier finals, not this Scorebook.
+            assert!(!final_texts.iter().any(|t| t == "Game 1 final"));
             assert!(final_texts.iter().any(|t| t == "SF  1     NY  1"));
             assert!(final_texts.iter().any(|t| t == "In Play revenue"));
             assert!(!final_texts.iter().any(|t| t == "Game one final"));

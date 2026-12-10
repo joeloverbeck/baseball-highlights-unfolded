@@ -2834,7 +2834,7 @@ struct SeriesEnd {
     desk_headline: &'static str,
     /// Each club's runs and series wins on the Scorebook, SF then NY.
     rows: [[&'static str; 3]; 2],
-    /// The game before the deciding one, whose row the ordinary Scorebook would show.
+    /// The final of the game before the deciding one, which no Scorebook shows.
     prior: &'static str,
 }
 
@@ -3490,7 +3490,6 @@ fn ordinary_final_scorebook_keeps_its_buy_round() {
             "San Francisco wins game 10.",
             "In Play revenue",
             "Open Buy Round",
-            "Game 9 final",
             "8 runs",
             "5 series wins",
         ] {
@@ -3505,6 +3504,212 @@ fn ordinary_final_scorebook_keeps_its_buy_round() {
                 .any(|text| text.contains("chooses who buys first"))
         );
         assert!(!texts.iter().any(|text| text.contains("World Series")));
+        assert!(!texts.iter().any(|text| text == "Game 9 final"));
         drop(sf);
+    }
+}
+
+/// The drawn Scorebook elements, then those that overlap one another or that a panel
+/// painted later covers. The Scorebook is everything on the board from the left edge of
+/// its `heading` rightward. A control, such as a card face or a button, is one element
+/// with all it draws.
+fn scorebook_collisions(app: &mut App, heading: &str) -> (Vec<String>, Vec<String>) {
+    use bevy::ui::ComputedStackIndex;
+
+    struct Drawn {
+        entity: Entity,
+        rect: Rect,
+        stack: u32,
+        name: String,
+        element: bool,
+        fill: bool,
+    }
+
+    let world = app.world_mut();
+    let boards: Vec<Entity> = world
+        .query_filtered::<Entity, With<Board>>()
+        .iter(world)
+        .collect();
+    let mut query = world.query::<(
+        Entity,
+        &ComputedNode,
+        &UiGlobalTransform,
+        &ComputedStackIndex,
+        Option<&Text>,
+        Option<&Control>,
+        Option<&BackgroundColor>,
+    )>();
+    let world = app.world();
+    let ancestors = |entity: Entity| {
+        let mut chain = Vec::new();
+        let mut node = world.get::<ChildOf>(entity).map(ChildOf::parent);
+        while let Some(current) = node {
+            chain.push(current);
+            node = world.get::<ChildOf>(current).map(ChildOf::parent);
+        }
+        chain
+    };
+    let controls: Vec<Entity> = query
+        .iter(world)
+        .filter(|(.., control, _)| control.is_some())
+        .map(|(entity, ..)| entity)
+        .collect();
+    let drawn: Vec<Drawn> = query
+        .iter(world)
+        .filter_map(|(entity, node, at, stack, text, control, fill)| {
+            let above = ancestors(entity);
+            if node.is_empty()
+                || !above.iter().any(|node| boards.contains(node))
+                || above.iter().any(|node| controls.contains(node))
+            {
+                return None;
+            }
+            let name = match (text, control) {
+                (_, Some(control)) => format!("control {:?}", control.label()),
+                (Some(text), None) => format!("text {:?}", text.0),
+                (None, None) => format!("panel {entity:?}"),
+            };
+            Some(Drawn {
+                entity,
+                rect: Rect::from_center_size(at.translation, node.size()),
+                stack: stack.0,
+                name,
+                element: text.is_some() || control.is_some(),
+                fill: fill.is_some_and(|fill| fill.0.alpha() > 0.),
+            })
+        })
+        .collect();
+    let left = drawn
+        .iter()
+        .find(|node| node.name == format!("text {heading:?}"))
+        .unwrap_or_else(|| panic!("{heading:?} heads the Scorebook"))
+        .rect
+        .min
+        .x;
+    let scorebook: Vec<&Drawn> = drawn
+        .iter()
+        .filter(|node| node.rect.min.x >= left - 0.5)
+        .collect();
+    let overlap = |a: Rect, b: Rect| {
+        let shared = a.intersect(b);
+        shared.width() > 0.5 && shared.height() > 0.5
+    };
+    let mut collisions = Vec::new();
+    for (index, a) in scorebook.iter().enumerate() {
+        if !a.element {
+            continue;
+        }
+        let around = ancestors(a.entity);
+        for b in &scorebook[index + 1..] {
+            if b.element
+                && overlap(a.rect, b.rect)
+                && !ancestors(b.entity).contains(&a.entity)
+                && !around.contains(&b.entity)
+            {
+                collisions.push(format!("{} overlaps {}", a.name, b.name));
+            }
+        }
+        for b in &scorebook {
+            if b.fill
+                && b.stack > a.stack
+                && overlap(a.rect, b.rect)
+                && !ancestors(b.entity).contains(&a.entity)
+            {
+                collisions.push(format!("{} hides {}", b.name, a.name));
+            }
+        }
+    }
+    let elements = scorebook
+        .iter()
+        .filter(|node| node.element)
+        .map(|node| node.name.clone())
+        .collect();
+    (elements, collisions)
+}
+
+/// An ordinary final from Game 2 on also carries the series so far. Its Scorebook keeps
+/// every element clear of every other, from both seats at both sizes, while the winner
+/// places its unused On Deck card and once it may open the Buy Round.
+#[test]
+fn ordinary_final_scorebook_elements_stay_clear() {
+    use test_support::world_series::{ELEVEN_GAMES, Stop, next_choice, stage};
+
+    let dir = tempfile::tempdir().unwrap();
+    let placing = dir.path().join("placing");
+    let buying = dir.path().join("buying");
+    fs::create_dir(&placing).unwrap();
+    fs::create_dir(&buying).unwrap();
+    let save = |dir: &Path, seat: Seat| dir.join(format!("{}.json", seat.abbreviation()));
+    let game = stage(
+        &save(&placing, Seat::SanFrancisco),
+        ELEVEN_GAMES,
+        Stop::Final { game: 10 },
+    );
+    // San Francisco won Game 10; it places its unused On Deck card before the Buy Round.
+    assert!(matches!(
+        game.observe(Seat::SanFrancisco).decision,
+        Some(Decision::PlaceOnDeck { .. })
+    ));
+    drop(game);
+    fs::copy(
+        save(&placing, Seat::SanFrancisco),
+        save(&buying, Seat::SanFrancisco),
+    )
+    .unwrap();
+    let mut game = Game::open_game_one(save(&buying, Seat::SanFrancisco), None).unwrap();
+    while game.observe(Seat::SanFrancisco).decision != Some(Decision::OpenBuyRound) {
+        let (seat, option) = next_choice(&game, ELEVEN_GAMES.script).unwrap();
+        game.submit(game.observe(seat).submission(option.action))
+            .unwrap();
+    }
+    drop(game);
+    for phase in [&placing, &buying] {
+        fs::copy(save(phase, Seat::SanFrancisco), save(phase, Seat::NewYork)).unwrap();
+    }
+
+    let actions = [
+        (
+            "placing On Deck",
+            &placing,
+            Seat::SanFrancisco,
+            "control \"Send to Dugout\"",
+        ),
+        (
+            "placing On Deck",
+            &placing,
+            Seat::NewYork,
+            "text \"Waiting for San Francisco to place On Deck\"",
+        ),
+        (
+            "Buy Round",
+            &buying,
+            Seat::SanFrancisco,
+            "control \"Open Buy Round\"",
+        ),
+        (
+            "Buy Round",
+            &buying,
+            Seat::NewYork,
+            "text \"Waiting for San Francisco to open the Buy Round\"",
+        ),
+    ];
+    for (phase, folder, seat, action) in actions {
+        {
+            let mut table =
+                world_series_table(folder, &save(folder, seat), seat, UVec2::new(1080, 720));
+            for size in [UVec2::new(1080, 720), UVec2::new(3756, 2074)] {
+                table.resize(size);
+                table.observe_settled();
+                let context = format!("{phase}, {} at {size}", seat.abbreviation());
+                let (elements, collisions) = scorebook_collisions(&mut table.app, "Game 10 final");
+                for wanted in [action, "text \"San Francisco\"", "text \"5 series wins\""] {
+                    assert!(
+                        elements.iter().any(|element| element == wanted),
+                        "{wanted} in the Scorebook ({context}): {elements:#?}"
+                    );
+                }
+                assert!(collisions.is_empty(), "{context}: {collisions:#?}");
+            }
+        }
     }
 }
