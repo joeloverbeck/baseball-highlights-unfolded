@@ -2,11 +2,11 @@
 //! classification, prerequisite probing, fresh full-run override, and post-execution
 //! accounting.
 use baseball_tools::delivery::{
-    AccountedCheckOutcome, AssetsStatus, BaseResolution, CheckKind, CheckRunOutput, DeliveryCheck,
-    DeliveryFingerprint, DeliveryImpact, DeliveryPlanRequest, DeliveryRunner, DeliveryVerdict,
-    EnvironmentProbe, ObligationCatalog, ObligationTier, PlannedCheckStatus,
-    RESIZE_REGRESSION_TEST, RendererEnvironment, VulkanStatus, build_delivery_plan,
-    classify_delivery, execute_delivery, render_delivery_accounting,
+    AGENT_CLIENT_CONFIG, AccountedCheckOutcome, AssetsStatus, BaseResolution, CheckKind,
+    CheckRunOutput, DeliveryCheck, DeliveryFingerprint, DeliveryImpact, DeliveryPlanRequest,
+    DeliveryRunner, DeliveryVerdict, EnvironmentProbe, ObligationCatalog, ObligationTier,
+    PlannedCheckStatus, RESIZE_REGRESSION_TEST, RendererEnvironment, VulkanStatus,
+    build_delivery_plan, classify_delivery, execute_delivery, render_delivery_accounting,
     render_delivery_accounting_verbose, render_delivery_plan,
 };
 use baseball_tools::select::{GitSources, Sources, Target, TargetSpec, WorkspaceLayout};
@@ -486,7 +486,7 @@ fn agent_client_configuration_classifies_unrelated_while_noting_hosted_checks() 
             report
                 .hosted_notes
                 .iter()
-                .any(|n| n.contains(path) && n.contains("hosted:core-tests")),
+                .any(|n| n.contains(path) && n.contains("hosted CI still runs")),
             "{:?}",
             report.hosted_notes
         );
@@ -522,9 +522,10 @@ fn only_known_files_name_agent_client_configuration() {
         let Ok(text) = std::fs::read_to_string(repo_root.join(file)) else {
             continue;
         };
-        if [".claude/", ".agents/", ".codex/", ".mcp.json"]
+        // Without the trailing `/`, so `join(".claude")` is caught too.
+        if AGENT_CLIENT_CONFIG
             .iter()
-            .any(|name| text.contains(name))
+            .any(|entry| text.contains(entry.trim_end_matches('/')))
         {
             unexpected.push(file.to_string());
         }

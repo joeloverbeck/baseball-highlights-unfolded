@@ -8,7 +8,9 @@ pub mod execute;
 pub mod obligations;
 pub mod plan;
 
-pub use classify::{BaseResolution, DeliveryImpact, ImpactClassification, classify_delivery};
+pub use classify::{
+    AGENT_CLIENT_CONFIG, BaseResolution, DeliveryImpact, ImpactClassification, classify_delivery,
+};
 pub use evidence::{
     CandidateLoad, EVIDENCE_SCHEMA_VERSION, EvidenceEvaluation, EvidenceRecord, EvidenceRejection,
     EvidenceScope, JobStatus, RecordedCheck, ReusedObligation, ShardInfo, VerifiedConditions,
