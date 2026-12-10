@@ -101,7 +101,7 @@ pub fn scripted_index(script: u64, seat: Seat, events: usize, ids: &[&str]) -> u
     if let Some(pass) = ids.iter().position(|id| *id == "pass")
         && ids.len() > 1
     {
-        if value % 2 == 0 {
+        if value.is_multiple_of(2) {
             return pass;
         }
         let others: Vec<usize> = (0..ids.len()).filter(|&index| index != pass).collect();

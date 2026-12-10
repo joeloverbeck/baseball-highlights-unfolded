@@ -2136,7 +2136,12 @@ mod threat_copy_tests {
                     .chain(r.on_deck.iter().map(|c| c.identity))
                     .chain(r.dugout.iter().map(|p| p.card.identity))
             })
-            .chain(view.offers.iter().map(|offer| offer.player.card.identity))
+            .chain(
+                view.offers
+                    .iter()
+                    .flatten()
+                    .map(|offer| offer.player.card.identity),
+            )
             .chain(
                 view.revenue
                     .iter()
