@@ -2,6 +2,7 @@
 use super::{
     Prints,
     controls::{self, CREAM, FIELD_LABEL, GOLD, INK, Input, Selection, StageMetrics},
+    ticket,
 };
 use baseball_highlights_unfolded::{
     Action, Decision, Event, NextGame, Observation, Player, Roster, Seat,
@@ -10,8 +11,16 @@ use bevy::{picking::prelude::Pickable, prelude::*};
 use serde::Serialize;
 use unfolded_tabletop::seat::Name as SeatName;
 
-const BACKGROUND: Color = Color::srgb_u8(21, 40, 47);
+pub(super) const BACKGROUND: Color = Color::srgb_u8(21, 40, 47);
 const CLUB_PANEL: Color = Color::srgb_u8(36, 60, 64);
+/// The ticket between games is 1.2 times its design, 14 px above the Press Box strip
+/// (both scaled with the Press Box UI scale).
+const TICKET_SCALE: f32 = 1.2;
+const TICKET_MARGIN: f32 = 14.;
+
+/// A club's panel between games.
+#[derive(Component, Clone)]
+pub(super) struct ClubPanel(pub(super) Seat);
 
 #[derive(Serialize)]
 pub(super) struct Inspection<'a> {
@@ -171,6 +180,7 @@ fn roster(
     let dugout = roster.dugout.len();
 
     root.spawn((
+        ClubPanel(seat),
         Node {
             flex_direction: FlexDirection::Column,
             row_gap: m.vh(0.75),
@@ -274,6 +284,14 @@ fn roster(
             None,
         );
     });
+}
+
+/// The ticket's place on a `stage` drawn at the Press Box `ui_scale`: centred, above the strip.
+fn ticket_rect(stage: Vec2, ui_scale: f32) -> Rect {
+    let size = ticket::DESIGN * TICKET_SCALE * ui_scale;
+    let bottom = stage.y - TICKET_MARGIN * ui_scale;
+    let left = (stage.x - size.x) / 2.;
+    Rect::new(left, bottom - size.y, left + size.x, bottom)
 }
 
 fn matchup(
@@ -434,6 +452,7 @@ fn dugout(
 pub(super) fn draw(
     root: &mut ChildSpawnerCommands,
     stage_size: Vec2,
+    ui_scale: f32,
     view: &Observation,
     next: NextGame,
     prints: &Prints,
@@ -441,6 +460,10 @@ pub(super) fn draw(
     error: Option<&str>,
 ) {
     let m = StageMetrics::for_stage(stage_size);
+    let reading = inspection(view, selection);
+    let history = reading.is_none() && selection == Some(Selection::History);
+    // The desk itself, with no Dugout or history open.
+    let desk = reading.is_none() && !history;
     root.spawn((
         Node {
             width: percent(100.),
@@ -474,10 +497,19 @@ pub(super) fn draw(
                     FIELD_LABEL,
                 );
                 text(heading, m, "Buy Round complete", 4.5, CREAM);
+                if desk {
+                    text(
+                        heading,
+                        m,
+                        "The remaining In Play cards move to each club's face-up Dugout at the end of buying.",
+                        1.95,
+                        FIELD_LABEL,
+                    );
+                }
             });
-        if let Some(reading) = inspection(view, selection) {
+        if let Some(reading) = reading {
             dugout(screen, m, reading, prints);
-        } else if selection == Some(Selection::History) {
+        } else if history {
             screen
                 .spawn((
                     Node {
@@ -503,14 +535,9 @@ pub(super) fn draw(
             );
         } else {
             matchup(screen, m, view, next, prints);
-            screen.spawn((region(2., 84., 96., 5.), Pickable::IGNORE))
-                .with_children(|note| text(
-                    note,
-                    m,
-                    "The remaining In Play cards move to each club's face-up Dugout at the end of buying.",
-                    1.95,
-                    FIELD_LABEL,
-                ));
+            if let Some(series) = ticket::Series::of(view) {
+                ticket::draw(screen, ticket_rect(stage_size, ui_scale), series);
+            }
             button(
                 screen,
                 m,
@@ -522,8 +549,17 @@ pub(super) fn draw(
             );
         }
         if let Some(error) = error {
+            // On the desk the ticket holds the bottom, so the notice sits under the start action.
+            let notice = if desk {
+                Node {
+                    justify_content: JustifyContent::Center,
+                    ..region(34., 73., 32., 6.)
+                }
+            } else {
+                region(2., 93., 96., 5.)
+            };
             screen
-                .spawn((region(2., 93., 96., 5.), Pickable::IGNORE))
+                .spawn((notice, Pickable::IGNORE))
                 .with_children(|notice| text(notice, m, error, 2.05, GOLD));
         }
     });

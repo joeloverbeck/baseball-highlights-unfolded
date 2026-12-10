@@ -63,6 +63,19 @@ pub(super) fn last_free_agent_slot_emptied(path: &std::path::Path) -> Game {
     game
 }
 
+/// The #300 World Series trace driver, shared with the display-independent tests.
+#[allow(dead_code)]
+#[path = "../../tests/support/world_series.rs"]
+pub(super) mod world_series;
+
+/// The `ELEVEN_GAMES` trace between Games 7 and 8, New York leading 4-3, staged at the
+/// unused `path` and reopened from its save.
+pub(super) fn between_games_seven_and_eight(path: &std::path::Path) -> Game {
+    use world_series::{ELEVEN_GAMES, Stop, stage};
+    drop(stage(path, ELEVEN_GAMES, Stop::BetweenGames { after: 7 }));
+    Game::open_game_one(path, None).expect("staged series reopens")
+}
+
 /// Press `key_code` in `window`; the next update reads it.
 pub(super) fn press(app: &mut App, window: Entity, key_code: KeyCode, logical_key: Key) {
     app.world_mut()

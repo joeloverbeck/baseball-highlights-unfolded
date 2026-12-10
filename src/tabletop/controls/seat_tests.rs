@@ -2476,3 +2476,350 @@ fn last_free_agent_review_desk_leaves_the_bought_slot_empty_and_signs_the_others
         );
     }
 }
+
+/// A table for `team` at the staged position with an opposing manager's Press Box strip.
+fn world_series_table(dir: &Path, path: &Path, team: Seat, size: UVec2) -> HeadlessSeat {
+    let opponent = team.opponent();
+    let binding = ManagerBinding {
+        club: opponent,
+        name: "Casey Stengel".into(),
+        provider: "codex".into(),
+    };
+    let tag = team.abbreviation().to_ascii_lowercase();
+    HeadlessSeat::open_with_manager_sized(
+        path,
+        team,
+        manager::ManagerConfig {
+            choice_socket: dir.join(format!("{tag}-choice.sock")),
+            talk_socket: dir.join(format!("{tag}-talk.sock")),
+            human_talk_socket: dir.join(format!("{tag}-human.sock")),
+            companion_path: companion_path(path),
+            binding,
+        },
+        size,
+    )
+}
+
+/// The drawn rect of each `T` node, with its marker.
+fn ticket_parts<T: Component + Clone>(app: &mut App) -> Vec<(T, Rect)> {
+    app.world_mut()
+        .query::<(&T, &ComputedNode, &UiGlobalTransform)>()
+        .iter(app.world())
+        .map(|(part, node, at)| {
+            (
+                part.clone(),
+                Rect::from_center_size(at.translation, node.size()),
+            )
+        })
+        .collect()
+}
+
+fn assert_rect_near(actual: Rect, expected: Rect, tolerance: f32, context: &str) {
+    assert!(
+        (actual.min - expected.min).abs().max_element() <= tolerance
+            && (actual.max - expected.max).abs().max_element() <= tolerance,
+        "{actual:?} != {expected:?} ({context})"
+    );
+}
+
+fn club_from_wire(value: &Value) -> Seat {
+    match value.as_str() {
+        Some("san_francisco") => Seat::SanFrancisco,
+        Some("new_york") => Seat::NewYork,
+        other => panic!("club {other:?}"),
+    }
+}
+
+fn assert_font(font: FontSize, expected: f32, what: &str, context: &str) {
+    assert!(
+        matches!(font, FontSize::Px(size) if (size - expected).abs() < 0.05),
+        "{what} {font:?}, expected {expected} px ({context})"
+    );
+}
+
+/// A colour as sRGB bytes.
+fn rgb(color: Color) -> [u8; 3] {
+    let [r, g, b, _] = color.to_srgba().to_u8_array();
+    [r, g, b]
+}
+
+/// A fill or outline's sRGB bytes, or None when it is not drawn.
+fn visible(color: Color) -> Option<[u8; 3]> {
+    (color.alpha() > 0.).then(|| rgb(color))
+}
+
+/// The ticket at the after-Game-7 position: one column per game of the eleven, at the
+/// review's placement (1.2 times the 536 x 100 design at 1080 x 720, scaled with the
+/// Press Box UI scale and centred at 3756 x 2074).
+fn assert_series_ticket(seat: &mut HeadlessSeat, context: &str) {
+    use crate::tabletop::ticket;
+
+    let view = seat.observe_settled();
+    let stage = rect_from_json(&view["table"]["press_box"]["stage_rect"]);
+    let window = Vec2::new(
+        rect_from_json(&view["table"]["press_box"]["dock_rect"])
+            .max
+            .x,
+        rect_from_json(&view["table"]["press_box"]["dock_rect"])
+            .max
+            .y,
+    );
+    let ui = (window.x / 1080.).min(window.y / 720.).max(1.);
+    let app = &mut seat.app;
+
+    let tickets = ticket_parts::<ticket::Ticket>(app);
+    assert_eq!(tickets.len(), 1, "{context}");
+    let at = tickets[0].1;
+    let size = Vec2::new(536., 100.) * 1.2 * ui;
+    // Centred on the stage, 14 px (scaled) above the Press Box strip.
+    let expected = Rect::from_corners(
+        Vec2::new(
+            (stage.width() - size.x) / 2.,
+            stage.max.y - 14. * ui - size.y,
+        ),
+        Vec2::new((stage.width() + size.x) / 2., stage.max.y - 14. * ui),
+    );
+    assert_rect_near(at, expected, 1., context);
+    if window == Vec2::new(1080., 720.) {
+        assert_rect_near(
+            at,
+            Rect::new(218.4, 548., 218.4 + 643.2, 668.),
+            1.,
+            "review placement at 1080 x 720",
+        );
+    }
+
+    let mut numbers = ticket_parts::<ticket::GameNumber>(app);
+    numbers.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    let games: Vec<u8> = numbers.iter().map(|(number, _)| number.0).collect();
+    assert_eq!(games, (1..=11).collect::<Vec<_>>(), "{context}");
+    for (_, rect) in &numbers {
+        assert!(at.contains(rect.center()), "{rect:?} in {at:?} ({context})");
+    }
+
+    // Each column's Home club on a club-coloured band. Played games and the next game
+    // read from the series; later games alternate Home from the next game's.
+    let observation = &view["observation"];
+    let results = observation["results"].as_array().unwrap();
+    let next = &observation["next_game"];
+    let next_game = next["game"].as_u64().unwrap() as u8;
+    let next_home = club_from_wire(&next["home"]);
+    assert_eq!((results.len(), next_game), (7, 8), "{context}");
+    let home_of = |game: u8| -> Seat {
+        if game < next_game {
+            club_from_wire(&results[usize::from(game - 1)]["home"])
+        } else if (game - next_game).is_multiple_of(2) {
+            next_home
+        } else {
+            next_home.opponent()
+        }
+    };
+    // The rules: each game's Home club is the previous game's Visitor.
+    for game in 2..=11 {
+        assert_eq!(
+            home_of(game),
+            home_of(game - 1).opponent(),
+            "game {game} Home"
+        );
+    }
+    // The selected design's colours (art/manager-review/world-series/ticket.png).
+    let cream = [247, 232, 204];
+    let amber = [154, 91, 18];
+    let muted = [156, 138, 112];
+    let ink = [36, 26, 18];
+    let band = |seat: Seat| match seat {
+        Seat::SanFrancisco => [71, 45, 33],
+        Seat::NewYork => [31, 67, 81],
+    };
+    let shade = |seat: Seat| match seat {
+        Seat::SanFrancisco => [230, 186, 123],
+        Seat::NewYork => [161, 187, 184],
+    };
+    let ui_px = |size: f32| size * ui;
+
+    let mut bands = app
+        .world_mut()
+        .query::<(&ticket::Band, &BackgroundColor, &BorderColor, &Children)>();
+    let mut words = app.world_mut().query::<(&Text, &TextColor, &TextFont)>();
+    let bands: Vec<_> = bands
+        .iter(app.world())
+        .map(|(band, fill, outline, children)| {
+            let (text, color, font) = words.get(app.world(), children[0]).unwrap();
+            (
+                band.0,
+                fill.0,
+                outline.left,
+                text.0.clone(),
+                color.0,
+                font.font_size,
+            )
+        })
+        .collect();
+    assert_eq!(bands.len(), 11, "{context}");
+    for (game, fill, outline, text, color, font) in bands {
+        let home = home_of(game);
+        assert_eq!(
+            text,
+            format!("at {}", home.abbreviation()),
+            "game {game} ({context})"
+        );
+        assert_font(font, ui_px(11.), "Home label", context);
+        let expected = if game < next_game {
+            (Some(band(home)), None, cream)
+        } else if game == next_game {
+            (None, Some(amber), amber)
+        } else {
+            (None, None, muted)
+        };
+        assert_eq!(
+            (visible(fill), visible(outline), rgb(color)),
+            expected,
+            "game {game} band ({context})"
+        );
+    }
+
+    // Each club's row of runs: each game's recorded final, the winner's shaded in its
+    // colour; a hyphen for unplayed games.
+    let mut cells = app
+        .world_mut()
+        .query::<(&ticket::Runs, &BackgroundColor, &Children)>();
+    let cells: Vec<_> = cells
+        .iter(app.world())
+        .map(|(runs, fill, children)| {
+            let (text, color, font) = words.get(app.world(), children[0]).unwrap();
+            (
+                runs.game,
+                runs.seat,
+                fill.0,
+                text.0.clone(),
+                color.0,
+                font.font_size,
+            )
+        })
+        .collect();
+    assert_eq!(cells.len(), 22, "{context}");
+    let mut won = [0u8; 2];
+    for (game, seat, fill, text, color, font) in cells {
+        let row = usize::from(seat == Seat::NewYork);
+        assert_font(font, ui_px(17.), "runs", context);
+        if game < next_game {
+            let result = &results[usize::from(game - 1)];
+            let winner = club_from_wire(&result["winner"]);
+            assert_eq!(
+                text,
+                result["runs"][row].to_string(),
+                "game {game} {seat:?} ({context})"
+            );
+            assert_eq!(rgb(color), ink, "{context}");
+            assert_eq!(
+                visible(fill),
+                (winner == seat).then(|| shade(seat)),
+                "game {game} {seat:?} shading ({context})"
+            );
+            won[row] += u8::from(winner == seat);
+        } else {
+            assert_eq!(
+                (text.as_str(), rgb(color), visible(fill)),
+                ("-", muted, None),
+                "game {game} ({context})"
+            );
+        }
+    }
+
+    // The Wins column agrees with the standing and with the games each club won.
+    let standing = observation["standing"]["wins"].clone();
+    assert_eq!(standing, json!(won), "{context}");
+    assert_eq!(won, [3, 4], "NY leads 4-3 after Game 7");
+    let mut wins = app.world_mut().query::<(&ticket::Wins, &Text)>();
+    let mut shown: Vec<_> = wins
+        .iter(app.world())
+        .map(|(wins, text)| (wins.0 == Seat::NewYork, text.0.clone()))
+        .collect();
+    shown.sort();
+    assert_eq!(
+        shown,
+        vec![(false, "3".to_string()), (true, "4".to_string())],
+        "{context}"
+    );
+
+    // The next game's number is amber; later games' are muted.
+    let mut numbers = app.world_mut().query::<(&ticket::GameNumber, &TextColor)>();
+    for (number, color) in numbers.iter(app.world()) {
+        let expected = match number.0.cmp(&next_game) {
+            std::cmp::Ordering::Less => ink,
+            std::cmp::Ordering::Equal => amber,
+            std::cmp::Ordering::Greater => muted,
+        };
+        assert_eq!(
+            rgb(color.0),
+            expected,
+            "game {} number ({context})",
+            number.0
+        );
+    }
+
+    // The club panels keep their size and place, clear of the ticket, and the In Play note
+    // sits under the title, above them.
+    let panels = ticket_parts::<between_games::ClubPanel>(app);
+    assert_eq!(panels.len(), 2, "{context}");
+    for (panel, rect) in &panels {
+        let left = if panel.0 == Seat::SanFrancisco {
+            0.02
+        } else {
+            0.67
+        };
+        assert_rect_near(
+            *rect,
+            Rect::new(
+                stage.width() * left,
+                stage.height() * 0.25,
+                stage.width() * (left + 0.31),
+                stage.height() * 0.78,
+            ),
+            1.,
+            context,
+        );
+        assert!(
+            rect.max.y < at.min.y,
+            "panel {rect:?} above ticket {at:?} ({context})"
+        );
+    }
+    let mut texts = app
+        .world_mut()
+        .query::<(&Text, &ComputedNode, &UiGlobalTransform)>();
+    let mut text_rect = |wanted: &str| {
+        texts
+            .iter(app.world())
+            .find(|(text, _, _)| text.0.starts_with(wanted))
+            .map(|(_, node, at)| Rect::from_center_size(at.translation, node.size()))
+            .unwrap_or_else(|| panic!("{wanted:?} drawn ({context})"))
+    };
+    let title = text_rect("Buy Round complete");
+    let note = text_rect("The remaining In Play cards");
+    assert!(
+        note.min.y >= title.max.y && note.max.y < panels[0].1.min.y,
+        "note {note:?} under title {title:?} ({context})"
+    );
+    assert!(at.max.y < stage.max.y, "{context}");
+}
+
+#[test]
+fn series_ticket_between_games_seven_and_eight_at_both_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("after-game-7.json");
+    drop(test_support::between_games_seven_and_eight(&path));
+
+    let mut sf = world_series_table(dir.path(), &path, Seat::SanFrancisco, UVec2::new(1080, 720));
+    assert_series_ticket(&mut sf, "SF at 1080 x 720");
+    sf.resize(UVec2::new(3756, 2074));
+    assert_series_ticket(&mut sf, "SF at 3756 x 2074");
+    drop(sf);
+
+    // The other seat reads the same series, with its own opposing manager's record.
+    let ny_path = dir.path().join("after-game-7-ny.json");
+    fs::copy(&path, &ny_path).unwrap();
+    let mut ny = world_series_table(dir.path(), &ny_path, Seat::NewYork, UVec2::new(3756, 2074));
+    assert_series_ticket(&mut ny, "NY at 3756 x 2074");
+    ny.resize(UVec2::new(1080, 720));
+    assert_series_ticket(&mut ny, "NY at 1080 x 720");
+}

@@ -26,6 +26,7 @@ mod shuffle;
 mod stage;
 #[cfg(test)]
 mod test_support;
+mod ticket;
 
 pub use manager::{ManagerConfig, ManagerLaunch};
 
