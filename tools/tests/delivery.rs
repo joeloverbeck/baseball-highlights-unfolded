@@ -776,7 +776,7 @@ fn unrelated_doc_delivery_skips_native_with_explanation_runs_hosted_and_separate
             .iter()
             .all(|c| matches!(c.status, PlannedCheckStatus::SkippedUnrelated { .. }))
     );
-    assert_eq!(plan.optional_catalog.len(), 22);
+    assert_eq!(plan.optional_catalog.len(), 23);
 
     let plan_text = render_delivery_plan(&plan);
     assert!(plan_text.contains("UNRELATED"), "{plan_text}");
@@ -867,7 +867,7 @@ fn fresh_full_override_bypasses_unrelated_skip_runs_complete_required_suite_and_
             .chain(&plan.native)
             .all(|c| matches!(c.status, PlannedCheckStatus::WillRun))
     );
-    assert_eq!(plan.optional_catalog.len(), 22);
+    assert_eq!(plan.optional_catalog.len(), 23);
 
     let plan_text = render_delivery_plan(&plan);
     assert!(plan_text.contains("--full"), "{plan_text}");

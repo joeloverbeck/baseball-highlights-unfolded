@@ -1,6 +1,6 @@
 # Baseball Highlights: 2045 Unfolded
 
-An Ubuntu-first tabletop baseball game built in Rust. Play two San Francisco–New York Expert mini-games in a 3D ballpark, with an earned Buy Round and the resulting rosters carrying into Game 2. Play both clubs in two local windows, or play one club in a single window against a talking Codex or Claude Code opposing manager in the Press Box. See the [product plan](docs/foundation/product.md) for the broader roadmap.
+An Ubuntu-first tabletop baseball game built in Rust. Play the San Francisco–New York Expert World Series in a 3D ballpark: the first club to six wins takes it, in up to eleven mini-games, with an earned Buy Round between games and the resulting rosters carrying into the next. Play both clubs in two local windows, or play one club in a single window against a talking Codex or Claude Code opposing manager in the Press Box. See the [product plan](docs/foundation/product.md) for the broader roadmap.
 
 ## Play on Ubuntu
 
@@ -32,7 +32,13 @@ Use `--opponent codex` in place of `--opponent claude-code` to play against Code
 
 The startup banner prints the exact Guided Join 1 (Choice) and Guided Join 2 (Public Talk) folders and commands for the selected provider, plus the exact reopen command (`--save FILE --seat sf --opponent claude-code|codex`) to resume the same save and Press Box transcript after a restart.
 
-See [playtest instructions](docs/playtesting.md) for controls, save recovery, Press Box usage, and the guided Claude Code and Codex checkpoints. The [seed-61 walkthrough](docs/specs/two-expert-games.md#play-the-earned-two-game-seed-61-route) goes through both mini-games.
+See [playtest instructions](docs/playtesting.md) for controls, save recovery, Press Box usage, the guided Claude Code and Codex checkpoints, and staged saves that start late in a series. The [seed-61 walkthrough](docs/specs/two-expert-games.md#play-the-earned-two-game-seed-61-route) goes through the first two mini-games.
+
+### Finish a World Series
+
+The game that gives a club its sixth win ends the series. Its final Scorebook offers **Open World Series result** in place of the Buy Round. The result page shows every game on the series ticket and both clubs' wins. **Back to the final play** returns to that Scorebook, and **Leave the ballpark** closes the window. The opposing manager makes no more choices, but it still talks in the Press Box.
+
+Reopening a finished series, with the `Resume:` or reopen command, lands on the result page. To play another series, launch again with `--save FILE` at an unused path. The two-window launch command above always starts a fresh series.
 
 ## Repository checks
 

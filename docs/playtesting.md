@@ -84,6 +84,42 @@ To verify the live single-window Press Box loop on a saved pre-transition positi
 4. Read the opposing manager's grounded public reply in the Press Box transcript, then click **Mute** and **Unmute** to confirm the status pill updates cleanly.
 5. Quit the window and reopen the exact same `--save` command to confirm the table position, Press Box transcript, and manager identity reload intact.
 
+## Start late in a World Series
+
+A deterministic series writes staged saves, so you can reach the end of a World Series without replaying ten games. Stage them from the checkout you launch, in a directory that holds none of them yet:
+
+```sh
+scripts/stage-world-series "/path/to/world-series"
+```
+
+The command prints each save's absolute path:
+
+| Save | Position |
+| --- | --- |
+| `between-games-7-8.json` | Between Games 7 and 8, NY leading 4–3. |
+| `game-10-final.json` | Game 10's final Scorebook, tied 5–5. The owner checkpoint below starts here. |
+| `codex-late-series.json` | The same Game 10 final, in its own file for the live Codex checkpoint. |
+| `game-11-start.json` | The deciding Game 11, just started at 5–5. |
+| `series-over.json` | NY won the World Series 6–5 in Game 11. It opens on the result page. |
+
+Open one through the ordinary launch with either seat and either provider, for example:
+
+```sh
+cargo run --locked -- --assets "/path/to/audited/cards" --save "/path/to/world-series/game-10-final.json" --seat sf --opponent claude-code
+```
+
+Playing changes the save, so stage again into another directory for a fresh copy. Saves from another build may be refused; stage them again with the build you play.
+
+### Owner checkpoint: the last Buy Round and Game 11
+
+1. Open `game-10-final.json` as above, with the seat and provider you want to judge. Join both manager roles from the banner.
+2. Finish Game 10's final Scorebook and play its Buy Round. Between games, the series ticket shows ten games at 5–5 with Game 11 outlined. Start Game 11.
+3. Play Game 11 to the end. Its final Scorebook names the World Series winner and offers **Open World Series result** instead of a Buy Round.
+4. Open the result page. Check the ticket's eleven games, Home bands and runs, and both clubs' wins. Choose **Back to the final play**, then **Open World Series result** again.
+5. Talk with the manager in the Press Box. Its Choice role has been told the series is over and has left; its Public Talk role still answers.
+6. Choose **Leave the ballpark**. Reopen with the printed command and check that you land on the result page.
+7. Record your judgement of readability, the ticket and the ending, including anything to change, in the checkpoint issue.
+
 ## Play seed 53 to an earned Buy Round
 
 Start from the checkout with the complete card collection. Use the same `--assets` path as for the ordinary launch.
