@@ -594,20 +594,24 @@ mod tests {
 
     #[test]
     fn linked_worktree_install_keeps_sibling_temp_directory_readable() {
-        let parent = tempfile::tempdir().unwrap();
-        let worktree = parent.path().join("linked");
-        let temp_dir = parent.path().join("scratch");
-        fs::create_dir(parent.path().join(".git")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("unrelated");
+        let worktree = parent.join("linked");
+        let temp_dir = parent.join("scratch");
+        let metadata = dir.path().join("owner/.git/worktrees/linked");
+        fs::create_dir_all(&metadata).unwrap();
+        fs::write(metadata.join("commondir"), "../..\n").unwrap();
+        fs::create_dir_all(parent.join(".git")).unwrap();
         fs::create_dir(&worktree).unwrap();
         fs::write(
             worktree.join(".git"),
-            "gitdir: /some/repo/.git/worktrees/linked\n",
+            format!("gitdir: {}\n", metadata.display()),
         )
         .unwrap();
         fs::create_dir(&temp_dir).unwrap();
-        let client = parent.path().join("built-client");
+        let client = dir.path().join("built-client");
         fs::write(&client, b"fixture").unwrap();
-        let folders = ManagerFolders::at(parent.path().join("manager"));
+        let folders = ManagerFolders::at(dir.path().join("manager"));
 
         folders
             .install_from(&client, &client, &worktree, &temp_dir)
@@ -621,13 +625,23 @@ mod tests {
                 serde_json::from_slice(&fs::read(role.join(".claude/settings.json")).unwrap())
                     .unwrap();
             let deny = settings["permissions"]["deny"].as_array().unwrap();
-            for protected in [worktree.clone(), other_role]
-                .into_iter()
-                .chain(default_save_dirs())
-            {
+            for protected in [&worktree, &other_role] {
                 assert!(deny.contains(&json!(format!("Read(/{}/**)", protected.display()))));
             }
-            assert!(!deny.contains(&json!(format!("Read(/{}/**)", parent.path().display()))));
+            for (env_var, relative) in [
+                ("HOME", ".local/state/baseball-highlights-unfolded"),
+                ("XDG_STATE_HOME", "baseball-highlights-unfolded"),
+            ] {
+                if let Some(base) = std::env::var_os(env_var).map(PathBuf::from)
+                    && base.is_absolute()
+                {
+                    assert!(deny.contains(&json!(format!(
+                        "Read(/{}/**)",
+                        base.join(relative).display()
+                    ))));
+                }
+            }
+            assert!(!deny.contains(&json!(format!("Read(/{}/**)", parent.display()))));
             assert!(!deny.contains(&json!(format!("Read(/{}/**)", temp_dir.display()))));
         }
     }
