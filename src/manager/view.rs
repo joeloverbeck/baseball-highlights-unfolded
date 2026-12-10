@@ -101,6 +101,11 @@ pub struct PublicTable {
     pub standing: Option<Standing>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_game: Option<NextGame>,
+    /// The club that took the World Series, once one has the required wins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_winner: Option<Seat>,
+    /// Whether the World Series is over, leaving no baseball decision.
+    pub series_over: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<FieldView>,
 }
@@ -127,6 +132,8 @@ impl PublicTable {
             events: observation.events,
             standing: observation.standing,
             next_game: observation.next_game,
+            series_winner: observation.series_winner,
+            series_over: observation.series_over,
             field: observation.field,
         };
         (

@@ -456,9 +456,10 @@ fn run_trace(trace: Trace, human: Seat) -> Vec<Observation> {
         "both seats read the same results"
     );
 
-    // The opposing manager has nothing to choose, and talk continues.
+    // The opposing manager's Choice seat has ended, and talk continues.
     let observed = wire.send_choice(json!({ "op": "observe", "player": &wire.player }));
-    assert_eq!(observed["view"]["options"], json!([]), "{observed}");
+    assert_eq!(observed["status"], "ended", "{observed}");
+    assert_eq!(observed["series_over"], true, "{observed}");
     wire.remark("series-end", "Congratulations on a fine World Series.");
     wire.exchange("Good series?", "A long one. Thanks for the games.");
 
@@ -580,4 +581,202 @@ fn both_role_instructions_describe_the_series_to_six_wins() {
         assert!(instructions.contains("first club to six wins"));
         assert!(instructions.contains("Buy Round follows each game but the last"));
     }
+}
+
+/// Every answer with this reply handle, in the order the hosts gave them.
+fn answers_to(answers: &[(usize, Value)], reply: usize) -> Vec<Value> {
+    answers
+        .iter()
+        .filter(|(id, _)| *id == reply)
+        .map(|(_, value)| value.clone())
+        .collect()
+}
+
+/// The Choice role's answer once the series is over: its seat ended, naming the result.
+fn assert_series_over(answer: &Value, reason: &str) {
+    assert_eq!(answer["status"], "ended", "{answer}");
+    assert_eq!(answer["reason"], reason, "{answer}");
+    assert_eq!(answer["series_over"], true, "{answer}");
+}
+
+/// A choice submitted through the Choice wire after the end: refused, naming the result.
+fn assert_choice_refused(answer: &Value, reason: &str) {
+    assert_eq!(answer["status"], "refused", "{answer}");
+    assert_eq!(answer["error"], reason, "{answer}");
+    assert_eq!(answer["series_over"], true, "{answer}");
+}
+
+/// Every Choice-wire request by the opposing manager answers that the series is over,
+/// and none of them changes the save.
+fn assert_choice_wire_over(wire: &mut Wire, path: &Path, player: &str, reason: &str) {
+    let bytes = fs::read(path).unwrap();
+    let series = wire.game().observe(wire.human).series;
+    let revision = wire.game().revision();
+    let club = club_wire(wire.opponent);
+    for request in [
+        json!({ "op": "join", "club": club }),
+        json!({ "op": "join", "club": club, "player": player }),
+        json!({ "op": "join", "club": club_wire(wire.human) }),
+        json!({ "op": "observe", "player": player }),
+        json!({ "op": "wait", "player": player }),
+        json!({ "op": "leave", "player": player }),
+    ] {
+        assert_series_over(&wire.send_choice(request), reason);
+    }
+    for id in ["start-game", "open-buy-round", "pass", "keep-six"] {
+        for revision in [revision, revision - 1] {
+            let refused = wire.send_choice(json!({
+                "op": "choose",
+                "player": player,
+                "series": &series,
+                "revision": revision,
+                "id": id,
+                "wait": true,
+            }));
+            assert_choice_refused(&refused, reason);
+        }
+    }
+    assert!(
+        !wire.choice.choice_connected(),
+        "no session holds the opposing club after the end"
+    );
+    assert_eq!(fs::read(path).unwrap(), bytes, "the series is unchanged");
+}
+
+/// The Public Talk role stays in the Press Box: its view carries the result, and it can
+/// still remark and reply.
+fn assert_talk_after_end(wire: &mut Wire, winner: &str, wins: [u8; 2], tag: &str) {
+    let observed = wire.send_talk(json!({ "op": "observe", "session": &wire.session }));
+    assert_eq!(observed["status"], "observed", "{observed}");
+    assert_eq!(observed["view"]["game"]["series_over"], true, "{observed}");
+    assert_eq!(observed["view"]["game"]["series_winner"], winner);
+    assert_eq!(observed["view"]["game"]["standing"]["wins"], json!(wins));
+    wire.remark(&format!("goodbye-{tag}"), "Thanks for the series. Goodbye.");
+    wire.exchange("Good series?", "A long one. Thanks for the games.");
+}
+
+/// The opposing manager's end of the series through the choice and talk hosts: the seat is
+/// ended with the result, every later Choice request says so, Public Talk stays open, and all
+/// of it holds again after the finished save is reopened.
+fn run_manager_end(trace: Trace, human: Seat, deciding: u8, reason: &str, wins: [u8; 2]) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("series.json");
+    let probe_path = dir.path().join("probe.json");
+    let comp_path = companion_path(&path);
+    drop(stage(&path, trace, Stop::Started { game: deciding }));
+
+    // Which seat makes the deciding choice, from a copy played straight to the end.
+    fs::copy(&path, &probe_path).unwrap();
+    let mut probe = Game::open_game_one(&probe_path, None).unwrap();
+    let remaining = play_direct(&mut probe, trace.script, Stop::End);
+    let last = remaining.last().unwrap().seat;
+
+    let game = Game::open_game_one(&path, None).unwrap();
+    let series = game.observe(human).series;
+    let binding = ManagerBinding {
+        club: human.opponent(),
+        name: "Casey Stengel".into(),
+        provider: "codex".into(),
+    };
+    let store = CompanionStore::open(&comp_path, &series, binding.clone()).unwrap();
+    let mut wire = Wire::open(game, human, store);
+    for _ in 1..remaining.len() {
+        wire.choose(trace.script);
+    }
+    let player = wire.player.clone();
+    let (seat, option) = next_choice(wire.game(), trace.script).unwrap();
+    assert_eq!(seat, last);
+    const HELD: usize = 2;
+    let ended = if seat == human {
+        // The opposing manager is waiting when the human makes the deciding choice.
+        let held = wire.choice.receive(
+            &mut wire.table,
+            HELD,
+            &json!({ "op": "wait", "player": &player }).to_string(),
+            Instant::now(),
+        );
+        assert!(answers_to(&held, HELD).is_empty(), "the wait is held");
+        let submission = wire.game().observe(seat).submission(option.action);
+        wire.table.game.submit(submission).unwrap();
+        wire.choice.poll(&wire.table, Instant::now())
+    } else {
+        // The opposing manager makes the deciding choice and waits on it.
+        let observed = wire.send_choice(json!({ "op": "observe", "player": &player }));
+        wire.choice.receive(
+            &mut wire.table,
+            HELD,
+            &json!({
+                "op": "choose",
+                "player": &player,
+                "series": &series,
+                "revision": observed["revision"],
+                "id": &option.id,
+                "wait": true,
+            })
+            .to_string(),
+            Instant::now(),
+        )
+    };
+    let end = wire.game().observe(human);
+    assert!(end.series_over, "the deciding choice ends the series");
+    assert_eq!(end.standing.unwrap().wins, wins);
+    let held = answers_to(&ended, HELD);
+    assert_eq!(held.len(), 1, "{ended:?}");
+    assert_series_over(&held[0], reason);
+    assert!(!wire.choice.choice_connected(), "the Choice seat ended");
+
+    let winner = club_wire(end.series_winner.unwrap());
+    assert_choice_wire_over(&mut wire, &path, &player, reason);
+    assert_talk_after_end(&mut wire, winner, wins, "live");
+
+    // Reopening the finished save: the ended list was runtime state, so the table answers
+    // series-over from the finished position before any claim handling.
+    wire.table.game = Game::open_game_one(&path, None).unwrap();
+    let store = CompanionStore::open(&comp_path, &series, binding).unwrap();
+    wire.talk = TalkHost::new(store);
+    wire.choice = ChoiceHost::new(wire.opponent);
+    assert!(
+        answers_to(&wire.choice.poll(&wire.table, Instant::now()), 1).is_empty(),
+        "nothing waits on a fresh host"
+    );
+    assert_choice_wire_over(&mut wire, &path, &player, reason);
+    let talk = wire.send_talk(json!({ "op": "join" }));
+    assert_eq!(talk["status"], "joined", "{talk}");
+    assert_eq!(talk["view"]["game"]["series_winner"], winner);
+    wire.session = talk["session"].as_str().unwrap().to_owned();
+    assert_talk_after_end(&mut wire, winner, wins, "reopened");
+}
+
+#[test]
+fn both_role_instructions_explain_the_series_over_answer() {
+    let choice = include_str!("../docs/manager-choice-instructions.md");
+    assert!(choice.contains("`series_over: true`"));
+    assert!(choice.contains("Leave: stop, and do not rejoin or retry"));
+    let talk = include_str!("../docs/manager-talk-instructions.md");
+    assert!(talk.contains("`view.game.series_over` is true"));
+    assert!(talk.contains("`view.game.series_winner`"));
+    assert!(talk.contains("You may say goodbye"));
+}
+
+const NY_SIX_FIVE: &str = "The World Series is over. New York won it, 6-5.";
+const SF_SIX_TWO: &str = "The World Series is over. San Francisco won it, 6-2.";
+
+#[test]
+fn manager_learns_the_eleven_game_series_is_over_with_human_sf() {
+    run_manager_end(ELEVEN_GAMES, SF, 11, NY_SIX_FIVE, [5, 6]);
+}
+
+#[test]
+fn manager_learns_the_eleven_game_series_is_over_with_human_ny() {
+    run_manager_end(ELEVEN_GAMES, NY, 11, NY_SIX_FIVE, [5, 6]);
+}
+
+#[test]
+fn manager_learns_the_early_series_end_with_human_sf() {
+    run_manager_end(EARLY_END, SF, 8, SF_SIX_TWO, [6, 2]);
+}
+
+#[test]
+fn manager_learns_the_early_series_end_with_human_ny() {
+    run_manager_end(EARLY_END, NY, 8, SF_SIX_TWO, [6, 2]);
 }
