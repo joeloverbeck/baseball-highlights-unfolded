@@ -18,7 +18,7 @@ Each command prints one line of JSON.
   join
       Open the public talk session. Keep \"session\" for later commands.
   observe <SESSION>
-      Read the current public game snapshot and conversation transcript.
+      Read the current public game snapshot and the latest public conversation.
   wait <SESSION> [--timeout SECONDS]
       Wait for an unread human message while unmuted.
   reply <SESSION> [--exchange ID] [--wait [--timeout SECONDS]] [--] <TEXT...>
