@@ -39,6 +39,6 @@ Communication to and from subagents should be sparse. Communicate primarily thro
 
 7. Once all tickets are complete, call the Skill tool with `code-review` on the integration branch. Fix all issues raised by the code review in a single fresh **implementer subagent**.
 
-8. Mark an authorized draft ready after verification. Reconcile the accepted scope and close completed tickets through the [tracker workflow](../../../docs/agents/issue-tracker.md#draft-publication). If publication awaits a decision, report the integration branch and record the decision needed in the handoff.
+8. Mark an authorized draft ready after verification. When the graph holds a `ready-for-human` ticket, hold the merge and every ticket closure until the owner records that ticket, and finish and verify everything else meanwhile. Reconcile the accepted scope and close completed tickets through the [tracker workflow](../../../docs/agents/issue-tracker.md#draft-publication). If publication awaits a decision, report the integration branch and record the decision needed in the handoff.
 
 9. Clean up all **implementer subagent** worktrees.
