@@ -84,6 +84,7 @@ pub(super) struct PressBoxUi {
     pub(super) composer_focused: bool,
     pub(super) draft: String,
     composer_scroll: f32,
+    draft_edited: bool,
     pub(super) scroll_offset: f32,
     pub(super) max_scroll: f32,
     pub(super) pinned_to_bottom: bool,
@@ -105,6 +106,7 @@ impl Default for PressBoxUi {
             composer_focused: false,
             draft: String::new(),
             composer_scroll: COMPOSER_SCROLL_END,
+            draft_edited: false,
             scroll_offset: 0.0,
             max_scroll: 0.0,
             pinned_to_bottom: true,
@@ -384,9 +386,6 @@ pub(super) fn toggle_open(ui: &mut PressBoxUi) {
 
 pub(super) fn focus_composer(ui: &mut PressBoxUi) {
     if ui.open {
-        if !ui.composer_focused {
-            ui.composer_scroll = COMPOSER_SCROLL_END;
-        }
         ui.composer_focused = true;
         ui.notice = None;
     }
@@ -412,7 +411,7 @@ pub(super) fn send_draft(game: &Game, runtime: &mut ManagerRuntime, ui: &mut Pre
     match runtime.human_say(game, &ui.draft) {
         Ok(_exchange_id) => {
             ui.draft.clear();
-            ui.composer_scroll = COMPOSER_SCROLL_END;
+            ui.draft_edited = true;
             ui.notice = None;
             ui.pinned_to_bottom = true;
             ui.unread_replies = 0;
@@ -518,7 +517,7 @@ pub(super) fn keyboard(
             Key::Enter | Key::Tab | Key::NavigatePrevious => {}
             Key::Backspace => {
                 if ui.draft.pop().is_some() {
-                    ui.composer_scroll = COMPOSER_SCROLL_END;
+                    ui.draft_edited = true;
                 }
                 ui.notice = None;
             }
@@ -535,7 +534,7 @@ pub(super) fn keyboard(
                 for ch in typed.iter().flat_map(|text| text.chars()) {
                     if !ch.is_control() && ui.draft.chars().count() < LONGEST_MESSAGE {
                         ui.draft.push(ch);
-                        ui.composer_scroll = COMPOSER_SCROLL_END;
+                        ui.draft_edited = true;
                         ui.notice = None;
                     }
                 }
@@ -1645,6 +1644,12 @@ pub(super) fn draw(
         ui.rendered_uncertain_ids.clear();
         return;
     };
+
+    // Apply edits after picking and keyboard input so the new caret line wins
+    // if the same frame also delivered a wheel event.
+    if std::mem::take(&mut ui.draft_edited) {
+        ui.composer_scroll = COMPOSER_SCROLL_END;
+    }
 
     let size = Vec2::new(window.width(), window.height());
     let (_, Some(dock), compact_only) = stage_rect(size, true, ui.open) else {
