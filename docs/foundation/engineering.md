@@ -11,6 +11,7 @@ Use Rust for application code, automated tests, and maintained repository tools.
 A Rust test that writes an executable and then runs it holds a lock shared by every such test, from the write through the run (enforced by `executable_installing_tests_hold_shared_exec_lock` in `tests/named_paths.rs`). Otherwise a process forked by another test thread can inherit the file while it is open for writing, and the run fails with "Text file busy".
 
 Extend the headless `AgentTable` harness in `src/tabletop/controls/seat_tests.rs` for checked-in JSON-lines `--agent-seat` verification inside `scripts/check`, and use `scripts/native-capture --save FILE --size 1280x800` for ad-hoc X11 visual captures instead of writing disposable Bash/FIFO drivers or manual `xvfb-run` capture scripts.
+A label in a fixed-height container, such as a Press Box chip or strip, uses `TextLayout::no_wrap()` unless its design wraps it. Its layout test includes 1280 × 800: the default window's fractional `ui_scale` (about 1.11) can round a text node narrower than its single line, which then wraps (#313).
 
 <!-- Language and test migration decision consulted GOV-1, AUTH-1/2, ADOPT-1/2, WORK-1/2/3/5, EVID-3/4/5/6, REP-2, AGENT-5, and OPS-1/4. -->
 
