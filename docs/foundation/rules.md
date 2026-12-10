@@ -12,7 +12,7 @@ Choose distinct team decks, each with ten rookies and five veterans. Shuffle eac
 | Beginner | Play all three preliminary games, random first Home then alternate, with a buy after each even if the preliminary winner is decided. | Preliminary winner hosts games 1–2 and 6–7. Other team hosts 3–5. First to four wins. |
 | Expert | Random first Home, begin with the starting rosters. | Alternate Home each game, first to six wins in up to eleven. Buy between games. Coaches first usable in game three. |
 
-Runner locations and runs belong to this mini-game. Wins, active decks, deck ordering, purchases, demotions and applicable series effects carry forward. Preserve a final result before resetting a score display.
+Runner locations and runs belong to this mini-game. Wins, active decks, deck ordering, purchases, demotions and applicable series effects carry forward. Preserve a final result before resetting a score display. The first club to the format’s required wins takes the World Series and the game. No Buy Round or On Deck placement follows the deciding mini-game, and its final position remains.
 
 ## Hand, timing and running · RB 3, 5–7, 15 and Ref 1–3, 12
 
@@ -45,7 +45,7 @@ Apply the owner-selected mid-draw ruling per club. If two cards remain when thre
 
 Credit the winner once. Each manager chooses whether unused On Deck goes atop the Lineup or into the Dugout. Clear runners and reset runs for the next game. Discard unused extra-inning hand cards. Played extra-inning cards contribute revenue in two-team play.
 
-Total each side’s In Play revenue. Lower total chooses who shops first. On a tie the losing manager chooses. The buyer can pass or buy repeatedly within budget. Replace each bought card in the public row immediately before asking for the next purchase. Each addition goes face down atop that manager’s Lineup and requires a demotion from their In Play cards to the face-down Minor Leagues. Maintain 15 active players and preserve ordering when several join. Put remaining In Play cards in the Dugout and expire unspent funds. Show the arithmetic, the replacement and the new roster. The next hand draws through the actual modified Lineup.
+Total each side’s In Play revenue. Lower total chooses who shops first. On a tie the losing manager chooses. The buyer can pass or buy repeatedly within budget. Replace each bought card in the public row immediately before asking for the next purchase. The printed rules leave an empty Free Agent Deck open; the owner ruled on 2026-12-10 that the bought slot then stays empty. Each addition goes face down atop that manager’s Lineup and requires a demotion from their In Play cards to the face-down Minor Leagues. Maintain 15 active players and preserve ordering when several join. Put remaining In Play cards in the Dugout and expire unspent funds. Show the arithmetic, the replacement and the new roster. The next hand draws through the actual modified Lineup.
 
 ## Verification examples
 
