@@ -1738,6 +1738,38 @@ impl Game {
         )
         .map_err(|error| Refusal::Save(format!("Could not save the decision. {error}")))?;
         self.record = next;
+        if self
+            .record
+            .position
+            .series_result(self.record.setup)
+            .is_some()
+        {
+            self.keep_final_as_previous()?;
+        }
+        Ok(())
+    }
+
+    /// Writes the finished series over itself, so its previous record is the final too:
+    /// explicit recovery, like reopening, then lands on the final position and cannot
+    /// reopen the deciding choice. The shared writer keeps an unchanged record only by
+    /// archiving it, so this removes the restart archive that write leaves.
+    fn keep_final_as_previous(&mut self) -> Result<(), Refusal> {
+        let failed = |error: String| {
+            Refusal::Save(format!(
+                "The World Series result is saved, but its recovery copy is not. {error}"
+            ))
+        };
+        let archive = save::write(
+            &SeriesFormat,
+            &self.path,
+            &mut self.baseline,
+            &self.record,
+            save::Write::Archive,
+        )
+        .map_err(|error| failed(error.to_string()))?;
+        if let Some(archive) = archive {
+            fs::remove_file(archive).map_err(|error| failed(error.to_string()))?;
+        }
         Ok(())
     }
 }

@@ -16,7 +16,7 @@ If a save is missing or damaged, recover its previous decision into an unused pa
 cargo run --locked -- --assets DIRECTORY --recover-from /path/to/original.json --save /path/to/recovered.json
 ```
 
-The game reads `original.json.previous` and keeps the original files. Keep any review flag when recovering or reopening a review save. To reopen the recovered position, use `--save /path/to/recovered.json` on its own with the same collection and mode.
+The game reads `original.json.previous` and keeps the original files. A finished World Series keeps its final position there too, so recovering it opens on the World Series result. Keep any review flag when recovering or reopening a review save. To reopen the recovered position, use `--save /path/to/recovered.json` on its own with the same collection and mode.
 
 ## Play against a talking manager (Claude Code or Codex)
 
