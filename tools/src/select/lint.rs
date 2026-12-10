@@ -5,7 +5,8 @@ use anyhow::{Context, Result};
 use std::path::Path;
 use std::process::Command;
 
-/// The Cargo arguments `scripts/check`, delivery and hosted CI lint with.
+/// The Cargo arguments delivery's hosted Clippy check runs. `scripts/check`, which hosted
+/// CI runs, spells them out itself; `tools/tests/check_cli.rs` pins the two together.
 pub const CLIPPY_ARGS: &[&str] = &[
     "clippy",
     "--locked",

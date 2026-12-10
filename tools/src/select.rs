@@ -197,7 +197,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             .filter(|t| t.outcome == AccountedOutcome::Ok)
             .map(|t| t.name.clone())
             .collect();
-        let passed = accounting.passed();
+        let passed = accounting.passed() && linted;
         let record = EvidenceRecord {
             schema_version: EVIDENCE_SCHEMA_VERSION,
             run_id: EvidenceRecord::generate_run_id("focused", &fingerprint.commit),
