@@ -40,6 +40,16 @@ The [280 × 30 score study](../../art/manager-review/run-scoring/field-edge-scor
 
 <!-- Decision consulted WORK-1/2/3/5, EVID-3/4/5, REP-1/2, FID-1/4, AGENT-3/5, GOV-1, AUTH-1/2/3, ADOPT-1/2, OPS-5/6/7 and PUB-1. -->
 
+## Selected World Series presentation
+
+The owner selected **M1 · Ticket strip** on December 10, 2026. Show the series as one perforated ticket with a column for each game: its number, then its Home club on a club-coloured band (**at NY**, **at SF**). Each club has its own row of runs, the winner's runs are shaded in that club's colour, and a Wins column closes the ticket. Unplayed games show their Home club in muted text, and the next game's band is outlined in amber. Between games, put the ticket below the club panels. The panels keep their place, and the In Play note moves under the title.
+
+The deciding game ends on its final desk like any other game. Its Scorebook drops the revenue panel and the buy order, and offers **Open World Series result** where it would offer **Open Buy Round**. The World Series result page names the winner, the series score, and the deciding game with its Home club and score. The ticket is the centrepiece. Below it each club's series-win tally shows one pip per required win, and the winner's tally is outlined. The page offers **Back to the final play**, **Leave the ballpark** and both Dugouts, and the Press Box stays open. It is the terminal position: reopening and recovery land on it, and **Back to the final play** shows the deciding desk again. Both seats see the same page apart from the viewer label.
+
+The app draws text in Bevy's bundled font, which covers printable ASCII only. Use a hyphen for unplayed games and in scores, and `|` as the separator. The [review and measurements](../../art/manager-review/world-series/REVIEW.md), the [VectorCraft ticket](../../art/manager-review/world-series/ticket.vectorcraft) and the [FigCraft frames](../../art/manager-review/world-series/world-series.figcraft) carry the selection into specification. Native readability, input and reopening are judged on the implemented route at 1080 × 720 and at the owner's maximized size.
+
+<!-- Decision consulted AUTH-1/2/3, OPS-6/7, PUB-1, EVID-3/4/6 and REP-2. -->
+
 ## Authoring tools
 
 Start a trusted Codex session or Claude Code from the project root. The project configuration registers VectorCraft, FigCraft, EffectCraft and PhotoCraft by game name, reads the checkout and writes editable art under art/. Inspect `.figcraft` archives with `unzip -p` or the FigCraft MCP (they are zip packages, not plain text). Use PhotoCraft for [card extraction](content.md#extract-card-artwork-in-photocraft). Blender uses the shared local Blender MCP bridge (mcp-for-blender 2.3.1, uvx, Python 3.11). Enable the companion in the intended Blender session before scene work. Reopen the project client to load newly added MCP definitions. Keep private reference imports and exports under owner custody.

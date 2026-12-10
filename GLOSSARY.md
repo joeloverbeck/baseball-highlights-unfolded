@@ -2,6 +2,13 @@
 
 A manager takes a team through a series of mini-games. These terms describe where players go during a game and between games.
 
+## Winning the game
+
+**World Series**
+
+The run of mini-games that decides the overall winner: the first club to reach the format's required mini-game wins takes it. Every Expert mini-game belongs to it; in Beginner it follows the three-game mini-season.
+_Avoid_: Championship, champion (reserved for tournament play)
+
 ## Cards between games
 
 **Buy Round**
