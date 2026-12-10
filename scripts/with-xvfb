@@ -14,6 +14,16 @@ deadline=$1
 size=$2
 shift 2
 
+case "$size" in
+    *[!0123456789x]*|*x*x*) valid_size=false ;;
+    *[123456789]*x*[123456789]*) valid_size=true ;;
+    *) valid_size=false ;;
+esac
+if [ "$valid_size" = false ]; then
+    printf '%s\n' 'Screen size must be WIDTHxHEIGHT with positive decimal dimensions.' >&2
+    exit 2
+fi
+
 child=
 cleanup() {
     sig=$1
