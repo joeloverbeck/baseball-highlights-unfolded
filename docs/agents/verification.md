@@ -63,7 +63,7 @@ Choose the smallest route covering the affected input. `scripts/native-routes --
 | `scripts/native-stadium` | The Visitor opener at three sizes, private hands, slow pointer travel, keyboard inspection and anchored stadium. |
 | `scripts/native-stadium --camera` | Close zoom, centering, orbit clearance, pitch and Home at the On Deck desk and in live play. |
 | `scripts/native-glove` | Both Glove commitments, both client sizes, the NY observer, and recovery of the pending SF choice. |
-| `scripts/native-world-series` | From staged saves, both seats at 1080 × 720 and 3756 × 2074: between Games 7 and 8, the result page on reopening, **Back to the final play** and **Open World Series result**, a reopen after going back, and the emptied Free Agent slot. |
+| `scripts/native-world-series` | From staged saves, both seats at 1080 × 720, 1280 × 800 and 3756 × 2074: between Games 7 and 8, the result page on reopening, **Back to the final play** and **Open World Series result**, a reopen after going back, and the emptied Free Agent slot. On every screen with the Press Box, its closed strip must hold its Play and Talk chips (#313). |
 
 For the [complete Free Agent review](../foundation/content.md#complete-original-free-agent-market), use `scripts/native-buy-round --full-market --assets local/issue-43/assets --printed-audit local/issue-43/printed-market.csv --provenance local/issue-43/provenance.json`. Add `--smoke` for the focused page-2 signing, refill and reopen. When comparing the market and full-market runs, pass the same executable and check its digest in their `inputs.sha256` records.
 
