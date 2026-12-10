@@ -34,6 +34,8 @@ Pass repeatable `--reuse-evidence PATH` with files or directories of earlier run
 
 For a run that may outlast the shell, use the [shared detached check recipe](https://github.com/joeloverbeck/unfolded-tabletop/blob/8ce9bb236ecc7a653f4f275a6feac3cacbcee00a/docs/testing.md#checks-that-can-outlast-the-shell) from the clean checkout. Use `scripts/check --delivery --base REV --record-evidence "$record_dir/delivery.json"` as the recorded command. After an interruption, check the service and follow `check.log`. Read `run.json` for the terminal exit and `delivery.json` for the delivery verdict. Retain the old record and use a fresh directory for a failed or incomplete retry.
 
+The run builds the checkout's live working tree, so name its unit `baseball-…-delivery…`. While such a unit is active, a Claude Code hook refuses edits, writing commands and `git` changes in the checkout it builds. To repair, stop the service and its nested `run-p*.scope` first, then commit and start a fresh run. Run `.claude/hooks/tests/no-edit-during-delivery.sh` after changing the hook.
+
 ## Native setup and routes
 
 Use Ubuntu with Vulkan, Xvfb, xauth, xdotool, and the [complete audited collection](../foundation/content.md#set-up-the-card-collection-for-ordinary-play). Use `--assets DIRECTORY` to pick a collection and `WGPU_ADAPTER_NAME` when you need to select a Vulkan adapter. If the sandbox hides Xvfb or denies its isolated X11 socket, rerun the same authorized command on the host as your normal user. For ad hoc isolated runs use `scripts/with-xvfb DEADLINE WIDTHxHEIGHT COMMAND...`, which closes stdin and enforces a deadline.
