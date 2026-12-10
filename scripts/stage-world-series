@@ -1,0 +1,19 @@
+#!/bin/sh
+# Write the named late-series World Series saves of the deterministic trace (#306)
+# into DIRECTORY, using this checkout's rules: between Games 7 and 8, the Game 10
+# final (the owner's and the Codex checkpoints, one file each), the deciding Game 11
+# start and the finished series. Open one with the documented launch, for example
+# `cargo run --locked -- --assets DIR --save DIRECTORY/game-10-final.json --seat sf
+# --opponent claude-code`.
+#
+#   scripts/stage-world-series DIRECTORY
+set -eu
+
+if [ $# -ne 1 ]; then
+    sed -n '2,9s/^# \{0,1\}//p' "$0" >&2
+    exit 2
+fi
+checkout=$(cd -- "$(dirname -- "$0")/.." && pwd)
+. "$checkout/scripts/harness.sh"
+build_harness "$checkout"
+exec "$harness" stage-world-series "$1"

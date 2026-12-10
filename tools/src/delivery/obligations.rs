@@ -230,6 +230,7 @@ const OPTIONAL_CATALOG_SPECS: &[(&str, &str)] = &[
         "scripts/native-buy-round --game-one --earned-buy-round-after-extras",
     ),
     ("camera", "scripts/native-stadium --camera"),
+    ("world-series", "scripts/native-world-series"),
 ];
 
 fn standard_native_prerequisites() -> Vec<Prerequisite> {

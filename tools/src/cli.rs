@@ -4,13 +4,14 @@
 //! `--earned-buy-round-after-extras`), `--pinch-hit`, `--runner-targets`, `--market`,
 //! `--full-market`, `--signing`, `--names` and `--start-game`, `scripts/native-stadium`
 //! with and without `--camera`, `scripts/native-glove`, `scripts/native-capture`,
+//! `scripts/native-world-series`, `scripts/stage-world-series`,
 //! `scripts/play-two-seats`, `scripts/frame-check`, `scripts/pixels`, shared
 //! `unfolded-tabletop` pin checking (`check-shared-pins`), and focused
 //! selection or delivery-mode runs (`--delivery`) of `scripts/check`.
 use crate::{
     camera, capture, default_round, frame_check, full_market, game_one, game_two, glove, market,
     names, order, pinch_hit, pixels, play_two_seats, runner_targets, select, signing, stadium,
-    start_game,
+    staged_series, start_game, world_series,
 };
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -64,6 +65,10 @@ enum Route {
     Glove(glove::Args),
     /// Open a seeded deal or a copy of a save in the ordinary desktop app and capture it.
     Capture(capture::Args),
+    /// Capture the World Series screens from both seats with OS input and a reopen.
+    WorldSeries(world_series::Args),
+    /// Write the named late-series World Series saves of the deterministic trace.
+    StageWorldSeries(staged_series::Args),
     /// Open both manager seats for the Expert playthrough.
     PlayTwoSeats(play_two_seats::Args),
     /// Grade a smoke's frame check against retained captures before rerunning the smoke.
@@ -95,6 +100,8 @@ impl Cli {
             Route::Camera(args) => camera::run(args),
             Route::Glove(args) => glove::run(args),
             Route::Capture(args) => capture::run(args),
+            Route::StageWorldSeries(args) => staged_series::run(args),
+            Route::WorldSeries(args) => world_series::run(args),
             Route::PlayTwoSeats(args) => play_two_seats::run(args),
             Route::FrameCheck(args) => frame_check::run(args),
             Route::Pixels(args) => pixels::run(args),
