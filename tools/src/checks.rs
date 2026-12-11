@@ -204,7 +204,7 @@ pub fn design_point(size: (u32, u32), x: f64, y: f64) -> (i64, i64) {
 
 /// The match-study point that client pixel `(x, y)` shows on a client of `size`: the
 /// inverse of [`design_point`], before its rounding.
-pub fn design_unpoint(size: (u32, u32), x: i64, y: i64) -> (f64, f64) {
+pub fn design_point_inverse(size: (u32, u32), x: i64, y: i64) -> (f64, f64) {
     let (scale, left, top) = design_fit(size);
     ((x as f64 - left) / scale, (y as f64 - top) / scale)
 }

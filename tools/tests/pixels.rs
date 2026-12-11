@@ -12,12 +12,26 @@ use std::{
 };
 
 fn pixels(args: &[&str]) -> (i32, String) {
-    let Output { status, stdout, .. } = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
+    let (status, stdout, _) = usage(args);
+    (status, stdout)
+}
+
+/// The exit status, standard output and standard error of `pixels ARGS`.
+fn usage(args: &[&str]) -> (i32, String, String) {
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
         .arg("pixels")
         .args(args)
         .output()
         .unwrap();
-    (status.code().unwrap(), String::from_utf8(stdout).unwrap())
+    (
+        status.code().unwrap(),
+        String::from_utf8(stdout).unwrap(),
+        String::from_utf8(stderr).unwrap(),
+    )
 }
 
 fn frame(paper: bool) -> RgbImage {
@@ -200,6 +214,20 @@ fn a_line_prints_each_colour_run_in_window_pixels() {
         )
     );
     assert_eq!(status, 0);
+
+    // The same column read downward gives the same runs, in reverse order.
+    let painted = format!("{root}/a/strip.png");
+    let (status, stdout) = pixels(&["--space", "raw", "--line", "320,198:320,206", &painted]);
+    assert_eq!(
+        stdout,
+        format!(
+            "{painted} (320, 198)–(320, 206):\n  \
+             window (320, 198)–(320, 199): 21,40,47\n  \
+             window (320, 200)–(320, 203): 235,214,176\n  \
+             window (320, 204)–(320, 206): 21,40,47\n"
+        )
+    );
+    assert_eq!(status, 0);
 }
 
 /// On the letterboxed strip, match-study (x, y) is client (x × 2/3, 40 + y × 2/3), so
@@ -225,6 +253,20 @@ fn study_and_fraction_lines_name_both_spaces() {
     );
     assert_eq!(status, 0);
 
+    // Study column 480 is client column 320; study rows 249 and 237 are client rows
+    // 206 and 198, below and above the top band.
+    let (status, stdout) = pixels(&["--line", "480,249:480,237", &capture]);
+    assert_eq!(
+        stdout,
+        format!(
+            "{capture} (480, 249)–(480, 237):\n  \
+             study (480, 249)–(480, 246), window (320, 206)–(320, 204): 21,40,47\n  \
+             study (480, 244.5)–(480, 240), window (320, 203)–(320, 200): 235,214,176\n  \
+             study (480, 238.5)–(480, 237), window (320, 199)–(320, 198): 21,40,47\n"
+        )
+    );
+    assert_eq!(status, 0);
+
     let (status, stdout) = pixels(&[
         "--space",
         "fraction",
@@ -242,23 +284,6 @@ fn study_and_fraction_lines_name_both_spaces() {
         )
     );
     assert_eq!(status, 0);
-}
-
-fn usage(args: &[&str]) -> (i32, String, String) {
-    let Output {
-        status,
-        stdout,
-        stderr,
-    } = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
-        .arg("pixels")
-        .args(args)
-        .output()
-        .unwrap();
-    (
-        status.code().unwrap(),
-        String::from_utf8(stdout).unwrap(),
-        String::from_utf8(stderr).unwrap(),
-    )
 }
 
 /// A diagonal line, or points and lines together, is refused before any capture is
