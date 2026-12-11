@@ -12,5 +12,19 @@
         ]
       }
     ]
+  },
+  "no-edit-during-delivery": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/no-edit-during-delivery.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
   }
 }

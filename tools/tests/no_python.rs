@@ -5,11 +5,16 @@
 use std::{
     fs,
     io::Write,
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Stdio},
+    sync::Mutex,
 };
 
+static EXEC_SCRIPT_LOCK: Mutex<()> = Mutex::new(());
+
 fn guard(repository: &Path) -> (bool, String) {
+    let _exec_guard = EXEC_SCRIPT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/no-python");
     let output = Command::new(script)
         .current_dir(repository)
@@ -76,15 +81,22 @@ fn every_tracked_python_file_is_named() {
     assert!(!refusal.contains("plain.txt"), "{refusal}");
 }
 
-fn antigravity_hook(payload: &str) -> serde_json::Value {
+fn antigravity_hook(
+    script: &str,
+    target_override: Option<&Path>,
+    payload: &str,
+) -> serde_json::Value {
+    let _exec_guard = EXEC_SCRIPT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let agents_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.agents");
-    let mut child = Command::new("./hooks/no-new-python.sh")
-        .current_dir(&agents_dir)
+    let mut cmd = Command::new(script);
+    cmd.current_dir(&agents_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    if let Some(target) = target_override {
+        cmd.env("CLAUDE_HOOK_TARGET", target);
+    }
+    let mut child = cmd.spawn().unwrap();
     child
         .stdin
         .take()
@@ -108,6 +120,8 @@ fn antigravity_hook_refuses_new_python_and_allows_other_files() {
     let ext = ["p", "y"].concat();
 
     let deny_write = antigravity_hook(
+        "./hooks/no-new-python.sh",
+        None,
         &serde_json::json!({
             "cwd": cwd,
             "toolCall": {
@@ -127,6 +141,8 @@ fn antigravity_hook_refuses_new_python_and_allows_other_files() {
     );
 
     let deny_cmd = antigravity_hook(
+        "./hooks/no-new-python.sh",
+        None,
         &serde_json::json!({
             "cwd": cwd,
             "toolCall": {
@@ -139,6 +155,8 @@ fn antigravity_hook_refuses_new_python_and_allows_other_files() {
     assert_eq!(deny_cmd["decision"], "deny");
 
     let allow_rs = antigravity_hook(
+        "./hooks/no-new-python.sh",
+        None,
         &serde_json::json!({
             "cwd": cwd,
             "toolCall": {
@@ -149,4 +167,51 @@ fn antigravity_hook_refuses_new_python_and_allows_other_files() {
         .to_string(),
     );
     assert_eq!(allow_rs["decision"], "allow");
+}
+
+#[test]
+fn antigravity_adapter_translates_edit_write_and_run_command_to_claude_payloads() {
+    let scratch = tempfile::tempdir().unwrap();
+    let stub = scratch.path().join("echo-deny.sh");
+    {
+        let _exec_guard = EXEC_SCRIPT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fs::write(&stub, "#!/bin/sh\ncat >&2\nexit 2\n").unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let edit_res = antigravity_hook(
+        "./hooks/no-edit-during-delivery.sh",
+        Some(&stub),
+        &serde_json::json!({
+            "cwd": "/tmp/ws",
+            "toolCall": {
+                "name": "edit_file",
+                "args": { "Path": "/tmp/ws/README.md" }
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(edit_res["decision"], "deny");
+    let forwarded_edit: serde_json::Value =
+        serde_json::from_str(edit_res["reason"].as_str().unwrap()).unwrap();
+    assert_eq!(forwarded_edit["cwd"], "/tmp/ws");
+    assert_eq!(forwarded_edit["tool_name"], "Edit");
+    assert_eq!(
+        forwarded_edit["tool_input"]["file_path"],
+        "/tmp/ws/README.md"
+    );
+
+    let read_res = antigravity_hook(
+        "./hooks/no-edit-during-delivery.sh",
+        Some(&stub),
+        &serde_json::json!({
+            "cwd": "/tmp/ws",
+            "toolCall": {
+                "name": "read_file",
+                "args": { "Path": "/tmp/ws/README.md" }
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(read_res["decision"], "allow");
 }

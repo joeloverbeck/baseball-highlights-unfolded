@@ -208,6 +208,48 @@ expect refuse "Edit in the checkout it builds" "$(file_json Edit "$other/file.tx
 expect refuse "git commit in the checkout it builds" "$(bash_json "git -C $other commit -m x")"
 stop_unit "$unit"
 
+ag_hook=$repo/.agents/hooks/no-edit-during-delivery.sh
+ag_json() { # TOOL ARGS_JSON [CWD]
+    jq -nc --arg t "$1" --argjson a "$2" --arg c "${3:-$repo}" \
+        '{cwd: $c, toolCall: {name: $t, args: $a}}'
+}
+ag_expect() { # allow|deny LABEL JSON [REASON_PART...]
+    local want=$1 label=$2 json=$3 out status decision reason part ok=0
+    shift 3
+    out=$(cd "$repo/.agents" && "$ag_hook" <<<"$json")
+    status=$?
+    decision=$(jq -r '.decision // empty' <<<"$out" 2>/dev/null)
+    reason=$(jq -r '.reason // empty' <<<"$out" 2>/dev/null)
+    [[ $status == 0 && $decision == "$want" ]] && ok=1
+    for part in "$@"; do
+        [[ $reason == *"$part"* ]] || { ok=0; reason="reason lacks '$part': $out"; }
+    done
+    if ((ok)); then
+        printf 'ok    ag-%-4s %s\n' "$want" "$label"
+    else
+        printf 'FAIL  ag-%-4s %s (exit %s)\n      %s\n' "$want" "$label" "$status" "${reason:-$out}"
+        failures=$((failures + 1))
+    fi
+}
+
+echo "# Antigravity PreToolUse adapter ($unit building this checkout)"
+start_unit "$unit" "$repo"
+ag_expect deny "edit_file on a tracked file" \
+    "$(ag_json edit_file "$(jq -nc --arg p "$tracked" '{Path: $p}')")" "$unit"
+ag_expect deny "write_file in the checkout" \
+    "$(ag_json write_file "$(jq -nc --arg p "$repo/src/new_file.rs" '{Path: $p}')")" "$unit"
+ag_expect deny "run_command git commit" \
+    "$(ag_json run_command '{"CommandLine": "git commit -m x"}')" "git commit"
+ag_expect allow "write_file in the scratch directory" \
+    "$(ag_json write_file "$(jq -nc --arg p "$scratch/notes.md" '{Path: $p}')")"
+ag_expect allow "run_command read-only git status" \
+    "$(ag_json run_command '{"CommandLine": "git status --short"}')"
+ag_expect allow "read_file is ignored by the adapter" \
+    "$(ag_json read_file "$(jq -nc --arg p "$tracked" '{Path: $p}')")"
+stop_unit "$unit"
+ag_expect allow "edit_file on a tracked file once stopped" \
+    "$(ag_json edit_file "$(jq -nc --arg p "$tracked" '{Path: $p}')")"
+
 if ((failures)); then
     echo "$failures probe(s) failed"
     exit 1

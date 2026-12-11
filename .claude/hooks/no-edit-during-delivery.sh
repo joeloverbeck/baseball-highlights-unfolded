@@ -10,8 +10,8 @@
 # sets, and wrappers (sudo, env, nice, timeout, xargs, find -exec, bash -c).
 # Known limits, allowed: file names arriving on stdin (`git ls-files | xargs
 # sed -i`), paths behind expansions it cannot resolve, writers it does not list
-# (dd, patch, ln, git checkout-index, scripts and builds that write), and other
-# agents and editors, which Claude Code hooks do not see.
+# (dd, patch, ln, git checkout-index, scripts and builds that write), and
+# clients or editors without this hook (such as Codex).
 set -uo pipefail
 export LC_ALL=C
 
