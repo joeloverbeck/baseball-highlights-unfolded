@@ -85,7 +85,7 @@ Game-one evidence retains the executable and collection manifest. Run its `open.
 
 ### Native wait timings
 
-Set `BASEBALL_NATIVE_TIMINGS=1` to report elapsed time for manager readiness, windows, frames and save checks. Start with the first failed check in a frame timeout. For a frame following input, use `capture_after` in [the desktop harness](../../tools/src/desktop.rs) or give `capture_when` the before frame in [the wait helpers](../../tools/src/wait.rs). The before frame must reject a check intended to show the input's effect. Use `found_after` or `checked_after` for a local pixel wait. If the settled result can match the pre-input frame, bound the time from the motion's actual beats and use a mutation probe that removes the input's effect, as in [the late-game routes](../../tools/src/game_one/late.rs).
+Set `BASEBALL_NATIVE_TIMINGS=1` to report elapsed time for manager readiness, windows, frames and save checks. Start with the first failed check in a frame timeout. For a frame following input in a named route, use `capture_after` in [the desktop harness](../../tools/src/desktop.rs) or give `capture_when` the before frame in [the wait helpers](../../tools/src/wait.rs). The before frame must reject a check intended to show the input's effect. Use `found_after` or `checked_after` for a local pixel wait. If the settled result can match the pre-input frame, bound the time from the motion's actual beats and use a mutation probe that removes the input's effect, as in [the late-game routes](../../tools/src/game_one/late.rs).
 
 For an input that should preserve part of the view, first verify a visible effect of the input, then compare the region that should stay in place. In the Press Box, verify the focus border changes on Escape and refocus before comparing the draft's reading position.
 
@@ -124,6 +124,8 @@ For changes to grader output, check the [baseline reader](../../tools/src/frame_
 ### One-off native replay
 
 Use `scripts/native-capture --seed N` or `--save FILE`, with `--size` for each client size. It writes captures to the printed evidence directory and uses a scratch copy of any supplied save. For a click, pass `--click X,Y` in client pixels and a single `--size`. `--allow-change` permits a save change. A review save reopens only in its own review: pass its option with `--launch-option`, for example `--launch-option --review-last-free-agent`. Use `--crop header` for strips without card faces, `--seat ny` for NY, `--opponent claude-code` to add the Press Box (its Talk chip reads Not joined, since no manager runs), and `--assets DIRECTORY` or `--executable PATH` to select the inputs. To capture late in a World Series, write its saves with `scripts/stage-world-series DIRECTORY` ([playtest instructions](../playtesting.md#start-late-in-a-world-series)) and pass one with `--save`.
+
+For each click, `native-capture` takes a fresh pre-click frame and waits for a different rendered frame to settle. If the frame stays unchanged for 12 seconds, the command saves the numbered PNG, reports which step stayed unchanged, and continues.
 
 For timed typing, keys, or wheel input, start with the closest named route's launcher. Pass its window title pattern without anchors to `Launch::new`. The launcher anchors it on the isolated display and checks the process. Use `Desktop::resize_sync` and wait for the intended control to render before acting. Verify each input with the [native wait guidance](#native-wait-timings).
 
