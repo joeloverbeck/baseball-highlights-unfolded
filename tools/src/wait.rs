@@ -1,7 +1,7 @@
 //! Polling waits. With `BASEBALL_NATIVE_TIMINGS=1` each reports how long it took,
 //! including a wait that timed out, as `Waited 2.203 s for …`.
 use crate::checks::{Bounds, Part, first_failure};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use image::{RgbImage, imageops};
 use std::{
     path::{Path, PathBuf},
@@ -31,18 +31,28 @@ pub fn timed<T>(description: &str, wait: impl FnOnce() -> Result<T>) -> Result<T
 pub fn wait_for<T>(
     description: &str,
     timeout: Duration,
-    mut probe: impl FnMut() -> Result<Option<T>>,
+    probe: impl FnMut() -> Result<Option<T>>,
 ) -> Result<T> {
+    wait_for_optional(description, timeout, probe)?
+        .with_context(|| format!("Timed out waiting for {description}"))
+}
+
+/// Like [`wait_for`], with a deadline expiry reported separately from a probe error.
+pub(crate) fn wait_for_optional<T>(
+    description: &str,
+    timeout: Duration,
+    mut probe: impl FnMut() -> Result<Option<T>>,
+) -> Result<Option<T>> {
     timed(description, || {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             check_interrupt()?;
             if let Some(found) = probe()? {
-                return Ok(found);
+                return Ok(Some(found));
             }
             pause(POLL)?;
         }
-        bail!("Timed out waiting for {description}")
+        Ok(None)
     })
 }
 
