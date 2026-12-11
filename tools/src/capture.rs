@@ -201,10 +201,10 @@ fn open_and_capture(
     let mut shots = vec![desktop.capture_settled(size, &root.join("step-0.png"), RENDERED)?];
     for (step, &target) in (1..).zip(&args.click) {
         shots.push(capture_click(
-            &desktop,
-            size,
             &root.join(format!("step-{step}.png")),
-            target,
+            TIMEOUT,
+            || desktop.frame(size),
+            || desktop.click(target, 1),
         )?);
     }
     desktop.close()?;
@@ -229,19 +229,19 @@ fn open_and_capture(
 }
 
 fn capture_click(
-    desktop: &Desktop,
-    size: (u32, u32),
     path: &Path,
-    target: (i64, i64),
+    timeout: Duration,
+    mut grab: impl FnMut() -> Result<RgbImage>,
+    click: impl FnOnce() -> Result<()>,
 ) -> Result<RgbImage> {
-    let before = desktop.frame(size)?;
-    desktop.click(target, 1)?;
+    let before = grab()?;
+    click()?;
 
     let description = format!("a changed, settled frame. See {}", path.display());
     let mut latest = None;
     let mut saw_change = false;
-    let result = wait_for_optional(&description, TIMEOUT, || {
-        let frame = desktop.frame(size)?;
+    let result = wait_for_optional(&description, timeout, || {
+        let frame = grab()?;
         let changed = frame != before;
         saw_change |= changed;
         let settled =
@@ -262,4 +262,63 @@ fn capture_click(
         eprintln!("{}: frame did not change after click", path.display());
     }
     Ok(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgb;
+    use std::cell::Cell;
+
+    fn rendered_frame(screen: u8) -> RgbImage {
+        RgbImage::from_fn(65, 1, |x, _| Rgb([x as u8, screen, 0]))
+    }
+
+    #[test]
+    fn capture_click_skips_a_settled_pre_click_frame() {
+        let evidence = tempfile::tempdir().unwrap();
+        let path = evidence.path().join("step-1.png");
+        let before = rendered_frame(1);
+        let after = rendered_frame(2);
+        let mut frames = [&before, &before, &after, &after].into_iter();
+        let clicked = Cell::new(false);
+
+        let saved = capture_click(
+            &path,
+            Duration::from_secs(5),
+            || {
+                if clicked.get() {
+                    Ok(frames.next().expect("the final frames settle").clone())
+                } else {
+                    Ok(before.clone())
+                }
+            },
+            || {
+                clicked.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(saved, after);
+        assert_eq!(image::open(&path).unwrap().to_rgb8(), after);
+    }
+
+    #[test]
+    fn capture_click_keeps_the_unchanged_frame_at_the_deadline() {
+        let evidence = tempfile::tempdir().unwrap();
+        let path = evidence.path().join("step-1.png");
+        let unchanged = rendered_frame(1);
+
+        let saved = capture_click(
+            &path,
+            Duration::from_millis(300),
+            || Ok(unchanged.clone()),
+            || Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(saved, unchanged);
+        assert_eq!(image::open(&path).unwrap().to_rgb8(), unchanged);
+    }
 }
