@@ -103,7 +103,10 @@ scripts/frame-check game_one.extra_commitment_opened \
   --reject '~/.cache/agent-tmp/baseball-native-game-one-*/decline/*/*final.png'
 scripts/frame-check CHECK --baseline COMMIT --captures '~/.cache/agent-tmp/baseball-*/**/*.png'
 scripts/pixels --at 1506,363 --at 1140,803 GLOB
+scripts/pixels --space raw --line 0,758:1279,758 CAPTURE
 ```
+
+`scripts/pixels` reads 1920 × 1080 match-study coordinates unless you pass `--space raw` for window pixels on a capture at its own size. `--at` counts colours per capture name. `--line` lists each capture's runs of one colour along a horizontal or vertical line.
 
 The baseline comparison grades the same captures with the old and new checks. For a fixed regression set, keep visually verified `accept.txt` and `reject.txt` beside the captures. Use absolute or `~/` paths, one per line. Record the evidence directory in the issue and use `--require-all`, which fails on an unmatched or skipped input.
 

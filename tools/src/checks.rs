@@ -197,12 +197,27 @@ pub fn point((width, height): (u32, u32), x: f64, y: f64) -> (i64, i64) {
 
 /// The client pixel at `(x, y)` of the selected 1920 × 1080 match study, scaled to
 /// fit `size` and centred: Python's `native_glove.design_point`.
-pub fn design_point((width, height): (u32, u32), x: f64, y: f64) -> (i64, i64) {
+pub fn design_point(size: (u32, u32), x: f64, y: f64) -> (i64, i64) {
+    let (scale, left, top) = design_fit(size);
+    (round(left + x * scale), round(top + y * scale))
+}
+
+/// The match-study point that client pixel `(x, y)` shows on a client of `size`: the
+/// inverse of [`design_point`], before its rounding.
+pub fn design_point_inverse(size: (u32, u32), x: i64, y: i64) -> (f64, f64) {
+    let (scale, left, top) = design_fit(size);
+    ((x as f64 - left) / scale, (y as f64 - top) / scale)
+}
+
+/// How the 1920 × 1080 match study fits a client of `size`: its scale and the client
+/// margins left and above it.
+fn design_fit((width, height): (u32, u32)) -> (f64, f64, f64) {
     let (width, height) = (f64::from(width), f64::from(height));
     let scale = (width / 1920.0).min(height / 1080.0);
     (
-        round((width - 1920.0 * scale) / 2.0 + x * scale),
-        round((height - 1080.0 * scale) / 2.0 + y * scale),
+        scale,
+        (width - 1920.0 * scale) / 2.0,
+        (height - 1080.0 * scale) / 2.0,
     )
 }
 

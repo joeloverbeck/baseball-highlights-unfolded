@@ -1,5 +1,5 @@
 #!/bin/sh
-# Count the colours retained captures show at match-study points; see tools/src/pixels.rs.
+# Read the colours retained captures show at points or along lines; see tools/src/pixels.rs.
 set -eu
 
 . "$(dirname -- "$0")/harness.sh"
