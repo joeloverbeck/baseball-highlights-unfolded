@@ -323,6 +323,17 @@ fn claude_matcher_to_antigravity_tools(matcher: &str) -> Vec<&'static str> {
     tools
 }
 
+/// The file name of the script a hook command runs, e.g. `no-new-python.sh`
+/// for `"$CLAUDE_PROJECT_DIR"/.claude/hooks/no-new-python.sh`.
+fn hook_script_name(command: &str) -> Option<&str> {
+    command
+        .split_whitespace()
+        .next()
+        .and_then(|tok| tok.rsplit('/').next())
+        .map(|name| name.trim_matches('"'))
+        .filter(|name| !name.is_empty())
+}
+
 fn antigravity_matcher_covers(matcher: &str, tool: &str) -> bool {
     let trimmed = matcher.trim();
     trimmed.is_empty()
@@ -377,12 +388,7 @@ fn check_agent_client_bridge(
             let Some(cmd) = hook.get("command").and_then(|v| v.as_str()) else {
                 continue;
             };
-            let Some(script_name) = cmd
-                .split_whitespace()
-                .next()
-                .and_then(|tok| tok.trim_matches('"').rsplit('/').next())
-                .filter(|name| !name.is_empty())
-            else {
+            let Some(script_name) = hook_script_name(cmd) else {
                 continue;
             };
 
@@ -407,7 +413,7 @@ fn check_agent_client_bridge(
                         let Some(ag_cmd) = ag_hook.get("command").and_then(|v| v.as_str()) else {
                             continue;
                         };
-                        if !ag_cmd.contains(script_name) {
+                        if hook_script_name(ag_cmd) != Some(script_name) {
                             continue;
                         }
                         matched_command = true;
@@ -481,9 +487,21 @@ fn agent_client_bridge_matches_claude_hooks_and_mcp() {
 #[test]
 fn agent_client_bridge_catches_unwired_hooks_matchers_and_mcp_drift() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let claude_settings: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
-            .unwrap();
+    // A fixed Claude configuration, so new real hooks do not change the counts below.
+    let claude_settings = serde_json::json!({
+        "hooks": { "PreToolUse": [
+            {
+                "matcher": "Write|Bash",
+                "hooks": [{ "type": "command",
+                    "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/no-new-python.sh" }]
+            },
+            {
+                "matcher": "Edit|Write|NotebookEdit|Bash",
+                "hooks": [{ "type": "command",
+                    "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/no-edit-during-delivery.sh" }]
+            }
+        ] }
+    });
 
     // Missing no-edit-during-delivery.sh (#327) and mismatched MCP config.
     let only_no_python = serde_json::json!({
@@ -542,5 +560,34 @@ fn agent_client_bridge_catches_unwired_hooks_matchers_and_mcp_drift() {
     assert!(
         matcher_problems[0].contains("edit_file"),
         "{matcher_problems:?}"
+    );
+
+    // A script whose name merely contains the Claude hook's name does not wire it.
+    let lookalike = serde_json::json!({
+        "no-new-python": {
+            "PreToolUse": [{
+                "matcher": "write_file|run_command",
+                "hooks": [{ "type": "command", "command": "./hooks/no-new-python.sh" }]
+            }]
+        },
+        "lookalike": {
+            "PreToolUse": [{
+                "matcher": "edit_file|write_file|run_command",
+                "hooks": [{ "type": "command", "command": "./hooks/old-no-edit-during-delivery.sh" }]
+            }]
+        }
+    });
+    let lookalike_problems = check_agent_client_bridge(
+        &claude_settings,
+        &lookalike,
+        &root.join(".agents"),
+        None,
+        None,
+    );
+    assert!(
+        lookalike_problems
+            .iter()
+            .any(|p| p.contains("no-edit-during-delivery.sh") && p.contains("not wired")),
+        "{lookalike_problems:?}"
     );
 }
