@@ -119,6 +119,28 @@ jq -e '.verdict == "passed"' "$finish_record/delivery.json" >/dev/null
 grep -qx "$(git rev-parse HEAD)" "$finish_record/check.log"
 printf 'PASS: generic service name, default base, forwarded args/env, and terminal records\n'
 
+printf -v filler '%0224d' 0
+long_record=$scratch/baseball-$tag${filler}delivery
+output=$("$launcher" "$long_record" --reuse-evidence "$scratch/prior \$test.json" --verbose)
+await finished "$long_record"
+long_service=$(sed -n 's/^Service: //p' <<<"$output")
+[[ $long_service == baseball-*delivery*.service ]] ||
+    fail 'truncating a long record name broke the checkout guard pattern'
+printf 'PASS: a long basename keeps a guard-compatible service name\n'
+
+odd_parent=$scratch/$'record\tparent\'\n'
+mkdir -- "$odd_parent"
+odd_record=$odd_parent/record-$tag$'\n'
+output=$("$launcher" "$odd_record" --reuse-evidence "$scratch/prior \$test.json" --verbose)
+await finished "$odd_record"
+follow=${output#*Follow the check log: }
+follow=${follow%%$'\nRead run.json'*}
+EXPECTED_LOG=$odd_record/check.log sh -c '
+    tail() { [ "$#" -eq 3 ] && [ "$3" = "$EXPECTED_LOG" ]; }
+    eval "$1"
+' follow "$follow" || fail 'the printed follow command lost part of the path in /bin/sh'
+printf 'PASS: record and copyable follow command preserve whitespace and quotes\n'
+
 stop_record=$scratch/$stop_unit
 "$launcher" "$stop_record" --base hold
 child_started() { grep -q '^child=[0-9][0-9]*$' "$stop_record/check.log" 2>/dev/null; }

@@ -20,9 +20,11 @@ if [[ ${1:-} == -h || ${1:-} == --help ]]; then
 fi
 [[ -n ${1:-} && $1 != -* ]] || fail 'RECORD_DIR is required (see --help)'
 
-parent=$(realpath -e -- "$(dirname -- "$1")") && [[ -d $parent ]] ||
+IFS= read -r -d '' parent_arg < <(dirname -z -- "$1")
+IFS= read -r -d '' parent < <(realpath -ez -- "$parent_arg") && [[ -d $parent ]] ||
     fail 'RECORD_DIR must have an existing parent directory'
-record_dir=${parent%/}/$(basename -- "$1")
+IFS= read -r -d '' record_name < <(basename -z -- "$1")
+record_dir=${parent%/}/$record_name
 shift
 
 base=(--base main)
@@ -47,7 +49,7 @@ while (($#)); do
             if [[ $option == --base ]]; then
                 base=(--base "$value")
             else
-                path=$(realpath -m -- "$value")
+                IFS= read -r -d '' path < <(realpath -mz -- "$value")
                 delivery_args+=("$option=$path")
             fi
             ;;
@@ -63,7 +65,7 @@ done
 
 repo=$(git rev-parse --show-toplevel) || fail 'run from a Git working tree'
 common_dir=$(git rev-parse --path-format=absolute --git-common-dir)
-shared=${UNFOLDED_TABLETOP:-$(dirname -- "$common_dir")/../unfolded-tabletop}
+shared=${UNFOLDED_TABLETOP:-${common_dir%/*}/../unfolded-tabletop}
 build_slot=$(realpath -e -- "$shared/scripts/build-slot" 2>/dev/null) &&
     [[ -f $build_slot && -x $build_slot ]] ||
     fail 'build-slot is missing or not executable. Set UNFOLDED_TABLETOP to the shared checkout.'
@@ -83,11 +85,12 @@ require_fresh_inputs() {
 require_fresh_inputs
 
 # These are ASCII systemd names, including the scope's prefix and suffix.
-unit=$(printf '%s' "${record_dir##*/}" | LC_ALL=C tr -c 'A-Za-z0-9_-' '-')
+unit=$(printf '%s' "$record_name" | LC_ALL=C tr -c 'A-Za-z0-9_-' '-')
+unit=${unit:0:245}
 if [[ $unit != baseball-*delivery* ]]; then
     unit=baseball-delivery-$unit
+    unit=${unit:0:245}
 fi
-unit=${unit:0:245}
 service=$unit.service
 scope=run-$unit.scope
 
@@ -121,7 +124,8 @@ systemd-run --user --collect --property=Type=exec --expand-environment=no \
     --delivery "${base[@]}" "${delivery_args[@]}" --record-evidence "$record_dir/delivery.json"
 
 printf 'Service: %s\nScope: %s\nRecord directory: %s\n' "$service" "$scope" "$record_dir"
-printf 'Follow the check log: tail -F -- %q\n' "$record_dir/check.log"
+log_path=$record_dir/check.log
+printf "Follow the check log: tail -F -- '%s'\n" "${log_path//\'/\'\\\'\'}"
 printf 'Read run.json for the terminal exit and delivery.json for the delivery verdict.\n'
 printf 'Stop the run: systemctl --user stop %s\n' "$service"
 printf 'The run builds from the live working tree. Keep the checkout untouched until it ends.\n'
