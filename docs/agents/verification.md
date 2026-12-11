@@ -36,7 +36,13 @@ For a run that may outlast the shell, run `scripts/delivery-detached RECORD_DIR 
 
 Follow the printed `check.log` command, then read `run.json` for the terminal exit and `delivery.json` for the delivery verdict. After an interruption, check the same service and record. Retain that record and use a fresh directory for a failed or incomplete retry.
 
+For work that requires delivery, merge after the reviewed head has a complete passing delivery result and passing hosted CI. For a detached run, check for `finished` and exit 0 in `run.json` and `passed` in `delivery.json`. If proposing an exception to the local delivery result, record the exact head, receipts, outstanding failures, and supporting evidence in the PR and obtain the owner's approval before merging.
+
 The run builds the live working tree. While its service is active, the Claude Code and Antigravity `PreToolUse` hooks refuse edits in that checkout. To repair, use the printed `systemctl --user stop` command, which also stops the launcher's bound build scope. For a manual launch without a bound scope, identify and stop that run's scope separately. Commit the repair and start a fresh run. Run `.claude/hooks/tests/no-edit-during-delivery.sh` after changing the hook and `tools/tests/delivery-detached.sh` after changing the launcher.
+
+### Diagnose a failed native route
+
+For a window startup or redraw timeout, retain the failed receipt and route log. Retry the affected catalog command on the same clean head with the same suite inputs, assets, and renderer. Enable `BASEBALL_NATIVE_TIMINGS=1` for the retry and record which attempt used timings. Compare the failure stage with the retry and report both outcomes. Use the focused result to diagnose the failure and apply the merge rule above to the original delivery verdict.
 
 ## Native setup and routes
 
