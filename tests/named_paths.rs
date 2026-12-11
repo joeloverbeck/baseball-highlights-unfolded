@@ -303,3 +303,291 @@ fn executable_installing_tests_hold_shared_exec_lock() {
         missing.join("\n")
     );
 }
+
+fn claude_matcher_to_antigravity_tools(matcher: &str) -> Vec<&'static str> {
+    let mut tools = Vec::new();
+    for part in matcher.split('|').map(str::trim) {
+        let mapped = match part {
+            "Edit" => Some("edit_file"),
+            "Write" => Some("write_file"),
+            "Bash" => Some("run_command"),
+            "NotebookEdit" => None,
+            other => panic!("unmapped Claude PreToolUse matcher token `{other}`"),
+        };
+        if let Some(tool) = mapped
+            && !tools.contains(&tool)
+        {
+            tools.push(tool);
+        }
+    }
+    tools
+}
+
+/// The file name of the script a hook command runs, e.g. `no-new-python.sh`
+/// for `"$CLAUDE_PROJECT_DIR"/.claude/hooks/no-new-python.sh`.
+fn hook_script_name(command: &str) -> Option<&str> {
+    command
+        .split_whitespace()
+        .next()
+        .and_then(|tok| tok.rsplit('/').next())
+        .map(|name| name.trim_matches('"'))
+        .filter(|name| !name.is_empty())
+}
+
+fn antigravity_matcher_covers(matcher: &str, tool: &str) -> bool {
+    let trimmed = matcher.trim();
+    trimmed.is_empty()
+        || trimmed == "*"
+        || trimmed
+            .split('|')
+            .map(str::trim)
+            .any(|candidate| candidate == tool)
+}
+
+fn check_agent_client_bridge(
+    claude_settings: &serde_json::Value,
+    agents_hooks: &serde_json::Value,
+    agents_dir: &Path,
+    mcp_json: Option<&str>,
+    agents_mcp_json: Option<&str>,
+) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut problems = Vec::new();
+    match (mcp_json, agents_mcp_json) {
+        (Some(expected), Some(actual)) if expected != actual => {
+            problems.push(".agents/mcp_config.json contents differ from .mcp.json".into());
+        }
+        (Some(_), None) => {
+            problems.push(".mcp.json exists without a readable .agents/mcp_config.json".into());
+        }
+        _ => {}
+    }
+
+    let Some(claude_pre) = claude_settings
+        .pointer("/hooks/PreToolUse")
+        .and_then(|v| v.as_array())
+    else {
+        return problems;
+    };
+    let Some(agents_map) = agents_hooks.as_object() else {
+        problems.push(".agents/hooks.json root must be a JSON object".into());
+        return problems;
+    };
+
+    for group in claude_pre {
+        let claude_matcher = group
+            .get("matcher")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let required_tools = claude_matcher_to_antigravity_tools(claude_matcher);
+        let Some(hooks) = group.get("hooks").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for hook in hooks {
+            let Some(cmd) = hook.get("command").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(script_name) = hook_script_name(cmd) else {
+                continue;
+            };
+
+            let mut matched_command = false;
+            let mut covered_tools: Vec<&str> = Vec::new();
+            for (_hook_key, spec) in agents_map {
+                if spec.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+                    continue;
+                }
+                let Some(ag_pre) = spec.get("PreToolUse").and_then(|v| v.as_array()) else {
+                    continue;
+                };
+                for ag_group in ag_pre {
+                    let ag_matcher = ag_group
+                        .get("matcher")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default();
+                    let Some(ag_hooks) = ag_group.get("hooks").and_then(|v| v.as_array()) else {
+                        continue;
+                    };
+                    for ag_hook in ag_hooks {
+                        let Some(ag_cmd) = ag_hook.get("command").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        if hook_script_name(ag_cmd) != Some(script_name) {
+                            continue;
+                        }
+                        matched_command = true;
+                        if let Some(rel_exec) = ag_cmd.split_whitespace().next() {
+                            let exec_path = agents_dir.join(rel_exec);
+                            match std::fs::metadata(&exec_path) {
+                                Ok(meta) if meta.permissions().mode() & 0o111 != 0 => {}
+                                Ok(_) => problems.push(format!(
+                                    ".agents/hooks.json command `{rel_exec}` for `{script_name}` is not executable"
+                                )),
+                                Err(_) => problems.push(format!(
+                                    ".agents/hooks.json command `{rel_exec}` for `{script_name}` does not exist under .agents/"
+                                )),
+                            }
+                        }
+                        for &req in &required_tools {
+                            if antigravity_matcher_covers(ag_matcher, req)
+                                && !covered_tools.contains(&req)
+                            {
+                                covered_tools.push(req);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !matched_command {
+                problems.push(format!(
+                    "Claude PreToolUse hook `{script_name}` is not wired in .agents/hooks.json"
+                ));
+            } else {
+                for &req in &required_tools {
+                    if !covered_tools.contains(&req) {
+                        problems.push(format!(
+                            ".agents/hooks.json entry for `{script_name}` does not match `{req}` (required by Claude matcher `{claude_matcher}`)"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    problems
+}
+
+#[test]
+fn agent_client_bridge_matches_claude_hooks_and_mcp() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let claude_settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    let agents_hooks: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join(".agents/hooks.json")).unwrap())
+            .unwrap();
+    let mcp_json = std::fs::read_to_string(root.join(".mcp.json")).ok();
+    let agents_mcp_json = std::fs::read_to_string(root.join(".agents/mcp_config.json")).ok();
+
+    let problems = check_agent_client_bridge(
+        &claude_settings,
+        &agents_hooks,
+        &root.join(".agents"),
+        mcp_json.as_deref(),
+        agents_mcp_json.as_deref(),
+    );
+    assert!(
+        problems.is_empty(),
+        "Antigravity `.agents/` bridge is out of sync with `.claude/settings.json` or `.mcp.json`:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn agent_client_bridge_catches_unwired_hooks_matchers_and_mcp_drift() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // A fixed Claude configuration, so new real hooks do not change the counts below.
+    let claude_settings = serde_json::json!({
+        "hooks": { "PreToolUse": [
+            {
+                "matcher": "Write|Bash",
+                "hooks": [{ "type": "command",
+                    "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/no-new-python.sh" }]
+            },
+            {
+                "matcher": "Edit|Write|NotebookEdit|Bash",
+                "hooks": [{ "type": "command",
+                    "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/no-edit-during-delivery.sh" }]
+            }
+        ] }
+    });
+
+    // Missing no-edit-during-delivery.sh (#327) and mismatched MCP config.
+    let only_no_python = serde_json::json!({
+        "no-new-python": {
+            "PreToolUse": [{
+                "matcher": "write_file|run_command",
+                "hooks": [{ "type": "command", "command": "./hooks/no-new-python.sh" }]
+            }]
+        }
+    });
+    let problems = check_agent_client_bridge(
+        &claude_settings,
+        &only_no_python,
+        &root.join(".agents"),
+        Some("{\"mcpServers\":{\"a\":{}}}"),
+        Some("{\"mcpServers\":{}}"),
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("no-edit-during-delivery.sh") && p.contains("not wired")),
+        "{problems:?}"
+    );
+    assert!(
+        problems.iter().any(|p| p.contains("mcp_config.json")),
+        "{problems:?}"
+    );
+
+    // Wired hook that omits edit_file for Claude's Edit matcher.
+    let missing_edit = serde_json::json!({
+        "no-new-python": {
+            "PreToolUse": [{
+                "matcher": "write_file|run_command",
+                "hooks": [{ "type": "command", "command": "./hooks/no-new-python.sh" }]
+            }]
+        },
+        "no-edit-during-delivery": {
+            "PreToolUse": [{
+                "matcher": "write_file|run_command",
+                "hooks": [{ "type": "command", "command": "./hooks/no-edit-during-delivery.sh" }]
+            }]
+        }
+    });
+    let matcher_problems = check_agent_client_bridge(
+        &claude_settings,
+        &missing_edit,
+        &root.join(".agents"),
+        None,
+        None,
+    );
+    assert_eq!(
+        matcher_problems.len(),
+        1,
+        "expected only missing edit_file problem: {matcher_problems:?}"
+    );
+    assert!(
+        matcher_problems[0].contains("edit_file"),
+        "{matcher_problems:?}"
+    );
+
+    // A script whose name merely contains the Claude hook's name does not wire it.
+    let lookalike = serde_json::json!({
+        "no-new-python": {
+            "PreToolUse": [{
+                "matcher": "write_file|run_command",
+                "hooks": [{ "type": "command", "command": "./hooks/no-new-python.sh" }]
+            }]
+        },
+        "lookalike": {
+            "PreToolUse": [{
+                "matcher": "edit_file|write_file|run_command",
+                "hooks": [{ "type": "command", "command": "./hooks/old-no-edit-during-delivery.sh" }]
+            }]
+        }
+    });
+    let lookalike_problems = check_agent_client_bridge(
+        &claude_settings,
+        &lookalike,
+        &root.join(".agents"),
+        None,
+        None,
+    );
+    assert!(
+        lookalike_problems
+            .iter()
+            .any(|p| p.contains("no-edit-during-delivery.sh") && p.contains("not wired")),
+        "{lookalike_problems:?}"
+    );
+}

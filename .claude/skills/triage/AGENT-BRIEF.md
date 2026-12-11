@@ -42,6 +42,8 @@ State what is out of scope. This prevents the agent from gold-plating or making 
 
 Check every language, location or tool the brief names against `docs/foundation/engineering.md`. A brief that contradicts a standard surfaces only at review, as a decision for the owner in the middle of implementation (#327).
 
+Before applying `ready-for-agent`, satisfy `WORK-1` and `OPS-1` (`docs/agents/triage-labels.md`). For the kinds of work `WORK-1` lists (enabling, research, governance, migration, substrate or adjacent work), fill in the template's **Work selection (`WORK-1`, `OPS-1`)** block (and any public cross-repository trace required by `docs/foundation/engineering.md`, redacting private siblings) plus the consulted constitution rule IDs.
+
 ## Template
 
 ```markdown
@@ -74,6 +76,14 @@ Be specific about edge cases and error conditions.
 
 **Known limits** (heuristic recognizers only):
 - Inputs outside the corpus that the change will miss or refuse; the change records them where its code lives
+
+**Work selection (`WORK-1`, `OPS-1`)** (enabling, research, governance, migration, substrate or adjacent work):
+- *Bottleneck:* what blocks or slows the primary path
+- *Primary-path consequence:* how leaving it unfixed affects accepted delivery
+- *Consumer or blocked decision:* the workflow, skill or component that uses this change, or the human decision it unblocks
+- *Displaced direct work:* named at triage or recorded at activation
+- *Feasibility & stop/return:* verified premise/oracle, appetite, stop/return condition and publication boundary
+- *Consulted rules (revision YYYY-MM-DD.N):* rule IDs read for this brief
 ```
 
 ## Examples
