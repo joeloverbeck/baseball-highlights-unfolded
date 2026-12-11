@@ -51,7 +51,7 @@ refuse() { # ROOT UNIT WHAT
     printf '%s\n' \
         "Refused $3: the delivery run $2 is building $1 from its live working tree, so an edit there now lands in the run and invalidates its record." \
         "Stop the run in a call of its own, before editing (implement skill, step 6): systemctl --user stop $2.service" \
-        "Then stop its nested build scope as well, which keeps baseball-tools and Xvfb running after the service stops: find it with systemctl --user list-units 'run-p*.scope'." \
+        "For a manual launch without a bound scope, also identify and stop that run's build scope with systemctl --user list-units 'run-*.scope'." \
         "Commit the repair and start a fresh run on the clean tree." >&2
     exit 2
 }
