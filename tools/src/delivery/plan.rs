@@ -578,6 +578,12 @@ pub fn render_delivery_plan(plan: &DeliveryPlan) -> String {
         .collect();
     out.push_str(&format!("  {}\n", names.join(", ")));
 
+    // Repeat the header's verdict last, so a capped `tail` of `--list` shows it.
+    out.push_str(&format!(
+        "\nImpact classification: {}\n",
+        plan.classification.impact
+    ));
+
     out
 }
 
