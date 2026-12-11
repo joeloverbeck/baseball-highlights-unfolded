@@ -1,0 +1,127 @@
+#!/bin/bash
+# Orchestrate the existing delivery check in a recorded user service and memory scope.
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: scripts/delivery-detached RECORD_DIR [DELIVERY_ARGS...]
+
+Delivery arguments: --base REV (default main), --reuse-evidence PATH (repeatable),
+--assets DIRECTORY, --full (alias --fresh-full), and --verbose.
+RECORD_DIR must be fresh, with an existing parent. Use a clean Git checkout.
+EOF
+}
+
+fail() { printf 'delivery-detached: %s\n' "$*" >&2; exit 1; }
+
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+    usage
+    exit 0
+fi
+[[ -n ${1:-} && $1 != -* ]] || fail 'RECORD_DIR is required (see --help)'
+
+parent=$(realpath -e -- "$(dirname -- "$1")") && [[ -d $parent ]] ||
+    fail 'RECORD_DIR must have an existing parent directory'
+record_dir=${parent%/}/$(basename -- "$1")
+shift
+
+base=(--base main)
+delivery_args=()
+while (($#)); do
+    case $1 in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --base|--assets|--reuse-evidence|--base=*|--assets=*|--reuse-evidence=*)
+            option=${1%%=*}
+            if [[ $1 == *=* ]]; then
+                value=${1#*=}
+                shift
+            else
+                [[ -n ${2:-} && $2 != -* ]] || fail "$option requires a value"
+                value=$2
+                shift 2
+            fi
+            [[ -n $value ]] || fail "$option requires a value"
+            if [[ $option == --base ]]; then
+                base=(--base "$value")
+            else
+                path=$(realpath -m -- "$value")
+                delivery_args+=("$option=$path")
+            fi
+            ;;
+        --full|--fresh-full|--verbose)
+            delivery_args+=("$1")
+            shift
+            ;;
+        *)
+            fail "unsupported delivery argument: $1"
+            ;;
+    esac
+done
+
+repo=$(git rev-parse --show-toplevel) || fail 'run from a Git working tree'
+common_dir=$(git rev-parse --path-format=absolute --git-common-dir)
+shared=${UNFOLDED_TABLETOP:-$(dirname -- "$common_dir")/../unfolded-tabletop}
+build_slot=$(realpath -e -- "$shared/scripts/build-slot" 2>/dev/null) &&
+    [[ -f $build_slot && -x $build_slot ]] ||
+    fail 'build-slot is missing or not executable. Set UNFOLDED_TABLETOP to the shared checkout.'
+
+cd -- "$repo"
+require_fresh_inputs() {
+    local status
+    status=$(git status --porcelain --untracked-files=normal)
+    [[ -z $status ]] || fail 'the working tree must be clean'
+    [[ ! -e $record_dir && ! -L $record_dir ]] ||
+        fail "RECORD_DIR already exists: $record_dir"
+    if [[ $record_dir == "$repo/"* ]]; then
+        git check-ignore -q -- "$record_dir" ||
+            fail "RECORD_DIR inside the checkout must be ignored by Git: $record_dir"
+    fi
+}
+require_fresh_inputs
+
+# These are ASCII systemd names, including the scope's prefix and suffix.
+unit=$(printf '%s' "${record_dir##*/}" | LC_ALL=C tr -c 'A-Za-z0-9_-' '-')
+if [[ $unit != baseball-*delivery* ]]; then
+    unit=baseball-delivery-$unit
+fi
+unit=${unit:0:245}
+service=$unit.service
+scope=run-$unit.scope
+
+systemctl --user show-environment >/dev/null
+if systemctl --user is-active --quiet -- "$service" "$scope"; then
+    fail "delivery service or scope is already active: $service / $scope"
+fi
+
+head=$(git rev-parse HEAD)
+. "$repo/scripts/harness.sh"
+build_harness "$repo"
+require_fresh_inputs
+[[ $(git rev-parse HEAD) == "$head" ]] || fail 'HEAD changed while building the recorder'
+
+environment=(--setenv="PATH=$PATH")
+for name in CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR TMPDIR WGPU_ADAPTER_NAME WGPU_BACKEND \
+    VK_DRIVER_FILES VK_ICD_FILENAMES BASEBALL_NATIVE_TIMINGS BUILD_SLOT_MIN_FREE_GIB; do
+    if [[ -v $name ]]; then
+        environment+=(--setenv="$name=${!name}")
+    fi
+done
+
+systemd-run --user --collect --property=Type=exec --expand-environment=no \
+    --unit="$service" --working-directory="$repo" "${environment[@]}" -- \
+    "$harness" record-check --output-dir "$record_dir" -- \
+    "$build_slot" -- \
+    systemd-run --user --scope --collect --quiet --expand-environment=no --unit="$scope" \
+    -p "BindsTo=$service" -p "After=$service" \
+    -p MemoryHigh=6G -p MemoryMax=8G -p MemorySwapMax=1G -- \
+    bash -c 'git rev-parse HEAD && exec scripts/check "$@"' delivery-check \
+    --delivery "${base[@]}" "${delivery_args[@]}" --record-evidence "$record_dir/delivery.json"
+
+printf 'Service: %s\nScope: %s\nRecord directory: %s\n' "$service" "$scope" "$record_dir"
+printf 'Follow the check log: tail -F -- %q\n' "$record_dir/check.log"
+printf 'Read run.json for the terminal exit and delivery.json for the delivery verdict.\n'
+printf 'Stop the run: systemctl --user stop %s\n' "$service"
+printf 'The run builds from the live working tree. Keep the checkout untouched until it ends.\n'

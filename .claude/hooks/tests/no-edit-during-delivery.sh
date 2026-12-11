@@ -75,7 +75,8 @@ expect allow "Edit on a tracked file" "$(file_json Edit "$tracked")"
 echo "# $unit building this checkout"
 start_unit "$unit" "$repo"
 refuse "Edit on a tracked file" "$(file_json Edit "$tracked")" \
-    "$unit" "implement skill, step 6" "run-p"
+    "systemctl --user stop $unit.service" "implement skill, step 6" \
+    "For a manual launch without a bound scope" "run-*.scope"
 refuse "Write of a new file in the checkout" "$(file_json Write "$repo/src/new_file.rs")"
 refuse "NotebookEdit in the checkout" "$(file_json NotebookEdit "$repo/notes.ipynb")"
 refuse "Edit given a path relative to the checkout" "$(file_json Edit README.md)"
