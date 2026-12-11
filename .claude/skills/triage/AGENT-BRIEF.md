@@ -34,7 +34,7 @@ The agent needs to know when it's done. Every agent brief must have concrete, te
 
 A brief for a **heuristic recognizer** (a shell-command parser, a pattern matcher, a classifier over an open set of inputs) closes its corpus. The criteria list the inputs it must match and the inputs it must pass; every other input is a known limit, listed under the template's **Known limits**. An open corpus lets each review pass find new edge cases, and the work never converges (#327).
 
-A brief for a **behaviour-preserving refactor** gives a mechanical oracle: the same test-name list before and after (`cargo test -- --list`), and a search that finds the old pattern only where the change puts it (#324).
+A brief for a **behaviour-preserving refactor** gives a mechanical oracle: the same test-name list before and after (`cargo test -- --list`), and a search that finds the old pattern only in its new shared home (#324).
 
 ### Explicit scope boundaries
 
