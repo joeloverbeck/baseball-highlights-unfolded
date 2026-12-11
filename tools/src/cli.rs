@@ -74,7 +74,13 @@ enum Route {
     PlayTwoSeats(play_two_seats::Args),
     /// Grade a smoke's frame check against retained captures before rerunning the smoke.
     FrameCheck(frame_check::Args),
-    /// Count the colours retained captures show at match-study points.
+    /// Count the colours retained captures show at points (`--at`), or list the colour
+    /// runs along a line (`--line`).
+    ///
+    /// Coordinates default to the 1920 × 1080 match study, scaled and centred on each
+    /// capture. Pass `--space raw` for window pixels measured on a capture at its own
+    /// size, such as a 1280×800 `scripts/native-capture` PNG, or `--space fraction`
+    /// for fractions of its width and height.
     Pixels(pixels::Args),
     /// Run focused changed/selected tests or delivery-mode verification (`--delivery`) with exact accounting.
     Check(select::Args),

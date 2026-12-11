@@ -5,6 +5,11 @@
 //! match study; pass `--space raw` for literal client pixels or `--space fraction` for
 //! fractions of client width and height. Pass `--verbose` to print each capture's
 //! path and reading before the counts.
+//!
+//! `--line X0,Y0:X1,Y1` instead lists, for each capture, every run of one colour along
+//! a horizontal or vertical line, to measure a border or a row of chips (#329, from the
+//! #322 retro). Each run's ends are printed in `--space` and in window pixels, and
+//! every window pixel between the line's ends is read once.
 use crate::{
     checks,
     frame_check::{self, Skip},
@@ -23,14 +28,19 @@ enum Space {
 }
 
 #[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("reading").required(true).args(["at", "line"])))]
 pub struct Args {
     /// A point `X,Y` in `--space`; repeat for more
-    #[arg(long, value_name = "X,Y", value_parser = point, required = true)]
+    #[arg(long, value_name = "X,Y", value_parser = point)]
     at: Vec<(f64, f64)>,
-    /// Coordinate space for `--at` points (default `study`)
+    /// A horizontal or vertical line `X0,Y0:X1,Y1` in `--space`: print each run of one
+    /// colour along it, per capture; repeat for more
+    #[arg(long, value_name = "X0,Y0:X1,Y1", value_parser = line)]
+    line: Vec<Line>,
+    /// Coordinate space for `--at` points and `--line` ends (default `study`)
     #[arg(long, value_enum, default_value_t = Space::Study)]
     space: Space,
-    /// Print each capture's path and readings before the summary counts
+    /// With `--at`, print each capture's path and readings before the summary counts
     #[arg(long)]
     verbose: bool,
     /// Skip captures built before this commit, as `frame-check --since` does
@@ -48,19 +58,116 @@ fn point(text: &str) -> Result<(f64, f64)> {
     Ok((x.trim().parse()?, y.trim().parse()?))
 }
 
-/// A colour as `r,g,b`, or `outside` for a point beyond the capture.
-fn colour(image: &image::RgbImage, space: Space, (x, y): (f64, f64)) -> String {
-    let (x, y) = match space {
-        Space::Study => checks::design_point(image.dimensions(), x, y),
-        Space::Raw => (checks::round(x), checks::round(y)),
-        Space::Fraction => checks::point(image.dimensions(), x, y),
+/// Two ends in `--space`, which share an `x` or a `y`.
+#[derive(Clone, Copy)]
+struct Line {
+    from: (f64, f64),
+    to: (f64, f64),
+}
+
+fn line(text: &str) -> Result<Line> {
+    let Some((from, to)) = text.split_once(':') else {
+        bail!("expected X0,Y0:X1,Y1, such as 0,363:1919,363");
     };
+    let (from, to) = (point(from)?, point(to)?);
+    // Each space maps x and y alike, so a line straight here is straight in the window.
+    if from.0 != to.0 && from.1 != to.1 {
+        bail!("{text} is neither horizontal nor vertical: its ends share no x or y");
+    }
+    Ok(Line { from, to })
+}
+
+/// The client pixel a `space` point names on a capture of `size`.
+fn window(size: (u32, u32), space: Space, (x, y): (f64, f64)) -> (i64, i64) {
+    match space {
+        Space::Study => checks::design_point(size, x, y),
+        Space::Raw => (checks::round(x), checks::round(y)),
+        Space::Fraction => checks::point(size, x, y),
+    }
+}
+
+/// A colour as `r,g,b`, or `outside` for a point beyond the capture.
+fn colour(image: &image::RgbImage, space: Space, point: (f64, f64)) -> String {
+    pixel(image, window(image.dimensions(), space, point))
+}
+
+/// The colour at client pixel `(x, y)`, as `colour` writes it.
+fn pixel(image: &image::RgbImage, (x, y): (i64, i64)) -> String {
     match (u32::try_from(x), u32::try_from(y)) {
         (Ok(x), Ok(y)) if x < image.width() && y < image.height() => {
             let [red, green, blue] = image.get_pixel(x, y).0;
             format!("{red},{green},{blue}")
         }
         _ => "outside".to_owned(),
+    }
+}
+
+/// Each run of one colour along `line`, from its first end to its second, as the client
+/// pixels it starts and ends at and its colour. Every client pixel between the ends is
+/// read once, whatever the capture's scale.
+fn runs(
+    image: &image::RgbImage,
+    space: Space,
+    line: Line,
+) -> Vec<((i64, i64), (i64, i64), String)> {
+    let size = image.dimensions();
+    let (from, to) = (window(size, space, line.from), window(size, space, line.to));
+    let steps = (to.0 - from.0).abs().max((to.1 - from.1).abs());
+    let step = ((to.0 - from.0).signum(), (to.1 - from.1).signum());
+    let mut runs: Vec<((i64, i64), (i64, i64), String)> = Vec::new();
+    for index in 0..=steps {
+        let at = (from.0 + step.0 * index, from.1 + step.1 * index);
+        let reading = pixel(image, at);
+        match runs.last_mut() {
+            Some((_, end, colour)) if *colour == reading => *end = at,
+            _ => runs.push((at, at, reading)),
+        }
+    }
+    runs
+}
+
+/// A run's client pixels `start` and `end` named in `space`, such as
+/// `study (135, 330)–(148.5, 330), `: a match-study point to a tenth of a unit, a
+/// fraction to five places. Raw space has nothing to add to the window pixels.
+fn named(size: (u32, u32), space: Space, start: (i64, i64), end: (i64, i64)) -> String {
+    let (label, places) = match space {
+        Space::Raw => return String::new(),
+        Space::Study => ("study", 1),
+        Space::Fraction => ("fraction", 5),
+    };
+    let point = |(x, y): (i64, i64)| {
+        let (x, y) = match space {
+            Space::Study => checks::design_unpoint(size, x, y),
+            _ => (x as f64 / f64::from(size.0), y as f64 / f64::from(size.1)),
+        };
+        format!("({}, {})", decimal(x, places), decimal(y, places))
+    };
+    format!("{label} {}–{}, ", point(start), point(end))
+}
+
+/// `value` to `places` decimal places, without trailing zeros: `148.5`, `150`, `0.255`.
+fn decimal(value: f64, places: usize) -> String {
+    let text = format!("{value:.places$}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0" } else { text }.to_owned()
+}
+
+fn print_runs(path: &std::path::Path, image: &image::RgbImage, space: Space, line: Line) {
+    let Line {
+        from: (x0, y0),
+        to: (x1, y1),
+    } = line;
+    println!("{} ({x0}, {y0})–({x1}, {y1}):", path.display());
+    let size = image.dimensions();
+    for (start, end, colour) in runs(image, space, line) {
+        println!(
+            "  {}window ({}, {})–({}, {}): {colour}",
+            named(size, space, start, end),
+            start.0,
+            start.1,
+            end.0,
+            end.1
+        );
     }
 }
 
@@ -88,6 +195,12 @@ pub fn run(args: Args) -> Result<ExitCode> {
             let image = image::open(&path)
                 .with_context(|| format!("Cannot read {}", path.display()))?
                 .to_rgb8();
+            if !args.line.is_empty() {
+                for &line in &args.line {
+                    print_runs(&path, &image, args.space, line);
+                }
+                continue;
+            }
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let points = counts
                 .entry(name.into_owned())
