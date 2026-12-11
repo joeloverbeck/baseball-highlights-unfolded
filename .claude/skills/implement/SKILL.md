@@ -8,7 +8,9 @@ Implement the work described by the user in the spec or tickets.
 
 1. If the user passes a ticket reference, fetch it from the issue tracker and state its title before starting. If the reference is ambiguous, ask.
 
-2. Choose the commit destination at activation. Use a topic branch for authorized PR work and follow the [issue tracker workflow](../../../docs/agents/issue-tracker.md). For a ticket the owner selected for the [early CI draft pilot](../../../docs/agents/issue-tracker.md#early-ci-draft-pilot), record the draft authority at activation. For local work, identify the intended branch and confirm authority for any direct commit to the default branch before editing.
+2. Choose the commit destination at activation. Use a topic branch for authorized PR work and follow the [issue tracker workflow](../../../docs/agents/issue-tracker.md). For a ticket the owner selected for the [early CI draft pilot](../../../docs/agents/issue-tracker.md#early-ci-draft-pilot), record the draft authority at activation. For local work, identify the intended branch and confirm authority for any direct commit to the default branch before editing. Record two activation facts in the PR's work record:
+   - **Displaced direct work** (`WORK-1`): what the owner's activation names, or "not named by the owner".
+   - **`WORK-3` count**: the issues closed since the last acceptance-bearing primary-path increment, by number. At the limit, ask the owner to continue with a renewed allocation bound before editing.
 
 3. Load only the branch references that apply:
    - Work changing `unfolded-tabletop`: read the [shared compatibility instructions](https://github.com/joeloverbeck/unfolded-tabletop/blob/main/docs/agents/consumers.md#compatibility-checks) at activation to select consumer checks, preflight inputs, and plan verification.

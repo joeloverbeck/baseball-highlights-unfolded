@@ -878,6 +878,12 @@ fn unrelated_doc_delivery_skips_native_with_explanation_runs_hosted_and_separate
         "{plan_text}"
     );
     assert!(plan_text.contains("game-one-opening"), "{plan_text}");
+    // A capped `tail` of `--list` still shows the verdict (#324 retro).
+    assert_eq!(
+        plan_text.lines().last(),
+        Some("Impact classification: UNRELATED (native runtime unchanged)"),
+        "{plan_text}"
+    );
 
     let runner = StubDeliveryRunner::all_passing();
     let accounting = execute_delivery(&plan, &runner).unwrap();
