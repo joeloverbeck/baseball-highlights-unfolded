@@ -21,11 +21,13 @@ fixture=$scratch/checkout
 finish_unit=baseball-delivery-attempt-$tag
 stop_unit=baseball-test-delivery-stop-$tag
 cleanup() {
-    systemctl --user stop -- "$finish_unit.service" "run-$finish_unit.scope" \
-        "$stop_unit.service" "run-$stop_unit.scope" 2>/dev/null || true
+    # Every case keeps the scratch tag in its unit name, even after truncation.
+    systemctl --user stop -- "baseball-*$tag*.service" "run-baseball-*$tag*.scope" 2>/dev/null || true
     rm -rf -- "$scratch"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 mkdir -p "$fixture/scripts" "$scratch/bin" "$scratch/shared/scripts" "$scratch/other"
 cp "$launcher" "$repo/scripts/harness.sh" "$fixture/scripts/"
