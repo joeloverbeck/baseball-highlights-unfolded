@@ -5,19 +5,14 @@ use baseball_highlights_unfolded::{
     manager::{ManagerBinding, Speaker, companion_path},
 };
 use bevy::{
-    a11y::AccessibilityPlugin,
-    camera::{ComputedCameraValues, RenderTargetInfo},
-    image::TextureAtlasPlugin,
     input::{
-        ButtonState, InputPlugin, InputSystems,
+        ButtonState, InputSystems,
         keyboard::{Key, KeyboardInput},
     },
-    input_focus::{InputFocusPlugin, InputFocusSystems},
-    picking::DefaultPickingPlugins,
-    text::{TextLayoutInfo, TextPlugin},
+    input_focus::InputFocusSystems,
+    text::TextLayoutInfo,
     time::TimeUpdateStrategy,
-    ui::{UiPlugin, UiSystems},
-    window::WindowPlugin,
+    ui::UiSystems,
 };
 use serde_json::{Value, json};
 use std::{
@@ -81,49 +76,10 @@ impl HeadlessSeat {
         if let Some(runtime) = runtime {
             app.insert_resource(runtime);
         }
-        app.world_mut()
-            .get_mut::<Window>(window)
-            .unwrap()
-            .resolution
-            .set_physical_resolution(size.x, size.y);
-        app.add_plugins((
-            MinimalPlugins,
-            TransformPlugin,
-            AssetPlugin::default(),
-            ImagePlugin::default(),
-            TextureAtlasPlugin,
-            bevy::mesh::MeshPlugin,
-            InputPlugin,
-            InputFocusPlugin,
-            WindowPlugin {
-                primary_window: None,
-                ..default()
-            },
-            AccessibilityPlugin,
-            DefaultPickingPlugins,
-            TextPlugin,
-            bevy::camera::CameraPlugin,
-            UiPlugin,
-        ));
+        let camera = test_support::headless_ui(&mut app, window, size);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
             .init_resource::<market_transfer::Playback>()
             .init_resource::<super::super::press_box::PressBoxUi>();
-        let camera = app
-            .world_mut()
-            .spawn((
-                Camera2d,
-                Camera {
-                    computed: ComputedCameraValues {
-                        target_info: Some(RenderTargetInfo {
-                            physical_size: size,
-                            scale_factor: 1.,
-                        }),
-                        ..default()
-                    },
-                    ..default()
-                },
-            ))
-            .id();
         app.add_systems(
             PreUpdate,
             super::super::press_box::keyboard
@@ -160,18 +116,7 @@ impl HeadlessSeat {
     }
 
     fn resize(&mut self, size: UVec2) {
-        self.app
-            .world_mut()
-            .get_mut::<Window>(self.window)
-            .unwrap()
-            .resolution
-            .set_physical_resolution(size.x, size.y);
-        if let Some(mut camera) = self.app.world_mut().get_mut::<Camera>(self.camera) {
-            camera.computed.target_info = Some(RenderTargetInfo {
-                physical_size: size,
-                scale_factor: 1.,
-            });
-        }
+        test_support::resize(self.app.world_mut(), self.window, self.camera, size);
         self.app.update();
         self.app.update();
     }

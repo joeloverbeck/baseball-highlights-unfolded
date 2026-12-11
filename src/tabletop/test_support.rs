@@ -3,6 +3,7 @@
 use super::{Prints, Session, card_focus::Interaction, controls::Interface};
 use baseball_highlights_unfolded::{CardId, Game, Seat};
 use bevy::{
+    camera::{ComputedCameraValues, RenderTargetInfo},
     input::{
         ButtonState,
         keyboard::{Key, KeyboardFocusLost, KeyboardInput},
@@ -75,6 +76,80 @@ pub(super) fn between_games_seven_and_eight(path: &std::path::Path) -> Game {
     use world_series::{ELEVEN_GAMES, Stop, stage};
     drop(stage(path, ELEVEN_GAMES, Stop::BetweenGames { after: 7 }));
     Game::open_game_one(path, None).expect("staged series reopens")
+}
+
+/// Make `app` a headless UI app with `window` at physical `size`: the plugins that UI
+/// layout, text, picking, keyboard focus and accessibility need, with no renderer, and
+/// a `Camera2d` whose render target is `size`. Returns the camera. `window` must
+/// already exist, as `tabletop` makes it. Add the systems under test before the first
+/// update.
+///
+/// A plugin left out fails with Bevy's unnamed "Resource does not exist" panic, so
+/// every headless UI test builds its app here.
+pub(super) fn headless_ui(app: &mut App, window: Entity, size: UVec2) -> Entity {
+    use bevy::{
+        a11y::AccessibilityPlugin, asset::AssetPlugin, camera::CameraPlugin,
+        image::TextureAtlasPlugin, input::InputPlugin, input_focus::InputFocusPlugin,
+        mesh::MeshPlugin, picking::DefaultPickingPlugins, text::TextPlugin,
+        transform::TransformPlugin, ui::UiPlugin, window::WindowPlugin,
+    };
+
+    set_window_size(app.world_mut(), window, size);
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        ImagePlugin::default(),
+        TextureAtlasPlugin,
+        MeshPlugin,
+        InputPlugin,
+        InputFocusPlugin,
+        WindowPlugin {
+            primary_window: None,
+            ..default()
+        },
+        AccessibilityPlugin,
+        DefaultPickingPlugins,
+        TextPlugin,
+        CameraPlugin,
+        UiPlugin,
+    ));
+    app.world_mut()
+        .spawn((
+            Camera2d,
+            Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(render_target(size)),
+                    ..default()
+                },
+                ..default()
+            },
+        ))
+        .id()
+}
+
+/// Resize `window` and `camera`'s render target together to physical `size`, as a
+/// renderer would; the next update lays the UI out at that size.
+pub(super) fn resize(world: &mut World, window: Entity, camera: Entity, size: UVec2) {
+    set_window_size(world, window, size);
+    if let Some(mut camera) = world.get_mut::<Camera>(camera) {
+        camera.computed.target_info = Some(render_target(size));
+    }
+}
+
+fn set_window_size(world: &mut World, window: Entity, size: UVec2) {
+    world
+        .get_mut::<Window>(window)
+        .expect("the headless UI app's window")
+        .resolution
+        .set_physical_resolution(size.x, size.y);
+}
+
+fn render_target(physical_size: UVec2) -> RenderTargetInfo {
+    RenderTargetInfo {
+        physical_size,
+        scale_factor: 1.,
+    }
 }
 
 /// Press `key_code` in `window`; the next update reads it.
