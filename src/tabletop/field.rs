@@ -2002,19 +2002,6 @@ mod threat_copy_tests {
     use baseball_highlights_unfolded::{Game, GloveReview, PinchHitSource};
 
     fn seed_53_layout(pairs: usize, seat: Seat) -> App {
-        use bevy::{
-            a11y::AccessibilityPlugin,
-            asset::AssetPlugin,
-            camera::{ComputedCameraValues, RenderTargetInfo},
-            image::TextureAtlasPlugin,
-            input::InputPlugin,
-            input_focus::InputFocusPlugin,
-            picking::DefaultPickingPlugins,
-            text::TextPlugin,
-            ui::UiPlugin,
-            window::WindowPlugin,
-        };
-
         let dir = tempfile::tempdir().unwrap();
         let mut game = Game::open_game_one(dir.path().join("series.json"), Some(53)).unwrap();
         let [sf, ny] = [Seat::SanFrancisco, Seat::NewYork];
@@ -2041,41 +2028,7 @@ mod threat_copy_tests {
                 .map(|card| card.identity)
         });
         let (mut app, window) = test_support::tabletop(game, seat, faces);
-        let size = UVec2::new(1280, 800);
-        app.world_mut()
-            .get_mut::<Window>(window)
-            .unwrap()
-            .resolution
-            .set_physical_resolution(size.x, size.y);
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            ImagePlugin::default(),
-            TextureAtlasPlugin,
-            InputPlugin,
-            InputFocusPlugin,
-            WindowPlugin {
-                primary_window: None,
-                ..default()
-            },
-            AccessibilityPlugin,
-            DefaultPickingPlugins,
-            TextPlugin,
-            UiPlugin,
-        ));
-        app.world_mut().spawn((
-            Camera2d,
-            Camera {
-                computed: ComputedCameraValues {
-                    target_info: Some(RenderTargetInfo {
-                        physical_size: size,
-                        scale_factor: 1.,
-                    }),
-                    ..default()
-                },
-                ..default()
-            },
-        ));
+        test_support::headless_ui(&mut app, window, UVec2::new(1280, 800));
         app.add_systems(Update, controls::draw);
         app.finish();
         app.cleanup();

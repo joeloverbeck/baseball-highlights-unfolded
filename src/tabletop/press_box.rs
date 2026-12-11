@@ -2599,14 +2599,7 @@ mod tests {
 #[cfg(test)]
 mod strip_layout_tests {
     use super::*;
-    use crate::tabletop::controls::Control;
-    use bevy::{
-        camera::{ComputedCameraValues, RenderTargetInfo},
-        image::TextureAtlasPlugin,
-        text::TextPlugin,
-        ui::UiPlugin,
-        window::WindowPlugin,
-    };
+    use crate::tabletop::{controls::Control, test_support};
 
     /// The Claude Code identity label the #307 captures showed.
     const IDENTITY: &str = "Casey Stengel | NY | Claude Code";
@@ -2690,41 +2683,11 @@ mod strip_layout_tests {
         };
         let scale = ui_scale(window_size);
         let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            TransformPlugin,
-            AssetPlugin::default(),
-            ImagePlugin::default(),
-            TextureAtlasPlugin,
-            bevy::mesh::MeshPlugin,
-            bevy::input::InputPlugin,
-            bevy::input_focus::InputFocusPlugin,
-            WindowPlugin {
-                primary_window: None,
-                ..default()
-            },
-            bevy::a11y::AccessibilityPlugin,
-            bevy::picking::DefaultPickingPlugins,
-            TextPlugin,
-            bevy::camera::CameraPlugin,
-            UiPlugin,
-        ));
-        let mut window = Window::default();
-        window.resolution.set_physical_resolution(size.x, size.y);
-        app.world_mut().spawn((window, PrimaryWindow));
-        app.world_mut().spawn((
-            Camera2d,
-            Camera {
-                computed: ComputedCameraValues {
-                    target_info: Some(RenderTargetInfo {
-                        physical_size: size,
-                        scale_factor: 1.,
-                    }),
-                    ..default()
-                },
-                ..default()
-            },
-        ));
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        test_support::headless_ui(&mut app, window, size);
         let uncertain = PendingExchange {
             exchange_id: 1,
             prompt_message_id: 1,
