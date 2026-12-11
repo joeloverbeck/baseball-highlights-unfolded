@@ -3,15 +3,17 @@
 //!
 //! For a one-off look at a position the named routes do not reach: each size gets a
 //! settled full-window capture, a capture after each click, and with `--crop header`
-//! the top 56 opening-design units, which hold no card faces. The source save is
-//! never written; the app runs on a scratch copy and the copy must stay unchanged
-//! unless `--allow-change` is given.
+//! the top 56 opening-design units, which hold no card faces. Clicks wait for a
+//! changed frame to settle. If the frame stays unchanged until the deadline, the
+//! step keeps that frame and reports it. The app runs on a scratch copy and the
+//! copy must stay unchanged unless `--allow-change` is given.
 //!
 //! Python's `scripts/native_capture.py`, readable at commit `ca9a65f`, defined what it does.
 use crate::{
-    checks::{Part, more_colours_than, round, scale},
+    checks::{Part, first_failure, more_colours_than, round, scale},
     desktop::{self, Desktop, Launch},
     source::{Executable, collection, evidence_directory},
+    wait::{TIMEOUT, wait_for_optional},
 };
 use anyhow::{Context, Result, ensure};
 use image::{RgbImage, imageops};
@@ -198,11 +200,11 @@ fn open_and_capture(
     let before = digest(&save)?;
     let mut shots = vec![desktop.capture_settled(size, &root.join("step-0.png"), RENDERED)?];
     for (step, &target) in (1..).zip(&args.click) {
-        desktop.click(target, 1)?;
-        shots.push(desktop.capture_settled(
+        shots.push(capture_click(
+            &desktop,
             size,
             &root.join(format!("step-{step}.png")),
-            RENDERED,
+            target,
         )?);
     }
     desktop.close()?;
@@ -224,4 +226,40 @@ fn open_and_capture(
         root.display()
     );
     Ok(())
+}
+
+fn capture_click(
+    desktop: &Desktop,
+    size: (u32, u32),
+    path: &Path,
+    target: (i64, i64),
+) -> Result<RgbImage> {
+    let before = desktop.frame(size)?;
+    desktop.click(target, 1)?;
+
+    let description = format!("a changed, settled frame. See {}", path.display());
+    let mut latest = None;
+    let mut saw_change = false;
+    let result = wait_for_optional(&description, TIMEOUT, || {
+        let frame = desktop.frame(size)?;
+        let changed = frame != before;
+        saw_change |= changed;
+        let settled =
+            changed && latest.as_ref() == Some(&frame) && first_failure(RENDERED, &frame).is_none();
+        latest = Some(frame);
+        Ok(settled.then_some(()))
+    });
+    if let Some(frame) = &latest {
+        frame.save(path)?;
+    }
+    let settled = result?;
+    let frame = latest.with_context(|| format!("No frame captured. See {}", path.display()))?;
+    if settled.is_none() {
+        ensure!(
+            !saw_change && first_failure(RENDERED, &frame).is_none(),
+            "Timed out waiting for {description}"
+        );
+        eprintln!("{}: frame did not change after click", path.display());
+    }
+    Ok(frame)
 }
