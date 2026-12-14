@@ -6,7 +6,6 @@
 //! accounting types.
 pub mod accounting;
 pub mod analyse;
-pub(crate) mod ast;
 pub mod git;
 pub mod lint;
 pub mod plan;
@@ -20,8 +19,9 @@ pub use analyse::{
     SelectedTest, SelectionReport, Sources, Target, TargetSpec, TestEntry, WorkspaceLayout,
     analyse, discover_tests,
 };
-pub use git::{GitSources, changed_paths_since, repo_root, resolve_commit, working_tree_dirty};
+pub use git::{changed_paths_since, repo_root, resolve_commit, working_tree_dirty};
 pub use plan::{FOCUSED_SCOPE_DISCLOSURE, PlanMode, render_plan, select_by_filters};
+pub use unfolded_dev_tools::source_analysis::GitSources;
 
 use crate::delivery::{
     self, DeliveryArgs, DeliveryFingerprint, EVIDENCE_SCHEMA_VERSION, EvidenceRecord,
