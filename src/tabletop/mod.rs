@@ -229,7 +229,7 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
                     .before(stage::draw)
                     .run_if(assets_ready),
                 stage::camera_facts
-                    .after(press_box::draw)
+                    .after(controls::hover)
                     .before(TableCameraSystems),
             ),
         )

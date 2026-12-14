@@ -456,7 +456,7 @@ mod tests {
                 &table,
             );
         }
-        assert_eq!(orbit.pose().yaw, FIELD_YAW_LIMIT);
+        assert_eq!(orbit.pose().yaw, 0.48);
 
         keys.reset_all();
         orbit.drive(
@@ -471,7 +471,7 @@ mod tests {
             },
             &table,
         );
-        assert_eq!(orbit.pose().distance, FIELD_SHALLOW_CLOSE);
+        assert_eq!(orbit.pose().distance, 168.);
 
         keys.press(KeyCode::Home);
         orbit.drive(
@@ -487,8 +487,8 @@ mod tests {
             &table,
         );
         assert_eq!(orbit.pose().yaw, 0.);
-        assert_eq!(orbit.pose().pitch, FIELD_HOME_PITCH);
-        assert_eq!(orbit.pose().distance, FIELD_HOME_DISTANCE);
+        assert_eq!(orbit.pose().pitch, 0.76);
+        assert_eq!(orbit.pose().distance, 198.);
     }
 
     #[test]
