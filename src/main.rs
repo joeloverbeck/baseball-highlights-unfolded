@@ -295,9 +295,9 @@ fn preflight_claude_save_paths(
     save: &Path,
     recover_from: Option<&Path>,
 ) -> Result<(), String> {
-    let _ = folders.save_deny_rules(save)?;
+    folders.check_save_path(save)?;
     if let Some(original) = recover_from {
-        let _ = folders.save_deny_rules(original)?;
+        folders.check_save_path(original)?;
     }
     Ok(())
 }
