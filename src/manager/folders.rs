@@ -193,16 +193,10 @@ impl ManagerFolders {
             match folder::add_read_denials_with_temp(&claude_dir, &denials, temp_dir) {
                 Ok(()) => {}
                 Err(Unwritten::Failed(_, error)) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(Unwritten::Foreign(path)) => {
-                    return Err(format!(
-                        "{} is not a regular file; inspect and remove it before reinstalling manager folders.",
-                        path.display()
-                    ));
+                Err(error @ Unwritten::Path(_)) => {
+                    return Err(format_save_denial_error(save_path, error));
                 }
-                Err(Unwritten::Failed(path, error)) => {
-                    return Err(format!("Could not inspect {}: {error}", path.display()));
-                }
-                Err(error) => return Err(format_save_denial_error(save_path, error)),
+                Err(error) => return Err(error.to_string()),
             }
         }
         Ok(())
@@ -439,7 +433,7 @@ mod tests {
     #[test]
     fn install_accepts_plain_absolute_paths_and_refuses_unsafe_ones() {
         let dir = tempfile::tempdir().unwrap();
-        let checkout = dir.path().join("baseball_1.0");
+        let checkout = dir.path().join("a-b/src/baseball_1.0");
         fs::create_dir_all(checkout.join(".git")).unwrap();
         let temp_dir = dir.path().join("scratch");
         fs::create_dir_all(&temp_dir).unwrap();
@@ -457,8 +451,10 @@ mod tests {
         let deny = settings["permissions"]["deny"].as_array().unwrap();
         assert!(deny.contains(&json!(format!("Read(/{}/**)", checkout.display()))));
 
+        // Clean manager folders refuse unsafe denied checkout directories before writing.
+        let clean_root = dir.path().join("clean-manager");
+        let clean_folders = ManagerFolders::at(&clean_root);
         for bad in [
-            "relative/path",
             "/home/a b",
             "/home/*",
             "/home/[a]",
@@ -466,14 +462,20 @@ mod tests {
             "/home/../etc",
             "/home/ñ",
         ] {
-            let bad_folders = ManagerFolders::at(bad);
             assert!(
-                bad_folders
-                    .install_from(&client, &client, &checkout, &temp_dir)
+                clean_folders
+                    .install_from(&client, &client, Path::new(bad), &temp_dir)
                     .is_err(),
                 "{bad}"
             );
+            assert!(!clean_root.exists(), "{bad}: must not write before refusal");
         }
+        assert!(
+            ManagerFolders::at("relative/path")
+                .install_from(&client, &client, &checkout, &temp_dir)
+                .is_err(),
+            "relative/path"
+        );
     }
 
     #[test]
