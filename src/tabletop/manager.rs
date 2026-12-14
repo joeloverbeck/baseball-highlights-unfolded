@@ -172,7 +172,7 @@ impl ManagerRuntime {
             choice_transport: Some(choice_transport),
             talk_transport: Some(talk_transport),
             human_talk_transport: Some(human_talk_transport),
-            choice_host: ChoiceHost::new(opponent),
+            choice_host: ChoiceHost::with_hung_up(opponent, Reply::hung_up),
             talk_host: TalkHost::new(store),
         })
     }
@@ -336,7 +336,6 @@ pub(super) fn poll(
             ui: &mut ui,
             settled,
         };
-        runtime.choice_host.end_hung_up(Reply::hung_up, now);
         if let Some(transport) = &runtime.choice_transport {
             for incoming in transport.take() {
                 let answers =
@@ -348,8 +347,6 @@ pub(super) fn poll(
         }
         let settled_answers = runtime.choice_host.settle(&mut table, now);
         send_answers(settled_answers);
-        let polled = runtime.choice_host.poll(&table, now);
-        send_answers(polled);
     }
 
     // 2. Public conversation authority step: strictly isolated, receives ONLY PublicSnapshot.
