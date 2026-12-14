@@ -41,6 +41,7 @@ use bevy::{
 };
 use std::{collections::HashMap, time::Duration};
 use unfolded_tabletop::{
+    camera::{TableCameraPlugin, TableCameraSystems},
     capture,
     label_anchor::LabelAnchorPlugin,
     seat::start::{self, Start},
@@ -168,6 +169,7 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
     let play_playback = play_motion::Playback::new(&game, seat);
     let interface = controls::Interface::opening(&game.observe(seat));
     app.add_plugins((MeshPickingPlugin, LabelAnchorPlugin))
+        .add_plugins(TableCameraPlugin::<()>::default())
         .insert_resource(prints)
         .insert_resource(Session { game, seat })
         .insert_resource(play_playback)
@@ -226,6 +228,9 @@ fn install(app: &mut App, game: Game, seat: Seat, art: Art) {
                     .after(controls::draw)
                     .before(stage::draw)
                     .run_if(assets_ready),
+                stage::camera_facts
+                    .after(controls::hover)
+                    .before(TableCameraSystems),
             ),
         )
         .add_systems(

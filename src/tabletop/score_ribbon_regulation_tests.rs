@@ -35,7 +35,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use std::path::Path;
-use unfolded_tabletop::camera::Orbit;
+use unfolded_tabletop::camera::{Orbit, TableCameraPlugin, TableCameraSystems};
 
 const SF: Seat = Seat::SanFrancisco;
 const NY: Seat = Seat::NewYork;
@@ -1511,7 +1511,16 @@ fn layout_clearance_close_camera_and_pointer_keyboard_access_across_compact_and_
         let mut app = setup_desktop_app(game, SF, Vec2::new(1080., 720.));
         app.insert_resource(Park::Ready(ParkScene(Handle::default())))
             .init_resource::<AccumulatedMouseScroll>()
-            .add_systems(Update, stage::viewport.after(controls::draw));
+            .add_plugins(TableCameraPlugin::<()>::default())
+            .add_systems(
+                Update,
+                (
+                    stage::camera_facts
+                        .after(controls::draw)
+                        .before(TableCameraSystems),
+                    stage::viewport.after(TableCameraSystems),
+                ),
+            );
         app.world_mut().spawn((
             StageCamera,
             Camera3d::default(),

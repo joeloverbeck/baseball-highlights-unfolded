@@ -14,16 +14,14 @@ use super::{
 use baseball_highlights_unfolded::{FieldView, Observation, Seat};
 use bevy::{
     camera::{ScalingMode, Viewport},
-    ecs::system::SystemParam,
-    input::mouse::AccumulatedMouseScroll,
-    picking::{hover::HoverMap, pointer::PointerId, prelude::Pickable},
+    picking::prelude::Pickable,
     prelude::*,
     render::view::NoIndirectDrawing,
     window::PrimaryWindow,
 };
 use std::f32::consts::FRAC_PI_2;
 use unfolded_tabletop::{
-    camera::{self, Capture, FrameInput, Orbit},
+    camera::{self, Orbit, TableFacts},
     capture::OnSurface,
 };
 
@@ -121,6 +119,8 @@ pub(super) fn field_orbit() -> Orbit {
         .expect("Harbor Arcade pitch and zoom include Home")
         .with_yaw_limits(-FIELD_YAW_LIMIT..=FIELD_YAW_LIMIT)
         .expect("Harbor Arcade front sector includes Home")
+        // Keep the target on the diamond and outfield.
+        .without_pan()
 }
 
 fn field_camera_transform(mut pose: camera::Pose) -> Transform {
@@ -147,49 +147,77 @@ fn field_camera_transform(mut pose: camera::Pose) -> Transform {
     transform
 }
 
-#[derive(SystemParam)]
-pub(super) struct Navigation<'w, 's> {
-    window: Single<'w, 's, &'static Window, With<PrimaryWindow>>,
-    keys: Res<'w, ButtonInput<KeyCode>>,
-    buttons: Res<'w, ButtonInput<MouseButton>>,
-    scroll: Res<'w, AccumulatedMouseScroll>,
-    time: Res<'w, Time>,
-    hover: Res<'w, HoverMap>,
-    ui: Query<'w, 's, (), With<Node>>,
+fn field_rect(
+    window: &Window,
+    session: &Session,
+    interface: &Interface,
+    manager: Option<&ManagerRuntime>,
+    press_box_ui: Option<&PressBoxUi>,
+    board: &Query<&field::Layout>,
+) -> (Rect, Option<Rect>) {
+    let in_match = session.game.has_field();
+    let window_size = Vec2::new(window.width(), window.height());
+    let (stage_rect, _, _) = press_box::stage_rect(
+        window_size,
+        manager.is_some(),
+        press_box_ui.is_some_and(|pb| pb.open),
+    );
+    let size = stage_rect.size();
+    let layout = board.single().map_or_else(
+        |_| field::Layout::new(size, false),
+        |layout| layout.resized(size),
+    );
+    let field = (in_match && layout.shows_stadium(interface)).then(|| layout.stadium());
+    (stage_rect, field)
 }
 
-impl Navigation<'_, '_> {
-    fn input(&self, view: Option<Rect>, composer_focused: bool) -> FrameInput<'_> {
-        let over_ui = self
-            .hover
-            .get(&PointerId::Mouse)
-            .is_some_and(|hits| hits.keys().any(|entity| self.ui.contains(*entity)));
-        let in_view = view
-            .zip(self.window.cursor_position())
-            .is_some_and(|(rect, cursor)| {
-                cursor.cmpge(rect.min).all() && cursor.cmplt(rect.max).all()
-            });
-        FrameInput {
-            keys: &self.keys,
-            buttons: &self.buttons,
-            window: &self.window,
-            scroll_y: camera::wheel_steps(&self.scroll),
-            dt: self.time.delta_secs(),
-            capture: Capture {
-                pointer_blocked: view.is_none(),
-                over_ui: over_ui || !in_view,
-                keyboard: view.is_none() || composer_focused,
-                // Keep the target on the diamond and outfield.
-                pan: Some(true),
-                wheel: view.is_none(),
-            },
-        }
+#[allow(clippy::too_many_arguments)]
+pub(super) fn camera_facts(
+    window: Single<&Window, With<PrimaryWindow>>,
+    park: Res<Park>,
+    session: Res<Session>,
+    interface: Res<Interface>,
+    manager: Option<Res<ManagerRuntime>>,
+    press_box_ui: Option<Res<PressBoxUi>>,
+    board: Query<&field::Layout>,
+    mut facts: ResMut<TableFacts>,
+) {
+    if !matches!(*park, Park::Ready(_)) {
+        *facts = TableFacts {
+            blocks_camera: true,
+            ..default()
+        };
+        return;
     }
+    let (_, field) = field_rect(
+        &window,
+        &session,
+        &interface,
+        manager.as_deref(),
+        press_box_ui.as_deref(),
+        &board,
+    );
+    let Some(rect) = field else {
+        *facts = TableFacts {
+            blocks_camera: true,
+            ..default()
+        };
+        return;
+    };
+    let composer_focused = press_box_ui
+        .as_deref()
+        .is_some_and(PressBoxUi::blocks_table_keys);
+    *facts = TableFacts {
+        blocks_camera: false,
+        takes_view_keys: composer_focused,
+        takes_wheel: false,
+        scene: camera::Scene::Within(rect),
+    };
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn viewport(
-    input: Navigation,
+    window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&mut Camera, &mut Transform, &mut Projection), With<StageCamera>>,
     park: Res<Park>,
     session: Res<Session>,
@@ -198,29 +226,21 @@ pub(super) fn viewport(
     press_box_ui: Option<Res<PressBoxUi>>,
     board: Query<&field::Layout>,
     mut backdrops: Query<(&Backdrop, &mut Visibility)>,
-    mut orbit: ResMut<Orbit>,
+    orbit: Res<Orbit>,
 ) {
     if !matches!(*park, Park::Ready(_)) {
         return;
     }
     let (mut camera, mut pose, mut projection) = camera.into_inner();
     let in_match = session.game.has_field();
-    let window_size = Vec2::new(input.window.width(), input.window.height());
-    let (stage_rect, _, _) = press_box::stage_rect(
-        window_size,
-        manager.is_some(),
-        press_box_ui.as_deref().is_some_and(|pb| pb.open),
+    let (stage_rect, field) = field_rect(
+        &window,
+        &session,
+        &interface,
+        manager.as_deref(),
+        press_box_ui.as_deref(),
+        &board,
     );
-    let size = stage_rect.size();
-    let layout = board.single().map_or_else(
-        |_| field::Layout::new(size, false),
-        |layout| layout.resized(size),
-    );
-    let field = (in_match && layout.shows_stadium(&interface)).then(|| layout.stadium());
-    let composer_focused = press_box_ui
-        .as_deref()
-        .is_some_and(PressBoxUi::blocks_table_keys);
-    orbit.step(input.input(field, composer_focused));
     let show_buy_round = !in_match;
     camera.is_active = field.is_some() || show_buy_round;
     for (backdrop, mut visibility) in &mut backdrops {
@@ -266,7 +286,7 @@ pub(super) fn viewport(
             Color::srgb(0.08, 0.18, 0.12),
         )
     };
-    let scale = input.window.scale_factor();
+    let scale = window.scale_factor();
     let start = (rect.min * scale).round().as_uvec2();
     let end = (rect.max * scale).round().as_uvec2();
     if !camera.viewport.as_ref().is_some_and(|current| {
@@ -372,5 +392,199 @@ pub fn draw(
             session.seat,
             runners_moving,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tabletop::{
+        harbor::ParkScene,
+        score_ribbon_test_helpers::{setup_desktop_app, step_app},
+    };
+    use baseball_highlights_unfolded::Game;
+    use bevy::input::mouse::AccumulatedMouseScroll;
+    use unfolded_tabletop::camera::{
+        Input, PAN_KEYS, TableCameraPlugin, TableCameraSystems, TableFacts,
+    };
+
+    #[test]
+    fn field_orbit_holds_pan_off_while_keeping_harbor_limits() {
+        let mut window = Window {
+            focused: true,
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(400., 300.)));
+        let table = TableFacts::default();
+        let buttons = ButtonInput::<MouseButton>::default();
+
+        for key in PAN_KEYS {
+            let mut orbit = field_orbit();
+            let before = orbit.pose();
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(key);
+            let step = orbit.drive(
+                Input {
+                    keys: &keys,
+                    buttons: &buttons,
+                    window: &window,
+                    wheel_lines: 0.,
+                    dt: 0.1,
+                    pointer_over_ui: false,
+                    focus_on_button: false,
+                },
+                &table,
+            );
+            assert!(!step.manual_navigation, "{key:?}");
+            assert_eq!(orbit.pose(), before, "{key:?}");
+        }
+
+        let mut orbit = field_orbit();
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::ArrowLeft);
+        for _ in 0..10 {
+            orbit.drive(
+                Input {
+                    keys: &keys,
+                    buttons: &buttons,
+                    window: &window,
+                    wheel_lines: 0.,
+                    dt: 0.1,
+                    pointer_over_ui: false,
+                    focus_on_button: false,
+                },
+                &table,
+            );
+        }
+        assert_eq!(orbit.pose().yaw, 0.48);
+
+        keys.reset_all();
+        orbit.drive(
+            Input {
+                keys: &keys,
+                buttons: &buttons,
+                window: &window,
+                wheel_lines: 100.,
+                dt: 0.1,
+                pointer_over_ui: false,
+                focus_on_button: false,
+            },
+            &table,
+        );
+        assert_eq!(orbit.pose().distance, 168.);
+
+        keys.press(KeyCode::Home);
+        orbit.drive(
+            Input {
+                keys: &keys,
+                buttons: &buttons,
+                window: &window,
+                wheel_lines: 0.,
+                dt: 0.1,
+                pointer_over_ui: false,
+                focus_on_button: false,
+            },
+            &table,
+        );
+        assert_eq!(orbit.pose().yaw, 0.);
+        assert_eq!(orbit.pose().pitch, 0.76);
+        assert_eq!(orbit.pose().distance, 198.);
+    }
+
+    #[test]
+    fn camera_facts_blocks_unready_park_and_routes_stadium_input_through_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stage-camera.json");
+        let game = Game::open_game_one(&path, Some(7)).unwrap();
+        let mut app = setup_desktop_app(game, Seat::SanFrancisco, Some(Vec2::new(1280., 800.)));
+        app.insert_resource(Park::Loading(Vec::new()))
+            .init_resource::<AccumulatedMouseScroll>()
+            .add_plugins(TableCameraPlugin::<()>::default())
+            .add_systems(
+                Update,
+                (
+                    camera_facts
+                        .after(super::super::controls::draw)
+                        .before(TableCameraSystems),
+                    viewport.after(TableCameraSystems),
+                ),
+            );
+        app.world_mut().spawn((
+            StageCamera,
+            Camera3d::default(),
+            field_projection(),
+            Camera {
+                is_active: false,
+                ..default()
+            },
+            Transform::default(),
+        ));
+
+        // Before the park loads, the plugin sees blocks_camera and moves nothing.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowLeft);
+        step_app(&mut app, 0.1);
+        assert!(app.world().resource::<TableFacts>().blocks_camera);
+        assert_eq!(app.world().resource::<Orbit>().pose().yaw, 0.);
+
+        // Once ready, WASD stays blocked while ArrowLeft orbits and viewport maps the pose.
+        app.insert_resource(Park::Ready(ParkScene(Handle::default())));
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyW);
+        step_app(&mut app, 0.1);
+        assert!(!app.world().resource::<TableFacts>().blocks_camera);
+        assert_eq!(
+            app.world().resource::<Orbit>().pose().target,
+            Vec3::new(0., 0., -47.)
+        );
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowLeft);
+        step_app(&mut app, 0.1);
+        let pose = app.world().resource::<Orbit>().pose();
+        assert!((pose.yaw - 0.1).abs() < 0.0001, "yaw {}", pose.yaw);
+        // At yaw 0.1 and home pitch 0.76, field_camera_transform pulls back by 5.0
+        // (198 -> 203) and shifts down by 1.979, placing the eye ~203.01 from target.
+        let camera_tf = app
+            .world_mut()
+            .query_filtered::<&Transform, With<StageCamera>>()
+            .single(app.world())
+            .unwrap();
+        let eye_dist = camera_tf.translation.distance(Vec3::new(0., 0., -47.));
+        assert!((eye_dist - 203.01).abs() < 0.05, "eye distance {eye_dist}");
+
+        // Press Box composer focus takes view keys while wheel inside the stadium still zooms.
+        let stadium_center = app
+            .world_mut()
+            .query::<&field::Layout>()
+            .single(app.world())
+            .unwrap()
+            .stadium()
+            .center();
+        app.world_mut()
+            .query_filtered::<&mut Window, With<PrimaryWindow>>()
+            .single_mut(app.world_mut())
+            .unwrap()
+            .set_cursor_position(Some(stadium_center));
+        app.world_mut()
+            .resource_mut::<PressBoxUi>()
+            .composer_focused = true;
+        app.world_mut()
+            .resource_mut::<AccumulatedMouseScroll>()
+            .delta = Vec2::new(0., 1.);
+        step_app(&mut app, 0.1);
+        assert!(app.world().resource::<TableFacts>().takes_view_keys);
+        let after_composer = app.world().resource::<Orbit>().pose();
+        assert!((after_composer.yaw - 0.1).abs() < 0.0001);
+        assert!((after_composer.distance - 188.1).abs() < 0.05);
     }
 }
