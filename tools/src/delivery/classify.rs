@@ -1,15 +1,15 @@
 //! Delivery impact classification: inspects what the game executable, native harness,
 //! examples, and build scripts actually build or embed (#215).
-use crate::select::ast::{
-    CollectedItems, ModuleAt, Owner, attributes_text, collect_items, describe_symbol, inline_items,
-    is_cfg_test, normalize,
-};
+use crate::select::analyse::describe_item;
 use crate::select::{Sources, Target, WorkspaceLayout};
 use anyhow::Result;
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use unfolded_dev_tools::source_analysis::{
+    ItemDiff, LoadedModule, Module, ModuleTree, non_test_items,
+};
 
 /// Whether a comparison base commit could be resolved for delivery classification.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,19 +89,18 @@ impl Class {
     }
 }
 
-fn module_display(at: &ModuleAt) -> String {
-    if at.module.is_empty() {
-        format!("the crate root ({})", at.file)
+fn module_display(at: &Module) -> String {
+    if at.path().is_empty() {
+        format!("the crate root ({})", at.file())
     } else {
-        format!("module `{}` ({})", at.module.join("::"), at.file)
+        format!("module `{}` ({})", at.display_path(), at.file())
     }
 }
 
 struct Trees<'a> {
-    sources: &'a dyn Sources,
-    parsed: HashMap<String, syn::File>,
+    tree: ModuleTree<'a>,
     class: HashMap<String, Class>,
-    production_modules: Vec<(ModuleAt, Class)>,
+    production_modules: Vec<(Module, Class)>,
     unparsed: BTreeSet<String>,
     embedded: BTreeMap<String, String>,
     hosted_test_includes: BTreeMap<String, String>,
@@ -112,8 +111,7 @@ struct Trees<'a> {
 impl<'a> Trees<'a> {
     fn new(sources: &'a dyn Sources) -> Self {
         Self {
-            sources,
-            parsed: HashMap::new(),
+            tree: ModuleTree::new(sources),
             class: HashMap::new(),
             production_modules: Vec::new(),
             unparsed: BTreeSet::new(),
@@ -124,43 +122,36 @@ impl<'a> Trees<'a> {
         }
     }
 
-    fn items(&mut self, at: &ModuleAt) -> Result<Option<Vec<syn::Item>>> {
-        if !self.parsed.contains_key(&at.file) {
-            let Some(text) = self.sources.current(&at.file)? else {
-                return Ok(None);
-            };
-            let Ok(file) = syn::parse_file(&text) else {
-                return Ok(None);
-            };
-            self.parsed.insert(at.file.clone(), file);
-        }
-        Ok(inline_items(&self.parsed[&at.file].items, &at.inline))
-    }
-
-    fn visit(&mut self, at: &ModuleAt, class: Class) -> Result<()> {
-        let key = (at.file.clone(), at.inline.clone());
+    fn visit(&mut self, at: &Module, class: Class) -> Result<()> {
+        let key = (at.file().to_string(), at.inline().to_vec());
         if self.visited.get(&key).is_some_and(|&seen| seen >= class) {
             return Ok(());
         }
         self.visited.insert(key, class);
-        if at.inline.is_empty() && self.sources.current(&at.file)?.is_none() {
-            return Ok(());
-        }
-        let entry = self.class.entry(at.file.clone()).or_insert(class);
-        *entry = (*entry).max(class);
-
-        let Some(items) = self.items(at)? else {
-            if class.is_production() {
-                self.unparsed.insert(at.file.clone());
+        let items = match self.tree.load_module(at)? {
+            LoadedModule::Missing => return Ok(()),
+            LoadedModule::Unparsed => {
+                let entry = self.class.entry(at.file().to_string()).or_insert(class);
+                *entry = (*entry).max(class);
+                if class.is_production() {
+                    self.unparsed.insert(at.file().to_string());
+                }
+                return Ok(());
             }
-            return Ok(());
+            LoadedModule::Loaded(items) => {
+                let entry = self.class.entry(at.file().to_string()).or_insert(class);
+                *entry = (*entry).max(class);
+                items
+            }
         };
 
-        let kept = if class.is_production() {
+        let stripped;
+        let kept: &[syn::Item] = if class.is_production() {
             self.production_modules.push((at.clone(), class));
-            strip_cfg_test(&items)
+            stripped = non_test_items(items);
+            &stripped
         } else {
-            items.clone()
+            items
         };
 
         let mut streams: Vec<TokenStream> = kept
@@ -170,8 +161,8 @@ impl<'a> Trees<'a> {
                 other => other.to_token_stream(),
             })
             .collect();
-        if at.inline.is_empty()
-            && let Some(file) = self.parsed.get(&at.file)
+        if at.is_file_root()
+            && let Some(file) = self.tree.parsed_file(at.file())
         {
             streams.extend(file.attrs.iter().map(ToTokens::to_token_stream));
         }
@@ -180,105 +171,72 @@ impl<'a> Trees<'a> {
         for stream in streams {
             scan_includes(stream, &mut found, &mut opaque);
         }
-        let directory = Path::new(&at.file).parent().unwrap_or(Path::new(""));
         if class.is_production() {
             if opaque {
-                self.opaque.insert(at.file.clone());
+                self.opaque.insert(at.file().to_string());
             }
             for path in found {
                 self.embedded
-                    .entry(normalize(&directory.join(path)))
-                    .or_insert_with(|| at.file.clone());
+                    .entry(at.resolve_file_relative(&path))
+                    .or_insert_with(|| at.file().to_string());
             }
         } else {
             for path in found {
                 self.hosted_test_includes
-                    .entry(normalize(&directory.join(path)))
-                    .or_insert_with(|| at.file.clone());
+                    .entry(at.resolve_file_relative(&path))
+                    .or_insert_with(|| at.file().to_string());
             }
         }
 
-        for item in &items {
-            let syn::Item::Mod(declared) = item else {
-                continue;
-            };
-            let child_class = if !class.is_production() || is_cfg_test(&declared.attrs) {
+        for declared in self.tree.children(at)? {
+            let child_class = if !class.is_production() || declared.cfg_test {
                 Class::Test
             } else {
                 class
             };
-            if let Some(child) = at.resolve_child(self.sources, declared)? {
+            if let Some(child) = declared.module {
                 self.visit(&child, child_class)?;
             }
         }
         Ok(())
     }
+}
 
-    fn compare_production(
-        &self,
-        at: &ModuleAt,
-        class: Class,
-        base: Option<&syn::File>,
-        out: &mut Vec<String>,
-    ) {
-        let Some(now_file) = self.parsed.get(&at.file) else {
-            return;
+fn compare_production(
+    tree: &mut ModuleTree<'_>,
+    at: &Module,
+    class: Class,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    let diff = tree.diff_non_test(at)?;
+    let place = module_display(at);
+    let kind = class.label();
+    for change in &diff.items {
+        let (verb, item) = match change {
+            ItemDiff::Added(item) => ("new", item),
+            ItemDiff::Changed(item) => ("changed", item),
+            ItemDiff::Removed(item) => ("removed", item),
         };
-        let now = collect_items(&strip_cfg_test(
-            &inline_items(&now_file.items, &at.inline).unwrap_or_default(),
+        out.push(format!(
+            "{verb} {} in {place} ({kind})",
+            describe_item(item)
         ));
-        let was = collect_items(&strip_cfg_test(
-            &base
-                .and_then(|f| inline_items(&f.items, &at.inline))
-                .unwrap_or_default(),
-        ));
-        let place = module_display(at);
-        let kind = class.label();
-        let (before, after) = (by_key(&was), by_key(&now));
-        let mut reported = HashSet::new();
-        for s in &now.symbols {
-            let key = (&s.owner, s.name.as_str());
-            if !reported.insert(key) {
-                continue;
-            }
-            let change = match before.get(&key) {
-                None => "new",
-                Some(tokens) if *tokens != after[&key] => "changed",
-                Some(_) => continue,
-            };
-            out.push(format!(
-                "{change} {} in {place} ({kind})",
-                describe_symbol(s)
-            ));
-        }
-        for s in &was.symbols {
-            let key = (&s.owner, s.name.as_str());
-            if !after.contains_key(&key) && reported.insert(key) {
-                out.push(format!(
-                    "removed {} in {place} ({kind})",
-                    describe_symbol(s)
-                ));
-            }
-        }
-        if now.rest != was.rest {
-            out.push(format!(
-                "{place} ({kind}) changed outside its named items (item macro or glob import)"
-            ));
-        }
-        if now.declarations != was.declarations {
-            out.push(format!("a module declaration changed in {place} ({kind})"));
-        }
-        if at.inline.is_empty() {
-            let attrs =
-                |f: Option<&syn::File>| f.map(|f| attributes_text(&f.attrs)).unwrap_or_default();
-            if attrs(Some(now_file)) != attrs(base) {
-                out.push(format!(
-                    "the inner attributes of {} ({kind}) changed",
-                    at.file
-                ));
-            }
-        }
     }
+    if diff.rest_changed {
+        out.push(format!(
+            "{place} ({kind}) changed outside its named items (item macro or glob import)"
+        ));
+    }
+    if diff.declarations_changed {
+        out.push(format!("a module declaration changed in {place} ({kind})"));
+    }
+    if diff.inner_attrs_changed {
+        out.push(format!(
+            "the inner attributes of {} ({kind}) changed",
+            at.file()
+        ));
+    }
+    Ok(())
 }
 
 /// Classifies the candidate changes against `base` by inspecting Rust module trees,
@@ -290,7 +248,7 @@ pub fn classify_delivery(
     working_tree_dirty: bool,
     changed: &[String],
 ) -> Result<ImpactClassification> {
-    let trees = workspace_trees(sources, layout)?;
+    let mut trees = workspace_trees(sources, layout)?;
 
     let mut native_reasons = Vec::new();
     let mut uncertain_reasons = Vec::new();
@@ -309,7 +267,7 @@ pub fn classify_delivery(
                 classify_changed_path(
                     path,
                     sources,
-                    &trees,
+                    &mut trees,
                     &mut native_reasons,
                     &mut uncertain_reasons,
                     &mut unrelated_reasons,
@@ -370,7 +328,7 @@ fn workspace_trees<'a>(sources: &'a dyn Sources, layout: &WorkspaceLayout) -> Re
             Target::Example(_) => Class::Example,
             Target::Test(_) | Target::TabletopTest(_) | Target::ToolsTest(_) => Class::Test,
         };
-        trees.visit(&ModuleAt::root(&spec.root_file), class)?;
+        trees.visit(&Module::root(&spec.root_file), class)?;
     }
     // Optional build scripts and tools binary entry point (#215).
     for (extra, class) in [
@@ -379,7 +337,7 @@ fn workspace_trees<'a>(sources: &'a dyn Sources, layout: &WorkspaceLayout) -> Re
         ("tools/build.rs", Class::Harness),
     ] {
         if sources.current(extra)?.is_some() {
-            trees.visit(&ModuleAt::root(extra), class)?;
+            trees.visit(&Module::root(extra), class)?;
         }
     }
     Ok(trees)
@@ -388,7 +346,7 @@ fn workspace_trees<'a>(sources: &'a dyn Sources, layout: &WorkspaceLayout) -> Re
 fn classify_changed_path(
     path: &str,
     sources: &dyn Sources,
-    trees: &Trees<'_>,
+    trees: &mut Trees<'_>,
     native_reasons: &mut Vec<String>,
     uncertain_reasons: &mut Vec<String>,
     unrelated_reasons: &mut Vec<String>,
@@ -434,15 +392,14 @@ fn classify_changed_path(
                 native_reasons.push(format!("{path}: {} could not be parsed", class.label()));
                 return Ok(());
             }
-            let Some(base_text) = sources.base(path)? else {
+            if !trees.tree.load_base(path)? {
                 native_reasons.push(format!("{path}: new {} file", class.label()));
                 return Ok(());
-            };
-            let base_ast = syn::parse_file(&base_text).ok();
+            }
             let before_len = native_reasons.len();
             for (at, mod_class) in &trees.production_modules {
-                if at.file == path {
-                    trees.compare_production(at, *mod_class, base_ast.as_ref(), native_reasons);
+                if at.file() == path {
+                    compare_production(&mut trees.tree, at, *mod_class, native_reasons)?;
                 }
             }
             if native_reasons.len() == before_len {
@@ -570,50 +527,6 @@ fn is_unrelated_doc(path: &str) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
 }
 
-fn strip_cfg_test(items: &[syn::Item]) -> Vec<syn::Item> {
-    items
-        .iter()
-        .filter(|item| !is_cfg_test(item_attributes(item)))
-        .cloned()
-        .map(|mut item| {
-            if let syn::Item::Impl(block) = &mut item {
-                block.items.retain(|inner| {
-                    let attrs: &[syn::Attribute] = match inner {
-                        syn::ImplItem::Fn(f) => &f.attrs,
-                        syn::ImplItem::Const(c) => &c.attrs,
-                        syn::ImplItem::Type(t) => &t.attrs,
-                        syn::ImplItem::Macro(m) => &m.attrs,
-                        _ => &[],
-                    };
-                    !is_cfg_test(attrs)
-                });
-            }
-            item
-        })
-        .collect()
-}
-
-fn item_attributes(item: &syn::Item) -> &[syn::Attribute] {
-    match item {
-        syn::Item::Const(i) => &i.attrs,
-        syn::Item::Enum(i) => &i.attrs,
-        syn::Item::ExternCrate(i) => &i.attrs,
-        syn::Item::Fn(i) => &i.attrs,
-        syn::Item::ForeignMod(i) => &i.attrs,
-        syn::Item::Impl(i) => &i.attrs,
-        syn::Item::Macro(i) => &i.attrs,
-        syn::Item::Mod(i) => &i.attrs,
-        syn::Item::Static(i) => &i.attrs,
-        syn::Item::Struct(i) => &i.attrs,
-        syn::Item::Trait(i) => &i.attrs,
-        syn::Item::TraitAlias(i) => &i.attrs,
-        syn::Item::Type(i) => &i.attrs,
-        syn::Item::Union(i) => &i.attrs,
-        syn::Item::Use(i) => &i.attrs,
-        _ => &[],
-    }
-}
-
 fn scan_includes(tokens: TokenStream, found: &mut Vec<String>, opaque: &mut bool) {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
     for (i, tree) in trees.iter().enumerate() {
@@ -653,17 +566,4 @@ fn literal_path(arguments: TokenStream) -> Option<String> {
     syn::parse_str::<syn::LitStr>(&literal.to_string())
         .ok()
         .map(|s| s.value())
-}
-
-fn by_key(items: &CollectedItems) -> HashMap<(&Option<Owner>, &str), Vec<&str>> {
-    let mut out: HashMap<(&Option<Owner>, &str), Vec<&str>> = HashMap::new();
-    for s in &items.symbols {
-        out.entry((&s.owner, s.name.as_str()))
-            .or_default()
-            .push(&s.tokens);
-    }
-    for tokens in out.values_mut() {
-        tokens.sort_unstable();
-    }
-    out
 }
