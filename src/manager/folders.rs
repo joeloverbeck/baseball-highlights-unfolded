@@ -3,30 +3,19 @@
 //!
 //! Each role gets its own client binary directory (`<role>/bin/<client>`), its own
 //! Codex folder (`<role>/codex/`), and its own Claude Code folder (`<role>/claude-code/`),
-//! written via `unfolded_agent_players::folder::{Folders, install, CODEX_WAIT}`.
+//! written via `unfolded_agent_players::folder`.
 
-use serde_json::{Value, json};
 use std::{
-    ffi::OsStr,
-    fs,
-    io::{self, Write},
+    fs, io,
     path::{Component, Path, PathBuf},
 };
-use unfolded_agent_players::folder::{self, CODEX_WAIT, Folders};
+use unfolded_agent_players::folder::{self, CODEX_WAIT, Folders, ReadDenial, Unwritten};
 
 /// Installed choice-role client binary name.
 pub const CHOICE_CLIENT: &str = "baseball-manager-choice";
 
 /// Installed public-talk-role client binary name.
 pub const TALK_CLIENT: &str = "baseball-manager-talk";
-
-const NOTES: &str = "notes";
-const CLAUDE_FILES: &[&str] = &["CLAUDE.md", ".claude/settings.json"];
-const CODEX_FILES: &[&str] = &[
-    "AGENTS.md",
-    ".codex/config.toml",
-    ".codex/rules/player.rules",
-];
 
 /// Paths for both isolated opposing-manager roles under one root directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,57 +118,61 @@ impl ManagerFolders {
         manifest_dir: &Path,
         temp_dir: &Path,
     ) -> Result<(), String> {
-        let mut common_deny = Vec::new();
-        for dir in default_save_dirs() {
-            common_deny.push(unreadable(&dir, temp_dir)?);
-        }
+        let mut common_deny = default_save_dirs();
         let checkout = checkout_from(manifest_dir);
         let protected_checkout = enclosing_worktree_checkout(&checkout).unwrap_or(checkout);
-        common_deny.push(unreadable(&protected_checkout, temp_dir)?);
+        common_deny.push(protected_checkout);
 
         let mut choice_deny = common_deny.clone();
-        choice_deny.push(unreadable(&self.talk_dir(), temp_dir)?);
+        choice_deny.push(self.talk_dir());
         let mut talk_deny = common_deny;
-        talk_deny.push(unreadable(&self.choice_dir(), temp_dir)?);
+        talk_deny.push(self.choice_dir());
 
         let choice_claude = self.choice_claude_code();
         let choice_codex = self.choice_codex();
         let choice_client = self.choice_client();
+        let choice_instructions = self.choice_instructions();
         let talk_claude = self.talk_claude_code();
         let talk_codex = self.talk_codex();
         let talk_client = self.talk_client();
+        let talk_instructions = self.talk_instructions();
 
-        // Preflight BOTH roles completely before writing either role.
-        preflight_role(
-            "choice",
-            &choice_claude,
-            &choice_codex,
-            &choice_client,
-            built_choice,
-        )?;
-        preflight_role("talk", &talk_claude, &talk_codex, &talk_client, built_talk)?;
-
-        Folders {
+        let choice_plan = Folders {
             claude_code: &choice_claude,
             codex: &choice_codex,
             client: &choice_client,
-            instructions: &self.choice_instructions(),
+            instructions: &choice_instructions,
         }
-        .write()
-        .map_err(|error| format!("Could not write choice manager folders: {error}"))?;
-        deny_reading(&choice_claude, &choice_deny)?;
-        folder::install(built_choice, &choice_client)
-            .map_err(|error| format!("Could not install {CHOICE_CLIENT}: {error}"))?;
-
-        Folders {
+        .deny_reading(&choice_deny)
+        .with_temp_dir(temp_dir);
+        let talk_plan = Folders {
             claude_code: &talk_claude,
             codex: &talk_codex,
             client: &talk_client,
-            instructions: &self.talk_instructions(),
+            instructions: &talk_instructions,
         }
-        .write()
-        .map_err(|error| format!("Could not write talk manager folders: {error}"))?;
-        deny_reading(&talk_claude, &talk_deny)?;
+        .deny_reading(&talk_deny)
+        .with_temp_dir(temp_dir);
+
+        // Preflight BOTH roles completely before writing either role.
+        choice_plan
+            .check()
+            .map_err(|error| format_install_error("choice", error))?;
+        check_built_binary("choice", built_choice)?;
+        talk_plan
+            .check()
+            .map_err(|error| format_install_error("talk", error))?;
+        check_built_binary("talk", built_talk)?;
+
+        choice_plan
+            .write()
+            .map_err(|error| format_install_error("choice", error))?;
+        folder::install(built_choice, &choice_client)
+            .map_err(|error| format!("Could not install {CHOICE_CLIENT}: {error}"))?;
+
+        talk_plan
+            .write()
+            .map_err(|error| format_install_error("talk", error))?;
         folder::install(built_talk, &talk_client)
             .map_err(|error| format!("Could not install {TALK_CLIENT}: {error}"))?;
 
@@ -190,51 +183,54 @@ impl ManagerFolders {
     /// installed Claude Code role folders, preserving the save/hidden-information
     /// boundary outside the default state directory and repository checkout.
     pub fn scope_save_path(&self, save_path: &Path) -> Result<(), String> {
-        let rules = self.save_deny_rules(save_path)?;
+        self.scope_save_path_for(save_path, &std::env::temp_dir())
+    }
+
+    fn scope_save_path_for(&self, save_path: &Path, temp_dir: &Path) -> Result<(), String> {
+        let owned = self.save_denials_for(save_path, temp_dir)?;
+        let denials: Vec<ReadDenial<'_>> = owned.iter().map(OwnedDenial::as_denial).collect();
         for claude_dir in [self.choice_claude_code(), self.talk_claude_code()] {
-            let settings_path = claude_dir.join(".claude/settings.json");
-            match fs::symlink_metadata(&settings_path) {
-                Ok(meta) if meta.is_file() => deny_reading(&claude_dir, &rules)?,
-                Ok(_) => {
+            match folder::add_read_denials_with_temp(&claude_dir, &denials, temp_dir) {
+                Ok(()) => {}
+                Err(Unwritten::Failed(_, error)) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(Unwritten::Foreign(path)) => {
                     return Err(format!(
                         "{} is not a regular file; inspect and remove it before reinstalling manager folders.",
-                        settings_path.display()
+                        path.display()
                     ));
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(format!(
-                        "Could not inspect {}: {error}",
-                        settings_path.display()
-                    ));
+                Err(Unwritten::Failed(path, error)) => {
+                    return Err(format!("Could not inspect {}: {error}", path.display()));
                 }
+                Err(error) => return Err(format_save_denial_error(save_path, error)),
             }
         }
         Ok(())
     }
 
-    /// Build deduplicated Claude Code `Read(...)` deny rules for `save_path` and its
-    /// companion/backup sidecars.
-    pub fn save_deny_rules(&self, save_path: &Path) -> Result<Vec<String>, String> {
-        self.save_deny_rules_for(save_path, &std::env::temp_dir())
+    /// Validate that `save_path` (and its companion/backup sidecars) can be scoped into
+    /// Claude Code read-denial rules before installing folders or opening a save.
+    pub fn check_save_path(&self, save_path: &Path) -> Result<(), String> {
+        self.save_denials_for(save_path, &std::env::temp_dir())
+            .map(|_| ())
     }
 
-    fn save_deny_rules_for(
+    fn save_denials_for(
         &self,
         save_path: &Path,
         temp_dir: &Path,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<OwnedDenial>, String> {
         let abs_save = normalize_absolute(save_path)?;
         let abs_root = normalize_absolute(&self.root)?;
         let canon_root = fs::canonicalize(&abs_root).ok();
 
-        let mut rules = Vec::new();
-        push_save_deny_rules(
+        let mut denials = Vec::new();
+        push_save_denials(
             &abs_save,
             &abs_root,
             canon_root.as_deref(),
             temp_dir,
-            &mut rules,
+            &mut denials,
         )?;
 
         if let (Some(parent), Some(file_name)) = (abs_save.parent(), abs_save.file_name())
@@ -242,169 +238,74 @@ impl ManagerFolders {
             && canon_parent != parent
         {
             let canon_save = canon_parent.join(file_name);
-            push_save_deny_rules(
+            push_save_denials(
                 &canon_save,
                 &abs_root,
                 canon_root.as_deref(),
                 temp_dir,
-                &mut rules,
+                &mut denials,
             )?;
         }
-        Ok(rules)
+        Ok(denials)
     }
 }
 
-fn preflight_role(
-    role: &str,
-    claude_code: &Path,
-    codex: &Path,
-    client: &Path,
-    built: &Path,
-) -> Result<(), String> {
-    check_safe_path(client, false)?;
-    check_safe_path(claude_code, false)?;
-    check_safe_path(codex, false)?;
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OwnedDenial {
+    Directory(PathBuf),
+    FileWithDotSuffixes(PathBuf),
+}
+
+impl OwnedDenial {
+    fn as_denial(&self) -> ReadDenial<'_> {
+        match self {
+            Self::Directory(path) => ReadDenial::Directory(path),
+            Self::FileWithDotSuffixes(path) => ReadDenial::FileWithDotSuffixes(path),
+        }
+    }
+}
+
+fn check_built_binary(role: &str, built: &Path) -> Result<(), String> {
     if !built.is_file() {
         return Err(format!(
             "Built {role} client binary {} does not exist or is not a file.",
             built.display()
         ));
     }
-    check_owned_folder(claude_code, CLAUDE_FILES)
-        .map_err(|error| format!("Could not write {role} manager folders: {error}"))?;
-    check_owned_folder(codex, CODEX_FILES)
-        .map_err(|error| format!("Could not write {role} manager folders: {error}"))?;
     Ok(())
 }
 
-fn check_owned_folder(folder: &Path, expected: &[&str]) -> Result<(), String> {
-    match fs::symlink_metadata(folder) {
-        Ok(found) if found.is_dir() => {}
-        Ok(_) => {
-            return Err(format!(
-                "{} is not part of a player's folder and could change what a session may do: look at it, then remove it",
-                folder.display()
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("{}: {error}", folder.display())),
+fn format_install_error(role: &str, error: Unwritten) -> String {
+    match error {
+        Unwritten::CoversTempDir {
+            directory,
+            temp_dir,
+        } => format!(
+            "Temporary directory {} is inside protected directory {}. Set TMPDIR to a directory outside that tree and retry.",
+            temp_dir.display(),
+            directory.display()
+        ),
+        other => format!("Could not write {role} manager folders: {other}"),
     }
-    let mut left = vec![PathBuf::new()];
-    while let Some(within) = left.pop() {
-        let directory = folder.join(&within);
-        for entry in
-            fs::read_dir(&directory).map_err(|error| format!("{}: {error}", directory.display()))?
-        {
-            let entry = entry.map_err(|error| format!("{}: {error}", directory.display()))?;
-            let path = within.join(entry.file_name());
-            let kind = entry
-                .file_type()
-                .map_err(|error| format!("{}: {error}", entry.path().display()))?;
-            if kind.is_dir() {
-                left.push(path);
-                continue;
-            }
-            let ours = kind.is_file()
-                && (within == Path::new(NOTES) && is_note(&entry.file_name())
-                    || expected.iter().any(|name| Path::new(name) == path));
-            if !ours {
-                return Err(format!(
-                    "{} is not part of a player's folder and could change what a session may do: look at it, then remove it",
-                    entry.path().display()
-                ));
+}
+
+fn format_save_denial_error(fallback_path: &Path, error: Unwritten) -> String {
+    match error {
+        Unwritten::Path(path) => {
+            if path.to_str().is_none() {
+                format!(
+                    "Custom save path {} must be valid UTF-8 so Claude Code read-deny settings can scope it.",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Custom save path {} contains characters that Claude Code Read(...) rules treat specially; use an absolute path with ASCII letters, digits, spaces, \"/\", \".\", \"_\", and \"-\" only.",
+                    path.display()
+                )
             }
         }
+        other => format!("Could not scope {}: {other}", fallback_path.display()),
     }
-    Ok(())
-}
-
-fn is_note(name: &OsStr) -> bool {
-    let lower = name.to_string_lossy().to_lowercase();
-    ![".", "claude", "agents"]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
-}
-
-fn deny_reading(claude_code: &Path, rules: &[String]) -> Result<(), String> {
-    let path = claude_code.join(".claude/settings.json");
-    let bytes =
-        fs::read(&path).map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-    let mut settings: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Could not parse {}: {error}", path.display()))?;
-    let deny = settings
-        .pointer_mut("/permissions/deny")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| format!("{} has no /permissions/deny array", path.display()))?;
-    for rule in rules {
-        let entry = json!(rule);
-        if !deny.contains(&entry) {
-            deny.push(entry);
-        }
-    }
-    fs::remove_file(&path)
-        .map_err(|error| format!("Could not replace {}: {error}", path.display()))?;
-    let mut file = fs::File::create_new(&path)
-        .map_err(|error| format!("Could not recreate {}: {error}", path.display()))?;
-    writeln!(file, "{settings:#}")
-        .map_err(|error| format!("Could not write {}: {error}", path.display()))
-}
-
-fn check_safe_path(path: &Path, allow_inner_spaces: bool) -> Result<&str, String> {
-    let Some(text) = path.to_str() else {
-        return Err(if allow_inner_spaces {
-            format!(
-                "Custom save path {} must be valid UTF-8 so Claude Code read-deny settings can scope it.",
-                path.display()
-            )
-        } else {
-            format!(
-                "{} must be an absolute path of ASCII letters, digits, \"/\", \".\", \"_\" and \"-\" only, without \"..\"",
-                path.display()
-            )
-        });
-    };
-    let allowed = |c: char| {
-        c.is_ascii_alphanumeric() || "/._-".contains(c) || (allow_inner_spaces && c == ' ')
-    };
-    let clean_components = path.components().all(|component| match component {
-        Component::RootDir => true,
-        Component::Normal(seg) => seg.to_str().is_some_and(|s| {
-            !s.is_empty() && (!allow_inner_spaces || (!s.starts_with(' ') && !s.ends_with(' ')))
-        }),
-        _ => false,
-    });
-    if path.is_absolute() && !text.contains("//") && clean_components && text.chars().all(allowed) {
-        Ok(text)
-    } else if allow_inner_spaces {
-        Err(format!(
-            "Custom save path {} contains characters that Claude Code Read(...) rules treat specially; use an absolute path with ASCII letters, digits, spaces, \"/\", \".\", \"_\", and \"-\" only.",
-            path.display()
-        ))
-    } else {
-        Err(format!(
-            "{} must be an absolute path of ASCII letters, digits, \"/\", \".\", \"_\" and \"-\" only, without \"..\"",
-            path.display()
-        ))
-    }
-}
-
-fn unreadable(directory: &Path, temp_dir: &Path) -> Result<String, String> {
-    let path = check_safe_path(directory, false)?;
-    if covers_temp_dir(directory, temp_dir) {
-        return Err(format!(
-            "Temporary directory {} is inside protected directory {path}. Set TMPDIR to a directory outside that tree and retry.",
-            temp_dir.display()
-        ));
-    }
-    Ok(format!("Read(/{path}/**)"))
-}
-
-fn covers_temp_dir(directory: &Path, temp_dir: &Path) -> bool {
-    normalize_absolute(temp_dir).is_ok_and(|path| path.starts_with(directory))
-        || temp_dir.canonicalize().is_ok_and(|path| {
-            let resolved_directory = directory.canonicalize().ok();
-            path.starts_with(resolved_directory.as_deref().unwrap_or(directory))
-        })
 }
 
 fn normalize_absolute(path: &Path) -> Result<PathBuf, String> {
@@ -432,12 +333,7 @@ fn normalize_absolute(path: &Path) -> Result<PathBuf, String> {
     Ok(normalized)
 }
 
-fn is_safe_dir_deny(
-    dir: &Path,
-    abs_root: &Path,
-    canon_root: Option<&Path>,
-    temp_dir: &Path,
-) -> bool {
+fn is_dedicated_save_dir(dir: &Path, abs_root: &Path, canon_root: Option<&Path>) -> bool {
     if dir == Path::new("/") || dir == Path::new("/tmp") || dir == Path::new("/var/tmp") {
         return false;
     }
@@ -445,21 +341,21 @@ fn is_safe_dir_deny(
         return false;
     }
     let home = std::env::var_os("HOME").and_then(|path| normalize_absolute(Path::new(&path)).ok());
-    home.as_deref() != Some(dir) && !covers_temp_dir(dir, temp_dir)
+    home.as_deref() != Some(dir)
 }
 
-fn push_unique(rules: &mut Vec<String>, rule: String) {
-    if !rules.contains(&rule) {
-        rules.push(rule);
+fn push_unique(denials: &mut Vec<OwnedDenial>, denial: OwnedDenial) {
+    if !denials.contains(&denial) {
+        denials.push(denial);
     }
 }
 
-fn push_save_deny_rules(
+fn push_save_denials(
     abs_save: &Path,
     abs_root: &Path,
     canon_root: Option<&Path>,
     temp_dir: &Path,
-    rules: &mut Vec<String>,
+    denials: &mut Vec<OwnedDenial>,
 ) -> Result<(), String> {
     if abs_save.starts_with(abs_root) || canon_root.is_some_and(|root| abs_save.starts_with(root)) {
         return Err(format!(
@@ -474,14 +370,22 @@ fn push_save_deny_rules(
             abs_save.display()
         )
     })?;
-    if is_safe_dir_deny(parent, abs_root, canon_root, temp_dir) {
-        let dir_str = check_safe_path(parent, true)?;
-        push_unique(rules, format!("Read(/{dir_str}/**)"));
-    } else {
-        let file_str = check_safe_path(abs_save, true)?;
-        push_unique(rules, format!("Read(/{file_str})"));
-        push_unique(rules, format!("Read(/{file_str}.*)"));
+    if is_dedicated_save_dir(parent, abs_root, canon_root) {
+        match folder::check_read_denials_with_temp(&[ReadDenial::Directory(parent)], temp_dir) {
+            Ok(()) => {
+                push_unique(denials, OwnedDenial::Directory(parent.to_owned()));
+                return Ok(());
+            }
+            Err(Unwritten::CoversTempDir { .. }) => {}
+            Err(error) => return Err(format_save_denial_error(parent, error)),
+        }
     }
+    folder::check_read_denials_with_temp(&[ReadDenial::FileWithDotSuffixes(abs_save)], temp_dir)
+        .map_err(|error| format_save_denial_error(abs_save, error))?;
+    push_unique(
+        denials,
+        OwnedDenial::FileWithDotSuffixes(abs_save.to_owned()),
+    );
     Ok(())
 }
 
@@ -530,13 +434,29 @@ fn enclosing_worktree_checkout(worktree: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
 
     #[test]
-    fn unreadable_accepts_plain_absolute_paths_and_refuses_unsafe_ones() {
-        assert_eq!(
-            unreadable(Path::new("/home/a-b/src/baseball_1.0"), Path::new("/tmp")).unwrap(),
-            "Read(//home/a-b/src/baseball_1.0/**)"
-        );
+    fn install_accepts_plain_absolute_paths_and_refuses_unsafe_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("baseball_1.0");
+        fs::create_dir_all(checkout.join(".git")).unwrap();
+        let temp_dir = dir.path().join("scratch");
+        fs::create_dir_all(&temp_dir).unwrap();
+        let client = dir.path().join("built-client");
+        fs::write(&client, b"fixture").unwrap();
+
+        let folders = ManagerFolders::at(dir.path().join("manager"));
+        folders
+            .install_from(&client, &client, &checkout, &temp_dir)
+            .unwrap();
+        let settings: Value = serde_json::from_slice(
+            &fs::read(folders.choice_claude_code().join(".claude/settings.json")).unwrap(),
+        )
+        .unwrap();
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        assert!(deny.contains(&json!(format!("Read(/{}/**)", checkout.display()))));
+
         for bad in [
             "relative/path",
             "/home/a b",
@@ -546,8 +466,11 @@ mod tests {
             "/home/../etc",
             "/home/ñ",
         ] {
+            let bad_folders = ManagerFolders::at(bad);
             assert!(
-                unreadable(Path::new(bad), Path::new("/tmp")).is_err(),
+                bad_folders
+                    .install_from(&client, &client, &checkout, &temp_dir)
+                    .is_err(),
                 "{bad}"
             );
         }
@@ -649,21 +572,35 @@ mod tests {
     #[test]
     fn custom_save_beside_temp_directory_denies_only_the_save_and_sidecars() {
         let parent = tempfile::tempdir().unwrap();
+        let checkout = parent.path().join("checkout");
+        fs::create_dir_all(checkout.join(".git")).unwrap();
+        let client = parent.path().join("built-client");
+        fs::write(&client, b"fixture").unwrap();
         let folders = ManagerFolders::at(parent.path().join("manager"));
         let save_dir = parent.path().join("session");
         let temp_dir = save_dir.join("scratch");
         fs::create_dir_all(&temp_dir).unwrap();
         let save_path = save_dir.join("series.json");
 
-        let deny = folders.save_deny_rules_for(&save_path, &temp_dir).unwrap();
+        folders
+            .install_from(&client, &client, &checkout, &temp_dir)
+            .unwrap();
+        folders.scope_save_path_for(&save_path, &temp_dir).unwrap();
 
-        assert_eq!(
-            deny,
-            [
-                format!("Read(/{})", save_path.display()),
-                format!("Read(/{}.*)", save_path.display()),
-            ]
-        );
+        for role_dir in [folders.choice_claude_code(), folders.talk_claude_code()] {
+            let settings: Value =
+                serde_json::from_slice(&fs::read(role_dir.join(".claude/settings.json")).unwrap())
+                    .unwrap();
+            let deny: Vec<&str> = settings["permissions"]["deny"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            assert!(deny.contains(&format!("Read(/{})", save_path.display()).as_str()));
+            assert!(deny.contains(&format!("Read(/{}.*)", save_path.display()).as_str()));
+            assert!(!deny.contains(&format!("Read(/{}/**)", save_dir.display()).as_str()));
+        }
     }
 
     #[test]
