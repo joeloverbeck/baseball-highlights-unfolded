@@ -342,6 +342,21 @@ impl ObligationCatalog {
                 false,
             ),
             hosted_cargo_check(
+                "hosted:bevy-version",
+                "Check one Bevy and wgpu version",
+                &[
+                    "run",
+                    "--locked",
+                    "--quiet",
+                    "-p",
+                    "baseball-tools",
+                    "--",
+                    "check-bevy-version",
+                    "Cargo.lock",
+                ],
+                false,
+            ),
+            hosted_cargo_check(
                 "hosted:core-tests",
                 "Test game rules, saves, and repository data (incl. named paths and card ledger)",
                 &["test", "--locked", "--no-default-features"],

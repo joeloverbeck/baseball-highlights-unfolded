@@ -6,7 +6,8 @@
 //! with and without `--camera`, `scripts/native-glove`, `scripts/native-capture`,
 //! `scripts/native-world-series`, `scripts/stage-world-series`,
 //! `scripts/play-two-seats`, `scripts/frame-check`, `scripts/pixels`, shared
-//! `unfolded-tabletop` pin checking (`check-shared-pins`), and focused
+//! `unfolded-tabletop` pin checking (`check-shared-pins`), the shared check of
+//! one Bevy and one wgpu version in `Cargo.lock` (`check-bevy-version`), and focused
 //! selection or delivery-mode runs (`--delivery`) of `scripts/check`, and the
 //! shared `record-check` recorder used by `scripts/delivery-detached`.
 use crate::{
@@ -17,7 +18,7 @@ use crate::{
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
-use unfolded_dev_tools::{check, process, shared_pins};
+use unfolded_dev_tools::{bevy_version, check, process, shared_pins};
 
 /// The command line. Long options behave as argparse's did on the Python routes: a
 /// unique prefix names its flag, an ambiguous one is refused, and a repeated option
@@ -86,6 +87,9 @@ enum Route {
     Check(select::Args),
     /// Verify every unfolded-tabletop pin across Cargo manifests names one 40-character revision.
     CheckSharedPins(shared_pins::Args),
+    /// Verify that a lockfile holds one Bevy version and one wgpu version, with wgpu-hal
+    /// from unfolded-tabletop's patch.
+    CheckBevyVersion(bevy_version::Args),
     /// Record a check with its output and source fingerprints.
     RecordCheck(check::CheckArgs),
 }
@@ -116,6 +120,7 @@ impl Cli {
             Route::Pixels(args) => pixels::run(args),
             Route::Check(args) => select::run(args),
             Route::CheckSharedPins(args) => Ok(ExitCode::from(shared_pins::run(args))),
+            Route::CheckBevyVersion(args) => Ok(ExitCode::from(bevy_version::run(args))),
             Route::RecordCheck(args) => match check::run(args) {
                 Err(error) if process::interrupted() => {
                     eprintln!("{error:#}");

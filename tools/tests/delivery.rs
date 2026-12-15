@@ -68,7 +68,7 @@ fn obligations_match_workflow_and_separate_required_native_from_optional_route_c
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let catalog = ObligationCatalog::baseball();
 
-    // Hosted CPU obligations match scripts/check (8 checks).
+    // Hosted CPU obligations match scripts/check (9 checks).
     let cpu_ids: Vec<&str> = catalog.hosted_cpu.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(
         cpu_ids,
@@ -76,6 +76,7 @@ fn obligations_match_workflow_and_separate_required_native_from_optional_route_c
             "hosted:no-python",
             "hosted:fmt",
             "hosted:shared-pins",
+            "hosted:bevy-version",
             "hosted:core-tests",
             "hosted:clippy",
             "hosted:app-tests",
