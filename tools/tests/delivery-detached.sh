@@ -29,19 +29,23 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-mkdir -p "$fixture/scripts" "$scratch/bin" "$scratch/shared/scripts" "$scratch/other"
+mkdir -p "$fixture/scripts" "$scratch/bin" "$scratch/other"
 cp "$launcher" "$repo/scripts/harness.sh" "$fixture/scripts/"
-cp "$harness" "$scratch/bin/baseball-tools"
-# The fixture has no Rust workspace. Return the real executable built above.
+printf -v real_harness_q '%q' "$harness"
+# The fixture has no Rust workspace. Wrap the real pinned executable built above so
+# `build-slot` still exercises real disk/env validation, argument forwarding, and signal
+# cleanup without waiting 30s per test case.
+cat >"$scratch/bin/baseball-tools" <<EOF
+#!/bin/bash
+if [[ \${1:-} == build-slot ]]; then
+    shift
+    exec $real_harness_q build-slot --quiet-seconds 0 "\$@"
+fi
+exec $real_harness_q "\$@"
+EOF
 cat >"$scratch/bin/cargo" <<'EOF'
 #!/bin/bash
 printf '{"executable":"%s/baseball-tools"}\n' "$(dirname -- "$0")"
-EOF
-cat >"$scratch/shared/scripts/build-slot" <<'EOF'
-#!/bin/bash
-[[ $1 == -- ]] || exit 2
-shift
-exec "$@"
 EOF
 cat >"$fixture/scripts/check" <<'EOF'
 #!/bin/bash
@@ -59,9 +63,9 @@ fi
 [[ ! -v CARGO_TARGET_DIR ]]
 printf '{"verdict":"passed"}\n' >"$7"
 EOF
-chmod +x "$scratch/bin/cargo" "$scratch/shared/scripts/build-slot" "$fixture/scripts/check"
-export PATH="$scratch/bin:$PATH" UNFOLDED_TABLETOP="$scratch/shared" BASEBALL_NATIVE_TIMINGS=1
-unset CARGO_TARGET_DIR
+chmod +x "$scratch/bin/baseball-tools" "$scratch/bin/cargo" "$fixture/scripts/check"
+export PATH="$scratch/bin:$PATH" BASEBALL_NATIVE_TIMINGS=1
+unset CARGO_TARGET_DIR UNFOLDED_TABLETOP BUILD_SLOT_MIN_FREE_GIB
 cd "$fixture"
 git init -q
 git add scripts
@@ -88,7 +92,6 @@ refuses "$fixture/record" 'must be ignored'
 refuses "$scratch/record" 'unsupported delivery argument' --list
 refuses "$scratch/record" 'unsupported delivery argument' --record-evidence=other
 refuses "$scratch/record" 'unsupported delivery argument' --write-evidence other
-UNFOLDED_TABLETOP="$scratch/missing" refuses "$scratch/record" 'build-slot is missing'
 touch untracked
 refuses "$scratch/record" 'working tree must be clean'
 rm untracked
@@ -120,6 +123,24 @@ jq -e '.exit_code == 0 and (.source.before_sha256 | type == "string")
 jq -e '.verdict == "passed"' "$finish_record/delivery.json" >/dev/null
 grep -qx "$(git rev-parse HEAD)" "$finish_record/check.log"
 printf 'PASS: generic service name, default base, forwarded args/env, and terminal records\n'
+
+status_out=$("$harness" build-slot --status)
+[[ $status_out == *'build-slot: free disk:'* ]] || fail "unexpected build-slot --status: $status_out"
+
+low_disk_record=$scratch/low-disk-$tag
+BUILD_SLOT_MIN_FREE_GIB=999999999 "$launcher" "$low_disk_record" >/dev/null
+await finished "$low_disk_record"
+jq -e '.exit_code == 1' "$low_disk_record/run.json" >/dev/null || fail 'low-disk refusal must exit 1'
+grep -Fq 'build-slot: refusing build:' "$low_disk_record/check.log" || fail 'low-disk refusal log missing'
+[[ ! -e $low_disk_record/delivery.json ]] || fail 'delivery ran despite low-disk refusal'
+
+bad_env_record=$scratch/bad-env-$tag
+BUILD_SLOT_MIN_FREE_GIB=abc "$launcher" "$bad_env_record" >/dev/null
+await finished "$bad_env_record"
+jq -e '.exit_code == 2' "$bad_env_record/run.json" >/dev/null || fail 'invalid BUILD_SLOT_MIN_FREE_GIB must exit 2'
+grep -Fq 'invalid BUILD_SLOT_MIN_FREE_GIB' "$bad_env_record/check.log" || fail 'invalid env diagnostic missing'
+[[ ! -e $bad_env_record/delivery.json ]] || fail 'delivery ran despite invalid BUILD_SLOT_MIN_FREE_GIB'
+printf 'PASS: sibling-free build-slot status, low-disk refusal, and invalid BUILD_SLOT_MIN_FREE_GIB refusal\n'
 
 printf -v filler '%0224d' 0
 long_record=$scratch/baseball-$tag${filler}delivery

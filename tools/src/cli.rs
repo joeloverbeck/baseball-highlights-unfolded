@@ -9,7 +9,8 @@
 //! `unfolded-tabletop` pin checking (`check-shared-pins`), the shared check of
 //! one Bevy and one wgpu version in `Cargo.lock` (`check-bevy-version`), and focused
 //! selection or delivery-mode runs (`--delivery`) of `scripts/check`, and the
-//! shared `record-check` recorder used by `scripts/delivery-detached`.
+//! shared `record-check` recorder and `build-slot` admission command used by
+//! `scripts/delivery-detached`.
 use crate::{
     camera, capture, default_round, frame_check, full_market, game_one, game_two, glove, market,
     names, order, pinch_hit, pixels, play_two_seats, runner_targets, select, signing, stadium,
@@ -18,7 +19,7 @@ use crate::{
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
-use unfolded_dev_tools::{bevy_version, check, process, shared_pins};
+use unfolded_dev_tools::{bevy_version, build_slot, check, process, shared_pins};
 
 /// The command line. Long options behave as argparse's did on the Python routes: a
 /// unique prefix names its flag, an ambiguous one is refused, and a repeated option
@@ -92,6 +93,8 @@ enum Route {
     CheckBevyVersion(bevy_version::Args),
     /// Record a check with its output and source fingerprints.
     RecordCheck(check::CheckArgs),
+    /// Wait for a quiet build slot and run a heavy command.
+    BuildSlot(build_slot::Args),
 }
 
 impl Cli {
@@ -122,6 +125,13 @@ impl Cli {
             Route::CheckSharedPins(args) => Ok(ExitCode::from(shared_pins::run(args))),
             Route::CheckBevyVersion(args) => Ok(ExitCode::from(bevy_version::run(args))),
             Route::RecordCheck(args) => match check::run(args) {
+                Err(error) if process::interrupted() => {
+                    eprintln!("{error:#}");
+                    Ok(ExitCode::from(130))
+                }
+                result => result.map(ExitCode::from),
+            },
+            Route::BuildSlot(args) => match build_slot::run(args) {
                 Err(error) if process::interrupted() => {
                     eprintln!("{error:#}");
                     Ok(ExitCode::from(130))
