@@ -32,14 +32,24 @@ trap 'exit 143' TERM
 mkdir -p "$fixture/scripts" "$scratch/bin" "$scratch/other"
 cp "$launcher" "$repo/scripts/harness.sh" "$fixture/scripts/"
 printf -v real_harness_q '%q' "$harness"
-# The fixture has no Rust workspace. Wrap the real pinned executable built above so
-# `build-slot` still exercises real disk/env validation, argument forwarding, and signal
-# cleanup without waiting 30s per test case.
+printf -v override_file_q '%q' "$scratch/build-slot-args"
+# The fixture has no Rust workspace. Wrap the real pinned executable built above: verify
+# scripts/delivery-detached passes the expected thresholds to `build-slot`, then forward to
+# the real pinned binary (defaulting to `--quiet-seconds 0` for fast cases unless the test
+# writes per-case build-slot flags to `$scratch/build-slot-args`).
 cat >"$scratch/bin/baseball-tools" <<EOF
 #!/bin/bash
 if [[ \${1:-} == build-slot ]]; then
-    shift
-    exec $real_harness_q build-slot --quiet-seconds 0 "\$@"
+    if [[ \${2:-} != --cargo-threshold-mib || \${3:-} != 512 || \${4:-} != --scope-threshold-mib || \${5:-} != 2048 || \${6:-} != -- ]]; then
+        printf 'unexpected build-slot args: %s\n' "\$*" >&2
+        exit 2
+    fi
+    shift 6
+    if [[ -f $override_file_q ]]; then
+        read -r -a extra_args < $override_file_q
+        exec $real_harness_q build-slot "\${extra_args[@]}" -- "\$@"
+    fi
+    exec $real_harness_q build-slot --cargo-threshold-mib 512 --scope-threshold-mib 2048 --quiet-seconds 0 -- "\$@"
 fi
 exec $real_harness_q "\$@"
 EOF
@@ -111,36 +121,59 @@ await() {
 }
 
 finish_record=$scratch/attempt-$tag
-output=$("$launcher" "$finish_record" --reuse-evidence "$scratch/prior \$test.json" --verbose)
+# Even a stale UNFOLDED_TABLETOP pointing nowhere is ignored now that build-slot is pinned.
+output=$(UNFOLDED_TABLETOP="$scratch/missing" "$launcher" "$finish_record" --reuse-evidence "$scratch/prior \$test.json" --verbose)
 for expected in "$finish_unit.service" "run-$finish_unit.scope" "$finish_record" \
     'tail -F' 'systemctl --user stop' 'live working tree'; do
     [[ $output == *"$expected"* ]] || fail "launch output did not contain $expected"
 done
 finished() { jq -e '.status == "finished"' "$1/run.json" >/dev/null 2>&1; }
+interrupted() { jq -e '.status == "interrupted"' "$1/run.json" >/dev/null 2>&1; }
 await finished "$finish_record"
 jq -e '.exit_code == 0 and (.source.before_sha256 | type == "string")
     and .source.before_sha256 == .source.after_sha256' "$finish_record/run.json" >/dev/null
 jq -e '.verdict == "passed"' "$finish_record/delivery.json" >/dev/null
 grep -qx "$(git rev-parse HEAD)" "$finish_record/check.log"
+grep -Fq 'build-slot: queue ' "$finish_record/check.log"
 printf 'PASS: generic service name, default base, forwarded args/env, and terminal records\n'
 
 status_out=$("$harness" build-slot --status)
-[[ $status_out == *'build-slot: free disk:'* ]] || fail "unexpected build-slot --status: $status_out"
+[[ $status_out == *'build-slot: quiet at this sample.'* || $status_out == *'build-slot: busy with '* ]] ||
+    fail "unexpected build-slot --status slot line: $status_out"
+[[ $status_out == *'build-slot: free disk:'* && $status_out == *'(minimum 20 GiB).'* ]] ||
+    fail "unexpected build-slot --status disk line: $status_out"
 
+# Pass the same valid delivery arguments so fixture scripts/check would exit 0 and create
+# delivery.json if build-slot mistakenly admitted the run.
 low_disk_record=$scratch/low-disk-$tag
-BUILD_SLOT_MIN_FREE_GIB=999999999 "$launcher" "$low_disk_record" >/dev/null
+BUILD_SLOT_MIN_FREE_GIB=999999999 "$launcher" "$low_disk_record" \
+    --reuse-evidence "$scratch/prior \$test.json" --verbose >/dev/null
 await finished "$low_disk_record"
 jq -e '.exit_code == 1' "$low_disk_record/run.json" >/dev/null || fail 'low-disk refusal must exit 1'
 grep -Fq 'build-slot: refusing build:' "$low_disk_record/check.log" || fail 'low-disk refusal log missing'
+! grep -qx "$(git rev-parse HEAD)" "$low_disk_record/check.log" || fail 'inner command ran despite low-disk refusal'
 [[ ! -e $low_disk_record/delivery.json ]] || fail 'delivery ran despite low-disk refusal'
 
 bad_env_record=$scratch/bad-env-$tag
-BUILD_SLOT_MIN_FREE_GIB=abc "$launcher" "$bad_env_record" >/dev/null
+BUILD_SLOT_MIN_FREE_GIB=abc "$launcher" "$bad_env_record" \
+    --reuse-evidence "$scratch/prior \$test.json" --verbose >/dev/null
 await finished "$bad_env_record"
 jq -e '.exit_code == 2' "$bad_env_record/run.json" >/dev/null || fail 'invalid BUILD_SLOT_MIN_FREE_GIB must exit 2'
 grep -Fq 'invalid BUILD_SLOT_MIN_FREE_GIB' "$bad_env_record/check.log" || fail 'invalid env diagnostic missing'
+! grep -qx "$(git rev-parse HEAD)" "$bad_env_record/check.log" || fail 'inner command ran despite invalid env'
 [[ ! -e $bad_env_record/delivery.json ]] || fail 'delivery ran despite invalid BUILD_SLOT_MIN_FREE_GIB'
-printf 'PASS: sibling-free build-slot status, low-disk refusal, and invalid BUILD_SLOT_MIN_FREE_GIB refusal\n'
+
+# Exercise a real non-zero quiet-window admission wait (1s sample, high thresholds for determinism).
+printf '%s\n' '--cargo-threshold-mib 999999 --scope-threshold-mib 999999 --quiet-seconds 1 --poll-seconds 1' \
+    >"$scratch/build-slot-args"
+quiet_record=$scratch/quiet-$tag
+"$launcher" "$quiet_record" --reuse-evidence "$scratch/prior \$test.json" --verbose >/dev/null
+await finished "$quiet_record"
+jq -e '.exit_code == 0' "$quiet_record/run.json" >/dev/null || fail 'quiet-window run must exit 0'
+jq -e '.verdict == "passed"' "$quiet_record/delivery.json" >/dev/null || fail 'quiet-window delivery must pass'
+grep -Fq 'build-slot: queue ' "$quiet_record/check.log" || fail 'quiet-window queue log missing'
+rm -f -- "$scratch/build-slot-args"
+printf 'PASS: sibling-free build-slot status, low-disk/bad-env refusals, and quiet-window admission\n'
 
 printf -v filler '%0224d' 0
 long_record=$scratch/baseball-$tag${filler}delivery
@@ -177,6 +210,23 @@ systemctl --user is-active --quiet "run-$stop_unit.scope"
 [[ $(systemctl --user show -p MemoryMax --value "run-$stop_unit.scope") == 8589934592 ]]
 refuses "$scratch/other/$stop_unit" 'service or scope is already active'
 [[ ! -e $scratch/other/$stop_unit ]] || fail 'an active-name refusal created a record'
+
+# While run-$stop_unit.scope is active, verify build-slot detects the busy scope, defers
+# starting the inner command, and exits cleanly as interrupted when stopped during queue wait.
+printf '%s\n' '--cargo-threshold-mib 999999 --scope-threshold-mib 0 --quiet-seconds 1 --poll-seconds 1' \
+    >"$scratch/build-slot-args"
+busy_record=$scratch/busy-$tag
+busy_service=baseball-delivery-busy-$tag.service
+"$launcher" "$busy_record" --reuse-evidence "$scratch/prior \$test.json" --verbose >/dev/null
+busy_waiting() { grep -q 'build-slot: waited .* for run-' "$busy_record/check.log" 2>/dev/null; }
+await busy_waiting
+[[ ! -e $busy_record/delivery.json ]] || fail 'busy delivery started despite active scope'
+systemctl --user stop "$busy_service"
+await interrupted "$busy_record"
+[[ ! -e $busy_record/delivery.json ]] || fail 'busy delivery produced delivery.json after interrupt'
+rm -f -- "$scratch/build-slot-args"
+printf 'PASS: busy-scope deferral and queue-wait interrupt cleanup\n'
+
 systemctl --user stop "$stop_unit.service"
 child_stopped() {
     local state

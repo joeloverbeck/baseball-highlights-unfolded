@@ -98,7 +98,7 @@ head=$(git rev-parse HEAD)
 . "$repo/scripts/harness.sh"
 build_harness "$repo"
 require_fresh_inputs
-[[ $(git rev-parse HEAD) == "$head" ]] || fail 'HEAD changed while building the recorder'
+[[ $(git rev-parse HEAD) == "$head" ]] || fail 'HEAD changed while building the harness'
 
 environment=(--setenv="PATH=$PATH")
 for name in CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR TMPDIR WGPU_ADAPTER_NAME WGPU_BACKEND \

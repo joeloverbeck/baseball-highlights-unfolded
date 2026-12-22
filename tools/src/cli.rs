@@ -124,20 +124,18 @@ impl Cli {
             Route::Check(args) => select::run(args),
             Route::CheckSharedPins(args) => Ok(ExitCode::from(shared_pins::run(args))),
             Route::CheckBevyVersion(args) => Ok(ExitCode::from(bevy_version::run(args))),
-            Route::RecordCheck(args) => match check::run(args) {
-                Err(error) if process::interrupted() => {
-                    eprintln!("{error:#}");
-                    Ok(ExitCode::from(130))
-                }
-                result => result.map(ExitCode::from),
-            },
-            Route::BuildSlot(args) => match build_slot::run(args) {
-                Err(error) if process::interrupted() => {
-                    eprintln!("{error:#}");
-                    Ok(ExitCode::from(130))
-                }
-                result => result.map(ExitCode::from),
-            },
+            Route::RecordCheck(args) => finish_interruptible(check::run(args)),
+            Route::BuildSlot(args) => finish_interruptible(build_slot::run(args)),
         }
+    }
+}
+
+fn finish_interruptible(result: Result<u8>) -> Result<ExitCode> {
+    match result {
+        Err(error) if process::interrupted() => {
+            eprintln!("{error:#}");
+            Ok(ExitCode::from(130))
+        }
+        result => result.map(ExitCode::from),
     }
 }
