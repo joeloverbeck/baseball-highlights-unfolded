@@ -14,6 +14,7 @@ if [ $# -ne 1 ]; then
     exit 2
 fi
 checkout=$(cd -- "$(dirname -- "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/harness.sh
 . "$checkout/scripts/harness.sh"
 build_harness "$checkout"
 exec "$harness" stage-world-series "$1"

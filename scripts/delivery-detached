@@ -4,27 +4,140 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: scripts/delivery-detached RECORD_DIR [DELIVERY_ARGS...]
+Usage:
+  scripts/delivery-detached [--follow] RECORD_DIR [DELIVERY_ARGS...]
+  scripts/delivery-detached --wait RECORD_DIR
 
 Delivery arguments: --base REV (default main), --reuse-evidence PATH (repeatable),
 --assets DIRECTORY, --full (alias --fresh-full), and --verbose.
 RECORD_DIR must be fresh, with an existing parent. Use a clean Git checkout.
+With --follow, wait for the launched service to reach a terminal run.json and exit
+with its recorded status. With --wait RECORD_DIR, wait for an existing run.
 EOF
 }
 
 fail() { printf 'delivery-detached: %s\n' "$*" >&2; exit 1; }
 
+resolve_record_dir() {
+    local raw=$1 parent_arg parent
+    IFS= read -r -d '' parent_arg < <(dirname -z -- "$raw")
+    IFS= read -r -d '' parent < <(realpath -ez -- "$parent_arg") && [[ -d $parent ]] ||
+        fail 'RECORD_DIR must have an existing parent directory'
+    IFS= read -r -d '' record_name < <(basename -z -- "$raw")
+    record_dir=${parent%/}/$record_name
+}
+
+unit_for_record_name() {
+    local unit
+    # These are ASCII systemd names, including the scope's prefix and suffix.
+    unit=$(printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9_-' '-')
+    unit=${unit:0:245}
+    if [[ $unit != baseball-*delivery* ]]; then
+        unit=baseball-delivery-$unit
+        unit=${unit:0:245}
+    fi
+    printf '%s\n' "$unit"
+}
+
+read_run_status() {
+    [[ -f $1/run.json ]] || return 1
+    jq -er '.status // empty' -- "$1/run.json" 2>/dev/null
+}
+
+wait_for_record() {
+    local dir=$1 svc=$2 polls=0 status='' state_err='' state_rc=0 exit_code signal verdict
+    command -v jq >/dev/null || fail 'jq is required for --wait/--follow'
+    systemctl --user show-environment >/dev/null
+    if [[ ! -d $dir ]] && ! systemctl --user is-active --quiet -- "$svc"; then
+        fail "RECORD_DIR does not exist and $svc is not active: $dir"
+    fi
+    while :; do
+        status=$(read_run_status "$dir" || true)
+        state_err=''
+        state_rc=0
+        state_err=$(systemctl --user is-active --quiet -- "$svc" 2>&1) || state_rc=$?
+        if ((state_rc != 0)); then
+            if [[ -n $state_err ]]; then
+                printf '%s\n' "$state_err" >&2
+                fail "could not query $svc; re-run --wait on the host user systemd session"
+            fi
+            # Service is inactive; re-read run.json once in case it finished right before exit.
+            status=$(read_run_status "$dir" || true)
+            break
+        fi
+        case $status in
+            finished|interrupted|incomplete|invalidated)
+                sleep 0.2
+                ;;
+            *)
+                if ((polls < 5)); then
+                    sleep 1
+                else
+                    sleep 5
+                fi
+                polls=$((polls + 1))
+                ;;
+        esac
+    done
+
+    case $status in
+        finished|interrupted|incomplete|invalidated) ;;
+        *)
+            fail "$svc ended without a terminal run.json in $dir; inspect: journalctl --user -u $svc"
+            ;;
+    esac
+    exit_code=$(jq -r 'if .exit_code == null then "none" else (.exit_code | tostring) end' -- "$dir/run.json")
+    signal=$(jq -r '.signal // empty' -- "$dir/run.json")
+    printf 'Service: %s\nStatus: %s\nExit code: %s\n' "$svc" "$status" "$exit_code"
+    if [[ -n $signal ]]; then
+        printf 'Signal: %s\n' "$signal"
+    fi
+    if [[ -f $dir/delivery.json ]]; then
+        verdict=$(jq -r '.verdict // "unknown"' -- "$dir/delivery.json" 2>/dev/null || printf 'unreadable')
+        printf 'Delivery verdict: %s\n' "$verdict"
+    fi
+    if [[ -f $dir/check.log ]]; then
+        printf '%s\n' '--- tail of check.log ---'
+        tail -n 20 -- "$dir/check.log"
+    fi
+    if [[ $status == finished && $exit_code =~ ^[0-9]+$ ]]; then
+        exit "$exit_code"
+    fi
+    if [[ $status == interrupted ]]; then
+        if [[ $signal =~ ^[0-9]+$ ]]; then
+            exit $((128 + signal))
+        fi
+        exit 130
+    fi
+    exit 1
+}
+
 if [[ ${1:-} == -h || ${1:-} == --help ]]; then
     usage
     exit 0
 fi
-[[ -n ${1:-} && $1 != -* ]] || fail 'RECORD_DIR is required (see --help)'
 
-IFS= read -r -d '' parent_arg < <(dirname -z -- "$1")
-IFS= read -r -d '' parent < <(realpath -ez -- "$parent_arg") && [[ -d $parent ]] ||
-    fail 'RECORD_DIR must have an existing parent directory'
-IFS= read -r -d '' record_name < <(basename -z -- "$1")
-record_dir=${parent%/}/$record_name
+if [[ ${1:-} == --wait ]]; then
+    (($# == 2)) && [[ -n $2 && $2 != -* ]] || fail 'usage: scripts/delivery-detached --wait RECORD_DIR'
+    resolve_record_dir "$2"
+    unit=$(unit_for_record_name "$record_name")
+    wait_for_record "$record_dir" "$unit.service"
+fi
+
+follow=false
+if [[ ${1:-} == --follow ]]; then
+    follow=true
+    shift
+    if [[ ${1:-} == --follow ]]; then
+        fail '--follow may be passed only once'
+    fi
+    if [[ ${1:-} == --wait ]]; then
+        fail '--follow cannot be combined with --wait'
+    fi
+fi
+
+[[ -n ${1:-} && $1 != -* ]] || fail 'RECORD_DIR is required (see --help)'
+resolve_record_dir "$1"
 shift
 
 base=(--base main)
@@ -34,6 +147,9 @@ while (($#)); do
         -h|--help)
             usage
             exit 0
+            ;;
+        --follow|--wait)
+            fail "$1 must precede RECORD_DIR (see --help)"
             ;;
         --base|--assets|--reuse-evidence|--base=*|--assets=*|--reuse-evidence=*)
             option=${1%%=*}
@@ -79,22 +195,20 @@ require_fresh_inputs() {
 }
 require_fresh_inputs
 
-# These are ASCII systemd names, including the scope's prefix and suffix.
-unit=$(printf '%s' "$record_name" | LC_ALL=C tr -c 'A-Za-z0-9_-' '-')
-unit=${unit:0:245}
-if [[ $unit != baseball-*delivery* ]]; then
-    unit=baseball-delivery-$unit
-    unit=${unit:0:245}
-fi
+unit=$(unit_for_record_name "$record_name")
 service=$unit.service
 scope=run-$unit.scope
 
+if [[ $follow == true ]]; then
+    command -v jq >/dev/null || fail 'jq is required for --wait/--follow'
+fi
 systemctl --user show-environment >/dev/null
 if systemctl --user is-active --quiet -- "$service" "$scope"; then
     fail "delivery service or scope is already active: $service / $scope"
 fi
 
 head=$(git rev-parse HEAD)
+# shellcheck source=SCRIPTDIR/harness.sh
 . "$repo/scripts/harness.sh"
 build_harness "$repo"
 require_fresh_inputs
@@ -123,4 +237,9 @@ log_path=$record_dir/check.log
 printf "Follow the check log: tail -F -- '%s'\n" "${log_path//\'/\'\\\'\'}"
 printf 'Read run.json for the terminal exit and delivery.json for the delivery verdict.\n'
 printf 'Stop the run: systemctl --user stop %s\n' "$service"
+printf "Wait for completion: scripts/delivery-detached --wait '%s'\n" "${record_dir//\'/\'\\\'\'}"
 printf 'The run builds from the live working tree. Keep the checkout untouched until it ends.\n'
+
+if [[ $follow == true ]]; then
+    wait_for_record "$record_dir" "$service"
+fi

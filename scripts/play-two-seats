@@ -5,6 +5,7 @@
 set -eu
 
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/harness.sh
 . "$root/scripts/harness.sh"
 build_harness "$root"
 exec "$harness" play-two-seats "$@"

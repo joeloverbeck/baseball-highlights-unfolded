@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Sourced by every wrapper that runs the native smoke harness in tools/ (README,
 # "Repository checks"): `. scripts/harness.sh; build_harness CHECKOUT`, then run
 # "$harness" ROUTE under the wrapper's display and deadline.
