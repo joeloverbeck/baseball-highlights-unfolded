@@ -119,9 +119,7 @@ impl ManagerFolders {
         temp_dir: &Path,
     ) -> Result<(), String> {
         let mut common_deny = default_save_dirs();
-        let checkout = checkout_from(manifest_dir);
-        let protected_checkout = enclosing_worktree_checkout(&checkout).unwrap_or(checkout);
-        common_deny.push(protected_checkout);
+        common_deny.push(checkout_from(manifest_dir));
 
         let mut choice_deny = common_deny.clone();
         choice_deny.push(self.talk_dir());
@@ -402,16 +400,11 @@ fn default_save_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// The checkout this was built from, including a linked worktree.
+/// The checkout to deny for a package at `built`, the root of its checkout: `built`, or
+/// the checkout that holds it when it is a linked worktree nested inside one. A source
+/// copy without `.git` is its own checkout, whatever repository lies above it.
 fn checkout_from(built: &Path) -> PathBuf {
-    built
-        .ancestors()
-        .find(|directory| {
-            let marker = directory.join(".git");
-            marker.is_dir() || marker.is_file()
-        })
-        .unwrap_or(built)
-        .to_owned()
+    enclosing_worktree_checkout(built).unwrap_or_else(|| built.to_owned())
 }
 
 /// A worktree nested in its owning checkout shares that checkout's source protection.
@@ -478,22 +471,27 @@ mod tests {
         );
     }
 
+    /// `checkout_from` relies on this. GitHub reads workflows only at a repository's root,
+    /// and a source archive carries them, so this holds in a copy without `.git` too.
     #[test]
-    fn checkout_uses_the_nearest_git_marker() {
+    fn package_lies_at_the_root_of_its_checkout() {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(package.join(".github/workflows").is_dir());
+    }
+
+    #[test]
+    fn worktree_whose_git_link_leads_nowhere_is_its_own_checkout() {
         let parent = tempfile::tempdir().unwrap();
         fs::create_dir(parent.path().join(".git")).unwrap();
         let worktree = parent.path().join("linked");
-        let manifest_dir = worktree.join("crate");
-        fs::create_dir_all(&manifest_dir).unwrap();
-
-        assert_eq!(checkout_from(&manifest_dir), parent.path());
-
+        fs::create_dir(&worktree).unwrap();
         fs::write(
             worktree.join(".git"),
             "gitdir: /some/repo/.git/worktrees/linked\n",
         )
         .unwrap();
-        assert_eq!(checkout_from(&manifest_dir), worktree);
+
+        assert_eq!(checkout_from(&worktree), worktree);
     }
 
     #[test]
@@ -515,6 +513,35 @@ mod tests {
         assert!(error.contains(temp_dir.to_str().unwrap()), "{error}");
         assert!(!folders.choice_dir().exists());
         assert!(!folders.talk_dir().exists());
+    }
+
+    #[test]
+    fn source_copy_without_git_denies_itself_and_not_the_repository_above_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = dir.path().join("repository");
+        fs::create_dir_all(repository.join(".git")).unwrap();
+        let copy = repository.join("Downloads/baseball-highlights-unfolded-main");
+        fs::create_dir_all(&copy).unwrap();
+        let client = dir.path().join("built-client");
+        fs::write(&client, b"fixture").unwrap();
+        // The manager's own folder lies in the repository too, as in a home that is one.
+        let folders = ManagerFolders::at(repository.join("manager"));
+
+        for temp_dir in [dir.path().join("scratch"), repository.join("scratch")] {
+            fs::create_dir(&temp_dir).unwrap();
+            folders
+                .install_from(&client, &client, &copy, &temp_dir)
+                .unwrap();
+
+            for role in [folders.choice_claude_code(), folders.talk_claude_code()] {
+                let settings: Value =
+                    serde_json::from_slice(&fs::read(role.join(".claude/settings.json")).unwrap())
+                        .unwrap();
+                let deny = settings["permissions"]["deny"].as_array().unwrap();
+                assert!(deny.contains(&json!(format!("Read(/{}/**)", copy.display()))));
+                assert!(!deny.contains(&json!(format!("Read(/{}/**)", repository.display()))));
+            }
+        }
     }
 
     #[test]
