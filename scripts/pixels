@@ -2,6 +2,7 @@
 # Read the colours retained captures show at points or along lines; see tools/src/pixels.rs.
 set -eu
 
+# shellcheck source=SCRIPTDIR/harness.sh
 . "$(dirname -- "$0")/harness.sh"
 build_harness "$(dirname -- "$0")/.."
 exec "$harness" pixels "$@"

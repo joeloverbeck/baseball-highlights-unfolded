@@ -319,6 +319,17 @@ impl ObligationCatalog {
                     args: Vec::new(),
                 },
             ),
+            delivery_check(
+                "hosted:shellcheck",
+                ObligationTier::HostedCpu,
+                "Lint shell scripts",
+                Vec::new(),
+                Vec::new(),
+                CheckKind::Script {
+                    path: "scripts/lint-shell".into(),
+                    args: Vec::new(),
+                },
+            ),
             hosted_cargo_check(
                 "hosted:fmt",
                 "Check formatting",

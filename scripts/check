@@ -10,6 +10,7 @@ set -eu
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cd -- "$repo"
 if [ "$#" -gt 0 ]; then
+    # shellcheck source=SCRIPTDIR/harness.sh
     . "$repo/scripts/harness.sh"
     build_harness "$repo"
     exec "$harness" check "$@"
@@ -25,6 +26,7 @@ step() {
 }
 
 step "Refuse tracked Python files" scripts/no-python
+step "Lint shell scripts" scripts/lint-shell
 step "Check formatting" cargo fmt --all --check
 step "Check shared unfolded-tabletop pins" cargo run --locked --quiet -p baseball-tools -- check-shared-pins Cargo.toml tools/Cargo.toml
 step "Check one Bevy and wgpu version" cargo run --locked --quiet -p baseball-tools -- check-bevy-version Cargo.lock

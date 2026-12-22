@@ -12,6 +12,7 @@ help=$("$launcher" --help) || fail 'launcher help did not run'
 [[ $help == *'RECORD_DIR'* ]] || fail 'launcher help must name the required path'
 
 systemctl --user show-environment >/dev/null
+# shellcheck source=SCRIPTDIR/../../scripts/harness.sh
 . "$repo/scripts/harness.sh"
 build_harness "$repo"
 
@@ -61,6 +62,8 @@ cat >"$fixture/scripts/check" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 if [[ $1 == --delivery && $2 == --base && $3 == hold ]]; then
+    # Delay briefly on SIGTERM so systemd holds `deactivating` while --wait polls.
+    trap 'sleep 1; exit 143' TERM
     timeout 90 sleep 90 &
     child=$!
     printf 'child=%s\n' "$child"
@@ -102,6 +105,44 @@ refuses "$fixture/record" 'must be ignored'
 refuses "$scratch/record" 'unsupported delivery argument' --list
 refuses "$scratch/record" 'unsupported delivery argument' --record-evidence=other
 refuses "$scratch/record" 'unsupported delivery argument' --write-evidence other
+refuses "$scratch/record" 'must precede RECORD_DIR' --follow
+refuses "$scratch/record" 'must precede RECORD_DIR' --wait
+if output=$("$launcher" --follow --follow "$scratch/record" 2>&1); then
+    fail 'duplicate --follow was accepted'
+fi
+[[ $output == *'--follow may be passed only once'* ]] || fail "unexpected duplicate --follow error: $output"
+if output=$("$launcher" --follow --wait "$scratch/record" 2>&1); then
+    fail '--follow --wait was accepted'
+fi
+[[ $output == *'cannot be combined'* ]] || fail "unexpected --follow --wait error: $output"
+if output=$("$launcher" --wait 2>&1); then
+    fail 'bare --wait was accepted'
+fi
+[[ $output == *'usage: scripts/delivery-detached --wait RECORD_DIR'* ]] || fail "unexpected bare --wait error: $output"
+if output=$("$launcher" --wait "$scratch/other" extra 2>&1); then
+    fail '--wait with extra args was accepted'
+fi
+[[ $output == *'usage: scripts/delivery-detached --wait RECORD_DIR'* ]] || fail "unexpected extra-arg --wait error: $output"
+if output=$("$launcher" --wait "$scratch/missing-wait" 2>&1); then
+    fail '--wait on missing record was accepted'
+fi
+[[ $output == *'does not exist and'* ]] || fail "unexpected missing --wait error: $output"
+# Missing jq refuses --follow before launching any service and refuses --wait cleanly.
+no_jq_bin=$scratch/no-jq-bin
+mkdir -p "$no_jq_bin"
+for cmd in bash dirname realpath basename tr git systemctl mkdir cat tail sed grep sleep; do
+    cmd_path=$(command -v "$cmd")
+    ln -s "$cmd_path" "$no_jq_bin/$cmd"
+done
+if output=$(PATH="$no_jq_bin" "$launcher" --follow "$scratch/no-jq-$tag" 2>&1); then
+    fail '--follow succeeded without jq'
+fi
+[[ $output == *'jq is required'* ]] || fail "unexpected missing-jq --follow error: $output"
+[[ ! -e $scratch/no-jq-$tag ]] || fail '--follow without jq created a record directory'
+if output=$(PATH="$no_jq_bin" "$launcher" --wait "$scratch/other" 2>&1); then
+    fail '--wait succeeded without jq'
+fi
+[[ $output == *'jq is required'* ]] || fail "unexpected missing-jq --wait error: $output"
 touch untracked
 refuses "$scratch/record" 'working tree must be clean'
 rm untracked
@@ -195,7 +236,45 @@ EXPECTED_LOG=$odd_record/check.log sh -c '
     tail() { [ "$#" -eq 3 ] && [ "$3" = "$EXPECTED_LOG" ]; }
     eval "$1"
 ' follow "$follow" || fail 'the printed follow command lost part of the path in /bin/sh'
-printf 'PASS: record and copyable follow command preserve whitespace and quotes\n'
+wait_cmd=${output#*Wait for completion: }
+wait_cmd=${wait_cmd%%$'\nThe run builds'*}
+EXPECTED_DIR=$odd_record sh -c '
+    eval "set -- $1"
+    [ "$#" -eq 3 ] && [ "$1" = "scripts/delivery-detached" ] && [ "$2" = "--wait" ] && [ "$3" = "$EXPECTED_DIR" ]
+' wait_cmd "$wait_cmd" || fail 'the printed wait command lost part of the path in /bin/sh'
+printf 'PASS: record and copyable follow/wait commands preserve whitespace and quotes\n'
+
+# Verify --follow waits for terminal completion on pass and non-zero failure, and --wait reads
+# both an already-finished record and an interrupted active run.
+follow_ok_record=$scratch/follow-ok-$tag
+follow_out=$("$launcher" --follow "$follow_ok_record" --reuse-evidence "$scratch/prior \$test.json" --verbose)
+for expected in 'Status: finished' 'Exit code: 0' 'Delivery verdict: passed' '--- tail of check.log ---'; do
+    [[ $follow_out == *"$expected"* ]] || fail "--follow pass output missing '$expected': $follow_out"
+done
+! systemctl --user is-active --quiet "baseball-delivery-follow-ok-$tag.service" ||
+    fail '--follow returned while its service was still active'
+
+wait_done_out=$("$launcher" --wait "$follow_ok_record")
+[[ $wait_done_out == *'Status: finished'* && $wait_done_out == *'Exit code: 0'* && $wait_done_out == *'Delivery verdict: passed'* ]] ||
+    fail "--wait on completed record returned unexpected output: $wait_done_out"
+
+wait_dot_out=$(cd -- "$follow_ok_record" && "$launcher" --wait .)
+[[ $wait_dot_out == *"Service: baseball-delivery-follow-ok-$tag.service"* && $wait_dot_out == *'Status: finished'* ]] ||
+    fail "--wait . derived wrong service or output: $wait_dot_out"
+
+wait_odd_out=$("$launcher" --wait "$odd_record")
+[[ $wait_odd_out == *'Status: finished'* && $wait_odd_out == *'Exit code: 0'* && $wait_odd_out == *'Delivery verdict: passed'* ]] ||
+    fail "--wait on odd record path failed: $wait_odd_out"
+
+follow_fail_record=$scratch/follow-fail-$tag
+follow_fail_rc=0
+follow_fail_out=$(BUILD_SLOT_MIN_FREE_GIB=abc "$launcher" --follow "$follow_fail_record" \
+    --reuse-evidence "$scratch/prior \$test.json" --verbose 2>&1) || follow_fail_rc=$?
+((follow_fail_rc == 2)) || fail "--follow on invalid BUILD_SLOT_MIN_FREE_GIB exited $follow_fail_rc (expected 2)"
+[[ $follow_fail_out == *'Status: finished'* && $follow_fail_out == *'Exit code: 2'* ]] ||
+    fail "--follow fail output missing status/exit: $follow_fail_out"
+[[ $follow_fail_out != *'Delivery verdict:'* ]] || fail '--follow fail unexpectedly printed a delivery verdict'
+printf 'PASS: --follow and --wait propagate exit status, verdict, and log tail\n'
 
 stop_record=$scratch/$stop_unit
 "$launcher" "$stop_record" --base hold
@@ -227,7 +306,19 @@ await interrupted "$busy_record"
 rm -f -- "$scratch/build-slot-args"
 printf 'PASS: busy-scope deferral and queue-wait interrupt cleanup\n'
 
+wait_stop_out=$scratch/wait-stop.out
+"$launcher" --wait "$stop_record" >"$wait_stop_out" 2>&1 &
+wait_pid=$!
+# Let --wait enter its live poll loop before stopping the service (which holds
+# `deactivating` for ~1s via SIGTERM trap so the deactivating-state path is exercised).
+sleep 0.5
+kill -0 "$wait_pid" 2>/dev/null || fail '--wait exited prematurely before service stop'
 systemctl --user stop "$stop_unit.service"
+wait_stop_rc=0
+wait "$wait_pid" || wait_stop_rc=$?
+((wait_stop_rc == 130)) || fail "--wait after stop exited $wait_stop_rc (expected 130)"
+wait_stop_text=$(<"$wait_stop_out")
+[[ $wait_stop_text == *'Status: interrupted'* ]] || fail "--wait after stop missed interrupted status: $wait_stop_text"
 child_stopped() {
     local state
     state=$(ps -o stat= -p "$child") || return 0
