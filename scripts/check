@@ -26,7 +26,7 @@ step() {
 }
 
 step "Refuse tracked Python files" scripts/no-python
-step "Lint shell scripts" sh -c 'git ls-files -z --cached --others --exclude-standard -- scripts tools/tests/delivery-detached.sh | xargs -0 shellcheck -x -S warning'
+step "Lint shell scripts" scripts/lint-shell
 step "Check formatting" cargo fmt --all --check
 step "Check shared unfolded-tabletop pins" cargo run --locked --quiet -p baseball-tools -- check-shared-pins Cargo.toml tools/Cargo.toml
 step "Check one Bevy and wgpu version" cargo run --locked --quiet -p baseball-tools -- check-bevy-version Cargo.lock

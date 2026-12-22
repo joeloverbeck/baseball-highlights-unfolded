@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Lint repository shell scripts and hooks with ShellCheck.
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+unset SHELLCHECK_OPTS
+command -v shellcheck >/dev/null || {
+    printf 'lint-shell: install shellcheck (preinstalled on GitHub Ubuntu runners)\n' >&2
+    exit 1
+}
+git ls-files -z --deduplicate --cached --others --exclude-standard -- \
+    scripts tools/tests/delivery-detached.sh .githooks/pre-commit |
+    xargs -0 -r shellcheck --norc -x -S warning --

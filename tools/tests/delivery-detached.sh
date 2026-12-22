@@ -62,6 +62,8 @@ cat >"$fixture/scripts/check" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 if [[ $1 == --delivery && $2 == --base && $3 == hold ]]; then
+    # Delay briefly on SIGTERM so systemd holds `deactivating` while --wait polls.
+    trap 'sleep 1; exit 143' TERM
     timeout 90 sleep 90 &
     child=$!
     printf 'child=%s\n' "$child"
@@ -117,10 +119,30 @@ if output=$("$launcher" --wait 2>&1); then
     fail 'bare --wait was accepted'
 fi
 [[ $output == *'usage: scripts/delivery-detached --wait RECORD_DIR'* ]] || fail "unexpected bare --wait error: $output"
+if output=$("$launcher" --wait "$scratch/other" extra 2>&1); then
+    fail '--wait with extra args was accepted'
+fi
+[[ $output == *'usage: scripts/delivery-detached --wait RECORD_DIR'* ]] || fail "unexpected extra-arg --wait error: $output"
 if output=$("$launcher" --wait "$scratch/missing-wait" 2>&1); then
     fail '--wait on missing record was accepted'
 fi
 [[ $output == *'does not exist and'* ]] || fail "unexpected missing --wait error: $output"
+# Missing jq refuses --follow before launching any service and refuses --wait cleanly.
+no_jq_bin=$scratch/no-jq-bin
+mkdir -p "$no_jq_bin"
+for cmd in bash dirname realpath basename tr git systemctl mkdir cat tail sed grep sleep; do
+    cmd_path=$(command -v "$cmd")
+    ln -s "$cmd_path" "$no_jq_bin/$cmd"
+done
+if output=$(PATH="$no_jq_bin" "$launcher" --follow "$scratch/no-jq-$tag" 2>&1); then
+    fail '--follow succeeded without jq'
+fi
+[[ $output == *'jq is required'* ]] || fail "unexpected missing-jq --follow error: $output"
+[[ ! -e $scratch/no-jq-$tag ]] || fail '--follow without jq created a record directory'
+if output=$(PATH="$no_jq_bin" "$launcher" --wait "$scratch/other" 2>&1); then
+    fail '--wait succeeded without jq'
+fi
+[[ $output == *'jq is required'* ]] || fail "unexpected missing-jq --wait error: $output"
 touch untracked
 refuses "$scratch/record" 'working tree must be clean'
 rm untracked
@@ -236,6 +258,14 @@ wait_done_out=$("$launcher" --wait "$follow_ok_record")
 [[ $wait_done_out == *'Status: finished'* && $wait_done_out == *'Exit code: 0'* && $wait_done_out == *'Delivery verdict: passed'* ]] ||
     fail "--wait on completed record returned unexpected output: $wait_done_out"
 
+wait_dot_out=$(cd -- "$follow_ok_record" && "$launcher" --wait .)
+[[ $wait_dot_out == *"Service: baseball-delivery-follow-ok-$tag.service"* && $wait_dot_out == *'Status: finished'* ]] ||
+    fail "--wait . derived wrong service or output: $wait_dot_out"
+
+wait_odd_out=$("$launcher" --wait "$odd_record")
+[[ $wait_odd_out == *'Status: finished'* && $wait_odd_out == *'Exit code: 0'* && $wait_odd_out == *'Delivery verdict: passed'* ]] ||
+    fail "--wait on odd record path failed: $wait_odd_out"
+
 follow_fail_record=$scratch/follow-fail-$tag
 follow_fail_rc=0
 follow_fail_out=$(BUILD_SLOT_MIN_FREE_GIB=abc "$launcher" --follow "$follow_fail_record" \
@@ -279,10 +309,14 @@ printf 'PASS: busy-scope deferral and queue-wait interrupt cleanup\n'
 wait_stop_out=$scratch/wait-stop.out
 "$launcher" --wait "$stop_record" >"$wait_stop_out" 2>&1 &
 wait_pid=$!
+# Let --wait enter its live poll loop before stopping the service (which holds
+# `deactivating` for ~1s via SIGTERM trap so the deactivating-state path is exercised).
+sleep 0.5
+kill -0 "$wait_pid" 2>/dev/null || fail '--wait exited prematurely before service stop'
 systemctl --user stop "$stop_unit.service"
 wait_stop_rc=0
 wait "$wait_pid" || wait_stop_rc=$?
-((wait_stop_rc != 0)) || fail '--wait exited 0 after its service was stopped'
+((wait_stop_rc == 130)) || fail "--wait after stop exited $wait_stop_rc (expected 130)"
 wait_stop_text=$(<"$wait_stop_out")
 [[ $wait_stop_text == *'Status: interrupted'* ]] || fail "--wait after stop missed interrupted status: $wait_stop_text"
 child_stopped() {

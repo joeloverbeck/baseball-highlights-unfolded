@@ -27,6 +27,22 @@ resolve_record_dir() {
     record_dir=${parent%/}/$record_name
 }
 
+resolve_wait_record_dir() {
+    local raw=$1
+    if [[ -e $raw || -L $raw ]]; then
+        IFS= read -r -d '' record_dir < <(realpath -ez -- "$raw") ||
+            fail "RECORD_DIR cannot be resolved: $raw"
+        IFS= read -r -d '' record_name < <(basename -z -- "$record_dir")
+    else
+        resolve_record_dir "$raw"
+    fi
+    case $record_name in
+        ''|.|..|/)
+            fail "RECORD_DIR must name a record directory, not '$raw'"
+            ;;
+    esac
+}
+
 unit_for_record_name() {
     local unit
     # These are ASCII systemd names, including the scope's prefix and suffix.
@@ -44,27 +60,32 @@ read_run_status() {
     jq -er '.status // empty' -- "$1/run.json" 2>/dev/null
 }
 
+service_active_state() {
+    local svc=$1 state='' rc=0
+    state=$(systemctl --user show -p ActiveState --value -- "$svc" 2>&1) || rc=$?
+    if ((rc != 0)) || [[ -z $state ]]; then
+        [[ -n $state ]] && printf '%s\n' "$state" >&2
+        fail "could not query $svc; re-run --wait on the host user systemd session"
+    fi
+    printf '%s\n' "$state"
+}
+
+is_live_state() {
+    case $1 in
+        activating|active|reloading|refreshing|deactivating) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 wait_for_record() {
-    local dir=$1 svc=$2 polls=0 status='' state_err='' state_rc=0 exit_code signal verdict
+    local dir=$1 svc=$2 polls=0 status='' state='' exit_code signal run_error verdict
     command -v jq >/dev/null || fail 'jq is required for --wait/--follow'
-    systemctl --user show-environment >/dev/null
-    if [[ ! -d $dir ]] && ! systemctl --user is-active --quiet -- "$svc"; then
+    state=$(service_active_state "$svc")
+    if [[ ! -d $dir ]] && ! is_live_state "$state"; then
         fail "RECORD_DIR does not exist and $svc is not active: $dir"
     fi
-    while :; do
+    while is_live_state "$state"; do
         status=$(read_run_status "$dir" || true)
-        state_err=''
-        state_rc=0
-        state_err=$(systemctl --user is-active --quiet -- "$svc" 2>&1) || state_rc=$?
-        if ((state_rc != 0)); then
-            if [[ -n $state_err ]]; then
-                printf '%s\n' "$state_err" >&2
-                fail "could not query $svc; re-run --wait on the host user systemd session"
-            fi
-            # Service is inactive; re-read run.json once in case it finished right before exit.
-            status=$(read_run_status "$dir" || true)
-            break
-        fi
         case $status in
             finished|interrupted|incomplete|invalidated)
                 sleep 0.2
@@ -78,8 +99,11 @@ wait_for_record() {
                 polls=$((polls + 1))
                 ;;
         esac
+        state=$(service_active_state "$svc")
     done
 
+    # Service is inactive/failed; read the finalized run.json once.
+    status=$(read_run_status "$dir" || true)
     case $status in
         finished|interrupted|incomplete|invalidated) ;;
         *)
@@ -88,9 +112,13 @@ wait_for_record() {
     esac
     exit_code=$(jq -r 'if .exit_code == null then "none" else (.exit_code | tostring) end' -- "$dir/run.json")
     signal=$(jq -r '.signal // empty' -- "$dir/run.json")
+    run_error=$(jq -r '.error // empty' -- "$dir/run.json")
     printf 'Service: %s\nStatus: %s\nExit code: %s\n' "$svc" "$status" "$exit_code"
     if [[ -n $signal ]]; then
         printf 'Signal: %s\n' "$signal"
+    fi
+    if [[ -n $run_error ]]; then
+        printf 'Error: %s\n' "$run_error"
     fi
     if [[ -f $dir/delivery.json ]]; then
         verdict=$(jq -r '.verdict // "unknown"' -- "$dir/delivery.json" 2>/dev/null || printf 'unreadable')
@@ -101,11 +129,17 @@ wait_for_record() {
         tail -n 20 -- "$dir/check.log"
     fi
     if [[ $status == finished && $exit_code =~ ^[0-9]+$ ]]; then
-        exit "$exit_code"
+        if ((10#$exit_code == 0)); then
+            exit 0
+        elif ((10#$exit_code <= 255)); then
+            exit $((10#$exit_code))
+        else
+            exit 1
+        fi
     fi
     if [[ $status == interrupted ]]; then
-        if [[ $signal =~ ^[0-9]+$ ]]; then
-            exit $((128 + signal))
+        if [[ $signal =~ ^[0-9]+$ ]] && ((10#$signal >= 1 && 10#$signal <= 127)); then
+            exit $((128 + 10#$signal))
         fi
         exit 130
     fi
@@ -119,7 +153,7 @@ fi
 
 if [[ ${1:-} == --wait ]]; then
     (($# == 2)) && [[ -n $2 && $2 != -* ]] || fail 'usage: scripts/delivery-detached --wait RECORD_DIR'
-    resolve_record_dir "$2"
+    resolve_wait_record_dir "$2"
     unit=$(unit_for_record_name "$record_name")
     wait_for_record "$record_dir" "$unit.service"
 fi

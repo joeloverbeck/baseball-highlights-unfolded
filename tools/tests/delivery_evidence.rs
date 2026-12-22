@@ -1501,6 +1501,10 @@ impl EvidenceCliFixture {
             &root.join("scripts/no-python"),
             "#!/bin/sh\nprintf 'script:no-python\\n' >> \"$DELIVERY_LOG\"\nexit 0\n",
         );
+        write_exec(
+            &root.join("scripts/lint-shell"),
+            "#!/bin/sh\nprintf 'script:lint-shell\\n' >> \"$DELIVERY_LOG\"\nexit 0\n",
+        );
         for route in ["buy-round", "glove", "stadium"] {
             write_exec(
                 &root.join(format!("scripts/native-{route}")),

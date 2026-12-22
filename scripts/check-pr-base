@@ -2,7 +2,7 @@
 # Check that HEAD contains live origin/main before opening or merging a pull request.
 set -euo pipefail
 
-if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+if (($# == 1)) && [[ $1 == -h || $1 == --help ]]; then
   echo "usage: scripts/check-pr-base"
   exit 0
 fi
@@ -25,9 +25,15 @@ if [[ -z $base ]]; then
   exit 2
 fi
 
-if git cat-file -e "$base^{commit}" 2>/dev/null && git merge-base --is-ancestor "$base" "$head"; then
-  printf 'check-pr-base: %s contains origin/main %s\n' "$head" "$base"
-else
-  printf 'check-pr-base: %s is missing origin/main %s\n' "$head" "$base" >&2
-  exit 1
+if git cat-file -e "$base^{commit}" 2>/dev/null; then
+  status=0
+  git merge-base --is-ancestor "$base" "$head" || status=$?
+  if ((status == 0)); then
+    printf 'check-pr-base: %s contains origin/main %s\n' "$head" "$base"
+    exit 0
+  elif ((status != 1)); then
+    exit "$status"
+  fi
 fi
+printf 'check-pr-base: %s is missing origin/main %s\n' "$head" "$base" >&2
+exit 1
