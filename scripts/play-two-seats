@@ -1,11 +1,11 @@
 #!/bin/sh
-# Open both manager seats for the Expert playthrough on this desktop. The Rust
-# harness (#126) replaced the Python that ran here. It builds from the checkout that
-# owns this script, and relative paths keep naming files from the caller's directory.
+# Open both manager seats for the Expert playthrough on this desktop. It builds from
+# the checkout that owns this script, and relative paths keep naming files from the
+# caller's directory.
 set -eu
 
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
-# shellcheck source=SCRIPTDIR/harness.sh
-. "$root/scripts/harness.sh"
-build_harness "$root"
-exec "$harness" play-two-seats "$@"
+# shellcheck source=SCRIPTDIR/build-tools.sh
+. "$root/scripts/build-tools.sh"
+build_tools "$root"
+exec "$tools" play-two-seats "$@"

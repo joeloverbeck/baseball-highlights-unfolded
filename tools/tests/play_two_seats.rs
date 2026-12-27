@@ -1,10 +1,8 @@
-//! `scripts/play-two-seats` in Rust, against a scripted xdotool and game on `PATH`:
-//! the launches, titles, window placement, exit statuses and cleanup of
-//! `scripts/play-two-seats`'s Python, which defined them.
+//! `scripts/play-two-seats` against a scripted xdotool and game on `PATH`: the launches,
+//! titles, window placement, exit statuses and cleanup.
 //!
-//! Every test holds [`common::scripts`] while it runs anything, since the fakes are
-//! scripts it writes and the tool then runs.
-mod common;
+//! Every test holds [`scripts`] while it runs anything, since the fakes are scripts it
+//! writes and the tool then runs.
 
 use std::{
     fs,
@@ -12,9 +10,19 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::MutexGuard,
+    sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
 };
+
+/// Hold this from writing an executable until it has run. A process forked by another
+/// test thread while a script is still open for writing would make running it fail with
+/// "Text file busy".
+fn scripts() -> MutexGuard<'static, ()> {
+    static SCRIPTS: Mutex<()> = Mutex::new(());
+    SCRIPTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Logs every call and answers `getdisplaygeometry` and a seat's window search.
 const XDOTOOL: &str = r#"#!/bin/sh
@@ -67,7 +75,7 @@ struct Fake {
 
 impl Fake {
     fn new(geometry: &str) -> Self {
-        let scripts = common::scripts();
+        let held = scripts();
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
         fs::create_dir(&bin).unwrap();
@@ -82,7 +90,7 @@ impl Fake {
         fs::write(dir.path().join("life"), "1\n").unwrap();
         Self {
             dir,
-            _scripts: scripts,
+            _scripts: held,
         }
     }
 
@@ -109,7 +117,6 @@ impl Fake {
                 ),
             )
             .env_remove("RUST_LOG")
-            .env_remove("BASEBALL_NATIVE_TIMINGS")
             .env("WAYLAND_DISPLAY", "wayland-7");
         command
     }
@@ -309,7 +316,7 @@ fn a_seed_requires_game_one_and_a_fresh_save() {
 }
 
 #[test]
-fn smaller_displays_place_the_windows_as_python_did() {
+fn smaller_displays_leave_the_window_sizes_alone() {
     for (geometry, placed) in [
         (
             "2680 880",
@@ -454,7 +461,7 @@ fn missing_inputs_are_refused_before_anything_launches() {
 
 #[test]
 fn without_xdotool_it_says_to_install_it() {
-    let _scripts = common::scripts();
+    let _scripts = scripts();
     let empty = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
         .arg("play-two-seats")
@@ -470,7 +477,7 @@ fn without_xdotool_it_says_to_install_it() {
 
 #[test]
 fn the_two_seat_launcher_does_not_accept_a_seat_override() {
-    let _scripts = common::scripts();
+    let _scripts = scripts();
     let output = Command::new(env!("CARGO_BIN_EXE_baseball-tools"))
         .args(["play-two-seats", "--seat", "sf"])
         .output()

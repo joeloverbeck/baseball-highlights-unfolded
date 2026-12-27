@@ -1,8 +1,0 @@
-#!/bin/sh
-# Grade a smoke frame check on retained captures; see tools/src/frame_check.rs.
-set -eu
-
-# shellcheck source=SCRIPTDIR/harness.sh
-. "$(dirname -- "$0")/harness.sh"
-build_harness "$(dirname -- "$0")/.."
-exec "$harness" frame-check "$@"

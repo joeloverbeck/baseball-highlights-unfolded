@@ -1,7 +1,0 @@
-#!/bin/sh
-# The fast first steps of scripts/check, at commit time. Enable once per clone with
-# `git config core.hooksPath .githooks`.
-set -eu
-cd -- "$(git rev-parse --show-toplevel)"
-scripts/no-python
-cargo fmt --all --check

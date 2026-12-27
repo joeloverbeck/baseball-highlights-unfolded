@@ -78,22 +78,7 @@ test = true
 [profile.dev]
 debug = 0
 
-# The native smoke harness and its shared capture crate are optimised in dev builds
-# (README, "Repository checks"). The smokes grade every 3840 x 2160 frame they wait
-# for, including Pillow's bicubic shrink of the park, which alone took about 0.7 s a
-# frame unoptimised (#123). And a settled capture must land where Python's did, which
-# needs frame grabs as fast as Pillow's: a debug grab of a 3840 x 2160 client takes
-# about 0.46 s, an optimised one about 0.1 s (#126). The game links neither crate.
-[profile.dev.package.baseball-tools]
-opt-level = 3
-
-[profile.dev.package.unfolded-dev-tools]
-opt-level = 3
-
-# Every wait keeps its last frame as a PNG. Unoptimised, png's adaptive filter took
-# about 1.4 s to encode a 3840 x 2160 capture against Pillow's 0.4 s, which carried
-# the full game-one route past its wrapper's deadline (#128). The game links these
-# crates too, for decoding images.
+# The game decodes its card art with these crates, which are slow unoptimised.
 [profile.dev.package.png]
 opt-level = 3
 

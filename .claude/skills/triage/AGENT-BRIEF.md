@@ -32,19 +32,9 @@ The agent needs to know when it's done. Every agent brief must have concrete, te
 - **Good:** "Running `gh issue list --label needs-triage` returns issues that have been through initial classification"
 - **Bad:** "Triage should work correctly"
 
-A brief for a **heuristic recognizer** (a shell-command parser, a pattern matcher, a classifier over an open set of inputs) closes its corpus. The criteria list the inputs it must match and the inputs it must pass; every other input is a known limit, listed under the template's **Known limits**. An open corpus lets each review pass find new edge cases, and the work never converges (#327).
-
-A brief for a **behaviour-preserving refactor** gives a mechanical oracle: the same test-name list before and after (`cargo test -- --list`), and a search that finds the old pattern only in its new shared home (#324).
-
 ### Explicit scope boundaries
 
 State what is out of scope. This prevents the agent from gold-plating or making assumptions about adjacent features.
-
-### Consistent with the repository's standards
-
-Check every language, location or tool the brief names against `docs/foundation/engineering.md`. A brief that contradicts a standard surfaces only at review, as a decision for the owner in the middle of implementation (#327).
-
-Before applying `ready-for-agent`, satisfy `WORK-1` and `OPS-1` (`docs/agents/triage-labels.md`). For the kinds of work `WORK-1` lists (enabling, research, governance, migration, substrate or adjacent work), fill in the template's **Work selection (`WORK-1`, `OPS-1`)** block (and any public cross-repository trace required by `docs/foundation/engineering.md`, redacting private siblings) plus the consulted constitution rule IDs.
 
 ## Template
 
@@ -75,17 +65,6 @@ Be specific about edge cases and error conditions.
 **Out of scope:**
 - Thing that should NOT be changed or addressed in this issue
 - Adjacent feature that might seem related but is separate
-
-**Known limits** (heuristic recognizers only):
-- Inputs outside the corpus that the change will miss or refuse; the change records them where its code lives
-
-**Work selection (`WORK-1`, `OPS-1`)** (enabling, research, governance, migration, substrate or adjacent work):
-- *Bottleneck:* what blocks or slows the primary path
-- *Primary-path consequence:* how leaving it unfixed affects accepted delivery
-- *Consumer or blocked decision:* the workflow, skill or component that uses this change, or the human decision it unblocks
-- *Displaced direct work:* named at triage or recorded at activation
-- *Feasibility & stop/return:* verified premise/oracle, appetite, stop/return condition and publication boundary
-- *Consulted rules (revision YYYY-MM-DD.N):* rule IDs read for this brief
 ```
 
 ## Examples

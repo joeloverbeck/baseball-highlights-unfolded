@@ -1,5 +1,5 @@
 //! `scripts/stage-world-series DIRECTORY` (#306): the deterministic World Series trace
-//! writes the named late-series saves the owner, the live runs and the native route open.
+//! writes the named late-series saves the owner and the live runs open.
 //! Each save reopens as an ordinary series save at the position its name promises. The
 //! expected standings are the `ELEVEN_GAMES` trace's, pinned by #300 after the rules'
 //! invariants: New York leads 4-3 after Game 7, 5-5 after Game 10, and wins Game 11.

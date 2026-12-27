@@ -287,8 +287,8 @@ pub(super) fn seed_61_extra_innings_10_10(path: &Path) -> Game {
     game
 }
 
-/// Reusable seed-61 Game 1 pre-reveal checkpoint at SF 13 - NY 13 (matching
-/// `tools/src/game_one/late.rs` `Late::Finish` before `FINISH_PAIRS[6] = [ST-015, ST-058]`).
+/// Reusable seed-61 Game 1 pre-reveal checkpoint at SF 13 - NY 13, before the
+/// deciding pair, ST-015 against ST-058.
 /// Both seats have legal extra-inning choices ready to seal and reveal the deciding pair.
 pub(super) fn seed_61_deciding_extra_pair_checkpoint(path: &Path) -> Game {
     let mut game = seed_61_extra_innings_10_10(path);
