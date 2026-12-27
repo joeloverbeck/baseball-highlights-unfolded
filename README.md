@@ -42,6 +42,6 @@ Reopening a finished series, with the `Resume:` or reopen command, lands on the 
 
 ## Repository checks
 
-Run `scripts/check` for the display-independent checks. See the [verification guide](docs/agents/verification.md) for delivery and native tests, the [competitive rules](docs/foundation/rules.md) for gameplay, and [GitHub Issues](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues) for active work.
+Run `scripts/check`. It needs no display and no card artwork. See the [verification guide](docs/agents/verification.md) for more, the [competitive rules](docs/foundation/rules.md) for gameplay, and [GitHub Issues](https://github.com/joeloverbeck/baseball-highlights-unfolded/issues) for active work.
 
 Original project code is [MIT licensed](LICENSE). Matt Pocock’s skills carry their [upstream license](.claude/skills/LICENSE).

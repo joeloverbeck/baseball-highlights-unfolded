@@ -1,6 +1,6 @@
 //! `scripts/stage-world-series DIRECTORY` (#306): the named late-series saves of the
-//! deterministic `ELEVEN_GAMES` World Series trace (#300), for the owner checkpoint,
-//! the live manager runs and the native World Series route.
+//! deterministic `ELEVEN_GAMES` World Series trace (#300), for the owner checkpoint
+//! and the live manager runs.
 //!
 //! Saves from other builds are disposable (`docs/foundation/engineering.md`), so the
 //! saves are written by the checkout's own rules library rather than committed. Each
@@ -16,19 +16,19 @@ use std::{
 /// The #300 trace driver the display-independent tests use, shared rather than copied.
 #[allow(dead_code)]
 #[path = "../../tests/support/world_series.rs"]
-pub mod trace;
+mod trace;
 
 use trace::{ELEVEN_GAMES, Stop};
 
 /// A staged save: its file name, the trace position and what it is for.
-pub struct Staged {
-    pub name: &'static str,
-    pub stop: Stop,
-    pub purpose: &'static str,
+struct Staged {
+    name: &'static str,
+    stop: Stop,
+    purpose: &'static str,
 }
 
 /// Every staged save, in series order.
-pub const SAVES: &[Staged] = &[
+const SAVES: &[Staged] = &[
     Staged {
         name: "between-games-7-8.json",
         stop: Stop::BetweenGames { after: 7 },
@@ -74,7 +74,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
 /// Write every staged save in `directory`, creating it if needed, and return their
 /// absolute paths, which a launch from any folder can use. Refuses before writing
 /// anything if any of them already exists.
-pub fn write(directory: &Path) -> Result<Vec<PathBuf>> {
+fn write(directory: &Path) -> Result<Vec<PathBuf>> {
     for save in SAVES {
         let path = directory.join(save.name);
         ensure!(
@@ -88,54 +88,7 @@ pub fn write(directory: &Path) -> Result<Vec<PathBuf>> {
     let directory = fs::canonicalize(directory)?;
     let paths: Vec<PathBuf> = SAVES.iter().map(|save| directory.join(save.name)).collect();
     for (path, save) in paths.iter().zip(SAVES) {
-        stage(path, save.stop)?;
+        drop(trace::stage(path, ELEVEN_GAMES, save.stop));
     }
     Ok(paths)
-}
-
-/// Stage the trace at the unused `path`, stopped at `stop`.
-pub fn stage(path: &Path, stop: Stop) -> Result<()> {
-    ensure!(!path.exists(), "{} already exists", path.display());
-    drop(trace::stage(path, ELEVEN_GAMES, stop));
-    Ok(())
-}
-
-/// The `--review-last-free-agent` Buy Round (#301) at the unused `path` once its
-/// Free Agent Deck has run out: New York chose to buy first, signed Peewee Rizzuto
-/// from slot 2 (Mickey Maris, the last Free Agent, refills it) and Frankie Foxx from
-/// slot 5, which stays empty, demoting after each, and finished buying. San
-/// Francisco buys next. The playtest instructions walk the same purchases.
-pub fn stage_last_free_agent(path: &Path) -> Result<()> {
-    use baseball_highlights_unfolded::{Action, BuyRoundFixture, Decision, Game, Seat};
-
-    ensure!(!path.exists(), "{} already exists", path.display());
-    let mut game =
-        Game::open_buy_round_fixture(path, BuyRoundFixture::LastFreeAgent).map_err(|error| {
-            anyhow::anyhow!("Cannot open the review at {}: {error}", path.display())
-        })?;
-    let submit = |game: &mut Game, seat: Seat, action: Action| -> Result<()> {
-        game.submit(game.observe(seat).submission(action))
-            .map(drop)
-            .map_err(|error| anyhow::anyhow!("The staged review refused a purchase: {error}"))
-    };
-    let first = Seat::NewYork;
-    submit(&mut game, Seat::SanFrancisco, Action::ChooseOrder { first })?;
-    for slot in [2u8, 5] {
-        let offer = game.observe(first).offers[usize::from(slot - 1)].clone();
-        let card = offer
-            .with_context(|| format!("Slot {slot} holds no offer to sign"))?
-            .player
-            .card;
-        submit(&mut game, first, Action::Sign { slot, card })?;
-        let Some(Decision::Demote { eligible }) = game.observe(first).decision else {
-            anyhow::bail!("Signing from slot {slot} owed no demotion");
-        };
-        submit(&mut game, first, Action::Demote { card: eligible[0] })?;
-    }
-    submit(&mut game, first, Action::Pass)?;
-    ensure!(
-        game.observe(Seat::SanFrancisco).offers[4].is_none(),
-        "Slot 5 must stay empty once the Free Agent Deck is"
-    );
-    Ok(())
 }

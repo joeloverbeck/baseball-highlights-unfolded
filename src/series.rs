@@ -465,6 +465,9 @@ pub struct NextGame {
     pub first_player: Seat,
 }
 
+/// The current mini-game's part of `events`, which span the whole series. Per-game UI,
+/// accounting and extra-inning state read this, so an earlier mini-game never shows in
+/// a later one.
 pub fn current_game_events(events: &[Event]) -> &[Event] {
     let start = events
         .iter()

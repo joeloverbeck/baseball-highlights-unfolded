@@ -354,7 +354,7 @@ fn matchup(
         button(
             root,
             m,
-            // The native routes address every game's start by this original name.
+            // Every game's start keeps this original name, which the seat tests press.
             SeatName::Choice("start-game-two".into()),
             format!("Start Game {}", next.standing.game),
             Input::Submit(view.submission(Action::StartGame)),

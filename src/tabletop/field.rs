@@ -42,8 +42,6 @@ pub(super) struct Layout {
 }
 
 /// The opening desk's horizontal plan in opening design units (#92, selected D).
-/// `OpeningDesk` in tools/src/game_one.rs reads the same plan independently
-/// for the native smokes; update it when these rules change.
 /// Spare width goes to the park column. Once the client is wide enough, the
 /// symbol help and club readings pair beneath the park so it can grow taller.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2079,7 +2077,7 @@ mod threat_copy_tests {
         );
         assert!(
             card.min.y <= max_top,
-            "wrapped heading shift must stay within the harness clearance band (<= {max_top}): {card:?}"
+            "wrapped heading shift must stay within the clearance band (<= {max_top}): {card:?}"
         );
     }
 

@@ -1,28 +1,36 @@
 //! `scripts/play-two-seats`: open both manager seats for the Expert playthrough on
-//! the caller's own display, with distinct window titles and one shared save.
-//!
-//! Python's `scripts/play-two-seats`, readable at commit `ca9a65f`, defined what
-//! it does. It
-//! runs outside the isolated display, so unlike the smokes it leaves the game's
-//! environment and the window size alone, and keeps no evidence beyond the seat logs.
-use crate::{
-    buy_round::{MODE, fixture},
-    desktop::{Launch, xdotool},
-    source::{Executable, evidence_directory, root},
-};
+//! the caller's own display, with distinct window titles and one shared save. It
+//! leaves the game's environment alone and keeps only the seat logs.
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde_json::Value;
 use std::{
-    fs,
-    io::{self, Write},
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Seek, Write},
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
-    process::ExitCode,
-    time::Duration,
+    process::{Command, ExitCode, ExitStatus, Stdio},
+    time::{Duration, Instant},
 };
 use unfolded_dev_tools::process::{Completion, OwnedChild, check_interrupt, interrupted, pause};
 
 const SEATS: [&str; 2] = ["sf", "ny"];
 const POLL: Duration = Duration::from_millis(250);
+/// How long a seat's window may take to appear.
+const STARTUP: Duration = Duration::from_secs(30);
+/// How long one xdotool call may take.
+const XDOTOOL: Duration = Duration::from_secs(5);
+const GAME: &str = "baseball-highlights-unfolded";
+/// The recorded start of the reviewed Buy Round, relative to the checkout.
+const FIXTURE: &str = "tests/fixtures/expert-game-two-start.json";
+/// The game's options that open it.
+const REVIEW: &[&str] = &["--review-buy-round"];
+
+/// The checkout this tool was built from.
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the tools crate lives inside the checkout")
+}
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -44,8 +52,7 @@ pub struct Args {
 }
 
 /// Play until both seats close. An interrupt, `SIGINT` or `SIGTERM`, exits 130
-/// without a message, as Python's `KeyboardInterrupt` did; either way every seat
-/// still running is ended.
+/// without a message; either way every seat still running is ended.
 pub fn run(args: Args) -> Result<ExitCode> {
     let mut children = Vec::new();
     let result = play(&args, &mut children);
@@ -61,7 +68,7 @@ fn executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
 }
 
-/// Python's `shutil.which(program) is not None`.
+/// Whether `program` is on `PATH`.
 fn on_path(program: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|path| {
         std::env::split_paths(&path).any(|directory| executable_file(&directory.join(program)))
@@ -96,20 +103,30 @@ fn play(args: &Args, children: &mut Vec<OwnedChild>) -> Result<()> {
             save.display()
         );
     }
-    let executable = Executable::select(args.executable.as_deref(), None)?.path;
+    let executable = match &args.executable {
+        Some(path) => path
+            .canonicalize()
+            .with_context(|| format!("Cannot find the executable {}", path.display()))?,
+        None => build()?,
+    };
     ensure!(
         executable_file(&executable),
         "Expected a game executable at {}",
         executable.display()
     );
 
-    let directory = evidence_directory("baseball-playthrough.")?;
+    let directory = tempfile::Builder::new()
+        .prefix("baseball-playthrough.")
+        .rand_bytes(8)
+        .tempdir()?
+        .keep();
     let save = match save {
         Some(save) => save,
         None => {
             let save = directory.join("series.json");
             if !args.game_one {
-                fs::copy(fixture(), &save).context("Cannot copy the recorded starting position")?;
+                fs::copy(root().join(FIXTURE), &save)
+                    .context("Cannot copy the recorded starting position")?;
             }
             save
         }
@@ -128,22 +145,18 @@ fn play(args: &Args, children: &mut Vec<OwnedChild>) -> Result<()> {
         let mode: &[&str] = match (args.game_one, seat, seed.as_deref()) {
             (true, "sf", Some(seed)) => &["--seed", seed],
             (true, _, _) => &[],
-            (false, _, _) => MODE,
+            (false, _, _) => REVIEW,
         };
-        let (game, window) = Launch::new(&executable, &save, &log, "Baseball Highlights")
-            .mode(mode)
-            .seat(seat)
-            .assets(args.assets.as_deref())
-            .startup(Duration::from_secs(30))
-            .caller_display()
-            .open()
-            .map_err(|_| {
-                anyhow!(
-                    "The {} seat did not open. See {}",
-                    seat.to_uppercase(),
-                    log.display()
-                )
-            })?;
+        let (game, window) =
+            open_seat(&executable, &save, &log, mode, seat, args.assets.as_deref()).map_err(
+                |_| {
+                    anyhow!(
+                        "The {} seat did not open. See {}",
+                        seat.to_uppercase(),
+                        log.display()
+                    )
+                },
+            )?;
         children.push(game);
         let title = format!("Baseball Highlights / {}", seat.to_uppercase());
         xdotool(&["set_window", "--name", &title, &window])?;
@@ -232,4 +245,103 @@ fn place_windows(sf: &str, ny: &str, [width, height]: [u32; 2]) -> Result<()> {
     xdotool(&["windowraise", sf])?;
     xdotool(&["windowraise", ny])?;
     Ok(())
+}
+
+/// Start a seat's window, its output in `log`, and wait until it shows. A game that
+/// exits first fails the wait.
+fn open_seat(
+    executable: &Path,
+    save: &Path,
+    log: &Path,
+    mode: &[&str],
+    seat: &str,
+    assets: Option<&Path>,
+) -> Result<(OwnedChild, String)> {
+    let output = File::create(log)?;
+    let mut command = Command::new(executable);
+    command.arg("--save").arg(save).args(mode);
+    command.args(["--seat", seat]);
+    if let Some(assets) = assets {
+        command.arg("--assets").arg(assets);
+    }
+    command.stdout(output.try_clone()?).stderr(output);
+    let mut game = OwnedChild::spawn(&mut command).context("Cannot start the game")?;
+    let pid = game.id().to_string();
+    let deadline = Instant::now() + STARTUP;
+    loop {
+        if let Completion::Exited(status) = game.wait(Duration::ZERO)? {
+            bail!("The game exited with {status}");
+        }
+        let (found, window) = run_xdotool(&[
+            "search",
+            "--onlyvisible",
+            "--all",
+            "--limit",
+            "1",
+            "--pid",
+            &pid,
+            "--name",
+            "^Baseball Highlights",
+        ])
+        .map(|(status, window, _)| (status.success(), window))?;
+        // A search that finds nothing exits with an error.
+        if found && !window.is_empty() {
+            return Ok((game, window));
+        }
+        ensure!(Instant::now() < deadline, "The game window did not appear");
+        pause(Duration::from_millis(50))?;
+    }
+}
+
+/// Run xdotool, which must succeed, and return what it printed.
+fn xdotool(args: &[&str]) -> Result<String> {
+    let (status, printed, errors) = run_xdotool(args)?;
+    ensure!(
+        status.success(),
+        "xdotool {} failed: {errors}",
+        args.join(" ")
+    );
+    Ok(printed)
+}
+
+/// Run xdotool for at most [`XDOTOOL`] and return its status, output and errors.
+fn run_xdotool(args: &[&str]) -> Result<(ExitStatus, String, String)> {
+    let (output, errors) = (tempfile::tempfile()?, tempfile::tempfile()?);
+    let mut command = Command::new("xdotool");
+    command.args(args).stdin(Stdio::null());
+    command
+        .stdout(output.try_clone()?)
+        .stderr(errors.try_clone()?);
+    let mut child = OwnedChild::spawn(&mut command).context("Cannot run xdotool")?;
+    let status = match child.wait(XDOTOOL)? {
+        Completion::Exited(status) => status,
+        _ => bail!("xdotool {} did not finish", args.join(" ")),
+    };
+    let read = |mut file: File| -> Result<String> {
+        file.rewind()?;
+        Ok(io::read_to_string(file)?.trim().to_owned())
+    };
+    Ok((status, read(output)?, read(errors)?))
+}
+
+/// Build the ordinary game in this checkout and return the binary Cargo reports.
+fn build() -> Result<PathBuf> {
+    let mut cargo = Command::new("cargo")
+        .args(["build", "--locked", "--bin", GAME])
+        .arg("--message-format=json-render-diagnostics")
+        .current_dir(root())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("Cannot run Cargo")?;
+    let mut executable = None;
+    for line in BufReader::new(cargo.stdout.take().expect("piped")).lines() {
+        let message: Value = serde_json::from_str(&line?)?;
+        if message["reason"] == "compiler-artifact" && message["target"]["name"] == GAME {
+            executable = message["executable"].as_str().map(PathBuf::from);
+        }
+    }
+    match (cargo.wait()?.success(), executable) {
+        (true, Some(executable)) => Ok(executable),
+        _ => bail!("Cargo failed to build the ordinary Ubuntu game"),
+    }
 }

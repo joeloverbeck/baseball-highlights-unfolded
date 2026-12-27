@@ -358,7 +358,7 @@ fn all_three_skip_paths_and_decay_clear_match_uninterrupted_from_both_seats() {
     }
 }
 
-/// Build seed-61 Game 1 up to the first tied extra-inning pair in `FINISH_PAIRS` where
+/// Build seed-61 Game 1 up to the first tied extra-inning pair where
 /// both clubs score and remain tied, returning `(save_bytes, next_sf_serial, next_ny_serial,
 /// before_scores, after_scores, followup_sf_serial)`.
 fn seed_61_tied_scoring_extra_pair_checkpoint(

@@ -52,10 +52,10 @@ fn check_shared_pins_validates_aligned_drifted_and_short_revisions_on_real_manif
         "{}",
         String::from_utf8_lossy(&aligned.stderr)
     );
-    assert!(stdout.contains("All 10 declarations"), "{stdout}");
+    assert!(stdout.contains("All 8 declarations"), "{stdout}");
     assert!(stdout.contains(&revision), "{stdout}");
     assert!(
-        stdout.contains("(Cargo.toml: 7, tools/Cargo.toml: 3)"),
+        stdout.contains("(Cargo.toml: 7, tools/Cargo.toml: 1)"),
         "{stdout}"
     );
 

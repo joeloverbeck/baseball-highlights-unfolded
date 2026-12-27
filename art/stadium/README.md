@@ -30,9 +30,7 @@ blender --background --factory-startup art/stadium/turned-pin.blend \
 
 Card-symbol help uses the approved beside-card placement. Escape closes the popup and restores the full view at the current orbit.
 
-Run `cargo test --locked --bin baseball-highlights-unfolded harbor::tests` to load the actual GLB and exercise the missing-scene diagnostic. Run `scripts/native-stadium` for the two-seat opener and the desktop framing and hand checks. The native view is cropped to the field pane of the 1080 × 720 Expert match capture. The full private match frames stay in the smoke output directory.
-
-For camera changes, use the [focused close-zoom replay](../../docs/agents/verification.md#native-setup-and-routes) (`scripts/native-stadium --camera`).
+Run `cargo test --locked --bin baseball-highlights-unfolded harbor::tests` to load the actual GLB and exercise the missing-scene diagnostic. To judge a change to the park or the camera, [take a picture through an agent seat](../../docs/agents/verification.md#look-at-the-game) and open the game.
 
 ## Threat shelves and Score discs
 

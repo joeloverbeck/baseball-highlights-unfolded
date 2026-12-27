@@ -1,7 +1,7 @@
 //! Combined Press Box UI for playing against an opposing manager (#267).
 //!
 //! Strictly opt-in to `ManagerRuntime`: when `ManagerRuntime` is absent, this module
-//! reserves `(0, 0)` and mounts nothing so solo, two-seat, and all existing native routes
+//! reserves `(0, 0)` and mounts nothing so the solo and two-seat screens
 //! stay pixel-identical.
 
 use super::{
