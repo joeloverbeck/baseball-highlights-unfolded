@@ -15,6 +15,7 @@
       "command": "effectcraft-cli",
       "args": [
         "mcp",
+        "--headless",
         "--automation-read-root",
         ".",
         "--automation-write-root",
